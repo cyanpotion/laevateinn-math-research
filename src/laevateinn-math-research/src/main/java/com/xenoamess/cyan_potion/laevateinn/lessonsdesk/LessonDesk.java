@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -34,6 +35,7 @@ public final class LessonDesk {
     private static final String DRAFT_SAVED = "已暂存本版个人草稿。重开「写下经验」可继续填写，共享前需重新确认。";
     private static final String DRAFT_FAILED = "未能确认暂存。请保留填写内容，核对个人档案、稿件版本和写入权限。";
     private static final String RULES_BLOCKED = "无法核对第 7 步规范，请检查所选规范及摘录核准，再重新打开。";
+    private static final String HIDDEN_SUMMARY = "\n\n未能通过本机记录或隐私核对，已隐藏收尾摘要。";
     private static final String CHECKLIST = "docs/paper_lessons_learned/paper_checklist.md";
     private static final Pattern UNSAFE_ITEM = Pattern.compile("[\\p{C}\\p{Zl}\\p{Zp}<>@/\\\\]");
 
@@ -166,11 +168,37 @@ public final class LessonDesk {
         return out.toString();
     }
 
-    /** Read only this edition's lessons, with a count of other associations and the shared-file status. */
+    /** Read this edition's lessons and the local closing summary. Excerpts never read the summary. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         if (edition < 1) return MISSING;
-        return report(notebook, paperId, edition, gameHome, profile, null);
+        return report(notebook, paperId, edition, gameHome, profile, null) + closingSummary(notebook, paperId, edition);
+    }
+
+    // A completed paper can end in RESUME after the verified reply arrived during a pause.
+    // A skipped step or an older unbound report cannot supply a coordinator's closing summary.
+    private static String closingSummary(Notebook notebook, String id, int edition) {
+        try {
+            var run = notebook.run(id).orElse(null);
+            if (run == null || run.status() != ResearchRun.Status.SHELVED || run.skipped().contains(7)
+                    || notebook.store().open(id).versions().size() != edition) return "";
+            var pass = run.history().reversed().stream().filter(e -> e.action() == ResearchRun.Action.PASS)
+                    .findFirst().orElse(null);
+            if (pass == null || pass.step() != 7 || pass.attempt() == null || pass.report() == null) return "";
+            var report = pass.report();
+            if (!report.revision().equals(pass.attempt().revision()) || !report.gaps(7).isEmpty()
+                    || report.receipts().stream().anyMatch(r -> !"lesson-book".equals(r.source()))
+                    || !report.receipts().getLast().location().startsWith(
+                            "paper_lessons_learned/paper_checklist.md#coordinator-v1:7:")
+                    || !report.revision().equals(LessonBook.revision(notebook.store(), id))
+                    || notebook.store().readCommittedEvidence(id, "research/workflow/state.json").isEmpty()) return "";
+            String summary = report.reply();
+            if (Lesson.privateField(summary)) return HIDDEN_SUMMARY;
+            OutboundMaterial.check(summary, true);
+            return "\n\n第 7 步收尾摘要  ·  仅供本机查阅，不纳入共享经验\n本机上架不代表适合投稿。\n" + summary;
+        } catch (IOException | SecurityException unavailable) {
+            return HIDDEN_SUMMARY;
+        }
     }
 
     // A save receipt describes the same confirmed selection that justified clearing the draft.

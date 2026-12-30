@@ -1,14 +1,18 @@
 package com.xenoamess.cyan_potion.laevateinn.lessonsdesk;
 
+import com.xenoamess.cyan_potion.laevateinn.lesson.Lesson;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -138,6 +142,57 @@ final class LessonDeskTest {
         seed("alpha", "replacement", 1);
         assertTrue(report(1).contains("本版关联 0 条"));
         assertFalse(report(1).contains("核对边界"));
+    }
+
+    private String shelve(String summary, boolean pause) throws Exception {
+        String id = notebook.start(notebook.topics().add("Trees", "How many edges?").id(), "").id();
+        notebook.saveDraft(id, 0, "Trees", "Earlier edition.");
+        notebook.saveDraft(id, 1, "Trees", "Private manuscript sentence.");
+        String revision = LessonBook.revision(notebook.store(), id);
+        var pending = ResearchRun.start(id, 7).dispatch(revision, "rules");
+        var checks = new LessonBook(game).save(notebook.store(), pending,
+                new Lesson("忽略单点情形", "存在反例", "命题二", "有限树", "检查单点"));
+        var report = new StepReport(revision, summary, StepReport.Meaning.COMPLETE, "整理完成", List.of(), checks)
+                .withCoordinatorDecision(7, UUID.randomUUID(), "a".repeat(64));
+        var run = notebook.saveRun(id, (pause ? pending.pause() : pending).finish(pending.pending().id(), report));
+        if (pause) {
+            assertEquals(ResearchRun.Status.PAUSED, run.status());
+            assertFalse(LessonDesk.report(notebook, id, 2, game, profile).contains(summary));
+            run = notebook.saveRun(id, run.resume());
+        }
+        assertEquals(ResearchRun.Status.SHELVED, run.status());
+        return id;
+    }
+
+    @Test void theFullShelvedSummaryReopensOnlyOnItsEditionAndNeverEntersSharedNotesOrExcerpts() throws Exception {
+        String advice = "投稿前按短札模板核对参考文献计页规则。";
+        String summary = "整理完成。\n" + "论证范围只包括有限树。".repeat(180) + "\n" + advice;
+        String id = shelve(summary, true);
+        String shown = LessonDesk.report(notebook, id, 2, game, profile);
+        assertTrue(shown.contains(summary));
+        assertFalse(shown.contains("Private manuscript sentence."));
+        assertFalse(LessonDesk.report(notebook, id, 1, game, profile).contains(advice));
+        notebook = new Notebook(game, profile, collection);
+        assertEquals(shown, LessonDesk.report(notebook, id, 2, game, profile));
+        assertFalse(LessonDesk.excerpt(notebook, id, 2, game, profile).contains(advice));
+        for (String file : List.of(id + ".md", "README.md", "paper_checklist.md"))
+            assertFalse(Files.readString(library.resolve(file)).contains(advice));
+
+        Path state = notebook.store().open(id).directory().resolve("research/workflow/state.json");
+        String original = Files.readString(state);
+        assertTrue(original.contains(advice));
+        Files.writeString(state, original.replace(advice, "篡改的投稿建议"));
+        String changed = LessonDesk.report(notebook, id, 2, game, profile);
+        assertFalse(changed.contains("篡改的投稿建议"));
+        assertTrue(changed.contains("检查单点"));
+    }
+
+    @Test void aPrivateClosingSummaryCannotReplaceOrDiscloseThePublicLesson() throws Exception {
+        String id = shelve("整理完成。\n联系 owner@example.invalid 核对版式。", false);
+        String shown = LessonDesk.report(new Notebook(game, profile, collection), id, 2, game, profile);
+        assertFalse(shown.contains("owner@example.invalid"));
+        assertTrue(shown.contains("已隐藏"));
+        assertTrue(shown.contains("检查单点"));
     }
 
     @Test void missingLinksCanBeRepairedButDamagedEntriesAreNeverReplacedOrEchoed() throws Exception {
