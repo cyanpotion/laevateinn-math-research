@@ -756,6 +756,14 @@ public final class CodexAppServer implements AutoCloseable {
                 ? failure.afterCompletedTool() : failure;
     }
 
+    private void observeSearch(CodexWebEvidence searches, JsonNode item, String method, long sequence,
+                               long after, Consumer<String> onDelta, DrawPreview draw) {
+        searches.observe(item, method, sequence);
+        if (draw != null && !interruptRequested) searches.preview(item, after, draw);
+        var phase = searches.progress(item, sequence, after);
+        if (phase != null) signal(onDelta, phase);
+    }
+
     private Completion collect(String active, Duration timeout, Consumer<String> onDelta, BooleanSupplier continuation)
             throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
@@ -765,7 +773,6 @@ public final class CodexAppServer implements AutoCloseable {
         var summaries = draw == null ? null : new CodexDrawSummaries(draw);
         var citations = chatCitations ? new CodexChatCitations() : null;
         String answerId = null;
-        var pendingSearches = new HashMap<String, Long>();
         // The native thread and turn/start replies have been checked. Progress alone never
         // establishes billable work, completed evidence, or a valid answer.
         signal(onDelta, Phase.CONNECTED);
@@ -948,16 +955,7 @@ public final class CodexAppServer implements AutoCloseable {
                     citations.observe(item, frame.sequence());
                     continue;
                 }
-                searches.observe(item, method, frame.sequence());
-                if (draw != null && !interruptRequested) searches.preview(item, progressAfter, draw);
-                // 0.180.0 also emits item/completed for failed page opens. Only the raw
-                // notification supplies the tool's status. Never forward the raw event.
-                Long started = pendingSearches.remove(item.path("id").textValue());
-                if (started != null && started > lastSteer
-                        && "completed".equals(item.path("status").textValue())
-                        && !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")) {
-                    signal(onDelta, Phase.SEARCHED);
-                }
+                observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw);
                 accepted = true;
             } else if ("thread/tokenUsage/updated".equals(method)) {
                 // During compaction 0.180.0 re-emits the prior receipt and an estimate with no
@@ -972,7 +970,6 @@ public final class CodexAppServer implements AutoCloseable {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
                     if (summaries != null) summaries.retry();
-                    pendingSearches.clear();
                     // An earlier, settled tool round stays in the native input. The interrupted
                     // POST itself cannot supply evidence, even with both web item completions.
                     if (searches != null) {
@@ -1017,15 +1014,7 @@ public final class CodexAppServer implements AutoCloseable {
                     continue;
                 }
                 if (searches != null && "webSearch".equals(item.path("type").textValue())) {
-                    searches.observe(item, method, frame.sequence());
-                    if (draw != null && !interruptRequested) searches.preview(item, progressAfter, draw);
-                    String id = item.path("id").textValue();
-                    if (onDelta instanceof ResponseActivity && "item/started".equals(method)
-                            && frame.sequence() > progressAfter
-                            && id != null && !id.isBlank()
-                            && pendingSearches.putIfAbsent(id, frame.sequence()) == null) {
-                        signal(onDelta, Phase.SEARCHING);
-                    }
+                    observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw);
                     accepted = true;
                     continue;
                 }

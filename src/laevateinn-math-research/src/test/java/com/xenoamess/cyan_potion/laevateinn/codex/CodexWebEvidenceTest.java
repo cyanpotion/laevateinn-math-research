@@ -170,6 +170,53 @@ final class CodexWebEvidenceTest {
         assertTrue(evidence.pages(0, sequence + 1).isEmpty());
     }
 
+    @Test void nestedActionFailuresInvalidatePairedPagesInResearchAndOnRetry() {
+        for (String source : List.of(UI, RAW, SNAPSHOT)) {
+            for (String reason : List.of("error", "status", "incomplete_details")) {
+                String id = source + "-" + reason;
+                observe(START, start(id));
+                for (String event : List.of(UI, RAW, SNAPSHOT)) {
+                    var item = event.equals(RAW) ? raw(id, FIRST) : ui(id, FIRST);
+                    if (event.equals(source)) item.withObject("/action").put(reason, "failed");
+                    observe(event, item);
+                }
+            }
+        }
+        assertTrue(evidence.pages(0, sequence + 1).isEmpty());
+        assertFalse(evidence.searched(0, sequence + 1));
+        assertTrue(evidence.counts(false, 0, sequence + 1).contains(" badStatus=9 "));
+        assertTrue(evidence.retry(++sequence).withSettledPages(List.of()).isEmpty());
+        page("success", SECOND);
+        assertEquals(List.of(SECOND), evidence.pages(0, sequence + 1));
+    }
+
+    @Test void actionFailureCanVetoAnEarlierSettlementWithoutDiscardingAnotherCall() {
+        page("before", FIRST);
+        page("also", SECOND);
+        var retry = evidence.retry(++sequence);
+        var failed = ui("before", FIRST);
+        failed.withObject("/action").putObject("error").put("message", "could not open");
+        retry.observe(failed, SNAPSHOT, ++sequence);
+        assertEquals(List.of(SECOND), retry.withSettledPages(List.of()));
+    }
+
+    @Test void aFailedQueryCannotSupportACitationAndQueryParametersRemainASeparateDisplayConcern() {
+        observe(START, start("query"));
+        for (String event : List.of(UI, RAW)) {
+            var item = event.equals(UI) ? start("query") : start("query").put("status", "completed");
+            item.putObject("action").put("type", "search").put("status", "failed");
+            observe(event, item);
+        }
+        assertFalse(evidence.searched(0, ++sequence));
+        observe(START, start("open"));
+        var opened = raw("open", FIRST + "?version=2");
+        opened.withObject("/action").put("status", "completed");
+        observe(RAW, opened);
+        observe(UI, ui("open", FIRST));
+        assertEquals(List.of(FIRST), evidence.pages(0, ++sequence));
+        assertTrue(evidence.chatOpenedPages(0, sequence).isEmpty());
+    }
+
     @Test void malformedIdsAreRejectedAndLateDuplicatePagesKeepFirstSeenOrder() {
         page(" ", FIRST);
         observe(START, start("number").put("id", 4));
@@ -316,6 +363,31 @@ final class CodexWebEvidenceTest {
             {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","itemsView":"summary",
             "items":[{"type":"agentMessage","id":"message","phase":"final_answer","text":"verified"}]}}}
             """.strip().replace("\n", "") + "\n";
+
+    @Test void searchProgressRequiresBothSuccessfulCompletionsInEitherOrder(@TempDir Path root)
+            throws Exception {
+        for (boolean rawFirst : List.of(true, false)) {
+            for (String failed : List.of(UI, RAW, "none")) {
+                var visible = ui("ws", FIRST);
+                var nativeItem = raw("ws", FIRST);
+                if (failed.equals(UI)) visible.withObject("action").put("status", "failed");
+                if (failed.equals(RAW)) nativeItem.withObject("action").put("error", "unavailable");
+                String uiEvent = frame(UI, visible);
+                String rawEvent = frame(RAW, nativeItem);
+                String events = TURN + frame(START, start("ws"))
+                        + (rawFirst ? rawEvent + uiEvent : uiEvent + rawEvent) + PENDING_ANSWER + SUMMARY;
+                try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, events, true)) {
+                    server.startRoundThread("chosen", "Read a public page.");
+                    server.startTurn("Check.", "high");
+                    var progress = new Progress();
+                    var answer = server.awaitCompletion(Duration.ofSeconds(3), progress);
+                    assertTrue(progress.phases.contains(Phase.SEARCHING));
+                    assertEquals(failed.equals("none") ? 1 : 0, Collections.frequency(progress.phases, Phase.SEARCHED));
+                    assertEquals(failed.equals("none") ? List.of(FIRST) : List.of(), answer.searchSources());
+                }
+            }
+        }
+    }
 
     @Test void progressEvidenceAndSummaryRequireTheEntireLongId(@TempDir Path root) throws Exception {
         String prefix = "p".repeat(1024);

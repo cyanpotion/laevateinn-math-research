@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 
 import java.net.URI;
@@ -72,8 +73,9 @@ final class CodexWebEvidence {
             case "open_page", "openPage", "find_in_page", "findInPage" -> true;
             default -> false;
         }) call.pageAction = true;
-        if (item.hasNonNull("error") || item.hasNonNull("incomplete_details")
-                || item.hasNonNull("status") && !"completed".equals(item.path("status").textValue())) {
+        // A completed envelope can contain a failed search or page action. Reject the
+        // call itself so neither research nor a later retry can use it as evidence.
+        if (unsuccessful(item) || unsuccessful(action)) {
             call.fault = Fault.BAD_STATUS;
             return;
         } else if ("rawResponseItem/completed".equals(method)) {
@@ -110,9 +112,7 @@ final class CodexWebEvidence {
             return;
         }
         // A sanitized link may omit a query that selected the opened document.
-        if (normalized != null && (URI.create(page).getRawQuery() != null
-                || action.hasNonNull("error") || action.hasNonNull("incomplete_details")
-                || action.has("status") && !"completed".equals(action.path("status").textValue()))) {
+        if (normalized != null && (URI.create(page).getRawQuery() != null || action.path("status").isNull())) {
             call.uncertainLink = true;
         }
         if (!"turn/completed".equals(method)) {
@@ -120,6 +120,20 @@ final class CodexWebEvidence {
             call.page = normalized;
             call.finish = sequence;
         }
+    }
+
+    // Report completion only when this frame finishes the same successful pair used for
+    // evidence. The UI completion alone can describe a failure, and either frame may arrive first.
+    Phase progress(JsonNode item, long sequence, long after) {
+        var call = calls.get(item.path("id").textValue());
+        if (call == null || call.fault != null || call.start <= after) return null;
+        if (call.start == sequence) return Phase.SEARCHING;
+        return call.raw && call.completed && call.finish == sequence ? Phase.SEARCHED : null;
+    }
+
+    private static boolean unsuccessful(JsonNode event) {
+        return event.hasNonNull("error") || event.hasNonNull("incomplete_details")
+                || event.hasNonNull("status") && !"completed".equals(event.path("status").textValue());
     }
 
     // Display only the UI's public search terms and paired page actions. Raw source lists, tool
