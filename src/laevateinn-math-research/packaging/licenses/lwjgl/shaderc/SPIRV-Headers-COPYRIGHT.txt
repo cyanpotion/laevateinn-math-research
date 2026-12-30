@@ -1,0 +1,198 @@
+SPIRV-Headers upstream attributions
+
+Source revision 29981f65241605e08b0ede4cfeb999fe3b723c6a
+https://github.com/KhronosGroup/SPIRV-Headers/tree/29981f65241605e08b0ede4cfeb999fe3b723c6a
+
+This index collects declarations from C/C++ headers and grammar declarations under include/spirv/unified1/.
+Identical blocks appear once, with one example path for each block.
+The index covers upstream source files and does not identify the linked object set.
+The upstream LICENSE file accompanies this index.
+
+include/spirv/unified1/AMD_gcn_shader.h (line 1)
+// SPDX-FileCopyrightText: 2020-2024 The Khronos Group Inc.
+// SPDX-License-Identifier: MIT
+// 
+// MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
+// KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
+// SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
+//    https://www.khronos.org/registry/
+// 
+// 
+
+include/spirv/unified1/ArmExperimentalMLOperations.h (line 1)
+// SPDX-FileCopyrightText: 2025 Arm Ltd.
+// SPDX-License-Identifier: MIT
+
+include/spirv/unified1/ArmMotionEngine.100.h (line 1)
+// SPDX-FileCopyrightText: 2022-2025 Arm Ltd.
+// SPDX-License-Identifier: MIT
+
+include/spirv/unified1/DebugInfo.h (line 1)
+// Copyright: 2017-2024 The Khronos Group Inc.
+// License: MIT
+// 
+// MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS KHRONOS
+// STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS SPECIFICATIONS AND
+// HEADER INFORMATION ARE LOCATED AT https://www.khronos.org/registry/ 
+// 
+
+include/spirv/unified1/GLSL.std.450.h (line 1)
+/*
+** SPDX-FileCopyrightText: 2014-2024 The Khronos Group Inc.
+** SPDX-License-Identifier: MIT
+**
+** MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
+** KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
+** SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
+**    https://www.khronos.org/registry/
+*/
+
+include/spirv/unified1/NonSemanticGraphDebugInfo.h (line 1)
+// SPDX-FileCopyrightText: 2022-2026 Arm Ltd.
+// SPDX-License-Identifier: MIT
+
+include/spirv/unified1/NonSemanticShaderDebugInfo.h (line 1)
+// SPDX-FileCopyrightText: 2018-2026 The Khronos Group Inc.
+// SPDX-License-Identifier: MIT
+//
+// MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
+// KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
+// SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
+//    https://www.khronos.org/registry/
+
+include/spirv/unified1/NonSemanticShaderDebugInfo100.h (line 1)
+// SPDX-FileCopyrightText: 2018-2024 The Khronos Group Inc.
+// SPDX-License-Identifier: MIT
+//
+// MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
+// KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
+// SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
+//    https://www.khronos.org/registry/
+//
+// This file is a frozen snapshot of the NonSemantic.Shader.DebugInfo version
+// 100 instruction set. It will not be updated with new instructions. New code
+// should include NonSemanticShaderDebugInfo.h, which covers all versions.
+
+include/spirv/unified1/OpenCL.std.h (line 1)
+/*
+** SPDX-FileCopyrightText: 2015-2024 The Khronos Group Inc.
+** SPDX-License-Identifier: MIT
+**
+** MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
+** KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
+** SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
+**    https://www.khronos.org/registry/
+*/
+
+include/spirv/unified1/OpenCLDebugInfo100.h (line 1)
+// Copyright: 2018-2024 The Khronos Group Inc.
+// License: MIT
+// 
+// MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS KHRONOS
+// STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS SPECIFICATIONS AND
+// HEADER INFORMATION ARE LOCATED AT https://www.khronos.org/registry/ 
+// 
+
+include/spirv/unified1/extinst.arm.experimental-ml-operations.grammar.json (line 2)
+"copyright": [
+    "SPDX-FileCopyrightText: 2025 Arm Ltd.",
+    "SPDX-License-Identifier: MIT"
+  ]
+
+include/spirv/unified1/extinst.arm.motion-engine.100.grammar.json (line 2)
+"copyright": [
+    "SPDX-FileCopyrightText: 2022-2025 Arm Ltd.",
+    "SPDX-License-Identifier: MIT"
+  ]
+
+include/spirv/unified1/extinst.debuginfo.grammar.json (line 2)
+"copyright" : [
+    "Copyright: 2017-2024 The Khronos Group Inc.",
+    "License: MIT",
+    "",
+    "MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS KHRONOS",
+    "STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS SPECIFICATIONS AND",
+    "HEADER INFORMATION ARE LOCATED AT https://www.khronos.org/registry/ ",
+    ""
+  ]
+
+include/spirv/unified1/extinst.glsl.std.450.grammar.json (line 2)
+"copyright" : [
+    "Copyright (c) 2014-2024 The Khronos Group Inc.",
+    "License: MIT",
+    "",
+    "MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS KHRONOS",
+    "STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS SPECIFICATIONS AND",
+    "HEADER INFORMATION ARE LOCATED AT https://www.khronos.org/registry/ ",
+    ""
+  ]
+
+include/spirv/unified1/extinst.nonsemantic.graph.debuginfo.grammar.json (line 2)
+"copyright": [
+    "SPDX-FileCopyrightText: 2022-2026 Arm Ltd.",
+    "SPDX-License-Identifier: MIT"
+  ]
+
+include/spirv/unified1/extinst.nonsemantic.shader.debuginfo.100.grammar.json (line 2)
+"copyright" : [
+    "Copyright: 2018-2024 The Khronos Group Inc.",
+    "License: MIT",
+    "",
+    "MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS KHRONOS",
+    "STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS SPECIFICATIONS AND",
+    "HEADER INFORMATION ARE LOCATED AT https://www.khronos.org/registry/ ",
+    ""
+  ]
+
+include/spirv/unified1/extinst.nonsemantic.shader.debuginfo.grammar.json (line 2)
+"copyright" : [
+    "Copyright: 2018-2026 The Khronos Group Inc.",
+    "License: MIT",
+    "",
+    "MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS KHRONOS",
+    "STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS SPECIFICATIONS AND",
+    "HEADER INFORMATION ARE LOCATED AT https://www.khronos.org/registry/ ",
+    ""
+  ]
+
+include/spirv/unified1/extinst.opencl.std.100.grammar.json (line 2)
+"copyright" : [
+    "Copyright: 2014-2024 The Khronos Group Inc.",
+    "License: MIT",
+    "",
+    "MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS KHRONOS",
+    "STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS SPECIFICATIONS AND",
+    "HEADER INFORMATION ARE LOCATED AT https://www.khronos.org/registry/ ",
+    ""
+  ]
+
+include/spirv/unified1/spirv.core.grammar.json (line 2)
+"copyright" : [
+    "Copyright: 2014-2024 The Khronos Group Inc.",
+    "License: MIT",
+    "",
+    "MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS",
+    "KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS",
+    "SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT",
+    "https://www.khronos.org/registry/"
+  ]
+
+include/spirv/unified1/spirv.h (line 1)
+/*
+** Copyright: 2014-2024 The Khronos Group Inc.
+** License: MIT
+** 
+** MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
+** KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
+** SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
+** https://www.khronos.org/registry/
+*/
+
+include/spirv/unified1/spirv.hpp (line 1)
+// Copyright: 2014-2024 The Khronos Group Inc.
+// License: MIT
+// 
+// MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
+// KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS
+// SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
+// https://www.khronos.org/registry/

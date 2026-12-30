@@ -141,11 +141,11 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
     const catalog = 'licenses/supplemental/SOURCES.json';
-    assert.deepEqual(Object.keys(supplemental).sort(), ['joml', 'stax2-api', 'unicode', 'woodstox-core']);
+    assert.deepEqual(Object.keys(supplemental).sort(), ['groovy', 'jbig2', 'joml', 'jxinput', 'stax2-api', 'unicode', 'woodstox-core']);
     assert.deepEqual(Object.keys(supplemental.unicode.jars).sort(), ['fontbox-3.0.8.jar', 'pdfbox-3.0.8.jar']);
     const records = Object.entries(supplemental).flatMap(([name, group]) =>
       Object.entries(group.jars).map(([jar, sha256]) => [name, { ...group, jar, sha256 }]));
-    const manifest = sums + row('lib/pdfbox-io-3.0.8.jar') + '\n'
+    const manifest = sums + row('lib/pdfbox-io-3.0.8.jar') + '\n' + row('lib/groovy-jsr223-4.0.33.jar') + '\n'
       + records.map(([, { jar, sha256 }]) => sha256 + '  lib/' + jar + '\n').join('');
     const reject = async (text, error) => {
       await writeFile(join(source, 'SHA256SUMS'), text);
@@ -153,7 +153,9 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     };
     // A complete manifest reaches the disk check without needing the runtime binaries.
     await reject(manifest, /Missing release file/);
-    await reject(manifest + row('lib/joml-0.0.jar'), /Unreviewed supplemental dependency/);
+    for (const jar of ['joml-0.0.jar', 'groovy-4.0.34.jar', 'JXInput-1.0.2.jar', 'jbig2-imageio-3.0.4.jar']) {
+      await reject(manifest + row('lib/' + jar), /Unreviewed supplemental dependency/);
+    }
     await reject(manifest + row('lib/pdfbox-3.0.9.jar'), /Unreviewed supplemental dependency/);
     await reject(manifest + row('lib/fontbox-3.0.9.jar'), /Unreviewed supplemental dependency/);
     await reject(manifest + row('licenses/supplemental/joml/extra.txt'), /Unexpected release path/);

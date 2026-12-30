@@ -1,0 +1,284 @@
+SPIRV-Tools upstream attributions
+
+Source revision b707790a898e44038547df54580022fc1cf89c3d
+https://github.com/KhronosGroup/SPIRV-Tools/tree/b707790a898e44038547df54580022fc1cf89c3d
+
+This index collects declarations from C/C++ sources and headers under source/ and include/.
+Identical blocks appear once, with one example path for each block.
+The index covers upstream source files and does not identify the linked object set.
+The upstream LICENSE file accompanies this index.
+
+include/spirv-tools/libspirv.h (line 1)
+// Copyright (c) 2015-2020 The Khronos Group Inc.
+// Modifications Copyright (C) 2020 Advanced Micro Devices, Inc. All rights
+// reserved.
+
+include/spirv-tools/libspirv.hpp (line 1)
+// Copyright (c) 2016 Google Inc.
+
+include/spirv-tools/linker.hpp (line 1)
+// Copyright (c) 2017 Pierre Moreau
+
+include/spirv-tools/linter.hpp (line 1)
+// Copyright (c) 2021 Google LLC.
+
+source/assembly_grammar.cpp (line 1)
+// Copyright (c) 2015-2016 The Khronos Group Inc.
+
+source/common_debug_info.h (line 1)
+// Copyright (c) 2021 The Khronos Group Inc.
+// Copyright (c) 2021 Valve Corporation
+// Copyright (c) 2021 LunarG Inc.
+
+source/diff/diff.cpp (line 1)
+// Copyright (c) 2022 Google LLC.
+
+source/disassemble.h (line 1)
+// Copyright (c) 2018 Google Inc.
+
+source/enum_set.h (line 1)
+// Copyright (c) 2023 Google Inc.
+
+source/extensions.cpp (line 1)
+// Copyright (c) 2017 Google Inc.
+
+source/fuzz/added_function_reducer.cpp (line 1)
+// Copyright (c) 2020 Google LLC
+
+source/fuzz/available_instructions.cpp (line 1)
+// Copyright (c) 2021 Alastair F. Donaldson
+
+source/fuzz/data_descriptor.cpp (line 1)
+// Copyright (c) 2019 Google LLC
+
+source/fuzz/fuzzer_pass_add_bit_instruction_synonyms.cpp (line 1)
+// Copyright (c) 2020 André Perez Maselco
+
+source/fuzz/fuzzer_pass_add_composite_extract.cpp (line 1)
+// Copyright (c) 2020 Vasyl Teliman
+
+source/fuzz/fuzzer_pass_interchange_zero_like_constants.cpp (line 1)
+// Copyright (c) 2020 Stefano Milizia
+// Copyright (c) 2020 Google LLC
+
+source/fuzz/fuzzer_pass_merge_function_returns.cpp (line 1)
+// Copyright (c) 2020 Stefano Milizia
+
+source/fuzz/fuzzer_pass_permute_function_variables.cpp (line 1)
+// Copyright (c) 2021 Mostafa Ashraf
+
+source/fuzz/fuzzer_pass_swap_functions.cpp (line 1)
+// Copyright (c) 2021 Shiyu Liu
+
+source/link/fnvar.cpp (line 1)
+// Copyright 2025 The Khronos Group Inc.
+
+source/mimalloc.cpp (line 1)
+// Copyright (c) 2025 The Khronos Group Inc.
+//
+
+source/name_mapper.cpp (line 1)
+// Copyright (c) 2016 Google Inc.
+// Modifications Copyright (C) 2024 Advanced Micro Devices, Inc. All rights
+// reserved.
+
+source/opcode.cpp (line 1)
+// Copyright (c) 2015-2022 The Khronos Group Inc.
+// Modifications Copyright (C) 2020-2024 Advanced Micro Devices, Inc. All
+// rights reserved.
+
+source/opt/aggressive_dead_code_elim_pass.cpp (line 1)
+// Copyright (c) 2017 The Khronos Group Inc.
+// Copyright (c) 2017 Valve Corporation
+// Copyright (c) 2017 LunarG Inc.
+// Copyright (c) 2018-2021 Google LLC
+
+source/opt/aggressive_dead_code_elim_pass.h (line 1)
+// Copyright (c) 2017 The Khronos Group Inc.
+// Copyright (c) 2017 Valve Corporation
+// Copyright (c) 2017 LunarG Inc.
+
+source/opt/amd_ext_to_khr.cpp (line 1)
+// Copyright (c) 2019 Google LLC.
+
+source/opt/analyze_live_input_pass.cpp (line 1)
+// Copyright (c) 2022 The Khronos Group Inc.
+// Copyright (c) 2022 LunarG Inc.
+
+source/opt/block_merge_util.cpp (line 1)
+// Copyright (c) 2017 The Khronos Group Inc.
+// Copyright (c) 2017 Valve Corporation
+// Copyright (c) 2017 LunarG Inc.
+// Copyright (c) 2019 Google LLC
+
+source/opt/canonicalize_ids_pass.cpp (line 1)
+// Copyright (c) 2025 LunarG Inc.
+
+source/opt/combine_access_chains.cpp (line 1)
+// Copyright (c) 2018 Google LLC
+
+source/opt/composite.cpp (line 1)
+// Copyright (c) 2018 The Khronos Group Inc.
+// Copyright (c) 2018 Valve Corporation
+// Copyright (c) 2018 LunarG Inc.
+
+source/opt/convert_to_half_pass.cpp (line 1)
+// Copyright (c) 2019 The Khronos Group Inc.
+// Copyright (c) 2019 Valve Corporation
+// Copyright (c) 2019 LunarG Inc.
+
+source/opt/convert_to_half_pass.h (line 1)
+// Copyright (c) 2019 Valve Corporation
+// Copyright (c) 2019 LunarG Inc.
+
+source/opt/convert_to_sampled_image_pass.cpp (line 1)
+// Copyright (c) 2021 Google LLC
+
+source/opt/copy_prop_arrays.cpp (line 1)
+// Copyright (c) 2018 Google LLC.
+
+source/opt/dead_branch_elim_pass.cpp (line 1)
+// Copyright (c) 2017 The Khronos Group Inc.
+// Copyright (c) 2017 Valve Corporation
+// Copyright (c) 2017 LunarG Inc.
+// Copyright (c) 2018 Google Inc.
+
+source/opt/debug_info_manager.cpp (line 1)
+// Copyright (c) 2020-2022 Google LLC
+// Copyright (c) 2022 LunarG Inc.
+
+source/opt/fix_func_call_arguments.cpp (line 1)
+// Copyright (c) 2022 Advanced Micro Devices, Inc.
+
+source/opt/fix_storage_class.cpp (line 1)
+// Copyright (c) 2019 Google LLC
+// Modifications Copyright (C) 2024 Advanced Micro Devices, Inc. All rights
+// reserved.
+
+source/opt/fold_spec_constant_op_and_composite_pass.cpp (line 1)
+// Copyright (c) 2016 Google Inc.
+// Copyright (c) 2025 Arm Ltd.
+
+source/opt/graph.cpp (line 1)
+// Copyright (c) 2022-2025 Arm Ltd.
+
+source/opt/interface_var_sroa.cpp (line 1)
+// Copyright (c) 2022 Google LLC
+
+source/opt/ir_context.cpp (line 1)
+// Copyright (c) 2017 Google Inc.
+// Modifications Copyright (C) 2024 Advanced Micro Devices, Inc. All rights
+// reserved.
+
+source/opt/legalize_multidim_array_pass.cpp (line 1)
+// Copyright (c) 2026 Google LLC
+
+source/opt/local_access_chain_convert_pass.cpp (line 1)
+// Copyright (c) 2017 The Khronos Group Inc.
+// Copyright (c) 2017 Valve Corporation
+// Copyright (c) 2017 LunarG Inc.
+// Modifications Copyright (C) 2024 Advanced Micro Devices, Inc. All rights
+// reserved.
+
+source/opt/modify_maximal_reconvergence.cpp (line 1)
+// Copyright (c) 2024 Google LLC
+
+source/opt/pch_source_opt.cpp (line 1)
+// Copyright (c) 2018 The Khronos Group Inc.
+
+source/opt/remove_unused_interface_variables_pass.cpp (line 1)
+// Copyright (c) 2021 ZHOU He
+
+source/opt/resolve_binding_conflicts_pass.cpp (line 1)
+// Copyright (c) 2025 Google LLC
+
+source/opt/struct_packing_pass.cpp (line 1)
+// Copyright (c) 2024 Epic Games, Inc.
+
+source/opt/switch_descriptorset_pass.cpp (line 1)
+// Copyright (c) 2023 LunarG Inc.
+
+source/software_version.cpp (line 1)
+// Copyright (c) 2015-2016 Google Inc.
+
+source/table2.h (line 1)
+// Copyright (c) 2025 The Khronos Group Inc.
+// Copyright (c) 2025 Google LLC
+
+source/util/hash_combine.h (line 1)
+// Copyright (c) 2022 The Khronos Group Inc.
+
+source/util/index_range.h (line 1)
+// Copyright 2025 Google LLC
+
+source/val/validate_adjacency.cpp (line 1)
+// Copyright (c) 2018 LunarG Inc.
+
+source/val/validate_annotation.cpp (line 1)
+// Copyright (c) 2018 Google LLC.
+// Modifications Copyright (C) 2024 Advanced Micro Devices, Inc. All rights
+// reserved.
+
+source/val/validate_atomics.cpp (line 1)
+// Copyright (c) 2017 Google Inc.
+// Modifications Copyright (C) 2020 Advanced Micro Devices, Inc. All rights
+// reserved.
+
+source/val/validate_builtins.cpp (line 1)
+// Copyright (c) 2018 Google LLC.
+// Modifications Copyright (C) 2020 Advanced Micro Devices, Inc. All rights
+// reserved.
+// Copyright (C) 2026 Qualcomm Technologies, Inc.
+
+source/val/validate_dot_product.cpp (line 1)
+// Copyright (c) 2026 LunarG Inc.
+
+source/val/validate_graph.cpp (line 1)
+// Copyright (c) 2023-2025 Arm Ltd.
+
+source/val/validate_interfaces.cpp (line 1)
+// Copyright (c) 2018 Google LLC.
+// Copyright (C) 2026 Qualcomm Technologies, Inc.
+
+source/val/validate_invalid_type.cpp (line 1)
+// Copyright (c) 2025 Google Inc.
+
+source/val/validate_logical_pointers.cpp (line 1)
+// Copyright (c) 2025 Google LLC.
+
+source/val/validate_memory.cpp (line 1)
+// Copyright (c) 2018 Google LLC.
+// Modifications Copyright (C) 2020-2024 Advanced Micro Devices, Inc. All
+// rights reserved.
+// Copyright (C) 2026 Qualcomm Technologies, Inc.
+
+source/val/validate_misc.cpp (line 1)
+// Copyright (c) 2018 Google LLC.
+// Copyright (c) 2019 NVIDIA Corporation
+
+source/val/validate_mode_setting.cpp (line 1)
+// Copyright (c) 2018 Google LLC.
+// Modifications Copyright (C) 2024 Advanced Micro Devices, Inc. All rights
+// reserved.
+// Copyright (C) 2026 Qualcomm Technologies, Inc.
+
+source/val/validate_primitives.cpp (line 1)
+// Copyright (c) 2017 LunarG Inc.
+
+source/val/validate_tensor_layout.cpp (line 1)
+// Copyright (c) 2024 NVIDIA Corporation
+
+source/val/validate_type.cpp (line 1)
+// Copyright (c) 2018 Google LLC.
+// Modifications Copyright (C) 2024 Advanced Micro Devices, Inc. All rights
+// reserved.
+// Copyright (c) 2024 NVIDIA Corporation
+
+source/val/validation_state.cpp (line 1)
+// Copyright (c) 2015-2016 The Khronos Group Inc.
+// Modifications Copyright (C) 2024 Advanced Micro Devices, Inc. All rights
+// reserved.
+// Copyright (C) 2026 Qualcomm Technologies, Inc.
+
+source/wasm/spirv-tools.cpp (line 1)
+// Copyright (c) 2020 The Khronos Group Inc.

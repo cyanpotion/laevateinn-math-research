@@ -1,0 +1,103 @@
+LWJGL Shaderc 3.4.3, build 4
+Native dependencies and source notices for Windows x64 and Linux x64
+
+The Java binding accompanies the native JAR for the selected platform.
+The existing LWJGL and Shaderc notices remain in the distribution under
+licenses/script/LWJGL3/LICENSE.md and licenses/lwjgl/shaderc/shaderc_license.txt.
+The files here supplement those notices for glslang, SPIRV-Tools and
+SPIRV-Headers.
+
+Distributed artifacts and SHA-256
+https://repo.maven.apache.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/
+
+lwjgl-shaderc-3.4.3.jar
+  82c7b5270d2c78458f5720c639459710c8f086ca050eea9ab0c44256fee7a626
+lwjgl-shaderc-3.4.3-natives-windows.jar
+  e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc
+  windows/x64/org/lwjgl/shaderc/shaderc.dll
+  f8984a60f14ecaea700497f8fb8e6d6bba757f00946b6f29cc75b3877ea42a50
+lwjgl-shaderc-3.4.3-natives-linux.jar
+  0dced6d3362cbcd68d8ac9a07f2ce045c604a9abce371e1f66c77cfb837f7fd7
+  linux/x64/org/lwjgl/shaderc/libshaderc.so
+  67fd7a80737106374b739c97f56f5b6fbef62807011e6b7758886d231b1dce2a
+
+Build identification
+
+Each native library matches its SHA-1 entry under META-INF in its JAR.
+Both .git entries identify Shaderc v2026.3 at commit
+2c8cae778eec0283b44acbe7ed1a386865d78799.
+https://github.com/LWJGL/lwjgl3/blob/30fac9b95f99cda97312232be25ba55297bf9951/doc/notes/3.4.3.md
+https://github.com/google/shaderc/blob/2c8cae778eec0283b44acbe7ed1a386865d78799/DEPS
+
+The LWJGL-CI build on 2026-07-19 has that commit as its sole parent.
+The Windows and Linux jobs run utils/git-sync-deps and write the parent
+commit to the .git files. The default dependency list is the root DEPS.
+The build and its parent have identical DEPS files, with SHA-256
+f629401c15ad76ce96405ec97257db08df112f68cf1557f49f50f14bc8c0ac33.
+The build links the glslang, glslang-default-resource-limits and
+SPIRV-Tools archives into the shared library using whole-archive options.
+https://github.com/LWJGL-CI/shaderc/actions/runs/29684115900
+https://github.com/LWJGL-CI/shaderc/blob/b85bc9ae86c171e08af56ab647f8cd83bfe12d89/.github/workflows/lwjgl.yml
+https://github.com/LWJGL-CI/shaderc/blob/b85bc9ae86c171e08af56ab647f8cd83bfe12d89/DEPS
+https://github.com/LWJGL-CI/shaderc/blob/b85bc9ae86c171e08af56ab647f8cd83bfe12d89/libshaderc/CMakeLists.txt
+
+glslang 16.4.0
+https://github.com/KhronosGroup/glslang/tree/168d452a4f460d24b588fed08477a81c44ee27a1
+
+Both libraries contain the version string "glslang Khronos. 16.4.0".
+The 16.4.0 tag matches the glslang revision in Shaderc's DEPS.
+glslang-LICENSE.txt is an unchanged copy of the root LICENSE.txt.
+https://github.com/KhronosGroup/glslang/blob/168d452a4f460d24b588fed08477a81c44ee27a1/LICENSE.txt
+
+glslang-NOTICES.txt collects the original notice blocks from 123 source,
+grammar and header files in glslang/ and SPIRV/, excluding the Web
+implementation. It groups identical bytes into 77 blocks and identifies
+each source path and line range. The collected notices include the
+gl_types.h notice referenced by LICENSE.txt, preprocessor notices and
+the exception in the generated parser.
+https://github.com/KhronosGroup/glslang/blob/168d452a4f460d24b588fed08477a81c44ee27a1/glslang/MachineIndependent/gl_types.h
+
+SPIRV-Tools v2026.3.rc1
+https://github.com/KhronosGroup/SPIRV-Tools/tree/b707790a898e44038547df54580022fc1cf89c3d
+
+Both libraries contain "SPIRV-Tools v2026.3 v2026.3.rc1-0-gb707790a".
+The abbreviated revision matches the full revision in Shaderc's DEPS.
+SPIRV-Tools-LICENSE is an unchanged copy of LICENSE.
+SPIRV-Tools-COPYRIGHT.txt groups 72 distinct copyright statements from
+855 C/C++ sources and headers under include/ and source/. It preserves
+modification credits and identifies a source location for each block.
+https://github.com/KhronosGroup/SPIRV-Tools/blob/b707790a898e44038547df54580022fc1cf89c3d/LICENSE
+
+SPIRV-Headers
+https://github.com/KhronosGroup/SPIRV-Headers/tree/29981f65241605e08b0ede4cfeb999fe3b723c6a
+
+Shaderc and SPIRV-Tools select the same SPIRV-Headers revision in DEPS.
+https://github.com/KhronosGroup/SPIRV-Tools/blob/b707790a898e44038547df54580022fc1cf89c3d/DEPS
+
+SPIRV-Headers-LICENSE, REUSE.toml, MIT.txt and CC-BY-4.0.txt are unchanged
+copies of LICENSE, REUSE.toml, LICENSES/MIT.txt and LICENSES/CC-BY-4.0.txt,
+respectively. Paths and annotations in those files refer to the upstream
+SPIRV-Headers source tree.
+https://github.com/KhronosGroup/SPIRV-Headers/blob/29981f65241605e08b0ede4cfeb999fe3b723c6a/LICENSE
+https://github.com/KhronosGroup/SPIRV-Headers/blob/29981f65241605e08b0ede4cfeb999fe3b723c6a/REUSE.toml
+https://github.com/KhronosGroup/SPIRV-Headers/blob/29981f65241605e08b0ede4cfeb999fe3b723c6a/LICENSES/MIT.txt
+https://github.com/KhronosGroup/SPIRV-Headers/blob/29981f65241605e08b0ede4cfeb999fe3b723c6a/LICENSES/CC-BY-4.0.txt
+
+SPIRV-Headers-COPYRIGHT.txt groups 21 distinct blocks from C/C++ headers
+and grammar files under include/spirv/unified1/. It gives an example
+source path and line for each block. Eight grammar files have no separate
+copyright field. The original statements retain their individual dates.
+
+Scope of verification
+
+The three notice collections were prepared for this distribution.
+Source archive entries were checked against Git blob IDs at the revisions
+above. The collections describe source directories. The exact set of
+files contributing machine code to each library was not determined.
+
+The public build records show successful jobs for both architectures.
+No independent build attestation or original job artifact digest was
+available to match these binaries to a complete build environment.
+The SPIRV-Headers revision comes from the dependency lists. Neither
+binary exposed the full or abbreviated SPIRV-Headers commit ID, so a
+build-time substitution of those headers cannot be ruled out.

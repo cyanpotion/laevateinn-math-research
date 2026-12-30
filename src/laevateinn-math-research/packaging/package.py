@@ -90,8 +90,8 @@ def digest(file):
 
 
 LWJGL_INDEX = "licenses/lwjgl/SOURCES.json"
-LWJGL_SHA256 = "2a9b6f190b88a014e1b03302f0b1526fcbe08fdf51359896cc9adde1a1612321"
-SUPPLEMENTAL_SHA256 = "a9b4e91f6cd7e04bf002d8a80457d62ea86b18eaf94c9dca9657f8f7410eb05e"
+LWJGL_SHA256 = "9616da16e09004368edb9bceaa25f1d0b4de704733049351be7fedc308e197da"
+SUPPLEMENTAL_SHA256 = "c23371e787eeef1fa1f5cdd2f783eac6814706f8ca466993f6e1caf617cc34c5"
 OPENAL_SOURCE = "OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz"
 OPENAL_CACHE = prepare_font.ROOT / "runtimes/openal-soft-1.25.2" / OPENAL_SOURCE
 
@@ -420,9 +420,10 @@ def supplemental_notices(stage, licenses):
         raise ValueError("Unexpected supplemental license catalog.")
     for artifact, record in json.loads(data).items():
         for jar, expected in record["jars"].items():
-            prefix = jar.rsplit("-", 1)[0] + "-"
-            # PDFBox IO is a separate artifact without the Unicode data.
-            matches = [name for name in licenses if name.lower().startswith(prefix) and name != "pdfbox-io-3.0.8.jar"]
+            prefix = jar.lower().rsplit("-", 1)[0] + "-"
+            # These sibling artifacts do not bundle the same third-party components.
+            siblings = {"pdfbox-io-3.0.8.jar", "groovy-jsr223-4.0.33.jar"}
+            matches = [name for name in licenses if name.lower().startswith(prefix) and name not in siblings]
             if matches != [jar] or digest(stage / "lib" / jar) != expected:
                 raise ValueError(f"Missing or changed supplemental dependency: {jar}")
             if not set(record["existing"]).issubset(licenses[jar].split(", ")):

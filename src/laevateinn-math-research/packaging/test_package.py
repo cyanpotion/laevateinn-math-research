@@ -198,6 +198,12 @@ class PackageTest(unittest.TestCase):
             package.lwjgl_notices(stage, archive)
         self.assertEqual(package.LWJGL_SHA256, package.digest(stage / package.LWJGL_INDEX))
         self.assertEqual(83, len(package.LWJGL["jars"]))
+        shaderc = package.LWJGL["notices"]["lwjgl-shaderc"]
+        self.assertEqual({file.name for file in (package.HERE / "licenses/lwjgl/shaderc").iterdir()},
+                         {Path(name).name for name in shaderc})
+        for jar in package.LWJGL["jars"]:
+            if jar.startswith("lwjgl-shaderc-"):
+                self.assertTrue(set(shaderc).issubset(package.license_locations(Path(jar), []).split(", ")))
         indexed = set()
         for jar in package.LWJGL["jars"]:
             indexed.update(package.license_locations(Path(jar), []).split(", "))
@@ -796,14 +802,17 @@ class PackageTest(unittest.TestCase):
     def test_supplemental_notices_are_pinned_and_in_both_release_inventories(self):
         source = package.HERE / "supplemental-licenses"
         catalog = json.loads((source / "SOURCES.json").read_bytes())
-        self.assertEqual({"joml", "stax2-api", "unicode", "woodstox-core"}, set(catalog))
+        self.assertEqual({"groovy", "jbig2", "joml", "jxinput", "stax2-api", "unicode", "woodstox-core"}, set(catalog))
         prefix = "licenses/supplemental/"
         expected = {prefix + "SOURCES.json": package.SUPPLEMENTAL_SHA256}
-        sibling = "pdfbox-io-3.0.8.jar"
+        siblings = ("pdfbox-io-3.0.8.jar", "groovy-jsr223-4.0.33.jar")
         embedded = ["META-INF/LICENSE", "META-INF/NOTICE"]
-        locations = {sibling: package.license_locations(Path(sibling), embedded)}
+        locations = {jar: package.license_locations(Path(jar), embedded) for jar in siblings}
         for artifact, record in catalog.items():
-            entries = {"joml": [], "unicode": embedded}.get(artifact, ["META-INF/LICENSE"])
+            entries = {
+                "groovy": [*embedded, "META-INF/licenses/antlr4-license.txt", "META-INF/licenses/asm-license.txt"],
+                "jbig2": embedded, "joml": [], "jxinput": [], "unicode": embedded,
+            }.get(artifact, ["META-INF/LICENSE"])
             self.assertEqual({p.name for p in (source / artifact).iterdir()}, set(record["files"]))
             provenance = "".join((source / artifact / name).read_text("utf-8") for name in record["files"])
             for jar, sha in record["jars"].items():
@@ -821,7 +830,8 @@ class PackageTest(unittest.TestCase):
                 binary = {stage / "lib" / jar: sha for item in catalog.values() for jar, sha in item["jars"].items()}
                 digest.side_effect = lambda path: binary.get(path, DEFAULT)
                 package.supplemental_notices(stage, indexed)
-            self.assertEqual(locations[sibling], indexed[sibling])
+            for sibling in siblings:
+                self.assertEqual(locations[sibling], indexed[sibling])
             for artifact, record in catalog.items():
                 for jar in record["jars"]:
                     self.assertEqual([*record["existing"], prefix + "SOURCES.json",
@@ -849,9 +859,14 @@ class PackageTest(unittest.TestCase):
             package.supplemental_notices(self.root / "missing", {})
         altered = self.root / "changed"
         (altered / "lib").mkdir(parents=True)
-        (altered / "lib" / next(iter(catalog["joml"]["jars"]))).write_bytes(b"altered")
+        first_jar = next(iter(next(iter(catalog.values()))["jars"]))
+        (altered / "lib" / first_jar).write_bytes(b"altered")
         with self.assertRaisesRegex(ValueError, "Missing or changed supplemental dependency"):
             package.supplemental_notices(altered, locations)
+
+        for extra in ("groovy-4.0.34.jar", "jxinput-1.0.2.jar", "jbig2-imageio-3.0.4.jar"):
+            with self.assertRaisesRegex(ValueError, "Missing or changed supplemental dependency"):
+                stage_notices(self.root / extra, {**locations, extra: "jar!/META-INF/LICENSE"})
 
         for jar in catalog["unicode"]["jars"]:
             for entry in embedded:

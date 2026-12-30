@@ -13,7 +13,7 @@ const codexBinary = `${codexRoot}/bin/codex.exe`;
 const proggyNotices = ['licenses/font/ProggyClean-LICENSE.txt', 'licenses/font/ProggyClean-SOURCES.md'];
 // Pin this checkout's catalog. A release cannot supply its own policy.
 const lwjglIndex = 'licenses/lwjgl/SOURCES.json';
-const lwjglSha256 = '2a9b6f190b88a014e1b03302f0b1526fcbe08fdf51359896cc9adde1a1612321';
+const lwjglSha256 = '9616da16e09004368edb9bceaa25f1d0b4de704733049351be7fedc308e197da';
 const lwjglBytes = await readFile(new URL(lwjglIndex, import.meta.url));
 assert.equal(createHash('sha256').update(lwjglBytes).digest('hex'), lwjglSha256, 'Unexpected LWJGL source catalog');
 const lwjgl = JSON.parse(lwjglBytes);
@@ -22,13 +22,14 @@ for (const group of Object.values(lwjgl.notices)) {
   for (const [path, record] of Object.entries(group)) lwjglFiles.set(path, record.sha256);
 }
 const supplementalIndex = 'licenses/supplemental/SOURCES.json';
-const supplementalSha256 = 'a9b4e91f6cd7e04bf002d8a80457d62ea86b18eaf94c9dca9657f8f7410eb05e';
+const supplementalSha256 = 'c23371e787eeef1fa1f5cdd2f783eac6814706f8ca466993f6e1caf617cc34c5';
 const supplementalBytes = await readFile(new URL('supplemental-licenses/SOURCES.json', import.meta.url));
 assert.equal(createHash('sha256').update(supplementalBytes).digest('hex'), supplementalSha256,
   'Unexpected supplemental license catalog');
 const supplementalFiles = new Map([[supplementalIndex, supplementalSha256]]);
 const supplementalJars = new Map();
 const supplementalPrefixes = [];
+const siblings = new Set(['lib/pdfbox-io-3.0.8.jar', 'lib/groovy-jsr223-4.0.33.jar']);
 for (const [artifact, record] of Object.entries(JSON.parse(supplementalBytes))) {
   const notices = [...record.existing, supplementalIndex];
   for (const [name, hash] of Object.entries(record.files)) {
@@ -37,12 +38,13 @@ for (const [artifact, record] of Object.entries(JSON.parse(supplementalBytes))) 
     notices.push(path);
   }
   for (const [jar, hash] of Object.entries(record.jars)) {
-    supplementalPrefixes.push('lib/' + jar.slice(0, jar.lastIndexOf('-') + 1));
+    supplementalPrefixes.push('lib/' + jar.toLowerCase().slice(0, jar.lastIndexOf('-') + 1));
     supplementalJars.set('lib/' + jar, { hash, notices });
   }
 }
 // Only the old side of an upgrade may use one of these previously verified Windows inventories.
 const priorWindows = new Set([
+  'f384c1bd69d2b1b3e28d835a0fdfa66a2772c6df157c7b0794b4c57609f0c6fc', // 3fd281e06
   '6f1e9f6f393a913b0a399a8308278b389cda5bec637f3e5940ea5a2a88b71b17', // 4a0255109
   '1c0f05206e0f62a6490ff11edf6be24be18066214fcff5b6bf7a294d71841d89', // 0ecdfafdd
   'f328d8d4a9136fa5d73c7ebc8cb175e456e4a3454a341cf1d75afdf0403c1c3c', // 61d8bbdc2
@@ -187,7 +189,7 @@ function parseInventory(text, platform, legacy) {
     // GameManager links the client callbacks even with runWithSteam=0. Pin the class-only jar independently.
     if (name.startsWith('lib/base-')) required.add(steamJava);
     if (!legacy && name.startsWith('lib/')) {
-      if (name !== 'lib/pdfbox-io-3.0.8.jar' && supplementalPrefixes.some(prefix => key.startsWith(prefix))) {
+      if (!siblings.has(name) && supplementalPrefixes.some(prefix => key.startsWith(prefix))) {
         assert.ok(supplementalJars.has(name), 'Unreviewed supplemental dependency: ' + name);
       }
       if (key.startsWith('lib/base-') || supplementalJars.has(name)) {

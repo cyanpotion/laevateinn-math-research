@@ -1,0 +1,22 @@
+Apache PDFBox JBIG2 ImageIO plugin 3.0.3
+org.apache.pdfbox:jbig2-imageio:3.0.3
+
+The bundled jbig2-imageio-3.0.3.jar matches the Apache release byte for byte.
+https://archive.apache.org/dist/pdfbox/jbig2-imageio/3.0.3/jbig2-imageio-3.0.3.jar
+SHA-256 c80110fda57128563d3d0656bff78da8bf35a934cf54edfa10e8b76fc6389929
+
+Apache source release
+https://archive.apache.org/dist/pdfbox/jbig2-imageio/3.0.3/jbig2-imageio-3.0.3-src.zip
+SHA-256 b8eec9e4f51d1b7339bca7097d9fcb41285d7f053afbcc974364953ea9a65bde
+
+Both files match the published SHA-512 checksums. The detached signatures
+verify with the same key from https://archive.apache.org/dist/pdfbox/KEYS
+Fingerprint A602970FE1BF5C9C8A9491B97A3C9FE21DFDBF44
+
+NOTICE.txt is an unchanged copy of jbig2-imageio-3.0.3/NOTICE.txt from
+the source ZIP. It credits the original JBig2 project and levigo holding
+GmbH. The JAR retains its own META-INF/NOTICE and META-INF/LICENSE.
+NOTICE.txt SHA-256 011898ae372d35c9ba85a8ee6da778cbe2f8ed95d55552982d4a1ab89ee53b87
+
+The source POM and all three service descriptors match the copies inside
+the JAR. The source LICENSE.txt and META-INF/LICENSE differ only in line endings.

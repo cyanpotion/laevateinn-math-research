@@ -1,0 +1,31 @@
+Embedded libraries in groovy-4.0.33.jar
+SHA-256 5240a9151289115e4d447d6b6d4cb9ac8a9fc6374e079714dfeeffda42323be8
+
+Apache Groovy tag GROOVY_4_0_33 selects picocli 4.7.7 and me.sunlan
+antlr4 4.13.2.7. The latter depends on org.antlr antlr-runtime 3.5.3.
+https://github.com/apache/groovy/blob/24e5e8c8b8b4a62aa919d8bd5ce29474bbac19ad/versions.properties#L23-L48
+https://github.com/apache/groovy/blob/24e5e8c8b8b4a62aa919d8bd5ce29474bbac19ad/build.gradle#L41-L85
+https://repo.maven.apache.org/maven2/me/sunlan/antlr4/4.13.2.7/antlr4-4.13.2.7.pom
+
+picocli 4.7.7 (tag v4.7.7)
+picocli-LICENSE.txt copies the complete LICENSE.
+https://raw.githubusercontent.com/remkop/picocli/5fcd4415a2cf834a12b4cb1e262a007beaa6b4af/LICENSE
+picocli-copyright.txt copies lines 1-15 of CommandLine.java.
+AutoComplete.java carries the same header.
+https://raw.githubusercontent.com/remkop/picocli/5fcd4415a2cf834a12b4cb1e262a007beaa6b4af/src/main/java/picocli/CommandLine.java
+
+ANTLR Java runtime 3.5.3 (tag 3.5.3)
+antlr-runtime-LICENSE.txt copies lines 1-27 of DFA.java.
+This header occurs in 85 Java sources.
+https://raw.githubusercontent.com/antlr/antlr3/0519032bb167b37f206968d9037753ad655a2623/runtime/Java/src/main/java/org/antlr/runtime/DFA.java
+antlr-runtime-PositionTrackingStream-LICENSE.txt copies lines 1-28 of
+PositionTrackingStream.java, which credits both Terence Parr and Sam Harwell.
+https://raw.githubusercontent.com/antlr/antlr3/0519032bb167b37f206968d9037753ad655a2623/runtime/Java/src/main/java/org/antlr/runtime/tree/PositionTrackingStream.java
+
+Verification
+Fetch the linked raw files. Keep the original bytes and the final LF of each
+inclusive line range. Compare SHA-256 digests with the groovy entry in
+../SOURCES.json. The same headers appear in the Maven Central source JARs.
+The 228 picocli classes and 117 ANTLR 3 runtime classes match the Maven
+binaries after relocating picocli/ to groovyjarjarpicocli/ and org/antlr/
+to groovyjarjarantlr4/, including the corresponding dotted names in strings.

@@ -1,0 +1,21 @@
+JXInput-1.0.1.jar
+SHA-256 ffe3a0f5ca0c2e04eec80e62c23c0bc363eee9696c7fd1525f4f6fad90b7b851
+https://repo.maven.apache.org/maven2/com/xenoamess/JXInput/1.0.1/JXInput-1.0.1.jar
+
+Direct source of the eight native libraries
+All DLLs under lib/native/win-x86 and lib/native/win-x64 match the files in
+the StrikerX3/JXInput v1.0.0 release JAR and in src/main/resources at the
+tagged commit. The native projects are in src/native/windows/JXInput.sln.
+LICENSE.txt preserves that release's MIT notice for Ivan "StrikerX3" Oliveira.
+https://github.com/StrikerX3/JXInput/releases/tag/v1.0.0
+https://github.com/StrikerX3/JXInput/tree/04cb5ed6555ec699c6aed56327da7a9babb5829f/src/native/windows
+https://raw.githubusercontent.com/StrikerX3/JXInput/04cb5ed6555ec699c6aed56327da7a9babb5829f/LICENSE
+
+Source credited by the native loader
+Line 10 of XInputNatives/xinput.cpp credits speps/XInputDotNet's GamePad.cpp.
+The comment links to master without specifying a revision. The historical
+snapshot below is a reference for that credit. XInputDotNet-MITLicense.txt
+preserves its MIT notice for Remi Gillig.
+https://github.com/StrikerX3/JXInput/blob/04cb5ed6555ec699c6aed56327da7a9babb5829f/src/native/windows/XInputNatives/xinput.cpp#L10
+https://github.com/speps/XInputDotNet/blob/7b8413bbb95b9952537b81982ffc6f20cb9e8593/XInputInterface/GamePad.cpp
+https://raw.githubusercontent.com/speps/XInputDotNet/7b8413bbb95b9952537b81982ffc6f20cb9e8593/MITLicense.txt

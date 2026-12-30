@@ -1,4 +1,35 @@
 {
+  "groovy": {
+    "jars": {
+      "groovy-4.0.33.jar": "5240a9151289115e4d447d6b6d4cb9ac8a9fc6374e079714dfeeffda42323be8"
+    },
+    "existing": [
+      "jar!/META-INF/LICENSE",
+      "jar!/META-INF/NOTICE",
+      "jar!/META-INF/licenses/antlr4-license.txt",
+      "jar!/META-INF/licenses/asm-license.txt"
+    ],
+    "files": {
+      "PROVENANCE.txt": "92383886eccb318f590f9a662e14794c9488133d042ed474bd38f881f661443b",
+      "antlr-runtime-LICENSE.txt": "73739f93deb28e0f69586f8db79f40972505bd30e8be9812f4c18facecf8e090",
+      "antlr-runtime-PositionTrackingStream-LICENSE.txt": "06415f60fe184c2c7a8f8cc2584a967fa14e8020bcbe7c5b9ec5b064cb4f6929",
+      "picocli-LICENSE.txt": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "picocli-copyright.txt": "c4dd2c06bf7cfe2b0db5f391004d44a2205fc9697fde3c3138a7bd4690cb2c28"
+    }
+  },
+  "jbig2": {
+    "jars": {
+      "jbig2-imageio-3.0.3.jar": "c80110fda57128563d3d0656bff78da8bf35a934cf54edfa10e8b76fc6389929"
+    },
+    "existing": [
+      "jar!/META-INF/LICENSE",
+      "jar!/META-INF/NOTICE"
+    ],
+    "files": {
+      "NOTICE.txt": "011898ae372d35c9ba85a8ee6da778cbe2f8ed95d55552982d4a1ab89ee53b87",
+      "PROVENANCE.txt": "324b145cd3b2b10047386d56b3d7e6693e6198ed22d1607edf0c2edae7058104"
+    }
+  },
   "joml": {
     "jars": {
       "joml-1.10.9.jar": "feca4db853371704338621c120acc5cc32300d8af635fa42414b6213301e216b"
@@ -6,6 +37,19 @@
     "existing": ["licenses/script/JOML/LICENSE"],
     "files": {
       "NOTICE.txt": "16f25b1e2a1539e8dffd0bf352f64d5cc3c2d7a9937ecc10386f8f637f3e20f1"
+    }
+  },
+  "jxinput": {
+    "jars": {
+      "JXInput-1.0.1.jar": "ffe3a0f5ca0c2e04eec80e62c23c0bc363eee9696c7fd1525f4f6fad90b7b851"
+    },
+    "existing": [
+      "licenses/script/JXINPUT/LICENSE"
+    ],
+    "files": {
+      "LICENSE.txt": "6fe8d681d60227498dc06094f33c4490d96986ff17ec3e3879ee4e98a22e391e",
+      "PROVENANCE.txt": "3c0d90a1eb839bacd99d242ac610c363bc802e29629a2ad3574e981f184c2739",
+      "XInputDotNet-MITLicense.txt": "d5b652df2b5227e80de5019f242c57faf4954d70dcf12457b896f24f80d51b88"
     }
   },
   "stax2-api": {

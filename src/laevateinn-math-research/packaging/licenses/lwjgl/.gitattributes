@@ -6,3 +6,5 @@ openal/gsl/LICENSE whitespace=-blank-at-eol
 # Both upstream pugixml license files retain CRLF.
 assimp/pugixml-LICENSE.txt -text
 assimp/pugixml-02087824-LICENSE.txt -text
+shaderc/SPIRV-Tools-COPYRIGHT.txt -text
+shaderc/SPIRV-Headers-LICENSE whitespace=-blank-at-eof

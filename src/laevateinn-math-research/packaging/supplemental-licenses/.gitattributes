@@ -1,2 +1,3 @@
 *.txt -text
+jxinput/XInputDotNet-MITLicense.txt whitespace=cr-at-eol
 SOURCES.json text eol=lf
