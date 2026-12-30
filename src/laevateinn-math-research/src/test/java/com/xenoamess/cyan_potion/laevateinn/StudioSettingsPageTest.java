@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioSettingsPageTest {
     private static final Rectangle PANEL = new Rectangle(58, 115, 807, 598);
-    private static final Set<String> NAVIGATION = Set.of("literature_watch", "accounts", "network");
+    private static final Set<String> NAVIGATION = Set.of("accounts", "network");
     private static final Set<String> OFFLINE = Set.of("identity", "collection", "copy_collection",
             "zenodo_settings", "proof_settings", "lean", "schedule", "verify_codex");
 
@@ -34,8 +34,7 @@ final class StudioSettingsPageTest {
             var open = paint(s, actions);
             assertNull(open.find("releases"));
             assertNull(open.find("legacy_preview"));
-            neighbors(open, "literature_watch", "zenodo_settings");
-            aligned(open, "literature_watch", "collection");
+            assertNull(open.find("literature_watch"));
             aligned(open, "zenodo_settings", "copy_collection");
             aligned(open, "identity", "lean");
             aligned(open, "collection", "schedule");
@@ -65,6 +64,7 @@ final class StudioSettingsPageTest {
             var actions = new HashSet<>(OFFLINE);
             actions.addAll(NAVIGATION);
             actions.add("execution_settings");
+            actions.add("literature_watch");
             var open = paint(s, actions);
             aligned(open, "network", "execution_settings");
             s.async("", () -> () -> { });
@@ -170,7 +170,7 @@ final class StudioSettingsPageTest {
         for (var button : c.controls) {
             String id = button.id();
             assertTrue(controls.add(id), id);
-            assertEquals(!NAVIGATION.contains(id), button.nativeOnly(), id);
+            assertEquals(!NAVIGATION.contains(id) && !id.equals("literature_watch"), button.nativeOnly(), id);
             var rect = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(PANEL.contains(rect), id);
             assertFalse(areas.stream().anyMatch(rect::intersects), id);

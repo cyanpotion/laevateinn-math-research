@@ -23,7 +23,7 @@ final class StudioSettingsPage {
         c.title("研究设置", LEFT, 155, 36, INK);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT + c.g.getFontMetrics().stringWidth("研究设置") + 20, 142, LEFT + HALF - 5, 142);
-        navigation(c, 2, 120, "literature_watch", "文献跟踪", false);
+        if (s.execution.debugEnabled()) navigation(c, 2, 120, "literature_watch", "文献跟踪", false);
         action(c, 3, 120, "zenodo_settings", "Zenodo 令牌", false, ready);
 
         section(c, "01", "本机档案", 195);

@@ -209,7 +209,7 @@
 | [Zenodo 预印本](zenodo.md) | `sandbox.zenodo.org` 和 `zenodo.org` 分开。测试只读草稿。发布需单独确认，上传同版 `main.pdf`、`research.zip` 和公开元数据 | 在游戏的掩码框输入该站个人访问令牌。按站点和本机账号区分，仅本次会话保留。写入及发布需 `deposit:write`、`deposit:actions`。公开记录与公开文件下载不带 Bearer。重启后恢复发布要重新提供相应令牌 |
 | 审稿与引文核验时查证更正与撤稿 | 获准公开检索的主笔可在第 5 步审稿和第 6 步补审、初核及对照时[按公开期刊 DOI 查询更正或撤稿通知](delivery/05-review.md#查证更正与撤稿)。第 6 步引用盲核者可在自己的独立请求中查询。结果可回传所选模型，查过的条目可透露阅读方向 | 游戏代理匿名访问 Crossref，使用固定 HTTPS 接口，不携带账号、密钥或稿件。与文献跟踪分开授权 |
 | 第 6 步获取公开原文 | 自动委托可按[受支持的公开书目](automatic-research.md#第-6-步怎样补齐来源原文)访问 `arxiv.org` 的 PDF 与摘要页、`dmtcs.episciences.org` 的文章元数据与 PDF。站点可由文章编号得知查阅对象 | [下载程序](../src/main/java/com/xenoamess/cyan_potion/laevateinn/sources/PublicPreprint.java)使用游戏代理，向相应站点发送公开请求，不附稿件或模型账号令牌 |
-| 文献跟踪 | 默认关闭。授权后按跟踪类型查询 Crossref 和 OpenCitations，发送在研检索词或已发表作品的 DOI。检索词可能暴露研究方向 | 客户端未配置这两家的密钥，不发送 OpenAI 凭据 |
+| [文献跟踪](career.md#文献跟踪)（仅内部调试） | 普通版隐藏入口，暂停旧档自动查询，保留本机设置和记录。启用原有内部调试配置并获授权后，在研检索词只发给 Crossref，已发表作品的 DOI 按所选来源发给 Crossref 或 OpenCitations。检索词可能暴露研究方向 | 客户端未配置这两家的密钥，不发送 OpenAI 凭据 |
 | Zotero 书目 | 只访问本机 `127.0.0.1:23119`，读取指定分类的书目，禁用代理和跳转 | 不使用云端 API Key |
 | 启动时核对 Lean 正式版 | 每次正常启动在后台按游戏代理设置查询 `release.lean-lang.org` 和 `api.github.com/repos/leanprover/lean4/releases`。唤回已有窗口和 `--session` 自动化不触发查询 | 仅请求公开发行记录，不发送玩家令牌、存档或论文。两处确认后在玩家档案保存版本号和时间，不下载工具链 |
 | 安装原版 Codex | 安装工具从 OpenAI 的 GitHub 发行页获取固定版，或使用离线归档。安装和启动核对摘要 | 不使用 ChatGPT 或 GitHub 令牌。玩家自己的 PATH 中装有 Codex 不等于游戏已安装 |

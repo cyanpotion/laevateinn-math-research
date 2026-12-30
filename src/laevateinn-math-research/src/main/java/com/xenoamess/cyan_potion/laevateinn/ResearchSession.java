@@ -381,7 +381,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         refresh();
         network = new NetworkProxy(this.profile);
         watch = new StudioLiteratureWatch(this.profile, this.home, network,
-                nativeMode && !DesktopPaths.automated(this.profile));
+                execution.debugEnabled() && nativeMode && !DesktopPaths.automated(this.profile));
         zenodoCredentials = credentials == null ? new ZenodoCredentials(network) : credentials;
         zenodoSettingsPrompt = zenodoCredentials::manage;
         advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile, network,
@@ -984,7 +984,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
             }
         }
-        pollLiterature();
+        if (execution.debugEnabled()) pollLiterature();
         if (accounts.login.update(this)) revision++;
         int secret = zenodoCredentials.scope();
         if (secretScope != secret) {

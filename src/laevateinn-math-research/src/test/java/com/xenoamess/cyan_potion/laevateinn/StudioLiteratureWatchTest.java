@@ -45,6 +45,7 @@ final class StudioLiteratureWatchTest {
     private final ArrayDeque<Form> forms = new ArrayDeque<>();
 
     @BeforeEach void open() throws Exception {
+        new StudioExecution(root.resolve("profile")).saveAll(StudioExecution.Mode.CODEX);
         room = new ResearchSession(root.resolve("game"), root.resolve("profile"), false);
         room.editor = (title, initial, accept) -> forms.add(new Form(initial, accept));
         saved = new LiteratureWatch(room.profile, Path.of("."), Clock.systemDefaultZone());

@@ -146,20 +146,16 @@ async function exercise(client, state, tag) {
     }
     passed(runtime + ' default settings expose only Codex and reject channel selection');
   }
-  const watchDesktop = ['watch_settings', 'watch_history', 'watch_check'];
+  const watchDesktop = ['literature_watch', 'watch_back', 'watch_settings', 'watch_history', 'watch_check'];
   const hiddenRules = ['rule_library', 'rule_back', 'rule_choose', 'rule_preview', 'rule_status', 'rule_revoke', 'rule_bundled'];
-  async function checkWatch(origin, frame) {
-    const { cards, papers, edition, versions, page, status } = state;
-    const paper = { cards, papers, edition, versions, page, status };
+  async function checkWatchHidden(origin) {
+    for (const id of watchDesktop) {
+      assert.ok(!visible(id), 'Unexpected literature watch control on ' + origin);
+      await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
+    }
+    state = await client.state();
     expect({ screen: origin });
-    assert.equal(control('literature_watch').nativeOnly, false);
-    await press('literature_watch', { screen: 'LITERATURE_WATCH', ...paper });
-    assert.equal(control('watch_back').nativeOnly, false);
-    await capture(frame);
-    await rejectDesktopPressAndClick(...watchDesktop);
-    await press('watch_back', { screen: origin, ...paper });
-    assert.ok(visible('literature_watch') && !visible('watch_back'));
-    passed(runtime + ' literature watch returns to ' + origin + ' and rejects desktop-only actions');
+    passed(runtime + ' literature watch hidden on ' + origin);
   }
   async function advancePrologueUntil(id) {
     for (let page = 0; !visible(id); page++) {
@@ -210,9 +206,7 @@ async function exercise(client, state, tag) {
       assert.equal(command.inputSchema.additionalProperties, false);
     }
     if (name === 'press') {
-      for (const term of ['SETTINGS', 'PAPER_TOOLS', 'literature_watch', 'LITERATURE_WATCH', 'watch_back']) {
-        assert.ok(command.description.includes(term), 'Missing literature watch guidance for ' + term);
-      }
+      assert.doesNotMatch(command.description, /literature_watch|watch_back/i, 'Hidden literature watch advertised by MCP');
       assert.doesNotMatch(command.description, /\brule_\w+/i, 'Hidden rule library advertised by MCP');
     }
   }
@@ -277,7 +271,7 @@ async function exercise(client, state, tag) {
   expect(emptyRoom);
   passed(runtime + ' desktop-only exit leaves the room open');
   const chat = { ...emptyRoom, screen: 'CHAT', chatTurns: 0, chatContext: 0, chatHistory: false,
-    chatAutoSearch: true, chatSearching: false, chatTemporary: false };
+    chatAutoSearch: true, chatSearching: false, chatTemporary: false, chatRunning: 0, chatCurrentRunning: false };
   const initialChat = { ...chat, chatSessions: 0 };
   assert.equal(control('chat').nativeOnly, false);
   await press('chat', initialChat);
@@ -299,7 +293,7 @@ async function exercise(client, state, tag) {
   await press('chat_new', initialChat);
   await press('chat_history', { ...initialChat, chatHistory: true });
   assert.deepEqual(Object.keys(state).filter(name => name.startsWith('chat')).sort(),
-    ['chatAutoSearch', 'chatContext', 'chatHistory', 'chatSearching', 'chatSessions', 'chatTemporary', 'chatTurns']);
+    ['chatAutoSearch', 'chatContext', 'chatCurrentRunning', 'chatHistory', 'chatRunning', 'chatSearching', 'chatSessions', 'chatTemporary', 'chatTurns']);
   await capture('01-chat-history');
   assert.equal(visible('chat_delete'), false);
   await assert.rejects(client.command('press', { id: 'chat_delete' }), /Research room action unavailable/);
@@ -525,7 +519,7 @@ async function exercise(client, state, tag) {
   await rejectDesktopActions('codex', 'discuss', 'edit', 'compile_article', 'folder', 'auto_start', 'target_rate');
   await click('paper_tools', { screen: 'PAPER_TOOLS' });
   await capture('04b-tools');
-  await checkWatch('PAPER_TOOLS', '04b-watch-paper');
+  await checkWatchHidden('PAPER_TOOLS');
   await rejectDesktopActions('tools_scan', 'export_zip', 'rebuild_zip', 'verify_zip');
   for (const id of ['preflight', 'citations', 'check_library']) {
     await click(id, { screen: 'REPORT' });
@@ -614,7 +608,7 @@ async function exercise(client, state, tag) {
   state = await client.state();
   expect({ screen: 'SETTINGS', busy: false, shellEnabled: false, papers: 1, versions: 2 });
   await rejectDesktopActions('proof_settings', 'identity', 'usage', 'collection', 'lean', 'verify_codex', 'schedule', 'copy_collection');
-  await checkWatch('SETTINGS', '07a-watch-settings');
+  await checkWatchHidden('SETTINGS');
   await click('accounts', { screen: 'ACCOUNTS', papers: 1, versions: 2 });
   await click('settings', { screen: 'SETTINGS', papers: 1, versions: 2 });
   passed(runtime + ' two editions, page turning, shelf and settings');
@@ -633,10 +627,6 @@ async function exercise(client, state, tag) {
   const rejected = [...watchDesktop, ...hiddenRules, 'exit_game', 'account_add', 'account_usage', 'login', 'logout',
     'usage', 'verify_codex', ...hiddenExecution];
   assert.ok(!events.some(event => rejected.includes(event.arguments.id)), 'Rejected desktop action recorded');
-  const navigation = ['literature_watch', 'watch_back', 'literature_watch', 'watch_back'];
-  const visits = events.filter(event => event.command === 'press' && navigation.includes(event.arguments.id));
-  assert.deepEqual(visits.map(event => event.arguments.id), navigation);
-  assert.ok(visits.every(event => event.result.ok));
   await writeFile(resolve(artifacts, 'events.json'), JSON.stringify(events, null, 2));
   passed(runtime + ' successful commands recorded by the MCP bridge');
 }

@@ -19,7 +19,6 @@
 | [入池为零](thought-pool.md#抽卡没有收录题卡时) | 如果只有 F 废牌，仍会揭牌。没有可展示的卡时，先看结束提示和「回看实录」里的审核理由。若[请求中断](thought-pool.md#请求中断后怎样核对)且结果未确认，入池数仍未知 |
 | 更换题卡样式 | 在[思维池 → 卡牌外观](thought-pool.md#更换卡牌外观)全屏比较十套样式。默认「晨昏学院」。方向键选样式，Tab 或空格按 A、B、C、D、F、X、牌背的顺序切换预览，Enter 应用，Esc 取消 |
 | 委托博士写论文 | 选题开题后，进[研究桌 → 研究记录 → 自动研究](automatic-research.md)。可以直接委托第一稿 |
-| 查看新文献和被引线索 | 在[研究设置 → 文献跟踪](#文献跟踪)选公开索引，也可以从已打开论文的「工具」进入 |
 | 查看稿件和文件 | 点桌上的书或「论文书架」，选稿后点书页放大，上下滚动、左右翻页、Esc 退出。点「打开目录」取文件。导入本机 PDF 时，可点「选择文件」用系统文件选择器回填绝对路径，也可手动粘贴。取消选取保留原输入，点「确认」才会导入只读副本 |
 | 问当前论文或导入的 PDF | 打开导入的 PDF，在右侧「本机阅读」区点[「讲解这份 PDF」](manual/desk-and-chat.md#带着材料聊天)，就在「另拟后续题」左边。研究笔记右下角有「讲解这版稿件」或「讲解这道题」。放大阅读时点右下角「讲解这一页」，中文伴读中点「讲解这一段」。选好问法或直接输入，核对附件后确认发送 |
 | 和博士相处 | 在研究室点「博士的笔记」读故事，点「窗边日常」读信或打开[研究日历](calendar.md)管理提醒 |
@@ -104,11 +103,9 @@ Codex 有时只报告请求受限。此时可先等待，再到「管理用量�
 
 ### 文献跟踪
 
-按 F4 进入「研究设置 → 文献跟踪」，或在研究桌点「工具 → 文献跟踪」。**默认关闭。** 从论文进入会标出本篇，两个入口共用同一份设置。
+**普通版在「研究设置」和论文「工具」中隐藏文献跟踪。** 旧档即使已授权，也暂停自动查询，原设置和报告保留在本机。开题和独立审稿的查新、引用核验、投稿和期刊记录不受影响。
 
-1. 点「设置范围」，只改等号后的内容。发表跟踪需有已核对的正式发表记录和期刊 DOI。在研论文须逐篇另填可公开的检索词，保留来源 `crossref`。确认后授权游戏运行期间自动联网检查公开索引。在研每 48 小时检查一次，发表另按所选周期检查。
-2. 点「现在检查」会按全部已授权范围尝试查询，可跳过安静时段，仍受单轮预算和逐篇暂停限制。检查不调用模型，不上传稿件。Crossref 提供被引计数或在研书目，OpenCitations 只按期刊 DOI 查施引作品。
-3. 点「查看记录」离线查看报告。首次成功建立基线，此后新线索标「【新增】」。有缺口时先看上次成功时间。请自行核对原文和版本，未检出不能证明首创。要彻底停查，须同时关闭发表范围并清空在研检索词。详见[授权、检查周期和索引限制](career.md#文献跟踪)。
+仅启用原有内部调试配置的环境可从上述两处进入。两个入口共用同一份设置，详见[授权、检查周期和索引限制](career.md#文献跟踪)。
 
 ## 研究室和本机资料
 
@@ -130,7 +127,7 @@ Codex 有时只报告请求受限。此时可先等待，再到「管理用量�
 
 手动设置只支持免认证的 HTTP 代理，代理须能用 HTTP CONNECT 建立 HTTPS 隧道。端口范围为 1 至 65535，也接受 `http://` 前缀。这里不支持 `https://` 或 SOCKS 代理地址。请勿填写路径、用户名、密码或令牌。
 
-**何时生效。** 正在研究时先暂停，等当前请求结束再改。保存成功后，本窗口下一次 ChatGPT 授权请求、模型列表刷新、研究请求、文献跟踪查询或新开的 Codex 会话会使用新设置。保存会清除上一次测试结果。若设置损坏，请重新选择并保存。若提示保存失败，请检查玩家档案写入权限及其他窗口的改动，重新核对当前选择。
+**何时生效。** 正在研究时先暂停，等当前请求结束再改。保存成功后，本窗口下一次 ChatGPT 授权请求、模型列表刷新、研究请求或新开的 Codex 会话会使用新设置。内部调试时的[文献跟踪](#文献跟踪)查询也使用新设置。保存会清除上一次测试结果。若设置损坏，请重新选择并保存。若提示保存失败，请检查玩家档案写入权限及其他窗口的改动，重新核对当前选择。
 
 **测试连接。** 点「测试连接」只读取 OpenAI 的公开登录配置和公钥列表，不发送账号、论文或提示词，不消耗推理额度。两项都通过只说明这两个公开资源可达。要使用订阅，请返回「研究设置 → 账号管理」，按[登录步骤](#联网边界)完成授权。已有可用账号时，可回到设置页点「刷新模型」。连接测试不能判断订阅剩余额度。
 
@@ -197,7 +194,7 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 | 查看抽卡状态 | `state.drawing` 表示抽卡进行中，`state.drawBackground` 表示已转入后台，`state.drawResultReady` 表示有待查看的结果。抽卡等待页打开时 `state.busy` 为真。若只有后台抽卡，`state.busy` 为假。后台抽卡完成后，请回到思维池读取更新的卡片数量。转入后台、查看抽卡或结果、读实录和取消抽卡均需在游戏窗口操作 |
 | `press` 打开空白聊天 | 未登录且无私人内容时，在研究室首页 `ROOM` 传入 `{"id":"chat"}`，进入 `state.screen=CHAT`。可用 `chat_new` 新建、`chat_history` 显示或收起列表、`chat_input` 聚焦输入框、`chat_bottom` 回到底部、`chat_close` 收起。选用 `state.controls` 中实际列出的编号。`state.chatSessions` 只统计有问答或非空白草稿的历史对话。离线空白预览中，重复新建后仍为 0。`state.chatTurns`、`state.chatContext` 分别表示当前可回看的轮数和允许参考的轮数。模型实际使用的前文可能经过压缩。`state.chatHistory` 表示列表是否打开。`state.chatAutoSearch` 和 `state.chatSearching` 分别表示本段是否允许自动搜索、此刻是否正在搜索。`state.chatTemporary` 表示本段是否为临时对话。保存方式 `chat_temporary`、搜索开关 `chat_search` 和来源操作只接受本机输入。MCP 只可在空白离线聊天中导航，不能登录、输入正文、复制、删除或发送消息 |
 | `press` 打开网络代理 | 依次传入 `{"id":"settings"}`、`{"id":"network"}`，可读取 `state.screen=NETWORK`，状态中不显示手动代理地址。按 Esc 返回。设置代理、打开手动编辑框和测试连接仅限本机，MCP 不能通过此页发起网络请求 |
-| `press` 打开文献跟踪 | 从 `SETTINGS` 或 `PAPER_TOOLS` 传入 `{"id":"literature_watch"}`，核对 `state.screen=LITERATURE_WATCH`。用 `watch_back` 返回原页。`watch_settings`、`watch_check`、`watch_history` 仅限玩家在本机桌面操作。自动化和无窗口运行均不执行定时索引查询 |
+| `press` 打开文献跟踪（仅内部调试） | 启用原有内部调试配置后，从 `SETTINGS` 或 `PAPER_TOOLS` 传入 `{"id":"literature_watch"}`，核对 `state.screen=LITERATURE_WATCH`。用 `watch_back` 返回原页。`watch_settings`、`watch_check`、`watch_history` 仅限本机桌面操作。自动化和无窗口运行均不执行定时索引查询 |
 | `press` 查看或捞回 F 废牌 | 在牌库用 `deck_tab_f` 选栏后点一行，或在普通单卡页用 `discard_view` 打开未入池题目，核对 `state.discards`。用 `previous`、`next` 翻看，`card_detail` 查看题目和原因。`discard_rescue` 捞回当前 F 题，保留 F 标记和风险。旧档待核题须由玩家在本机另行授权「继续核查」 |
 | `add_topic` | 在牌库或普通单卡页用 `title` 和 `question` 手录题卡，保存后进入新卡的单卡页。`state.drawPoolOpen`、`state.discards`、`state.trash`、`state.poolQueueOpen` 和 `state.revealing` 均须为假 |
 | `press` 的队列按钮 | 用 `queue_open` 打开队列。从牌库进入时，`queue_add_all` 加入当前分类和筛选下跨页匹配的可入队题卡。从普通单卡页进入时，沿用选题簿筛选，也可在单卡页用 `queue_add` 逐张加入。队列里还可用 `queue_refresh`、`queue_prev`、`queue_next`、`queue_back`、`queue_pause` 和当页的 `queue_paper_0` 至 `queue_paper_4`。检查 `poolQueueSize`、`poolQueueOpen` 和 `poolQueueActive`，最后一项指仍在等待开题或建库。编辑和批量授权限桌面本人操作 |
@@ -208,7 +205,7 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 
 ### 文献跟踪回归用例
 
-以下用例使用临时档案和模拟响应，不访问真实文献索引。
+使用临时档案和模拟响应，不访问真实文献索引。普通版应核对两个入口均隐藏、旧档不自动查询且记录保留。以下跟踪操作在内部调试配置下核对。
 
 - [桌面操作](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioLiteratureWatchTest.java)与[表单](../src/test/java/com/xenoamess/cyan_potion/laevateinn/LiteratureWatchFormTest.java)核对入口、自动化权限、逐篇授权和暂停后停查。打开报告前离开页面，未读提醒应保留。
 - [调度](../src/test/java/com/xenoamess/cyan_potion/laevateinn/tracking/WatchScheduleTest.java)与[记录恢复](../src/test/java/com/xenoamess/cyan_potion/laevateinn/tracking/LiteratureWatchTest.java)覆盖跨夜安静时段、48 小时间隔、重启补查、撤销授权和过期结果丢弃。

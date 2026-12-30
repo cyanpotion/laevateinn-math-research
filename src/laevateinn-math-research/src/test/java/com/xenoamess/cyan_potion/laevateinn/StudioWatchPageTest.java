@@ -15,7 +15,22 @@ final class StudioWatchPageTest {
             "watch_settings", "设置范围", "watch_check", "现在检查", "watch_history", "查看记录");
     @TempDir Path home;
 
+    @Test void playerBuildHidesBothEntryPointsAndDisablesScheduledRequests() throws IOException {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            press(room, "settings");
+            assertNull(paint(room).find("literature_watch"));
+            assertThrows(IllegalArgumentException.class, () -> press(room, "literature_watch"));
+            room.notebook.store().create("example", "A paper");
+            room.notebook.store().saveDraft("example", "A saved draft", null);
+            press(room, "library", "book_0", "paper_tools");
+            assertNull(paint(room).find("literature_watch"));
+            assertThrows(IllegalArgumentException.class, () -> press(room, "literature_watch"));
+            assertFalse(room.watch.due(java.time.Instant.now()));
+        }
+    }
+
     @Test void backButtonNamesAndReturnsToThePageThatOpenedTracking() throws IOException {
+        new StudioExecution(home.resolve("profile")).saveAll(StudioExecution.Mode.CODEX);
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             press(room, "settings");
             checkReturn(room, "返回研究设置");
@@ -45,22 +60,13 @@ final class StudioWatchPageTest {
         assertEquals(origin, room.screen);
     }
 
-    @Test void pendingChatAndOtherTasksExplainTheLockAndKeepTheThreeLabelsInPlace() throws Exception {
+    @Test void foregroundTasksExplainTheLockAndKeepTheThreeLabelsInPlace() throws Exception {
+        new StudioExecution(home.resolve("profile")).saveAll(StudioExecution.Mode.CODEX);
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             press(room, "settings", "literature_watch");
             var idle = paint(room);
             assertTrue(StudioWatchPage.intro(room).contains("默认关闭"));
-            // Give the page a chat in progress without starting a transport or opening an account.
-            var ticket = StudioChat.class.getDeclaredField("ticket");
-            ticket.setAccessible(true);
-            ticket.set(room.chat, new Object());
             room.progress = "正在处理";
-            assertTrue(StudioWatchPage.intro(room).contains("对话结束后"));
-            checkDisabled(room, idle);
-            press(room, "watch_back");
-            assertEquals(ResearchSession.Screen.SETTINGS, room.screen);
-            ticket.set(room.chat, null);
-            press(room, "literature_watch");
             assertTrue(StudioWatchPage.intro(room).contains("任务结束后"));
             assertFalse(StudioWatchPage.intro(room).contains("对话"));
             checkDisabled(room, idle);

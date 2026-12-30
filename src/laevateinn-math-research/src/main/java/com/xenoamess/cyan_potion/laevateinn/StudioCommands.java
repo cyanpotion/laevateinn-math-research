@@ -73,8 +73,6 @@ final class StudioCommands {
                     + "In SETTINGS press network to inspect connection modes. Only desktop users "
                     + "may change network routes or run a plan check. Paper, batch, topic and account change approvals "
                     + "are private to the desktop. While pending only quit is available through automation. "
-                    + "In SETTINGS or PAPER_TOOLS use literature_watch to "
-                    + "inspect LITERATURE_WATCH and watch_back to return. Settings, queries and history are desktop only. "
                     + "Check state.drawing, state.drawBackground and state.drawResultReady. The draw animation, draw_events timeline, draw_text answer, draw_latest and draw_transcript replay are desktop only. HOME, END, PAGE_UP and PAGE_DOWN scroll the desktop timeline. In POOL, press reveal_skip while state.revealing=true. "
                     + "The badge and filtered match count are hidden until the reveal ends. "
                     + "Use discard_view to enter or leave pending reviews and F cards (state.discards). Use previous, next or card_detail to inspect. "
