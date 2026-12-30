@@ -166,6 +166,32 @@ final class StudioDeskReviewProgressTest {
         }
     }
 
+    @Test void archivedReviewRowsDescribeTheActualRoundsAfterLaterCitationWork() {
+        var first = dispatch(ResearchRun.start("paper", 6));
+        var afterFirst = settle(first, false);
+        var second = dispatch(afterFirst);
+        for (String source : List.of("ReviewScorer", StepReport.ADJUDICATION)) {
+            var ready = second.finish(second.pending().id(), supplement(second, source));
+            for (int step : List.of(6, 7)) {
+                var sent = ready.dispatch(EDITION, "rules");
+                var receipts = StepReport.required(step).stream()
+                        .map(check -> new Receipt(check, EDITION, PRIVATE + check, PRIVATE + check)).toList();
+                String done = step == 6 ? "本版全篇参考文献及引用均已核验完成，无遗留问题。" : "已完成经验归档。";
+                ready = sent.finish(sent.pending().id(), new StepReport(EDITION, done,
+                        StepReport.Meaning.COMPLETE, done, List.of(), receipts));
+            }
+            assertEquals(ResearchRun.Status.SHELVED, ready.status());
+            String text = StudioTimeline.report(ready);
+            assertTrue(text.contains("已记录独立补审，未提出待修项"), text);
+            assertTrue(text.contains("同版两轮补审通过，" + (StepReport.ADJUDICATION.equals(source)
+                    ? StudioReview.ADJUDICATED : "原分逐项相同")), text);
+            assertFalse(text.contains("验收条件不足") || text.contains("接下来先做引用初核")
+                    || text.contains(PRIVATE) || text.contains(EDITION), text);
+        }
+        var other = afterFirst.dispatch(OTHER, "rules", ResearchRun.CallIds.random());
+        assertFalse(StudioTimeline.report(settle(other, true)).contains("同版两轮补审通过"));
+    }
+
     private static void assertNoSupplement(ResearchRun run) {
         for (var text : List.of(StudioReview.stepNotice(run), StudioStepChecklist.report(run),
                 StudioDesk.reviewProgress(run, 3), StudioReview.template(run))) {

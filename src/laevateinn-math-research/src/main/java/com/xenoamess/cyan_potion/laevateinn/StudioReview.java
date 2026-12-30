@@ -713,24 +713,39 @@ final class StudioReview {
         if (latest.report().receipts().size() == 2) {
             return "本版补审无待修项，需再独立复审。原分不同可由主笔按证据逐项裁定";
         }
-        // The current seal binds both replies, but the comparison also needs the previous scorecard.
+        if (!previousSupplementMatches(history, last)) return "";
+        return StudioReviewScores.match(latest.report()) == StudioReviewScores.Match.ADJUDICATED
+                ? "本版补审已通过。" + ADJUDICATED + "。接着初核引用，再盲核"
+                : "本版补审已通过，接下来先做引用初核，再做盲核";
+    }
+
+    // A past supplementary review is not a failed citation audit or a live instruction.
+    static String supplementaryRecord(List<ResearchRun.Event> history, int index) {
+        if (!supplementaryRound(history, index)) return "";
+        var report = history.get(index).report();
+        if (report.receipts().size() == 2) return "已记录独立补审，未提出待修项";
+        if (!previousSupplementMatches(history, index)) return "";
+        return StudioReviewScores.match(report) == StudioReviewScores.Match.ADJUDICATED
+                ? "同版两轮补审通过，" + ADJUDICATED : "同版两轮补审通过，原分逐项相同";
+    }
+
+    // The current seal binds both replies, but the comparison also needs the previous scorecard.
+    private static boolean previousSupplementMatches(List<ResearchRun.Event> history, int last) {
+        var latest = history.get(last);
         for (int i = last - 2; i >= 1; i--) {
             var event = history.get(i);
-            if (event.step() != 6) return "";
+            if (event.step() != 6) return false;
             switch (event.action()) {
                 case EXTEND, PAUSE, STOP, RESUME -> { continue; }
                 default -> {
-                    if (!supplementaryRound(history, i)
-                            || !event.report().revision().equals(latest.report().revision())
-                            || !event.attempt().rulesVersion().equals(latest.attempt().rulesVersion())
-                            || event.attempt().calls().independent().equals(latest.attempt().calls().independent())) return "";
-                    return StudioReviewScores.match(latest.report()) == StudioReviewScores.Match.ADJUDICATED
-                            ? "本版补审已通过。" + ADJUDICATED + "。接着初核引用，再盲核"
-                            : "本版补审已通过，接下来先做引用初核，再做盲核";
+                    return supplementaryRound(history, i)
+                            && event.report().revision().equals(latest.report().revision())
+                            && event.attempt().rulesVersion().equals(latest.attempt().rulesVersion())
+                            && !event.attempt().calls().independent().equals(latest.attempt().calls().independent());
                 }
             }
         }
-        return "";
+        return false;
     }
 
     private static boolean supplementaryRound(List<ResearchRun.Event> history, int index) {

@@ -373,6 +373,8 @@ final class StudioTimeline {
             case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
             case QUARANTINE -> "版本或指令已变，隔离旧提案";
             case RETRY -> {
+                String review = StudioReview.supplementaryRecord(history, index);
+                if (!review.isEmpty()) yield review;
                 String failure = StudioReview.retryNotice(event);
                 if (!failure.isEmpty()) yield failure;
                 yield event.report() != null && event.report().localRetryOnly()
