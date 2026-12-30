@@ -10,6 +10,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /** Web items in a native turn. Codex 0.180.0 reports even failed page opens as completed UI items. */
 final class CodexWebEvidence {
@@ -25,6 +27,7 @@ final class CodexWebEvidence {
         boolean pageAction;
         boolean uncertainLink;
         Set<String> shownQueries;
+        String findPattern;
         long finish;
         Call(long start) { this.start = start; }
     }
@@ -138,30 +141,39 @@ final class CodexWebEvidence {
 
     // Display only the UI's public search terms and paired page actions. Raw source lists, tool
     // results and arguments never become transcript text. This does not certify a final citation.
-    void preview(JsonNode item, long after, CodexAppServer.DrawPreview listener) {
+    void preview(JsonNode item, long after, CodexAppServer.DrawPreview draw, BiConsumer<String, String> chat) {
         var call = calls.get(item.path("id").textValue());
         if (call == null || call.fault != null || call.start <= after) return;
+        var action = item.path("action");
+        boolean ui = "webSearch".equals(item.path("type").textValue());
+        // Either completion can arrive last. Only the public UI action may supply the pattern.
+        if (chat != null && ui && call.completed && "findInPage".equals(call.action)) {
+            call.findPattern = ResponsesClient.publicProgress(action.path("pattern").textValue()).orElse(null);
+        }
         if (call.raw && call.completed && call.page != null && !call.uncertainLink) {
-            listener.openedPage(call.page);
+            if (draw != null) draw.openedPage(call.page);
+            else if ("findInPage".equals(call.action)) {
+                chat.accept("页内查找", call.findPattern == null ? call.page : call.findPattern + " · " + call.page);
+            } else chat.accept("打开网页", call.page);
             return;
         }
-        var action = item.path("action");
-        if (!"webSearch".equals(item.path("type").textValue())
+        if (!ui
                 || item.hasNonNull("action") && !"search".equals(action.path("type").textValue())
                 || item.hasNonNull("error") || item.hasNonNull("incomplete_details")
                 || action.hasNonNull("error") || action.hasNonNull("incomplete_details"))
             return;
         if (call.shownQueries == null) call.shownQueries = new HashSet<>();
+        Consumer<String> display = draw != null ? draw::searchQuery : text -> chat.accept("检索", text);
         var queries = action.path("queries");
         if (queries.isArray() && !queries.isEmpty()) {
-            for (var query : queries) showQuery(call, query, listener);
+            for (var query : queries) showQuery(call, query, display);
         } else {
-            showQuery(call, action.hasNonNull("query") ? action.get("query") : item.path("query"), listener);
+            showQuery(call, action.hasNonNull("query") ? action.get("query") : item.path("query"), display);
         }
     }
 
-    private static void showQuery(Call call, JsonNode query, CodexAppServer.DrawPreview listener) {
-        ResponsesClient.publicProgress(query.textValue()).filter(call.shownQueries::add).ifPresent(listener::searchQuery);
+    private static void showQuery(Call call, JsonNode query, Consumer<String> display) {
+        ResponsesClient.publicProgress(query.textValue()).filter(call.shownQueries::add).ifPresent(display);
     }
 
     private java.util.stream.Stream<Call> successful(long after, long answerStarted) {

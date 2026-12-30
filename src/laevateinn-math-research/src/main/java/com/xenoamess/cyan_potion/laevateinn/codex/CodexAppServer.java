@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -40,6 +41,7 @@ public final class CodexAppServer implements AutoCloseable {
     private final Path home;
     private final boolean webSearch;
     private boolean chatCitations;
+    private boolean chatThread;
     private boolean freshChat;
     private CodexResearchTools researchTools;
     private String coordinatorModel;
@@ -183,6 +185,7 @@ public final class CodexAppServer implements AutoCloseable {
         if (researchTools != null && !researchTools.chatAttachments())
             throw new IllegalStateException("Chat cannot use research tools");
         String id = thread(null, model, instructions, limits(contextWindow, autoCompactTokenLimit));
+        chatThread = true;
         freshChat = true;
         return id;
     }
@@ -787,9 +790,9 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     private void observeSearch(CodexWebEvidence searches, JsonNode item, String method, long sequence,
-                               long after, Consumer<String> onDelta, DrawPreview draw) {
+                               long after, Consumer<String> onDelta, DrawPreview draw, BiConsumer<String, String> chat) {
         searches.observe(item, method, sequence);
-        if (draw != null && !interruptRequested) searches.preview(item, after, draw);
+        if ((draw != null || chat != null) && !interruptRequested) searches.preview(item, after, draw, chat);
         var phase = searches.progress(item, sequence, after);
         if (phase != null) signal(onDelta, phase);
     }
@@ -800,7 +803,20 @@ public final class CodexAppServer implements AutoCloseable {
         var usage = new TurnUsage(tokenBaseline);
         var searches = webSearch ? new CodexWebEvidence() : null;
         var draw = onDelta instanceof DrawPreview preview ? preview : null;
-        var summaries = draw == null ? null : new CodexDrawSummaries(draw);
+        boolean resetOnSteer = onDelta instanceof SteerPreview preview && preview.resetOnSteer();
+        // A submission uses chat context limits too, but has its own steerable preview.
+        boolean chatting = (chatThread || chatCitations) && !resetOnSteer && draw == null;
+        BiConsumer<String, String> chat = chatting && onDelta instanceof ResponseActivity listener
+                ? (action, detail) -> {
+                    if (interruptRequested) return;
+                    try {
+                        listener.chatActivity(action, detail);
+                    } catch (RuntimeException ignored) {
+                        // Optional display must not invalidate the answer or its receipt.
+                    }
+                } : null;
+        var summaries = draw != null ? new CodexDrawSummaries(draw::drawSummary)
+                : chat != null ? new CodexDrawSummaries(text -> chat.accept("公开摘要", text)) : null;
         var citations = chatCitations ? new CodexChatCitations() : null;
         String answerId = null;
         // The native thread and turn/start replies have been checked. Progress alone never
@@ -813,7 +829,6 @@ public final class CodexAppServer implements AutoCloseable {
         long answerStarted = 0;
         long lastRetry = 0;
         long settledSearchBefore = 0;
-        boolean resetOnSteer = onDelta instanceof SteerPreview preview && preview.resetOnSteer();
         long previewAfter = 0;
         long lastTool = 0;
         boolean compacting = false;
@@ -979,7 +994,7 @@ public final class CodexAppServer implements AutoCloseable {
                     citations.observe(item, frame.sequence());
                     continue;
                 }
-                observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw);
+                observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw, chat);
                 accepted = true;
             } else if ("thread/tokenUsage/updated".equals(method)) {
                 // During compaction 0.180.0 re-emits the prior receipt and an estimate with no
@@ -1009,7 +1024,7 @@ public final class CodexAppServer implements AutoCloseable {
                     finalMessage = null;
                     answerStarted = 0;
                     // The original app-server retries within this turn and can replay a prefix.
-                    // Drop the preview without starting a second application request.
+                    // This phase clears the preview and records the one reconnect in the chat log.
                     signal(onDelta, Phase.RETRYING);
                 } else {
                     notification = failed(params.path("error").path("codexErrorInfo")).withEarlierError(notification);
@@ -1024,11 +1039,12 @@ public final class CodexAppServer implements AutoCloseable {
                 String delta = params.path("delta").textValue();
                 if (delta != null && !delta.isEmpty()) {
                     accepted = true;
-                    // Public answer deltas can arrive without item/started or a phase. Preview
-                    // them immediately. Explicit commentary waits for its complete message.
-                    if (draw != null) {
+                    // A chat delta can precede its phase. In that case wait for the full public
+                    // item so a commentary fragment never appears in the answer, even briefly.
+                    if (draw != null || chatting) {
                         var start = starts.get(id);
-                        if (start == null || start.sequence() <= progressAfter || !start.possibleAnswer())
+                        if (start == null || start.sequence() <= progressAfter || !start.possibleAnswer()
+                                || chatting && start.phase() == null)
                             continue;
                     }
                     if (!interruptRequested && frame.sequence() > previewAfter) onDelta.accept(delta);
@@ -1038,10 +1054,13 @@ public final class CodexAppServer implements AutoCloseable {
                 if ("contextCompaction".equals(item.path("type").textValue())) {
                     compacting = "item/started".equals(method);
                     if (!compacting) compacted = frame.sequence();
+                    if (chat != null && frame.sequence() > progressAfter) {
+                        chat.accept("压缩上下文", compacting ? "开始" : "结束");
+                    }
                     continue;
                 }
                 if (searches != null && "webSearch".equals(item.path("type").textValue())) {
-                    observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw);
+                    observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw, chat);
                     accepted = true;
                     continue;
                 }
@@ -1068,22 +1087,28 @@ public final class CodexAppServer implements AutoCloseable {
                     var started = starts.remove(id);
                     long firstFrame = started == null ? frame.sequence() : started.sequence();
                     // Check complete public messages so a secret split across deltas cannot leak.
-                    if (draw != null && !interruptRequested && firstFrame > progressAfter
+                    if ((draw != null || chat != null) && !interruptRequested && firstFrame > progressAfter
                             && "commentary".equals(item.path("phase").textValue())
                             && (started == null || started.phase() == null || "commentary".equals(started.phase()))
                             && !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")
                             && (!item.hasNonNull("status") || "completed".equals(item.path("status").textValue()))) {
-                        ResponsesClient.publicProgress(item.path("text").textValue()).ifPresent(draw::drawCommentary);
+                        ResponsesClient.publicProgress(item.path("text").textValue()).ifPresent(
+                                draw != null ? draw::drawCommentary : text -> chat.accept("进度说明", text));
                     }
                     if (!phased && item.hasNonNull("phase")) {
                         phased = true;
                         finalMessage = null;
                         answerStarted = 0;
                     }
+                    if (chatting && started != null && !started.possibleAnswer()) continue;
                     if (firstFrame > answerStarted && (!phased || "final_answer".equals(item.path("phase").textValue()))) {
                         finalMessage = item.path("text").textValue();
                         answerId = id;
                         answerStarted = firstFrame;
+                        if (chatting && !interruptRequested && firstFrame > progressAfter
+                                && (started == null || started.phase() == null) && modelMessage(item)) {
+                            onDelta.accept(finalMessage);
+                        }
                     }
                 }
             } else if ("item/autoApprovalReview/completed".equals(method)) {

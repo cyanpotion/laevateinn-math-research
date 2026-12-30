@@ -56,6 +56,9 @@ public interface ResponseActivity extends Consumer<String> {
     /** Attachment progress for this chat turn only. No file names, paths or page contents. */
     default void attachmentPage(int document, int page, int total, boolean image) { }
 
+    /** One public, sanitized chat event for local display only. Never reply text or citation evidence. */
+    default void chatActivity(String action, String detail) { }
+
     /** Confirmed page actions in a successful chat only. Never inferred from citations or progress. */
     default void chatOpenedPages(List<String> pages) { }
 

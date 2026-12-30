@@ -8,13 +8,14 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 
 /** Only app-server's public summary sections. Never consume reasoning content or raw model frames. */
 final class CodexDrawSummaries {
     static final String PART = "item/reasoning/summaryPartAdded";
     static final String DELTA = "item/reasoning/summaryTextDelta";
 
-    private final CodexAppServer.DrawPreview view;
+    private final Consumer<String> display;
     private final Map<String, Section> open = new HashMap<>();
     private final Set<String> closed = new HashSet<>();
     private final Set<String> interrupted = new HashSet<>();
@@ -24,7 +25,7 @@ final class CodexDrawSummaries {
         int shown = -1;
     }
 
-    CodexDrawSummaries(CodexAppServer.DrawPreview view) { this.view = view; }
+    CodexDrawSummaries(Consumer<String> display) { this.display = display; }
 
     void retry() {
         interrupted.addAll(open.keySet());
@@ -77,6 +78,6 @@ final class CodexDrawSummaries {
     }
 
     private void emit(String text) {
-        ResponsesClient.publicProgress(text).ifPresent(view::drawSummary);
+        ResponsesClient.publicProgress(text).ifPresent(display);
     }
 }

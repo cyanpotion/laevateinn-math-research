@@ -971,6 +971,10 @@ public final class ResearchAgent implements AutoCloseable {
                 if (chatCitations && previewAllowed(opened, round)) listener.chatOpenedPages(pages);
             }
 
+            @Override public void chatActivity(String action, String detail) {
+                if (round.idleStage == Stage.CHAT_IDLE) progress(() -> listener.chatActivity(action, detail));
+            }
+
             void progress(Runnable display) {
                 try {
                     if (previewAllowed(opened, round)) display.run();

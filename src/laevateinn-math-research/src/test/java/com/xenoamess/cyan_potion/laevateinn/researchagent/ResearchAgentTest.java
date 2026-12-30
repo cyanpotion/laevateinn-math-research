@@ -423,6 +423,52 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void publicChatEventsSurviveTheAgentAndDisplayFailureCannotConsumeTheReply() throws Exception {
+        String frames = """
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"n","phase":"commentary","text":"Checking."}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":"Done."}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                """;
+        var log = new ArrayList<String>();
+        var observer = new ResponseActivity() {
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String text) { log.add(text); }
+            @Override public void chatActivity(String action, String detail) {
+                log.add(action + " " + detail);
+                throw new IllegalStateException("display closed");
+            }
+        };
+        try (var pipe = new SyntheticCodexPipe();
+             var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "xhigh",
+                     directory -> new ResearchSession.Native(pipe.open(directory, frames), () -> {}, () -> true),
+                     ignored -> {})) {
+            var message = new ResearchInstructions.Message("Chat.", "Question");
+            assertEquals("Done.", agent.executeChatTurn(message, LIMIT, observer, () -> {}).text());
+            assertEquals(List.of("进度说明 Checking.", "Done."), log);
+        }
+    }
+
+    @Test void chatActivityIsScopedToTheAuthorizedQuestionEvenWhenTheProcessIsReused() throws Exception {
+        var message = new ResearchInstructions.Message("Chat.", "question");
+        var events = new ArrayList<String>();
+        var observer = new ResponseActivity() {
+            ResponseActivity previous;
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String text) {
+                if (previous != null) previous.chatActivity("进度说明", "late");
+                previous = assertInstanceOf(ResponseActivity.class, session.listener);
+                previous.chatActivity("进度说明", text);
+            }
+            @Override public void chatActivity(String action, String detail) { events.add(detail); }
+        };
+        try (var agent = bind(request, session)) {
+            agent.executeChatTurn(message, LIMIT, observer, () -> {});
+            agent.executeChatTurn(message, LIMIT, observer, () -> {});
+            observer.previous.chatActivity("进度说明", "retired");
+            assertEquals(List.of("preview", "preview"), events);
+        }
+    }
+
     @Test void aRetiredChatListenerCannotPublishDuringTheNextTurn() throws Exception {
         var message = new ResearchInstructions.Message("Chat.", "question");
         var preview = new ArrayList<String>();
