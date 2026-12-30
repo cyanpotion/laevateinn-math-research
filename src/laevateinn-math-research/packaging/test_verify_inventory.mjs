@@ -141,9 +141,12 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
     const catalog = 'licenses/supplemental/SOURCES.json';
-    const records = Object.entries(supplemental);
-    assert.deepEqual(records.map(([name]) => name).sort(), ['joml', 'stax2-api', 'woodstox-core']);
-    const manifest = sums + records.map(([, { jar, sha256 }]) => sha256 + '  lib/' + jar + '\n').join('');
+    assert.deepEqual(Object.keys(supplemental).sort(), ['joml', 'stax2-api', 'unicode', 'woodstox-core']);
+    assert.deepEqual(Object.keys(supplemental.unicode.jars).sort(), ['fontbox-3.0.8.jar', 'pdfbox-3.0.8.jar']);
+    const records = Object.entries(supplemental).flatMap(([name, group]) =>
+      Object.entries(group.jars).map(([jar, sha256]) => [name, { ...group, jar, sha256 }]));
+    const manifest = sums + row('lib/pdfbox-io-3.0.8.jar') + '\n'
+      + records.map(([, { jar, sha256 }]) => sha256 + '  lib/' + jar + '\n').join('');
     const reject = async (text, error) => {
       await writeFile(join(source, 'SHA256SUMS'), text);
       await assert.rejects(verifyInventory(source, platform), error);
@@ -151,6 +154,8 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     // A complete manifest reaches the disk check without needing the runtime binaries.
     await reject(manifest, /Missing release file/);
     await reject(manifest + row('lib/joml-0.0.jar'), /Unreviewed supplemental dependency/);
+    await reject(manifest + row('lib/pdfbox-3.0.9.jar'), /Unreviewed supplemental dependency/);
+    await reject(manifest + row('lib/fontbox-3.0.9.jar'), /Unreviewed supplemental dependency/);
     await reject(manifest + row('licenses/supplemental/joml/extra.txt'), /Unexpected release path/);
     const replacements = new Set([catalog]);
     for (const [artifact, record] of records) {
@@ -160,7 +165,7 @@ for (const [platform, required] of Object.entries(platformFiles)) {
       await reject(manifest.replace(original, row(jar)), /Changed supplemental dependency/);
       const extra = Object.keys(record.files).map(name => `licenses/supplemental/${artifact}/${name}`);
       for (const path of extra) replacements.add(path);
-      const notices = [record.existing, catalog, ...extra];
+      const notices = [...record.existing, catalog, ...extra];
       const index = items => 'jar\tlicense or notice\n' + jar + '\t' + items.join(', ') + '\n';
       const inventory = new Set([jar, ...notices]);
       checkDependencyInventory(index(notices), inventory);
@@ -452,7 +457,7 @@ test('an empty required notice cannot be approved by listing the matching SHA-25
   await assert.rejects(copy(manifest), { message: 'Empty required release file: ' + notice });
 });
 
-for (const missing of ['Laevateinn.cmd', 'README.txt', 'math_research_public/rules.json', ...journalRules,
+for (const missing of ['Laevateinn.cmd', 'licenses/runtime/WINDOWS-CRT.md', 'README.txt', 'math_research_public/rules.json', ...journalRules,
   ...engineAndRuntimeNotices, ...codexNotices, ...voiceNotices, ...voiceSamples,
   'runtime/codex/0.180.0/bin/codex.exe', 'runtime/codex/0.180.0/codex-path/rg.exe']) {
   test('requires ' + missing + ' even when missing from both disk and inventory', async t => {

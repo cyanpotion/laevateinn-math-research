@@ -1,0 +1,28 @@
+Unicode data in Apache FontBox 3.0.8 and Apache PDFBox 3.0.8
+
+FontBox 3.0.8
+lib/fontbox-3.0.8.jar!/org/apache/fontbox/unicode/Scripts.txt
+Scripts-15.1.0.txt
+© 2023 Unicode®, Inc.
+Unicode and the Unicode Logo are registered trademarks of Unicode, Inc. in the U.S. and other countries.
+https://www.unicode.org/Public/15.1.0/ucd/Scripts.txt
+SHA-256 0eacb65169ae6eb1d399cd70826b3da15fff19f6f586eecf819b70c83b1d9b32
+
+The original META-INF/NOTICE refers to Scripts-10.0.0.txt and 2017.
+The data in the same JAR matches the Unicode 15.1.0 file above byte for byte.
+The upstream JAR and its original notice are preserved.
+
+PDFBox 3.0.8
+lib/pdfbox-3.0.8.jar!/org/apache/pdfbox/resources/text/BidiMirroring.txt
+BidiMirroring-8.0.0.txt
+Copyright (c) 1991-2015 Unicode, Inc.
+https://www.unicode.org/Public/8.0.0/ucd/BidiMirroring.txt
+SHA-256 350d1302116194b0b21def287434b55c5088098fbc726e879f7420a391965643
+
+The data matches the Unicode 8.0.0 file above byte for byte.
+
+The data files refer readers to https://www.unicode.org/terms_of_use.html
+The accompanying LICENSE.txt is the Unicode License V3 published at
+https://www.unicode.org/license.txt
+SHA-256 e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96
+It is the text available in 2026. The original data headers retain their dates.

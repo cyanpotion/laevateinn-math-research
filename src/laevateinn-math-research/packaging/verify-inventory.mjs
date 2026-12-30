@@ -22,7 +22,7 @@ for (const group of Object.values(lwjgl.notices)) {
   for (const [path, record] of Object.entries(group)) lwjglFiles.set(path, record.sha256);
 }
 const supplementalIndex = 'licenses/supplemental/SOURCES.json';
-const supplementalSha256 = '9c0361bff11e049074fbcc6516887394380a1b25ab3d00226a4ec5f7ade6460a';
+const supplementalSha256 = 'a9b4e91f6cd7e04bf002d8a80457d62ea86b18eaf94c9dca9657f8f7410eb05e';
 const supplementalBytes = await readFile(new URL('supplemental-licenses/SOURCES.json', import.meta.url));
 assert.equal(createHash('sha256').update(supplementalBytes).digest('hex'), supplementalSha256,
   'Unexpected supplemental license catalog');
@@ -30,17 +30,20 @@ const supplementalFiles = new Map([[supplementalIndex, supplementalSha256]]);
 const supplementalJars = new Map();
 const supplementalPrefixes = [];
 for (const [artifact, record] of Object.entries(JSON.parse(supplementalBytes))) {
-  supplementalPrefixes.push('lib/' + artifact + '-');
-  const notices = [record.existing, supplementalIndex];
+  const notices = [...record.existing, supplementalIndex];
   for (const [name, hash] of Object.entries(record.files)) {
     const path = `licenses/supplemental/${artifact}/${name}`;
     supplementalFiles.set(path, hash);
     notices.push(path);
   }
-  supplementalJars.set('lib/' + record.jar, { hash: record.sha256, notices });
+  for (const [jar, hash] of Object.entries(record.jars)) {
+    supplementalPrefixes.push('lib/' + jar.slice(0, jar.lastIndexOf('-') + 1));
+    supplementalJars.set('lib/' + jar, { hash, notices });
+  }
 }
 // Only the old side of an upgrade may use one of these previously verified Windows inventories.
 const priorWindows = new Set([
+  '6f1e9f6f393a913b0a399a8308278b389cda5bec637f3e5940ea5a2a88b71b17', // 4a0255109
   '1c0f05206e0f62a6490ff11edf6be24be18066214fcff5b6bf7a294d71841d89', // 0ecdfafdd
   'f328d8d4a9136fa5d73c7ebc8cb175e456e4a3454a341cf1d75afdf0403c1c3c', // 61d8bbdc2
   'edc63d616b9a23671299bbf26e5f935549942dfb09b3832cc4f92a57e6a2309a', // f4972d7ce
@@ -115,7 +118,7 @@ export const LINUX_REQUIRED_FILES = Object.freeze([
   ].map(name => `${voiceRoot}/lib/gstreamer-1.0/${name}`),
 ]);
 export const REQUIRED_FILES = Object.freeze([
-  ...commonFiles, 'Laevateinn.cmd', 'app/launch.ps1', 'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
+  ...commonFiles, 'licenses/runtime/WINDOWS-CRT.md', 'Laevateinn.cmd', 'app/launch.ps1', 'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
   `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`,
   `${voiceRoot}/sources.json`, `${voiceRoot}/windows-crt.json`,
   // Pin the host and libraries from the 0.180.0 Windows voice manifest independently of the release inventory.
@@ -166,7 +169,6 @@ function parseInventory(text, platform, legacy) {
   if (lines.at(-1) === '') lines.pop();
   const hashes = new Map(), seen = new Set();
   const required = new Set(platform === 'windows' ? REQUIRED_FILES : LINUX_REQUIRED_FILES);
-  if (legacy) for (const name of supplementalFiles.keys()) required.delete(name);
   for (const [index, line] of lines.entries()) {
     const row = /^([a-f0-9]{64})  ([\w.+/-]+)$/.exec(line);
     assert.ok(row, 'Malformed SHA256SUMS line ' + (index + 1));
@@ -184,7 +186,7 @@ function parseInventory(text, platform, legacy) {
     // GameManager links the client callbacks even with runWithSteam=0. Pin the class-only jar independently.
     if (name.startsWith('lib/base-')) required.add(steamJava);
     if (!legacy && name.startsWith('lib/')) {
-      if (supplementalPrefixes.some(prefix => key.startsWith(prefix))) {
+      if (name !== 'lib/pdfbox-io-3.0.8.jar' && supplementalPrefixes.some(prefix => key.startsWith(prefix))) {
         assert.ok(supplementalJars.has(name), 'Unreviewed supplemental dependency: ' + name);
       }
       if (key.startsWith('lib/base-') || supplementalJars.has(name)) {
@@ -201,6 +203,12 @@ function parseInventory(text, platform, legacy) {
     hashes.set(name, hash);
   }
   const empty = createHash('sha256').digest('hex');
+  // Previously verified upgrade sources may have a subset of today's notices.
+  // Check allowed paths before relaxing presence checks for these pinned manifests.
+  if (legacy) {
+    for (const name of supplementalFiles.keys()) required.delete(name);
+    required.delete('licenses/runtime/WINDOWS-CRT.md');
+  }
   for (const name of required) {
     assert.ok(hashes.has(name), 'Missing required release file: ' + name);
     assert.notEqual(hashes.get(name), empty, 'Empty required release file: ' + name);

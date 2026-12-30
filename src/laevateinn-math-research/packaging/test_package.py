@@ -50,6 +50,25 @@ class PackageTest(unittest.TestCase):
         with patch.object(package, "HERE", stage), self.assertRaises((ValueError, OSError)):
             package.codex_notices(self.root / "missing")
 
+    def test_windows_crt_notice_checks_both_distributions_of_vcruntime(self):
+        name = "licenses/runtime/WINDOWS-CRT.md"
+        lines = (package.HERE / name).read_text("utf-8").splitlines()
+        origins = dict(line.strip("| ").split(" | ")[::2] for line in lines if line.startswith("| runtime/"))
+        java = "runtime/java/bin/"
+        voice = "runtime/codex/0.180.0/codex-resources/voice/bin/"
+        self.assertEqual({java + "msvcp140.dll", java + "vcruntime140.dll", java + "vcruntime140_1.dll",
+                          voice + "vcruntime140.dll"}, set(origins))
+        self.assertNotEqual(origins[java + "vcruntime140.dll"], origins[voice + "vcruntime140.dll"])
+        with patch.object(package, "digest", wraps=package.digest) as digest:
+            stage = self.root / "verified"
+            digest.side_effect = lambda path: origins.get(path.relative_to(stage).as_posix(), DEFAULT)
+            package.windows_crt_notice(stage)
+            self.assertEqual((package.HERE / name).read_bytes(), (stage / name).read_bytes())
+            stage = self.root / "mismatch"
+            origins[java + "vcruntime140.dll"] = origins[voice + "vcruntime140.dll"]
+            with self.assertRaisesRegex(ValueError, "runtime/java/bin/vcruntime140"):
+                package.windows_crt_notice(stage)
+
     def test_codex_native_licenses_match_upstream_bytes_and_source_index(self):
         package.codex_notices(self.root)
         supplied = self.root / "licenses/codex"
@@ -196,7 +215,8 @@ class PackageTest(unittest.TestCase):
         with (patch.object(adobe, "CACHE", cached), patch.object(adobe, "build_opener", side_effect=AssertionError),
               patch.object(package, "game_jar", side_effect=game_jar),
               patch.object(package, "dependencies", return_value=[]),
-              patch.object(package, "runtime", return_value="25"), patch.object(package.codex, "install")):
+              patch.object(package, "runtime", return_value="25"), patch.object(package.codex, "install"),
+              patch.object(package, "windows_crt_notice")):
             for platform in ("windows", "linux"):
                 output = self.root / platform
                 argv = ["package.py", "--output", str(output), "--platform", platform,
@@ -453,6 +473,7 @@ class PackageTest(unittest.TestCase):
                 patch.object(package, "dependencies", return_value=["lib/base.jar"]),
                 patch.object(package.codex, "install"),
                 patch.object(package, "codex_notices"),
+                patch.object(package, "windows_crt_notice"),
             ):
                 package.build(stage, args)
                 self.assertIn("research-workspaces/paper-<id>/", (stage / "README.txt").read_text("utf-8"))
@@ -713,32 +734,37 @@ class PackageTest(unittest.TestCase):
     def test_supplemental_notices_are_pinned_and_in_both_release_inventories(self):
         source = package.HERE / "supplemental-licenses"
         catalog = json.loads((source / "SOURCES.json").read_bytes())
-        self.assertEqual({"joml", "stax2-api", "woodstox-core"}, set(catalog))
+        self.assertEqual({"joml", "stax2-api", "unicode", "woodstox-core"}, set(catalog))
         prefix = "licenses/supplemental/"
         expected = {prefix + "SOURCES.json": package.SUPPLEMENTAL_SHA256}
-        locations = {}
+        sibling = "pdfbox-io-3.0.8.jar"
+        embedded = ["META-INF/LICENSE", "META-INF/NOTICE"]
+        locations = {sibling: package.license_locations(Path(sibling), embedded)}
         for artifact, record in catalog.items():
-            jar = record["jar"]
-            entries = [] if artifact == "joml" else ["META-INF/LICENSE"]
-            locations[jar] = package.license_locations(Path(jar), entries)
-            self.assertEqual(record["existing"], locations[jar])
+            entries = {"joml": [], "unicode": embedded}.get(artifact, ["META-INF/LICENSE"])
             self.assertEqual({p.name for p in (source / artifact).iterdir()}, set(record["files"]))
             provenance = "".join((source / artifact / name).read_text("utf-8") for name in record["files"])
-            self.assertIn(jar, provenance)
-            self.assertIn(record["sha256"], provenance)
+            for jar, sha in record["jars"].items():
+                locations[jar] = package.license_locations(Path(jar), entries)
+                self.assertEqual(record["existing"], locations[jar].split(", "))
+                self.assertIn(jar, provenance)
+                if artifact != "unicode":  # Unicode identifies each embedded data file by digest.
+                    self.assertIn(sha, provenance)
             expected.update({f"{prefix}{artifact}/{name}": sha for name, sha in record["files"].items()})
 
-        # Simulate just the three Maven binary digests. Read and hash all notices and manifests normally.
-        def stage_notices(stage):
-            indexed = locations.copy()
+        # Simulate just the Maven binary digests. Read and hash all notices and manifests normally.
+        def stage_notices(stage, originals=locations):
+            indexed = originals.copy()
             with patch.object(package, "digest", wraps=package.digest) as digest:
-                binary = {stage / "lib" / item["jar"]: item["sha256"] for item in catalog.values()}
+                binary = {stage / "lib" / jar: sha for item in catalog.values() for jar, sha in item["jars"].items()}
                 digest.side_effect = lambda path: binary.get(path, DEFAULT)
                 package.supplemental_notices(stage, indexed)
+            self.assertEqual(locations[sibling], indexed[sibling])
             for artifact, record in catalog.items():
-                self.assertEqual([record["existing"], prefix + "SOURCES.json",
-                                  *(f"{prefix}{artifact}/{name}" for name in record["files"])],
-                                 indexed[record["jar"]].split(", "))
+                for jar in record["jars"]:
+                    self.assertEqual([*record["existing"], prefix + "SOURCES.json",
+                                      *(f"{prefix}{artifact}/{name}" for name in record["files"])],
+                                     indexed[jar].split(", "))
             return []
 
         for platform in ("windows", "linux"):
@@ -750,7 +776,8 @@ class PackageTest(unittest.TestCase):
                   patch.object(package, "dependencies", side_effect=lambda manifest, output, *args: stage_notices(output)),
                   patch.object(package, "game_jar", return_value=("app/sample.jar", "1")),
                   patch.object(package, "runtime", return_value="25"), patch.object(package, "public_assets"),
-                  patch.object(package.codex, "install"), patch.object(package, "codex_notices")):
+                  patch.object(package.codex, "install"), patch.object(package, "codex_notices"),
+                  patch.object(package, "windows_crt_notice")):
                 package.build(stage, args)
                 sums = (stage / "SHA256SUMS").read_text("utf-8").splitlines()
                 self.assertCountEqual([f"{sha}  {path}" for path, sha in expected.items()],
@@ -760,9 +787,16 @@ class PackageTest(unittest.TestCase):
             package.supplemental_notices(self.root / "missing", {})
         altered = self.root / "changed"
         (altered / "lib").mkdir(parents=True)
-        (altered / "lib" / next(iter(locations))).write_bytes(b"altered")
+        (altered / "lib" / next(iter(catalog["joml"]["jars"]))).write_bytes(b"altered")
         with self.assertRaisesRegex(ValueError, "Missing or changed supplemental dependency"):
             package.supplemental_notices(altered, locations)
+
+        for jar in catalog["unicode"]["jars"]:
+            for entry in embedded:
+                with self.assertRaisesRegex(ValueError, "Missing original dependency notice"):
+                    stage_notices(self.root / jar / Path(entry).name, {**locations, jar: "jar!/" + entry})
+            with self.assertRaisesRegex(ValueError, "Missing or changed supplemental dependency"):
+                stage_notices(self.root / jar / "extra", {**locations, jar.replace("3.0.8", "3.0.9"): locations[jar]})
 
         local = self.root / "supplemental-licenses"
         package.copy(source / "SOURCES.json", local / "SOURCES.json")

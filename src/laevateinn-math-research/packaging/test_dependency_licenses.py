@@ -1,5 +1,6 @@
 """Check the reviewed dependency catalog without a build, Maven cache or network."""
 import csv
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -13,6 +14,31 @@ DIRECTORY = package.HERE / "licenses/dependencies"
 
 
 class DependencyLicenseTest(unittest.TestCase):
+    def test_unicode_notices_identify_the_embedded_data_and_original_terms(self):
+        root = package.HERE / "supplemental-licenses"
+        group = json.loads((root / "SOURCES.json").read_bytes())["unicode"]
+        self.assertEqual({"fontbox-3.0.8.jar", "pdfbox-3.0.8.jar"}, set(group["jars"]))
+        self.assertEqual(["jar!/META-INF/LICENSE", "jar!/META-INF/NOTICE"], group["existing"])
+        directory = root / "unicode"
+        self.assertEqual({"LICENSE.txt", "NOTICE.txt"}, set(group["files"]))
+        for name, expected in group["files"].items():
+            self.assertEqual(expected, package.digest(directory / name))
+        license_text = (directory / "LICENSE.txt").read_text("utf-8")
+        self.assertIn("UNICODE LICENSE V3", license_text)
+        self.assertIn("Copyright © 1991-2026 Unicode, Inc.", license_text)
+        notice = (directory / "NOTICE.txt").read_text("utf-8")
+        self.assertIn("https://www.unicode.org/license.txt\nSHA-256 " + group["files"]["LICENSE.txt"], notice)
+        self.assertIn("original META-INF/NOTICE refers to Scripts-10.0.0.txt", notice)
+        for resource, version, digest in (
+            ("fontbox-3.0.8.jar!/org/apache/fontbox/unicode/Scripts.txt", "15.1.0",
+             "0eacb65169ae6eb1d399cd70826b3da15fff19f6f586eecf819b70c83b1d9b32"),
+            ("pdfbox-3.0.8.jar!/org/apache/pdfbox/resources/text/BidiMirroring.txt", "8.0.0",
+             "350d1302116194b0b21def287434b55c5088098fbc726e879f7420a391965643"),
+        ):
+            name = Path(resource).name
+            self.assertIn(f"lib/{resource}\n{Path(name).stem}-{version}.txt", notice)
+            self.assertIn(f"https://www.unicode.org/Public/{version}/ucd/{name}\nSHA-256 {digest}", notice)
+
     def test_source_coordinates_and_notices(self):
         markers = {
             "commonx": ('"CLASSPATH" EXCEPTION TO THE GPL', "Version 2, June 1991"),

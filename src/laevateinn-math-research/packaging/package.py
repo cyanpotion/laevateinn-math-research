@@ -91,7 +91,7 @@ def digest(file):
 
 LWJGL_INDEX = "licenses/lwjgl/SOURCES.json"
 LWJGL_SHA256 = "2a9b6f190b88a014e1b03302f0b1526fcbe08fdf51359896cc9adde1a1612321"
-SUPPLEMENTAL_SHA256 = "9c0361bff11e049074fbcc6516887394380a1b25ab3d00226a4ec5f7ade6460a"
+SUPPLEMENTAL_SHA256 = "a9b4e91f6cd7e04bf002d8a80457d62ea86b18eaf94c9dca9657f8f7410eb05e"
 OPENAL_SOURCE = "OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz"
 OPENAL_CACHE = prepare_font.ROOT / "runtimes/openal-soft-1.25.2" / OPENAL_SOURCE
 
@@ -147,6 +147,19 @@ def codex_notices(stage):
         notice = copy(HERE / "licenses/codex" / name, stage / "licenses/codex" / name)
         if not notice.stat().st_size:
             raise ValueError(f"Empty Codex notice: {name}")
+
+
+def windows_crt_notice(stage):
+    """Keep the Temurin and voice runtime origins paired with the shipped DLLs."""
+    name = "licenses/runtime/WINDOWS-CRT.md"
+    source = copy(HERE / name, stage / name)
+    if digest(source) != "8229e153ac0d80f59791796b402426dfdd337dd60700a0bbaf81d2fbb87b11ab":
+        raise ValueError("Unexpected Windows CRT notice.")
+    for line in source.read_text("utf-8").splitlines():
+        if line.startswith("| runtime/"):
+            path, _, expected = line.strip("| ").split(" | ")
+            if digest(stage / path) != expected:
+                raise ValueError(f"Update the Windows CRT origins for {path}.")
 
 
 def proggy_notices(stage):
@@ -399,19 +412,22 @@ def supplemental_notices(stage, licenses):
     if hashlib.sha256(data).hexdigest() != SUPPLEMENTAL_SHA256:
         raise ValueError("Unexpected supplemental license catalog.")
     for artifact, record in json.loads(data).items():
-        jar = record["jar"]
-        matches = [name for name in licenses if name.lower().startswith(artifact + "-")]
-        if matches != [jar] or digest(stage / "lib" / jar) != record["sha256"]:
-            raise ValueError(f"Missing or changed supplemental dependency: {jar}")
-        if record["existing"] not in licenses[jar].split(", "):
-            raise ValueError(f"Missing original dependency notice: {jar}")
+        for jar, expected in record["jars"].items():
+            prefix = jar.rsplit("-", 1)[0] + "-"
+            # PDFBox IO is a separate artifact without the Unicode data.
+            matches = [name for name in licenses if name.lower().startswith(prefix) and name != "pdfbox-io-3.0.8.jar"]
+            if matches != [jar] or digest(stage / "lib" / jar) != expected:
+                raise ValueError(f"Missing or changed supplemental dependency: {jar}")
+            if not set(record["existing"]).issubset(licenses[jar].split(", ")):
+                raise ValueError(f"Missing original dependency notice: {jar}")
         locations = [index]
         for name, expected in record["files"].items():
             relative = f"{target}/{artifact}/{name}"
             if digest(copy(source / artifact / name, stage / relative)) != expected:
                 raise ValueError(f"Supplemental notice SHA-256 mismatch: {relative}")
             locations.append(relative)
-        licenses[jar] += ", " + ", ".join(locations)
+        for jar in record["jars"]:
+            licenses[jar] += ", " + ", ".join(locations)
 
 
 def check_jbig2(jar):
@@ -617,6 +633,7 @@ def build(stage, args):
     template = codex.checked_path(HERE / launcher, directory=False)
     (stage / launcher).write_text(template.read_text("utf-8"), encoding="utf-8", newline=newline)
     if windows:
+        windows_crt_notice(stage)
         copy(HERE / "launch.ps1", stage / "app/launch.ps1")
     else:
         (stage / launcher).chmod(0o755)
