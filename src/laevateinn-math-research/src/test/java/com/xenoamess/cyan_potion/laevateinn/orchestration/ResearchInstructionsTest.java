@@ -395,6 +395,9 @@ class ResearchInstructionsTest {
         var data = new ObjectMapper().readTree(main.input());
         assertTrue(data.path("人工跳过步骤与缺口").has("5"));
         assertTrue(data.path("本步待处理项").toString().contains("独立只读全量盲核表"));
+        assertFalse(data.path("本步待处理项").toString().contains("最终文件与回执一致"));
+        assertTrue(data.path("上轮尚缺的本机回执（游戏负责）").toString().contains("最终文件与回执一致"));
+        assertTrue(main.instructions().contains("对照轮的 status 只评价本版引用核验"));
         assertEquals("只给协调者的插话", data.path("玩家补充指令").get(1).textValue());
         assertEquals(List.of(5, 6), data.path("玩家补充指令原始步骤号").valueStream().map(JsonNode::intValue).toList());
 

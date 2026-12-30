@@ -400,6 +400,64 @@ class ReferenceStageTest {
         }
     }
 
+    @Test void emptyComparisonGapsAskTheSameCoordinatorWithoutClearingARealIssue() throws Exception {
+        var c = ready(true, BODY, 2);
+        register(c);
+        String page = ORIGIN + "/comparison", issue = "C1 仍需核对原文的适用条件。";
+        var decision = compare();
+        decision.putArray("omissions");
+        var reply = JSON.createObjectNode().put("status", "INCOMPLETE").put("summary", "本轮已逐项对照。")
+                .put("quote", "本轮已逐项对照。");
+        reply.putArray("gaps");
+        reply.set("data", decision);
+        String original = reply.toString();
+        var script = new ResearchPilot.Channel() {
+            int calls;
+            @Override public boolean valid() { return true; }
+            @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                                  boolean independent, int step) {
+                String text = send(request, message, search, independent, step);
+                return new ResearchPilot.Response(text, search ? List.of(calls == 3 ? page : ORIGIN) : List.of());
+            }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                calls++;
+                assertEquals(6, step);
+                assertEquals(calls == 2, independent);
+                assertEquals(calls <= 3, search);
+                if (calls <= 2) {
+                    var audit = table();
+                    ((ObjectNode) audit.at("/rows/0/checks/CORRECTIONS")).put("basis", independent ? "盲核依据" : "初核依据");
+                    return journeyReply(independent ? BLIND : INITIAL, audit);
+                }
+                if (calls == 3) return original;
+                assertEquals(4, calls);
+                assertTrue(message.instructions().contains("仅修复上一份最终交付的格式"));
+                assertTrue(message.instructions().lines().anyMatch(line -> line.contains("对照") && line.contains("gaps")));
+                for (String evidence : List.of(original, page, "初核依据", "盲核依据"))
+                    assertTrue(message.input().contains(evidence), evidence);
+                reply.put("summary", issue).put("quote", issue).withArray("gaps").add(issue);
+                decision.withArray("pending").add("C1");
+                return reply.toString();
+            }
+        };
+        try (var pilot = new ResearchPilot(c.notebook(), HOME, c.profile(), 1, Map.of(6, stage), ignored -> {})) {
+            var result = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(120, TimeUnit.SECONDS);
+            assertEquals(4, script.calls, result.gaps()::toString);
+            assertEquals(2, result.used());
+            assertEquals(6, result.step());
+            assertEquals(ResearchRun.Status.LIMIT, result.status());
+            var event = result.history().getLast();
+            assertEquals(ResearchRun.Action.RETRY, event.action());
+            assertEquals(Meaning.INCOMPLETE, event.report().meaning());
+            assertTrue(event.report().unresolved().contains(issue), result.gaps()::toString);
+            var packet = ReferenceStageArchive.committed(c.notebook(), c.id(), event);
+            assertEquals(event.attempt().calls().coordinator().toString(), packet.at("/coordinator/session").textValue());
+            assertEquals("INCOMPLETE", packet.at("/coordinator/meaning").textValue());
+            assertEquals("C1", packet.at("/coordinator/data/pending/0").textValue());
+            assertEquals("COMPLETE", packet.at("/blind/meaning").textValue());
+        }
+    }
+
     @Test void summaryDoesNotTrustAnUnverifiedClaimOrPlayerSkip() throws Exception {
         var c = ready(false);
         var run = c.run();

@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Recheck;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Use;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Verdict;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -33,6 +34,26 @@ final class ReferenceSubmission {
                 }
             }
         }
+    }
+
+    // A populated comparison with no declared work left needs an unambiguous
+    // hand-off. Ask its author for the missing fields, never infer a verdict.
+    static void comparisonStatus(StageReply reply) throws StageReply.Invalid {
+        if (reply.meaning() != Meaning.INCOMPLETE || !reply.gaps().isEmpty()) return;
+        var data = reply.data();
+        if (!"compare".equals(mode(data)) || !data.path("compared").isArray() || data.path("compared").isEmpty()
+                || !data.path("pending").isArray() || !data.path("pending").isEmpty()
+                || !data.path("omissions").isArray() || !data.path("omissions").isEmpty()) return;
+        for (String name : List.of("rulings", "rechecks")) {
+            if (!data.path(name).isArray()) return;
+            for (var row : data.path(name)) {
+                if (!Verdict.PASS.name().equals(row.path("result").asText().strip())) return;
+            }
+        }
+        throw new StageReply.Invalid("对照填了 INCOMPLETE，但未列出未决事项。请按原证据核对状态。"
+                + "仍有任何疑点时保留 INCOMPLETE，在 gaps 具体说明，补全待核编号或漏引。"
+                + "只有本版引用确已全部核清且无误，才填 COMPLETE 并同步说明结论。"
+                + "本机文件、回执与独立复核由游戏随后检查，不得代报验收。");
     }
 
     private static String mode(JsonNode data) {

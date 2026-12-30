@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -161,6 +162,33 @@ class ReferenceSubmissionTest {
         assertTrue(ReferenceStageIssues.stored(packet.path("issues")).contains("I2-C1-MATHEMATICS"));
         item.put("basis", basis + "\nPrivateOnly");
         invalid(data, false, "data.rows[1].checks.MATHEMATICS.basis");
+    }
+
+    @Test void onlyAnUnexplainedIncompleteComparisonNeedsClarification() throws IOException {
+        var data = (ObjectNode) JSON.readTree("""
+                {"mode":"compare","compared":["R1","C1"],"pending":[],"omissions":[],"rulings":[],
+                 "rechecks":[{"id":"I2-C1-MATHEMATICS","now":"C1","result":"PASS"}]}
+                """);
+        String note = "本轮已逐项核对。";
+        var incomplete = new StageReply(Meaning.INCOMPLETE, note, note, List.of(), data);
+        var issue = assertThrows(StageReply.Invalid.class, () -> ReferenceSubmission.comparisonStatus(incomplete));
+        assertTrue(issue.getMessage().contains("gaps"));
+        assertEquals(Meaning.INCOMPLETE, incomplete.meaning());
+        assertEquals(data, incomplete.data());
+        ReferenceSubmission.comparisonStatus(new StageReply(Meaning.INCOMPLETE, note, note, List.of("核实版本"), data));
+        for (var status : List.of(Meaning.COMPLETE, Meaning.BLOCKED, Meaning.UNCLEAR, Meaning.COLLISION)) {
+            ReferenceSubmission.comparisonStatus(new StageReply(status, note, note, List.of(), data));
+        }
+        for (var key : List.of("pending", "omissions", "rulings", "rechecks")) {
+            var open = data.deepCopy();
+            switch (key) {
+                case "pending" -> open.withArray(key).add("C1");
+                case "omissions" -> open.withArray(key).add(3);
+                case "rulings" -> open.withArray(key).addObject().put("result", "FAIL");
+                default -> ((ObjectNode) open.at("/rechecks/0")).put("result", "PENDING");
+            }
+            ReferenceSubmission.comparisonStatus(new StageReply(Meaning.INCOMPLETE, note, note, List.of(), open));
+        }
     }
 
     @Test void comparisonChecksTheTwoKindsOfDecisionsAndAcceptsOldIssueNumbers() throws IOException {

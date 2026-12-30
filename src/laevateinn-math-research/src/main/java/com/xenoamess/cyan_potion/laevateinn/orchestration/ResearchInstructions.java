@@ -266,6 +266,7 @@ public final class ResearchInstructions {
             本机核对并封存初核表后，调度器另派独立会话盲核。不得自己派代理或替盲核人填表。对照轮须回原文逐项裁决。
             游戏负责正式稿 PDF 的编译与冻结、证据归档、本篇 Git 提交和回读，以及安排补验。无需在工作目录寻找正式仓库或自行提交。
             这些待调度工作不列入 gaps，也不得声称已经完成。不要因工作目录没有正式稿 PDF 就推断归档失败。
+            对照轮的 status 只评价本版引用核验。上轮尚缺的本机回执由游戏在收到对照结论后核对，不要求主笔先取得回执。
             所引文献的原文仍须自行检索核对。来源版本、页序、摘录或稿件依据确实欠缺时，按编号如实列出，不能据此放宽验收。
             """;
 
@@ -497,7 +498,18 @@ public final class ResearchInstructions {
         data.put("玩家补充指令", notes.text());
         data.put("玩家补充指令原始步骤号", notes.steps());
         data.put("人工跳过步骤与缺口", skipped);
-        data.put("本步待处理项", OutboundMaterial.gaps(run.gaps()));
+        var tasks = OutboundMaterial.gaps(run.gaps());
+        if (run.step() == 6) {
+            // These receipts are produced after the writer submits the comparison. Keep
+            // their absence visible without asking the writer to resolve it first.
+            var local = List.of("缺少核验 · " + Check.FINAL_FILES.description(), "缺少核验 · " + Check.COMMIT.description());
+            var outstanding = tasks.stream().filter(local::contains).toList();
+            if (!outstanding.isEmpty()) {
+                data.put("上轮尚缺的本机回执（游戏负责）", outstanding);
+                tasks = tasks.stream().filter(task -> !local.contains(task)).toList();
+            }
+        }
+        data.put("本步待处理项", tasks);
         if (run.step() == 1 || run.step() >= 3 && run.step() <= 6) {
             // The workspace may show just the first page. Put the player's instructions before the manuscript.
             for (String field : List.of("本篇获准资料", "冻结原始材料")) data.putLast(field, data.get(field));

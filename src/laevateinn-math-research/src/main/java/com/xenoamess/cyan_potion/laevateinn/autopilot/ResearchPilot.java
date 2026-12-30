@@ -955,9 +955,12 @@ public final class ResearchPilot implements AutoCloseable {
                     ? "\n本轮填 INCOMPLETE。有漏引或其他可修问题时先用 revise 修稿，否则交初核表，说明尚需独立盲核和对照。"
                     : """
 
-                      逐条核对本版全部书目、引用及支持关系。有待核或修订时填 INCOMPLETE，说明剩余问题。
-                      只有核验完成且当前版本全部无误时才用 COMPLETE。用自己的话说明核验范围、
+                      本轮是引用对照。status 只回答本版全部书目、引用、漏引和旧问题是否已核清并修妥。
+                      有疑点或还需修订时填 INCOMPLETE，在 gaps 写明具体问题，待核编号和漏引分别填入 pending 和 omissions。
+                      逐项查证、裁决和复查后确无遗留问题，填 COMPLETE 和 gaps=[]。用自己的话说明核验范围、
                       裁决依据、修正结果和是否还有遗留问题。
+                      COMPLETE 表示你已完成引用核验。随后游戏才核对最终文件与回执、安排独立复核并决定是否通过。
+                      不得代签验收，也不要仅因这些后续检查尚未执行而填 INCOMPLETE。
                       """;
         }
         if (!blind) contract += CoordinatorDecision.instruction(stage);
@@ -1317,6 +1320,8 @@ public final class ResearchPilot implements AutoCloseable {
                                     round, policies, Map.of());
                             if (coordination != null) coordination.checkDelivery(received.answer(), reviewMaterials);
                             else if (stage instanceof ReferenceStage) {
+                                if (blindAnswer != null && blindAnswer.meaning() == StepReport.Meaning.COMPLETE)
+                                    ReferenceSubmission.comparisonStatus(received.parsed());
                                 ReferenceStage.checkOmissionDelivery(ctx, received.answer(), blindAnswer);
                                 if (blindAnswer == null) {
                                     sources.prepare(received.answer());
