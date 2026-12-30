@@ -29,6 +29,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -42,6 +43,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -1260,6 +1262,45 @@ class ReferenceStageTest {
         assertEquals(List.of(ARXIV, ARXIV), fetched);
         assertTrue(c.heldReplyOnly());
         assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(c.notebook(), c.id(), 1, c.profile(), ARXIV));
+    }
+
+    private enum AfterFailure { CONTINUE, PAUSE, REVOKE }
+
+    @ParameterizedTest @EnumSource(AfterFailure.class)
+    void aFailedLookupLeavesLaterOriginalsEligibleOnlyWhileAuthorized(AfterFailure action) throws Exception {
+        String second = "https://arxiv.org/abs/2401.12346v2";
+        String body = BODY.replace("[1].", "[1]. Every edge has two ends [2].").replace(ORIGIN, ARXIV)
+                + "\n[2] B. Example. Graph edges. 2025. " + second;
+        var ready = ready(true, body, 1);
+        var c = pending(ready.notebook(), ready.profile(), ready.run());
+        var authorized = new AtomicBoolean(true);
+        var fetched = new ArrayList<String>();
+        var events = new ArrayList<String>();
+        boolean proceed = action == AfterFailure.CONTINUE;
+        ReferenceStageSources.obtain(c, (origin, active) -> {
+            assertTrue(active.getAsBoolean());
+            fetched.add(origin);
+            if (ARXIV.equals(origin)) {
+                if (action == AfterFailure.PAUSE) c.notebook().saveRun(c.id(), c.run().pause());
+                if (action == AfterFailure.REVOKE) authorized.set(false);
+                assertEquals(proceed, active.getAsBoolean());
+                throw new IOException("PrivateFailureDetail");
+            }
+            assertEquals(second, origin);
+            return Optional.of(PublicPreprint.verify(origin,
+                    PublicPreprintTest.stamped("2401.12346v2", "Every edge has two ends.")));
+        }, authorized::get, events::add);
+        assertEquals(proceed ? List.of(ARXIV, second) : List.of(ARXIV), fetched);
+        assertTrue(events.stream().noneMatch(s -> s.contains("PrivateFailureDetail") || s.contains(ARXIV)
+                || s.contains(second)));
+        assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(c.notebook(), c.id(), 1, c.profile(), ARXIV));
+        assertEquals(proceed ? SourceDesk.Availability.READY : SourceDesk.Availability.MISSING,
+                SourceDesk.probe(c.notebook(), c.id(), 1, c.profile(), second));
+        if (proceed) {
+            var gaps = ReferenceStageSources.gaps(c, ReferenceStageInventory.read(c));
+            assertEquals("R1 缺原文", gaps.getFirst());
+            assertTrue(gaps.stream().noneMatch(s -> s.contains("R2")));
+        }
     }
 
     @Test void missingRegistrationStopsAutomaticRequestsEvenIfAuditOmitsItsRows() throws Exception {

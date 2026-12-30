@@ -41,14 +41,25 @@ final class ReferenceStageSources {
             for (int i = 0; i < index.origins().size(); i++) {
                 String origin = index.origins().get(i);
                 if (!PublicPreprint.supports(origin)) continue;
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 if (!current.getAsBoolean()) return;
                 if (!SourceDesk.canRegisterPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin)) continue;
                 String id = index.works().get(i).id();
                 progress.accept("正在从 arXiv 获取 " + id + " 的公开原文");
                 c.ensureCurrent();
-                var result = lookup.fetch(origin, current);
-                if (result.isEmpty()) continue;
-                var file = result.get();
+                PublicPreprint file;
+                try {
+                    var result = lookup.fetch(origin, current);
+                    if (result.isEmpty()) continue;
+                    file = result.get();
+                } catch (IOException unavailable) {
+                    // A remote failure belongs to this work. Keep notebook, grant and disk failures
+                    // outside this catch so they still stop the entire acquisition.
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                    if (!current.getAsBoolean()) return;
+                    progress.accept("未能取得 " + id + " 的公开原文，继续核对其他文献");
+                    continue;
+                }
                 c.ensureCurrent();
                 if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
                 if (SourceDesk.registerPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin, file)) {
@@ -58,7 +69,7 @@ final class ReferenceStageSources {
         } catch (InterruptedException cancelled) {
             if (Thread.currentThread().isInterrupted() || current.getAsBoolean()) throw cancelled;
         } catch (IOException | SecurityException unavailable) {
-            // No retry or switch of host. A missing registration follows the regular audit path.
+            // A missing registration follows the regular audit path.
             progress.accept("未能自动取得全部公开原文，继续核对已有资料");
         }
     }
