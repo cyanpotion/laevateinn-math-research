@@ -82,13 +82,17 @@ final class StudioDialogueTest {
     private void type(String value) { value.codePoints().forEachOrdered(room::chatCodePoint); }
 
     private JsonNode awaitReply() throws InterruptedException {
+        // The current chat owns its stream. Its completion is applied by tick(), independently of room progress.
+        int expectedTurns = room.chat.dialogue.turns().size() + 1;
         long until = System.nanoTime() + 15_000_000_000L;
-        while (!room.progress.isEmpty() && System.nanoTime() < until) {
+        while (room.chat.busy() && System.nanoTime() < until) {
             room.tick();
             Thread.sleep(10);
         }
+        assertFalse(room.chat.busy(), room.chat.hint);
         assertTrue(room.progress.isEmpty());
         assertTrue(room.chatOpen());
+        assertEquals(expectedTurns, room.chat.dialogue.turns().size(), room.chat.hint);
         assertEquals("A singleton has no edges.", room.chat.dialogue.turns().getLast().answer());
         assertTrue(room.chat.partial.isEmpty());
         assertEquals(1, calls.size());
@@ -333,6 +337,7 @@ final class StudioDialogueTest {
             room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
             type(secret);
             room.chatKey(GLFW_KEY_ENTER, 0);
+            assertFalse(room.chat.busy());
             assertTrue(room.progress.isEmpty());
             assertFalse(room.chat.hint.contains(secret));
             assertFalse(room.state().toString().contains(secret));
