@@ -16,6 +16,8 @@ final class StudioCanvas {
     final List<Control> controls = new ArrayList<>();
     final BufferedImage frame = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_ARGB);
     private final BufferedImage studio;
+    private BufferedImage backdropSource;
+    private java.awt.image.WritableRaster backdrop;
     private static final java.util.Map<StudioTouch.Expression, BufferedImage> expressions =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -174,6 +176,20 @@ final class StudioCanvas {
         }
     }
 
+    // The room fills the entire logical frame. Reuse its scaled pixels when rendering the deck
+    // under the reveal and again when control returns to the player. Keep only one expression.
+    private void paintBackdrop(BufferedImage source) {
+        if (backdropSource == source) {
+            frame.getRaster().setDataElements(0, 0, backdrop);
+            return;
+        }
+        g.drawImage(source, 0, 0, frame.getWidth(), frame.getHeight(), null);
+        if (source.getTransparency() == Transparency.OPAQUE) {
+            backdrop = frame.copyData(backdrop);
+            backdropSource = source;
+        }
+    }
+
     void paint(ResearchSession s) {
         paint(s, LocalDateTime.now());
     }
@@ -194,7 +210,7 @@ final class StudioCanvas {
                 if (s.picker.showing()) s.picker.paint(this);
                 return;
             }
-            g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
+            paintBackdrop(portrait(s.expression()));
             if (s.executionOpen && s.execution.debugEnabled()) {
                 StudioExecutionPage.paint(this, s);
             } else if (s.drawVisible()) {
