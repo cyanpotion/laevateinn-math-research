@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioOpeningSearchResumeTest {
     private static final String QUESTION = "How many edges does a finite path have?";
     private static final String PAGE = "https://example.org/paths";
-    private static final String DISCARDED = "首答不应成为开题线索";
+    private static final String DRAFT_MARKER = "首轮待核查的标记";
     private static final String REPLY = """
             {"status":"COLLISION","summary":"前作定理一覆盖原题。","quote":"前作定理一覆盖原题。","gaps":[],
              "data":{"channels":"合成目录","terms":"finite paths","limits":"合成样本",
@@ -53,7 +53,7 @@ final class StudioOpeningSearchResumeTest {
                     control.check();
                     requests.add(request);
                     return switch (requests.size()) {
-                        case 1 -> new Result(REPLY.replace("前作定理一覆盖原题", DISCARDED), List.of(), 8, 3);
+                        case 1 -> new Result(REPLY.replace("前作定理一覆盖原题", DRAFT_MARKER), List.of(), 8, 3);
                         case 2 -> new Result(REPLY, List.of(PAGE), 10, 4);
                         default -> fail("Unexpected additional request");
                     };
@@ -102,14 +102,17 @@ final class StudioOpeningSearchResumeTest {
                     run.history().stream().map(ResearchRun.Event::action).toList(), run.gaps()::toString);
             var retry = run.history().get(1).report();
             assertTrue(retry.receipts().isEmpty());
-            assertFalse(retry.reply().contains(DISCARDED));
+            assertFalse(retry.reply().contains(DRAFT_MARKER));
             assertTrue(retry.localGaps().getFirst().contains("缺少可核对的查询或网页来源"));
             assertEquals(2, search.requests.size());
             var first = search.requests.getFirst();
             var next = search.requests.getLast();
             assertNotEquals(first.id(), next.id());
             assertTrue(next.message().instructions().contains("补查后重新交付本步"));
-            assertFalse(next.message().input().contains(DISCARDED));
+            assertFalse(first.message().input().contains(DRAFT_MARKER));
+            assertTrue(next.message().input().contains(DRAFT_MARKER));
+            assertTrue(next.message().input().contains("未采纳的交付草稿"));
+            assertTrue(next.message().input().contains("草稿中的链接不能作为本次检索凭据"));
             assertFalse(next.message().input().contains("上轮开题线索（未核实）"));
             var receipts = BudgetLog.load(profile).receipts();
             assertEquals(List.of(Outcome.FAILED, Outcome.COMPLETED),
@@ -129,6 +132,8 @@ final class StudioOpeningSearchResumeTest {
             assertEquals(next.id().toString(), overlap.source());
             var prior = overlap.location().split("#", 2)[0];
             var record = new String(book.store().readCommittedEvidence(id, prior, 65536).orElseThrow(), UTF_8);
+            assertFalse(record.contains(DRAFT_MARKER));
+            assertFalse(run.history().getLast().report().reply().contains(DRAFT_MARKER));
             assertTrue(record.contains("检索页 1  " + PAGE));
             assertTrue(record.contains("匹配（检索页 1）"));
             assertTrue(book.store().open(id).versions().isEmpty());
