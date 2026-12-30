@@ -128,9 +128,19 @@ class SingleDrawDecisionTest {
         assertTrue(failure.getMessage().contains("已冻结"));
     }
 
+    @ParameterizedTest @ValueSource(strings = {"search_failed", "uncertain"})
+    void aLiveDrawNeverScoresAnUnfinishedSearchEvenWithPerfectPoints(String overlap) throws IOException {
+        var batch = draw(RESPONSE.formatted("5,5,5,5,5,5,5,5", LOCAL + ",").replace("clear", overlap));
+        assertEquals(List.of("T1 检索失败，未评分"), batch.issues());
+        assertEquals(0, batch.pendingCount());
+        assertTrue(batch.faces().isEmpty());
+        assertTrue(batch.report().isEmpty());
+        assertEquals(List.of(batch), pool().batches());
+        assertTrue(pool().latestReveal().isEmpty());
+    }
+
     @ParameterizedTest
     @CsvSource({
-            "clear,   uncertain, 与前作的重合情况待核",
             "clear,   duplicate, 冻结",
             "https://example.org/trees, unknown, 缺少可定位的前作链接",
             "'5,5,5,5,5,5,5,5', '5,5,5,5,null,5,5,5', 八项原分待补",

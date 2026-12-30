@@ -49,7 +49,8 @@ class StudioQueueRecoveredFTest {
             assertThrows(IOException.class, () -> room.notebook.start(rejected.id(), "stable"));
             assertThrows(IOException.class, () -> room.notebook.startReviewed(rejected, "stable", 1));
             press(room, "pool");
-            press(room, "discard_view");
+            press(room, "deck_tab_f");
+            press(room, "deck_row_0");
             assertThrows(IllegalStateException.class, () -> room.queue.act("queue_add"));
             assertThrows(IllegalStateException.class, () -> room.queue.act("queue_open"));
             assertTrue(room.notebook.store().list().isEmpty());
@@ -58,6 +59,7 @@ class StudioQueueRecoveredFTest {
             assertThrows(IOException.class, () -> room.notebook.checkQueued(rejected));
             assertThrows(IOException.class, () -> room.notebook.startQueued(rejected, "stable", 1));
             press(room, "pool");
+            press(room, "deck_row_0");
             assertTrue(room.execute("filter_topics", JSON.createObjectNode().put("conditions", "评级=F"))
                     .path("ok").asBoolean());
             assertEquals(List.of(rejected), room.cards);
@@ -68,6 +70,7 @@ class StudioQueueRecoveredFTest {
             assertEquals(rejected, room.notebook.origin(id).orElseThrow());
             assertFalse(room.researchInProgress());
             press(room, "pool");
+            press(room, "deck_row_0");
             var linked = room.cards.getFirst();
             assertEquals("F", linked.grade());
             assertTrue(StudioCard.guidance(linked).contains("风险"));

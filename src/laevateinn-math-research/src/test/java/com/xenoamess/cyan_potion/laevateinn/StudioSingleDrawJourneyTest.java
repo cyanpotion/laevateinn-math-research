@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -138,12 +139,59 @@ final class StudioSingleDrawJourneyTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void anUnresolvedCandidateKeepsItsReasonAndCanRequestASeparateReview(boolean background) throws Exception {
+    void aFreshUnresolvedSearchIsUnscoredAndCreatesNoPendingCard(boolean background) throws Exception {
         answer = ANSWER.replace("\"clear\"", "\"uncertain\"");
         byte[] mask = drawOnce(background);
         if (background) {
             assertTrue(room.hasDrawResult());
-            press("discard_view");
+            click("draw_view");
+            assertFalse(room.hasDrawResult());
+        }
+        var pool = room.notebook.topics();
+        var batch = pool.batches().getFirst();
+        assertEquals(1, batch.registered());
+        assertEquals(1, batch.failedSearchCount());
+        assertEquals(List.of("T1 检索失败，未评分"), batch.issues());
+        assertTrue(batch.faces().isEmpty());
+        assertTrue(pool.cards().isEmpty());
+        assertTrue(pool.discards().isEmpty());
+        assertFalse(room.state().required("revealing").asBoolean());
+        assertFalse(hasRecheck());
+        assertTrue(room.message.contains("检索失败"), () -> room.message);
+        click("draw_transcript");
+        assertTrue(room.report.contains("T1 检索失败，未评分"));
+        assertTrue(room.report.contains(answer));
+        assertArrayEquals(mask, room.screenshot());
+        assertFalse(room.state().toString().contains(TITLE));
+        press("report_close");
+        room.close();
+        openPool();
+        assertEquals(List.of(batch), room.notebook.topics().batches());
+        assertTrue(room.notebook.topics().latestReveal().isEmpty());
+        assertFalse(room.canReadDrawTranscript());
+        assertEquals(1, calls.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anImportedPendingCandidateKeepsItsReasonAndCanRequestASeparateReview(boolean background) throws Exception {
+        answer = ANSWER.replace("\"clear\"", "\"uncertain\"");
+        prepareRoom();
+        // Replay an old local reply through the presentation path without a new search.
+        var output = new StudioDraw.Output();
+        room.startDraw(1, output, ignored -> {
+            output.accept(answer);
+            var imported = room.notebook.topics().accept(1, FOCUS, List.of(), answer);
+            return new TopicDraw.Result(imported, "实际收录 0 张。");
+        });
+        byte[] mask = room.screenshot();
+        if (background) click("draw_background");
+        await(() -> !room.drawing());
+        if (background) {
+            assertTrue(room.hasDrawResult());
+            press("pool");
+            press("deck_tab_pending");
+            press("deck_row_0");
             assertFalse(hasRecheck());
             press("card_detail");
             assertFalse(hasRecheck());
@@ -151,7 +199,7 @@ final class StudioSingleDrawJourneyTest {
             press("discard_view");
             click("draw_view");
             assertFalse(room.hasDrawResult());
-            assertEquals(1, calls.size());
+            assertTrue(calls.isEmpty());
         }
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
         assertTrue(room.notebook.topics().cards().isEmpty());
@@ -169,6 +217,7 @@ final class StudioSingleDrawJourneyTest {
         assertTrue(room.message.contains("登记 1 题，点「回看实录」查看未收录原因。"), () -> room.message);
         assertTrue(room.message.contains("待核 1 张"), () -> room.message);
         assertFalse(room.message.contains("F 废牌"));
+        if (room.deckOpen()) press("deck_draw");
         click("draw_transcript");
         assertTrue(room.report.contains("请求编号 " + batch.id() + "  ·  目标 1 张"));
         assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，实际收录 0 张。待核 1 张，可继续核查。"));
@@ -177,15 +226,17 @@ final class StudioSingleDrawJourneyTest {
         assertArrayEquals(mask, room.screenshot());
         assertFalse(room.state().toString().contains(TITLE));
         press("report_close");
-        press("discard_view");
+        press("pool");
+        press("deck_tab_pending");
+        press("deck_row_0");
         assertTrue(hasRecheck());
         if (background) press("card_detail");
         click("topic_recheck");
         assertTrue(room.approval.showing(), () -> room.message);
-        assertEquals(1, calls.size());
+        assertTrue(calls.isEmpty());
         click("approval_cancel");
         assertFalse(room.approval.showing());
-        assertEquals(1, calls.size());
+        assertTrue(calls.isEmpty());
         room.close();
 
         openPool();
@@ -195,14 +246,14 @@ final class StudioSingleDrawJourneyTest {
         assertTrue(room.state().path("revealing").asBoolean());
         press("reveal_skip");
         assertTrue(room.notebook.topics().cards().isEmpty());
-        assertEquals(1, calls.size());
+        assertTrue(calls.isEmpty());
     }
 
     private boolean hasRecheck() {
         return room.state().path("controls").valueStream().anyMatch(c -> c.path("id").asText().equals("topic_recheck"));
     }
 
-    private byte[] drawOnce(boolean background) throws Exception {
+    private void prepareRoom() throws Exception {
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.createDirectory(rules.resolve("analysis"));
         var scorer = "analysis/review_topics.py";
@@ -222,8 +273,12 @@ final class StudioSingleDrawJourneyTest {
         advisor.login(owner);
         assertTrue(advisor.followPriority());
         advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
+    }
 
+    private byte[] drawOnce(boolean background) throws Exception {
+        prepareRoom();
         String preview = StudioDraw.prepare(room, room.profile, 1, FOCUS, 1).preview();
+        press("deck_draw");
         click("draw_1");
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);

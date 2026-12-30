@@ -38,6 +38,7 @@ final class StudioReplayTest {
         var before = pool.cards();
         try (var s = new ResearchSession(game, profile, false)) {
             press(s, "pool");
+            press(s, "deck_row_0");
             press(s, "next");
             int index = s.selected;
             var affection = s.career.affection();

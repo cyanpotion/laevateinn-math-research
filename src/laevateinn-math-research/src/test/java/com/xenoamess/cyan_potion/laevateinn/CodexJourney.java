@@ -186,6 +186,7 @@ public final class CodexJourney {
         var draw = new TopicDraw(room.notebook.topics(), owner, room.collection, 1, "图论中的计数", Map.of(),
                 room.notebook.topicShelf(), () -> models.valid(room), search, 1);
         room.execute("press", JSON.createObjectNode().put("id", "pool"));
+        room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
         assertNull(server.pipe);
         room.startDraw(1, output, progress -> draw.run(draw.preview(), progress));
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
@@ -195,7 +196,7 @@ public final class CodexJourney {
         }
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
         assertTrue(checkWire(server, draw.preview(), true, false, List.of(), false).contains("逐一实际打开"));
-        for (String id : List.of("reveal_skip", "card_detail", "card_close", "start")) {
+        for (String id : List.of("reveal_skip", "draw_pool_back", "deck_row_0", "card_detail", "card_close", "start")) {
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
         }
         assertEquals(question, room.question);

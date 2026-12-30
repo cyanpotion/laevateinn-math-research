@@ -447,6 +447,7 @@ public final class TopicDraw {
         if (batch.pendingCount() == 1 && batch.issues().equals(List.of("T1 " + TopicRecheck.MISSING_VISIT))) {
             status = "来源网址缺少本轮打开记录，仍需核查。" + status;
         }
+        if (batch.failedSearchCount() > 0) status = batch.failedSearchCount() + " 题检索失败，未评分。" + status;
         return new Result(batch, "实际收录 " + batch.cards().size() + " 张。" + status);
     }
 

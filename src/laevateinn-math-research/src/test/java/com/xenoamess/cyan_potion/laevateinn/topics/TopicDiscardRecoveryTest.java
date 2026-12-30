@@ -26,7 +26,7 @@ class TopicDiscardRecoveryTest {
         return new TopicPool(profile, profile.resolve("no-rules"));
     }
 
-    private static String reply(int count) {
+    private static String reply(int count, boolean legacy) {
         var result = new JsonMapper().createObjectNode().put("cutoff", "2026-01-01");
         var candidates = result.putArray("candidates");
         for (int i = 1; i <= count; i++) {
@@ -36,19 +36,27 @@ class TopicDiscardRecoveryTest {
                     .put("reason", "核查计数公式").put("condition", "复核边界").put("overlap", "clear");
             var points = row.putArray("points");
             for (int j = 0; j < 8; j++) points.add(4);
-            if (i == 1 || i == 4 || i == 6 || i == 9) row.put("freeze", "前作已覆盖");
-            else if (i != 2 && i != 7) row.put("overlap", "uncertain");
+            if (i == 1 || i == 4 || i == 6 || i == 9) {
+                row.put("overlap", "duplicate").put("freeze", "前作已覆盖");
+            } else if (i != 2 && i != 7) {
+                if (legacy) row.put("overlap", "uncertain");
+                else {
+                    row.put("overlap", "search_failed").put("reason", "检索失败，未评分");
+                    points.removeAll();
+                    for (int j = 0; j < 8; j++) points.addNull();
+                }
+            }
         }
         return result.toString();
     }
 
-    @Test void tenRegisteredTwoAdmittedFourPendingAndFourFrozenRemainReplayableAfterRecovery() throws IOException {
+    @Test void recoveryNeverRecreatesFailedSearchesAsDiscardedCards() throws IOException {
         var calls = new AtomicInteger();
         var pool = new TopicPool(profile, RULES);
         var draw = new TopicDraw(pool, UUID.randomUUID(), profile.resolve("shelf"), 10, "图论",
                 Map.of(), List::of, () -> true, request -> {
                     assertEquals(1, calls.incrementAndGet());
-                    return reply(10);
+                    return reply(10, false);
                 });
         var result = draw.run(draw.preview(), ignored -> {});
         var batch = result.batch();
@@ -56,6 +64,32 @@ class TopicDiscardRecoveryTest {
         assertEquals(draw.requestId().toString(), batch.id(), result::message);
         assertEquals(10, batch.target());
         assertEquals(10, batch.registered(), result::message);
+        assertEquals(List.of("树的计数 2", "树的计数 7"), batch.cards().stream().map(Card::title).toList());
+        assertEquals(List.of("树的计数 1", "树的计数 4", "树的计数 6", "树的计数 9"),
+                batch.discards().stream().map(Card::title).toList());
+        assertEquals(8, batch.issues().size());
+        assertEquals(0, batch.pendingCount());
+        assertEquals(4, batch.rejectedCount());
+        assertEquals(6, batch.faces().size());
+        for (int n : List.of(3, 5, 8, 10)) assertTrue(batch.issues().contains("T" + n + " 检索失败，未评分"));
+
+        var state = profile.resolve("topics/pool.json");
+        var root = new JsonMapper().readTree(Files.readString(state));
+        ((ObjectNode) root.path("batches").get(0)).remove("discards");
+        Files.writeString(state, root.toString());
+        var reopened = reopen();
+        assertEquals(batch, reopened.latestReveal().orElseThrow());
+        assertEquals(batch.discards(), reopened.discards());
+        assertEquals(batch.discards().getFirst(), reopened.rescue(batch.discards().getFirst().id()));
+        assertEquals(batch, reopen().latestReveal().orElseThrow());
+        assertEquals(1, calls.get());
+    }
+
+    @Test void legacyDrawKeepsFourPendingAndFourFrozenCardsAfterRecovery() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var batch = pool.accept(10, "图论", List.of(), reply(10, true));
+        assertEquals(10, batch.target());
+        assertEquals(10, batch.registered());
         assertEquals(List.of("树的计数 2", "树的计数 7"), batch.cards().stream().map(Card::title).toList());
         assertEquals(batch.cards(), pool.cards());
         assertEquals(8, batch.discards().size());
@@ -118,12 +152,11 @@ class TopicDiscardRecoveryTest {
         assertEquals(faces, replay.faces());
         assertEquals(batch.discards(), replay.discards());
         assertEquals(2, replay.cards().size());
-        assertEquals(1, calls.get());
         assertEquals(batch.selectionSummary(), Files.readString(Path.of(batch.report()).resolveSibling("selection.txt")));
     }
 
     @Test void oldAllFBatchUsesItsArchivedCandidateAndKeepsTheSameIdAfterRescue() throws IOException {
-        var batch = new TopicPool(profile, RULES).accept(1, "图论", List.of(), reply(1));
+        var batch = new TopicPool(profile, RULES).accept(1, "图论", List.of(), reply(1, true));
         assertTrue(batch.cards().isEmpty());
         assertEquals(1, batch.discards().size());
         assertEquals(batch.discards(), batch.faces());

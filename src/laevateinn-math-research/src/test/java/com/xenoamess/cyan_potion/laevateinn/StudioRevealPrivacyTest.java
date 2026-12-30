@@ -63,6 +63,7 @@ class StudioRevealPrivacyTest {
                 assertEquals(before, pool.inventory());
             }
 
+            press(room, "deck_row_0");
             // A pre-existing grade filter could reveal the new grade through its match count.
             room.execute("filter_topics", JSON.createObjectNode().put("conditions", "评级=" + badge));
             room.showBatch(batch);

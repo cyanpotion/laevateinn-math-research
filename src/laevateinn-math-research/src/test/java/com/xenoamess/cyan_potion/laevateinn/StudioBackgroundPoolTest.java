@@ -9,6 +9,7 @@ import java.awt.Rectangle;
 import java.nio.file.Path;
 import java.util.List;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioBackgroundPoolTest {
@@ -43,6 +44,9 @@ final class StudioBackgroundPoolTest {
             s.progress = "";
             canvas.paint(s);
             assertNull(canvas.find("draw_view"));
+            assertNotNull(canvas.find("deck_draw"));
+            s.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
+            canvas.paint(s);
             for (var id : List.of("draw_10", "draw_30", "draw_100")) assertTrue(canvas.find(id).nativeOnly(), id);
         }
     }

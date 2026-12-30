@@ -82,6 +82,7 @@ final class StudioDrawHistoryNavigationTest {
         var output = new StudioDraw.Output();
         try (var room = new ResearchSession(home, home.resolve("player"), false)) {
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
             room.startDraw(1, output, progress -> {
                 finish.await();
                 return new TopicDraw.Result(null, "离线样本已结束。");

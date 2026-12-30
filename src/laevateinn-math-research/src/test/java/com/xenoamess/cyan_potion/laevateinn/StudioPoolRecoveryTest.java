@@ -34,6 +34,7 @@ class StudioPoolRecoveryTest {
         try (var room = new ResearchSession(home, profile, false)) {
             press(room, "pool");
             assertFalse(room.state().path("poolFiltered").asBoolean());
+            press(room, "deck_row_0");
             press(room, "trash_view");
             room.execute("filter_topics", conditions);
             assertEquals(original.id(), room.cards.getFirst().id());

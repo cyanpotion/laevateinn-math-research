@@ -86,6 +86,7 @@ public final class FullJourneyDraw {
             var prompts = new ArrayDeque<Prompt>();
             room.editor = (label, text, accept) -> prompts.add(new Prompt(text, accept));
             press(room, "pool");
+            press(room, "deck_draw");
             var draw = room.state().path("controls").valueStream()
                     .filter(c -> ("draw_" + count).equals(c.path("id").textValue())).findFirst().orElseThrow();
             assertTrue(draw.path("nativeOnly").asBoolean());
@@ -120,6 +121,8 @@ public final class FullJourneyDraw {
             press(room, "reveal_skip");
             assertEquals(count, room.state().path("cards").intValue());
             assertTrue(room.notebook.store().list().isEmpty());
+            press(room, "draw_pool_back");
+            press(room, "deck_row_0");
             room.execute("filter_topics", JSON.createObjectNode().put("conditions", "来源=抽取\n关键词=" + title));
             assertEquals(1, room.state().path("cards").intValue());
             press(room, "card_detail");

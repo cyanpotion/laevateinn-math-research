@@ -719,6 +719,7 @@ final class FullJourneyTest {
         var card = drawAndStart(paths(), "stable", 10, ResearchRun.UNLIMITED);
         try (var room = new ResearchSession(home, profile, false)) {
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            room.execute("press", JSON.createObjectNode().put("id", "deck_row_0"));
             room.execute("filter_topics", JSON.createObjectNode().put("conditions", "来源=抽取\n开题=是"));
             assertEquals(1, room.state().path("cards").intValue());
             room.execute("press", JSON.createObjectNode().put("id", "start"));

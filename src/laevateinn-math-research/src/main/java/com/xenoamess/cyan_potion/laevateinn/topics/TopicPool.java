@@ -122,6 +122,7 @@ public final class TopicPool {
             targets = Collections.unmodifiableMap(new LinkedHashMap<>(targets));
         }
 
+        public int failedSearchCount() { return (int) issues.stream().filter(TopicPool::failedSearch).count(); }
         public int pendingCount() { return (int) discards.stream().filter(Card::pendingReview).count(); }
         public int rejectedCount() { return discards.size() - pendingCount(); }
 
@@ -142,6 +143,7 @@ public final class TopicPool {
                     .append(" 题，实际收录 ").append(cards.size()).append(" 张");
             if (cards.size() > target) out.append("，超过目标 ").append(cards.size() - target).append(" 张");
             else if (deficit() > 0) out.append("，比目标少 ").append(deficit()).append(" 张");
+            if (failedSearchCount() > 0) out.append("，检索失败未评分 ").append(failedSearchCount()).append(" 题");
             if (pendingCount() > 0) out.append("，待核 ").append(pendingCount()).append(" 张（可继续核查）");
             if (rejectedCount() > 0) out.append("，另有 F 废牌 ").append(rejectedCount()).append(" 张（未入池）");
             out.append("。");
@@ -572,9 +574,11 @@ public final class TopicPool {
                 旧题未开写时可复评，须注明 previousId、previousBatchId（原卡的 batchId，手录初评为空串）和 change。
                 资料不足时按实际情况登记，不得虚构检索、来源或复核。本轮是初评，每题只交一行，独立复核另行核对。
                 只返回 JSON 对象，cutoff 为实际检索截止日 YYYY-MM-DD，candidates 为数组，每项字段如下。
-                title 题名，question 精确问题，field 主领域，source 前作原文 URL，evidence 实读位置、差异、证据、风险与未查范围，
-                overlap 仅判定与已有结果的重合。查到已被覆盖填 duplicate，未能排除重合填 uncertain。
-                只有实查前作、别名和更强结果，能具体说明未覆盖的差异时才填 clear。证明难度与可行性另记入证据和评分。
+                title 题名，question 精确问题，field 主领域，source 前作原文 URL，evidence 实读位置、差异、证据、风险与未查范围。
+                按每题实际主学科在 evidence 开头标一个 arXiv 数学分类号，例如 "[math.CO] "。跨学科选主类，无法判断则略过。
+                分类号只用于题卡展示，不得修改 field、审核结论或评分。
+                完成本题检索后，overlap 只记录本次查重结论。查到主问已解决填 duplicate，未发现已有解填 clear。
+                检索失败只登记 search_failed，不打分。证明难度与可行性另记入证据和评分。
                 points 为问题动机、新增内容、数学后果、适用范围、文献排查、先导证据、
                 证明路线、形式化可行性八项 0–5 整数的数组，缺项用 null。confidence 取高、中、低，freeze 填冻结理由或空串。
                 每个候选都填布尔字段 "localDecision":true，省略 decision。两者同时出现会被拒收。
@@ -629,6 +633,13 @@ public final class TopicPool {
         List<TopicReview.Row> rows = new ArrayList<>();
         for (int i = 0; i < candidates.size(); i++) {
             String key = "T" + (i + 1);
+            String overlap = detail(candidates.get(i), "overlap", "");
+            // An offline archive or a legacy follow-up may contain the old three-way verdict.
+            // A live draw must finish the search before scoring. Never convert a failed query to a card.
+            if (overlap.equals("search_failed") || (reservation != null && pending == null && overlap.equals("uncertain"))) {
+                issues.add(key + SEARCH_FAILED);
+                continue;
+            }
             try {
                 rows.add(TopicReview.parse(key, candidates.get(i)));
             } catch (IllegalArgumentException invalid) {
@@ -731,7 +742,7 @@ public final class TopicPool {
             for (String issue : issues) {
                 int n = issueNumber(issue);
                 var item = candidates.path(n - 1);
-                if ("uncertain".equals(detail(item, "overlap", "")) && detail(item, "freeze", "").isEmpty()
+                if (!failedSearch(issue) && "uncertain".equals(detail(item, "overlap", "")) && detail(item, "freeze", "").isEmpty()
                         && !state.frozen.contains(key(detail(item, "title", "")))
                         && !state.frozen.contains(key(detail(item, "question", "")))) {
                     unscoredPending.add(n);
@@ -839,6 +850,12 @@ public final class TopicPool {
         return savedBatch;
     }
 
+    private static final String SEARCH_FAILED = " 检索失败，未评分";
+
+    private static boolean failedSearch(String issue) {
+        return issue.equals("T" + issueNumber(issue) + SEARCH_FAILED);
+    }
+
     // Archive recovery follows the original issue. Never apply today's scoring or frozen list.
     private static List<Card> discarded(String id, List<String> issues, JsonNode candidates) {
         return discarded(id, issues, candidates, Map.of(), Set.of());
@@ -850,7 +867,7 @@ public final class TopicPool {
         List<Card> result = new ArrayList<>();
         for (String issue : issues) {
             int n = issueNumber(issue);
-            if (n < 1 || n > candidates.size()) continue;
+            if (n < 1 || n > candidates.size() || failedSearch(issue)) continue;
             var item = candidates.get(n - 1);
             String title = detail(item, "title", "");
             String question = detail(item, "question", "");

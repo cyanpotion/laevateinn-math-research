@@ -116,6 +116,7 @@ class StudioTransferTest {
             assertEquals(id, room.paper.id());
             assertEquals(1, room.edition);
             press(room, "pool");
+            press(room, "deck_row_0");
             press(room, "start");
             assertEquals(id, room.paper.id());
             press(room, "settings");

@@ -105,8 +105,10 @@ class TopicActualCountTest {
     }
 
     @Test void aLargeReplyKeepsEveryQualifiedCardAndReplaysLateIssuesWithoutAnotherSearch() throws IOException {
-        String reply = response(10_001, candidate(1), candidate(10_003).put("overlap", "uncertain"),
-                candidate(10_004).put("points", "invalid"));
+        var failed = candidate(10_003).put("overlap", "search_failed").put("reason", "检索失败，未评分");
+        var points = failed.putArray("points");
+        for (int i = 0; i < 8; i++) points.addNull();
+        String reply = response(10_001, candidate(1), failed, candidate(10_004).put("points", "invalid"));
         var calls = new AtomicInteger();
         var draw = new TopicDraw(pool(), UUID.randomUUID(), profile.resolve("shelf"), 10, "图论",
                 Map.of(), List::of, () -> true, request -> {
@@ -119,14 +121,18 @@ class TopicActualCountTest {
         assertEquals(10, batch.target());
         assertEquals(10_001, batch.cards().size());
         for (int i = 0; i < batch.cards().size(); i++) assertEquals("Topic " + (i + 1), batch.cards().get(i).title());
-        assertEquals(List.of("T10002 与本批 T1 重复", "T10003 与前作的重合情况待核", "T10004 缺少八维原分"),
+        assertEquals(List.of("T10002 与本批 T1 重复", "T10003 检索失败，未评分", "T10004 缺少八维原分"),
                 batch.issues());
-        assertEquals(List.of("F", "待核", "F"), batch.discards().stream().map(TopicPool.Card::grade).toList());
+        assertEquals(List.of("F", "F"), batch.discards().stream().map(TopicPool.Card::grade).toList());
+        assertEquals(List.of("Topic 1", "Topic 10004"), batch.discards().stream().map(TopicPool.Card::title).toList());
         var directory = profile.resolve("topics").resolve(draw.requestId().toString());
         assertEquals(reply, Files.readString(directory.resolve("research.json")));
         assertEquals(batch.selectionSummary(), Files.readString(directory.resolve("selection.txt")));
         for (String name : List.of("proposals.tsv", "candidates.tsv", "reviews.tsv")) {
-            assertEquals(10_004, Files.readString(directory.resolve(name)).lines().count());
+            String table = Files.readString(directory.resolve(name));
+            assertEquals(10_003, table.lines().count());
+            assertTrue(table.contains("\"T10002\""));
+            assertFalse(table.contains("\"T10003\""));
         }
         var reopened = pool();
         assertEquals(batch, reopened.latestReveal().orElseThrow());

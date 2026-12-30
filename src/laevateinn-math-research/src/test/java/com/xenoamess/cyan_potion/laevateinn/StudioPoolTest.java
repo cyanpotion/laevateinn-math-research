@@ -271,6 +271,7 @@ class StudioPoolTest {
             press(s, "start");
             String original = s.paper.id();
             press(s, "pool");
+            press(s, "deck_row_0");
             assertEquals("已开题", StudioPool.status(s.cards.getFirst()));
             assertFalse(visible(s, "trash"));
             press(s, "start");

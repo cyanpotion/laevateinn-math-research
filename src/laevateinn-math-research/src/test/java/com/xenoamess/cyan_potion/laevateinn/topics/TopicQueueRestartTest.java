@@ -83,7 +83,7 @@ class TopicQueueRestartTest {
         var middle = original.entries().get(1);
         var last = original.entries().getLast();
         try (var room = new ResearchSession(home, profile, false)) {
-            press(room, "pool", "next", "trash");
+            press(room, "pool", "deck_row_0", "next", "trash");
             assertEquals(List.of(first, last), queue.read().entries());
             press(room, "trash_view", "restore", "trash_view");
             assertEquals(2, room.state().path("poolQueueSize").asInt());

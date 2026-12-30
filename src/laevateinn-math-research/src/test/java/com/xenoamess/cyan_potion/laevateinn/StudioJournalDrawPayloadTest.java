@@ -78,6 +78,7 @@ final class StudioJournalDrawPayloadTest {
         fixture.start();
         try {
             open(StudioExecution.Mode.DIRECT, fixture.getAddress().getPort());
+            click("deck_draw");
             click("draw_1");
             room.chatText("图论");
             click("form_confirm");

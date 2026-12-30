@@ -32,6 +32,7 @@ final class StudioSingleDrawRouteTest {
             var prompts = new ArrayList<Prompt>();
             room.editor = (title, initial, accept) -> prompts.add(new Prompt(title, initial, accept));
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
             var single = room.state().path("controls").valueStream()
                     .filter(c -> "draw_1".equals(c.path("id").asText())).findFirst().orElseThrow();
             assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", single.path("x").asInt())

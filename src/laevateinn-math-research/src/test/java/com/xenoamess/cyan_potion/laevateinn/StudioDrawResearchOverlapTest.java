@@ -144,6 +144,7 @@ final class StudioDrawResearchOverlapTest {
     @ParameterizedTest @EnumSource(First.class)
     void approvedDrawAndOpeningSettleSeparately(First first) throws Exception {
         click("pool");
+        click("deck_draw");
         click("draw_1");
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);

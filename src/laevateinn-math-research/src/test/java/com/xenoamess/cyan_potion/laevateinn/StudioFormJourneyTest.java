@@ -35,7 +35,7 @@ final class StudioFormJourneyTest {
 
     @Test void handwrittenCardUsesTheLocalSelectionAndBlocksUnderlyingPoolCommands() throws IOException {
         click("pool");
-        var trash = point("trash_view");
+        var trash = point("deck_tab_trash");
         openForm("add");
         byte[] mask = room.screenshot();
         assertTrue(mask.length > 0);
@@ -86,6 +86,7 @@ final class StudioFormJourneyTest {
         room.advisor.seedModels(room.advisor.profiles().getFirst(),
                 List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
         click("pool");
+        click("deck_draw");
         openForm("draw_10");
         int firstScope = room.textScope();
         room.chatKey(GLFW_KEY_ESCAPE, 0);

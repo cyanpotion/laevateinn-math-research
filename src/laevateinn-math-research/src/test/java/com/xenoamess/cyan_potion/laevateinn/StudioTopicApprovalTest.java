@@ -59,10 +59,11 @@ final class StudioTopicApprovalTest {
     private void preview() {
         // The native text editor handles only the focus. The fixed request stays inside the game.
         room.approval.bind((title, initial, accept) -> {
-            assertTrue(title.contains("选题方向"), title);
+            assertTrue(title.contains("综合池") && title.contains("选题要求"), title);
             accept.accept(FOCUS);
         });
         room.editor = room.approval;
+        room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
         click("draw_10");
         assertTrue(room.approval.showing(), () -> room.message);
         assertFalse(room.researchInProgress());

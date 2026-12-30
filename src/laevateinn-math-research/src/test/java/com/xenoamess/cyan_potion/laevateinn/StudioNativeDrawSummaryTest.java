@@ -113,6 +113,7 @@ final class StudioNativeDrawSummaryTest {
             var accounts = SyntheticAccounts.restore(profile, ignored -> SyntheticAccounts.Refresh.OK);
             accounts.select(owner);
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
             var posts = new LinkedBlockingQueue<HttpExchange>();
             CodexRoundProbeTest.runLocal(home.resolve("native"), accounts.accessToken(owner), true, posts::add, server -> {
                 var output = new StudioDraw.Output();

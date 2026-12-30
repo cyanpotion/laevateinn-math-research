@@ -113,6 +113,7 @@ final class StudioSingleDrawPriorityTest {
         click("accounts");
         var oldUp = point("account_up_1");
         click("pool");
+        click("deck_draw");
         click("draw_1");
         click("form_confirm");
         click("approval_confirm");

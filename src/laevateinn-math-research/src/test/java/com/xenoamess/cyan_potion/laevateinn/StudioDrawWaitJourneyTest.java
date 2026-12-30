@@ -298,6 +298,7 @@ final class StudioDrawWaitJourneyTest {
     }
 
     private void preview(int target) {
+        if (!room.drawPoolOpen()) room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
         click("draw_" + target);
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);
@@ -543,17 +544,21 @@ final class StudioDrawWaitJourneyTest {
     }
 
     private Batch confirmRecheck(Reply reply) throws Exception {
-        completeDraw(1, new Reply(topics(1, 1).replace("\"clear\"", "\"uncertain\"")));
-        var original = room.notebook.topics().latestReveal().orElseThrow();
+        // Import the old, unreserved format. A fresh search no longer creates pending cards.
+        var original = room.notebook.topics().accept(1, FOCUS, List.of(),
+                topics(1, 1).replace("\"clear\"", "\"uncertain\""));
+        room.close();
+        openRoom();
         assertEquals(1, original.pendingCount());
-        room.execute("press", JSON.createObjectNode().put("id", "discard_view"));
+        room.execute("press", JSON.createObjectNode().put("id", "deck_tab_pending"));
+        room.execute("press", JSON.createObjectNode().put("id", "deck_row_0"));
         assertNull(control("discard_rescue"));
         click("topic_recheck");
-        assertEquals(1, calls.size());
+        assertTrue(calls.isEmpty());
         replies.add(reply);
         click("approval_confirm");
         assertTrue(room.drawWait.rechecking());
-        await(() -> calls.size() == 2);
+        await(() -> calls.size() == 1);
         assertNotEquals(original.id(), calls.getLast().clientId());
         assertTrue(room.drawStatus().contains("复核原题"), room::drawStatus);
         return original;
@@ -578,11 +583,12 @@ final class StudioDrawWaitJourneyTest {
         openRoom();
         assertEquals(List.of(original), room.notebook.topics().batches());
         assertEquals(original.discards(), room.notebook.topics().discards());
-        room.execute("press", JSON.createObjectNode().put("id", "discard_view"));
+        room.execute("press", JSON.createObjectNode().put("id", "deck_tab_pending"));
+        room.execute("press", JSON.createObjectNode().put("id", "deck_row_0"));
         assertEquals("待核", room.state().path("badge").asText());
         assertNotNull(control("topic_recheck"));
         assertNull(control("discard_rescue"));
-        assertEquals(2, calls.size());
+        assertEquals(1, calls.size());
         assertTrue(status.contains("复核原题"), status);
         assertTrue(message.contains("待核"), message);
     }
@@ -607,7 +613,8 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(List.of(original, verified), pool.batches());
         assertEquals(1, verified.rejectedCount());
         assertEquals(original.discards().getFirst().id(), verified.discards().getFirst().id());
-        room.execute("press", JSON.createObjectNode().put("id", "discard_view"));
+        room.execute("press", JSON.createObjectNode().put("id", "deck_tab_f"));
+        room.execute("press", JSON.createObjectNode().put("id", "deck_row_0"));
         assertEquals("F", room.state().path("badge").asText());
         assertNull(control("topic_recheck"));
         room.execute("press", JSON.createObjectNode().put("id", "card_detail"));
@@ -615,7 +622,7 @@ final class StudioDrawWaitJourneyTest {
         room.execute("press", JSON.createObjectNode().put("id", "discard_rescue"));
         assertEquals(verified.discards(), pool.cards());
         assertEquals(List.of(original, verified), pool.batches());
-        assertEquals(2, calls.size());
+        assertEquals(1, calls.size());
     }
 
     private void reconnect(Reply lost, Reply resumed, int[] empty) throws InterruptedException {

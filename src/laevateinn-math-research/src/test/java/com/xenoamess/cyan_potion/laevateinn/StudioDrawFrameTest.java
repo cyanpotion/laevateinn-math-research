@@ -28,6 +28,7 @@ final class StudioDrawFrameTest {
         room = new ResearchSession(home, profile, desktop);
         room.audioVisible(true, true);
         room.execute("press", JSON.createObjectNode().put("id", "pool"));
+        room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
         room.startDraw(10, new StudioDraw.Output(), progress -> {
             new CountDownLatch(1).await(); // Interruptible stand-in for a pending response.
             throw new AssertionError();

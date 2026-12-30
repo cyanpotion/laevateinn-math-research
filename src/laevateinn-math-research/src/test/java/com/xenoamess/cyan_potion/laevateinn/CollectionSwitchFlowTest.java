@@ -39,6 +39,7 @@ final class CollectionSwitchFlowTest {
             press(room, "pool");
             assertEquals(alpha, room.cards.getFirst().paperId());
             // A linked card cannot be restarted as a duplicate in an empty collection.
+            press(room, "deck_row_0");
             assertThrows(IllegalArgumentException.class, () -> press(room, "start"));
             assertTrue(room.notebook.store().list().isEmpty());
             beta = write(room, "Counting triples", "How many triples?", "Triples only.");
@@ -54,6 +55,7 @@ final class CollectionSwitchFlowTest {
             assertEquals(beta, room.cards.getFirst().paperId());
             assertEquals(alpha, room.cards.getLast().paperId());
             press(room, "pool");
+            press(room, "deck_row_0");
             assertThrows(IllegalArgumentException.class, () -> press(room, "start"));
             press(room, "next");
             press(room, "start");

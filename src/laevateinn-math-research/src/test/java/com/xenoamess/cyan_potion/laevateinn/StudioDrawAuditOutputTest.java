@@ -145,6 +145,7 @@ final class StudioDrawAuditOutputTest {
             throws Exception {
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
             var id = UUID.randomUUID();
             var output = new StudioDraw.Output();
             output.bind(id);

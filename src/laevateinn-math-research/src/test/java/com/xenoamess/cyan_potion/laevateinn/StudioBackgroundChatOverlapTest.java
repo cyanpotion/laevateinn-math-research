@@ -187,6 +187,7 @@ final class StudioBackgroundChatOverlapTest {
     void returnToTheLiveDrawBeforeEitherStreamCompletes(First first, @TempDir Path home) throws Exception {
         var owner = openRoom(home);
         click("pool");
+        click("deck_draw");
         click("draw_1");
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);

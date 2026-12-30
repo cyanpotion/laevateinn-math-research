@@ -86,6 +86,8 @@ final class StudioMenuTest {
             key(session, "ESCAPE", "ROOM");
             press(session, "more", "MORE");
             key(session, "ALT+2", "POOL");
+            assertTrue(session.state().required("deckOpen").asBoolean());
+            session.execute("add_topic", JSON.createObjectNode().put("title", "Paths").put("question", "Count paths."));
             key(session, "TAB", "POOL");
             assertTrue(session.state().path("trash").asBoolean());
             key(session, "TAB", "POOL");

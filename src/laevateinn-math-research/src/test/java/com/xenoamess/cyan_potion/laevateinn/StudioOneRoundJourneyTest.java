@@ -80,6 +80,7 @@ final class StudioOneRoundJourneyTest {
         assertTrue(advisor.followPriority());
         advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
         click("pool");
+        click("deck_draw");
         assertFalse(room.drawing());
         assertEquals(SCHEDULE, room.schedule);
     }
