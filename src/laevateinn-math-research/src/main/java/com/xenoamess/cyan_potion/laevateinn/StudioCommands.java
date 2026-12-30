@@ -60,7 +60,7 @@ final class StudioCommands {
                     + "reader_hit_prev or reader_mark_next when visible. Check state.page, bookmarkCount, bookmarked "
                     + "and matchingPages. Chinese companion reading (reading_open and all reading_* actions) is desktop-only. "
                     + "While opening or using it, screenshots are masked and only quit is available through automation. "
-                    + "Only desktop users can use help_submit, submit_note, preprint_open, preprint_edit, zenodo_credentials and zenodo_publish. "
+                    + "Only desktop users can use help_submit, submit_note, submit_copy, submit_original, preprint_open, preprint_edit, zenodo_credentials and zenodo_publish. "
                     + "Publication conversations (submit_ask, preprint_talk, preprint_ask, steer), preprint_draft, preprint_path, "
                     + "preprint_report, browser actions and receipts are private. While either conversation is open, "
                     + "screenshots are masked and only quit is available through automation. "

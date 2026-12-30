@@ -18,6 +18,20 @@ class StudioPublicationTimelineTest {
         return new Entry(UUID.randomUUID(), Instant.parse("2026-01-15T12:34:00Z"), 2, kind, text);
     }
 
+    @Test void copySelectionSummarizesTheFileButLeavesApprovalAndOriginalEvidenceIntact() {
+        String sha = "01ab".repeat(16);
+        String label = "投稿副本 submission.pdf · 3 页 · SHA-256 " + sha;
+        var selected = entry("COPY_SELECTED", label + "\n本版投稿目标校验  " + "dead".repeat(16));
+        var text = StudioPublicationTimeline.transcript(new Log(Path.of("book"), List.of(selected)));
+        assertTrue(text.contains("投稿副本 · 3 页 · 编号 01ab01ab01"), text);
+        assertFalse(text.contains("dead"));
+        assertFalse(text.contains(sha));
+        assertTrue(selected.text().contains(sha));
+        var approved = entry("ACTION_APPROVED", label);
+        assertTrue(StudioPublicationTimeline.transcript(new Log(Path.of("book"), List.of(approved))).contains(sha));
+        assertEquals("请重新选择", StudioPublicationTimeline.copySummary("请重新选择"));
+    }
+
     @Test void onlyTheTopLevelReplyIsVisibleAtEveryBoundary() {
         String json = """
                 {"action":{"reply":"hidden","value":"hidden"},"reply":"核对\\n\\"题名\\"\\\\LaTeX\\u3002\\uD83C\\uDF33","draft":"hidden"}

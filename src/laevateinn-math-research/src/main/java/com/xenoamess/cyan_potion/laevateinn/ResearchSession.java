@@ -1830,6 +1830,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         editor.request(title, initial, checkedInput(edit));
     }
 
+    void editPdfPath(String title, Edit edit) {
+        edit(title, "", edit);
+        if (editor == approval && form.showing()) {
+            form.pdfPicker(picked -> pdfChooser.accept((path, warning) ->
+                    accountUpdate(() -> picked.complete(path, warning))));
+        }
+    }
+
     private Consumer<String> checkedInput(Edit edit) {
         var origin = screen;
         var book = paper;
@@ -2076,7 +2084,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "zenodo_credentials" -> StudioPreprintEntry.credentials(this);
             case "help_submit" -> StudioSubmissionDesk.open(this);
             case "submit_ask", "submit_browser", "submit_receipt", "submit_check", "submit_review",
-                    "submit_reload", "submit_path", "submit_note" -> submission.press(id);
+                    "submit_reload", "submit_path", "submit_note", "submit_copy", "submit_original" -> submission.press(id);
             case "preprint_open" -> StudioPreprintEntry.open(this);
             case "preprint_talk" -> StudioPreprintDesk.open(this);
             case "preprint_ask", "preprint_report", "preprint_draft", "preprint_path" -> preprint.press(id);
@@ -2167,7 +2175,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         });
             }
             case "import" -> {
-                edit("本机 PDF 绝对路径  ·  选择文件或粘贴路径，确认后导入只读副本", "", value -> {
+                editPdfPath("本机 PDF 绝对路径  ·  选择文件或粘贴路径，确认后导入只读副本", value -> {
                     Path path = Path.of(value.strip().replaceAll("^\"|\"$", ""));
                     if (!path.isAbsolute()) throw new IllegalArgumentException();
                     Paper imported;
@@ -2180,10 +2188,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     refresh();
                     open(imported, 0, 0);
                 });
-                if (editor == approval && form.showing()) {
-                    form.pdfPicker(picked -> pdfChooser.accept((path, warning) ->
-                            accountUpdate(() -> picked.complete(path, warning))));
-                }
             }
             case "folder" -> openPaperFolder();
             case "usage" -> Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));

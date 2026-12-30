@@ -28,6 +28,16 @@ final class StudioPublicationTimeline {
     private int shown;
     private boolean follow = true;
 
+    // Only the local picker receipt gets a short display label. Preserve full hashes on upload approvals.
+    static String copySummary(String receipt) {
+        String label = receipt.lines().findFirst().orElse("");
+        String marker = " · SHA-256 ";
+        int at = label.lastIndexOf(marker);
+        if (at < 0 || label.length() != at + marker.length() + 64) return label;
+        return label.substring(0, at).replace("投稿副本 submission.pdf", "投稿副本")
+                + " · 编号 " + label.substring(at + marker.length(), at + marker.length() + 10);
+    }
+
     static String transcript(Log log) {
         var out = new StringBuilder();
         for (var e : log.entries()) {
@@ -44,6 +54,8 @@ final class StudioPublicationTimeline {
                 case "PROPOSED" -> "博士建议";
                 case "CHECKED" -> "作者核对";
                 case "MANUAL" -> "手动进展";
+                case "COPY_SELECTED" -> "选用投稿副本";
+                case "COPY_CLEARED" -> "切回归档原稿";
                 case "ACTION_APPROVED" -> "已授权";
                 case "DRAFT" -> "本机草稿";
                 case "APPROVED" -> "已授权发布";
@@ -52,6 +64,7 @@ final class StudioPublicationTimeline {
                 default -> "操作记录";
             };
             String text = switch (e.kind()) {
+                case "COPY_SELECTED" -> copySummary(e.text());
                 case "PAGE" -> "已核对投稿页面的可用控件，完整清单保存在本篇历史。";
                 case "CODEX" -> {
                     String reply = StudioSubmissionThread.visible(e.text());

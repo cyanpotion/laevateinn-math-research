@@ -14,6 +14,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.FileAlreadyExistsException;
@@ -135,31 +136,72 @@ public final class SubmissionHistory {
     /** A null expected head is valid only when no previous entry exists. */
     public static Log append(Path installation, Path collection, String paper, UUID expectedHead,
                              int edition, String kind, String text) throws IOException {
-        return append(Channel.JOURNAL, installation, collection, paper, expectedHead, edition, kind, text);
+        return append(Channel.JOURNAL, installation, collection, paper, expectedHead, edition, kind, text, null);
+    }
+
+    /** Publish the selection only after its private, immutable PDF has been saved and read back. */
+    public static Log selectCopy(Path installation, Path collection, String paper, UUID expectedHead,
+                                 int edition, String text, byte[] pdf) throws IOException {
+        return append(Channel.JOURNAL, installation, collection, paper, expectedHead, edition,
+                "COPY_SELECTED", text, Objects.requireNonNull(pdf));
+    }
+
+    public static Path selectedFile(Log history, Entry selection) {
+        return history.directory.resolve(selection.id.toString()).resolve("submission.pdf");
     }
 
     /** The expected head belongs to this paper's preprint log, independent of its journal activity. */
     public static Log appendPreprint(Path installation, Path collection, String paper, UUID expectedHead,
                                      int edition, String kind, String text) throws IOException {
-        return append(Channel.PREPRINT, installation, collection, paper, expectedHead, edition, kind, text);
+        return append(Channel.PREPRINT, installation, collection, paper, expectedHead, edition, kind, text, null);
     }
 
     private static Log append(Channel channel, Path installation, Path collection, String paper, UUID expectedHead,
-                              int edition, String kind, String text) throws IOException {
+                              int edition, String kind, String text, byte[] pdf) throws IOException {
         try (var lock = PaperDirectory.acquire(installation, collection, paper)) {
             var history = new SubmissionHistory(lock, channel);
             var previous = history.load();
             if (Objects.equals(expectedHead, previous.head())) {
                 var entries = new ArrayList<>(previous.entries());
-                entries.add(new Entry(UUID.randomUUID(), Instant.now(), edition, kind, text));
+                var entry = new Entry(UUID.randomUUID(), Instant.now(), edition, kind, text);
+                entries.add(entry);
                 var next = new Log(history.directory, entries);
-                history.save(next);
+                if (pdf == null) history.save(next);
+                else history.saveCopy(next, entry, pdf);
                 return next;
             }
         } catch (IOException | RuntimeException unavailable) {
             throw channel.unavailable();
         }
         throw new IOException("本篇" + channel.label + "历史已变化，请重新打开后再操作。");
+    }
+
+    private void saveCopy(Log next, Entry entry, byte[] pdf) throws IOException {
+        verifyOriginal();
+        Path target = selectedFile(next, entry);
+        Path folder = Files.createDirectory(target.getParent());
+        Object parent = RecoveryFiles.fileKey(folder);
+        Object key = null;
+        try {
+            try (var channel = FileChannel.open(target, CREATE_NEW, WRITE, NOFOLLOW_LINKS)) {
+                key = RecoveryFiles.fileKey(target);
+                var bytes = ByteBuffer.wrap(pdf);
+                while (bytes.hasRemaining()) channel.write(bytes);
+                channel.force(true);
+            }
+            if (!parent.equals(RecoveryFiles.fileKey(folder)) || !key.equals(RecoveryFiles.fileKey(target))
+                    || !RecoveryFiles.matches(target, pdf)) throw new IOException();
+            save(next);
+        } catch (IOException | RuntimeException failure) {
+            // Never delete a published attachment, or a replacement owned by another process.
+            // A changed/ambiguous history after the atomic move must retain the file.
+            verifyOriginal();
+            if (parent.equals(RecoveryFiles.fileKey(folder))) {
+                if (key != null && key.equals(RecoveryFiles.fileKey(target))) Files.delete(target);
+                Files.delete(folder);
+            }
+            throw failure;
+        }
     }
 
     private void verifyOriginal() throws IOException {

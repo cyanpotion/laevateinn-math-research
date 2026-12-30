@@ -57,6 +57,69 @@ class StudioSubmissionDeskTest {
         return s.state().path("controls").valueStream().anyMatch(c -> id.equals(c.path("id").asText()));
     }
 
+    @Test void theDesktopCanChooseASeparateJournalPdfAndReturnToTheSameArchive() throws Exception {
+        var chosen = home.resolve("给期刊的最终稿 官网要求.pdf");
+        byte[] pdf = PaperPdf.draft("Anonymized", "Reformatted without abstract.");
+        java.nio.file.Files.write(chosen, pdf);
+        try (var s = room()) {
+            var id = s.paper.id();
+            var version = s.edition;
+            byte[] archived = s.notebook.store().readPdf(id, version);
+            s.pdfChooser = reply -> reply.accept(chosen);
+            click(s, "help_submit");
+            assertFalse(visible(s, "submit_original"));
+            byte[] mask = s.screenshot();
+            click(s, "submit_copy");
+            click(s, "form_choose_pdf");
+            assertTrue(visible(s, "form_confirm"));
+            assertFalse(s.state().toString().contains(chosen.getFileName().toString()));
+            assertTrue(new StudioSubmissionThread(s).history().entries().isEmpty());
+            click(s, "form_confirm");
+            assertTrue(visible(s, "submit_original"), s.message);
+            var saved = new StudioSubmissionThread(s);
+            assertEquals("COPY_SELECTED", saved.history().entries().getLast().kind());
+            var upload = saved.preview("Which PDF would you use?", null);
+            assertEquals(List.of("submission.pdf"), upload.files());
+            assertFalse(upload.body().contains(chosen.getFileName().toString()));
+            assertFalse(upload.body().contains(home.toString()));
+            assertArrayEquals(mask, s.screenshot());
+            click(s, "report_close");
+            click(s, "help_submit");
+            assertTrue(visible(s, "submit_original"));
+            click(s, "submit_original");
+            assertFalse(visible(s, "submit_original"));
+            var reset = new StudioSubmissionThread(s);
+            assertEquals(List.of("main.pdf", "main.tex"), reset.preview("What is selected now?", null).files());
+            assertEquals("COPY_CLEARED", reset.history().entries().getLast().kind());
+            assertArrayEquals(archived, s.notebook.store().readPdf(id, version));
+            assertArrayEquals(pdf, java.nio.file.Files.readAllBytes(chosen));
+        }
+    }
+
+    @Test void cancelledSelectionDoesNotChangeHistoryAndUnresolvedWebActionsBlockReplacement() throws Exception {
+        try (var s = room()) {
+            var callbacks = new java.util.ArrayDeque<java.util.function.Consumer<Path>>();
+            s.pdfChooser = callbacks::add;
+            click(s, "help_submit");
+            click(s, "submit_copy");
+            click(s, "form_choose_pdf");
+            callbacks.remove().accept(null);
+            settle(s);
+            click(s, "form_cancel");
+            click(s, "submit_copy");
+            s.form.type("relative.pdf");
+            click(s, "form_confirm");
+            assertTrue(s.message.contains("完整路径"), s.message);
+            var thread = new StudioSubmissionThread(s);
+            assertTrue(thread.history().entries().isEmpty());
+            thread.note("CLICKED", "核对上次递交");
+            click(s, "submit_reload");
+            assertFalse(visible(s, "submit_copy"));
+            assertFalse(visible(s, "submit_original"));
+            assertTrue(visible(s, "submit_check"));
+        }
+    }
+
     @Test void directEntryIsPrivateAndReturningDoesNotExecuteAnAction() throws Exception {
         try (var s = room()) {
             assertTrue(visible(s, "preprint_open"));

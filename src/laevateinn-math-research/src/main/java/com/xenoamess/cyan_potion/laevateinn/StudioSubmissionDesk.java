@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.submission.PortalForm;
 import java.awt.Color;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Path;
 
 import static com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen.REPORT;
 import static com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen.RESEARCH;
@@ -67,6 +68,21 @@ final class StudioSubmissionDesk implements AutoCloseable {
                 if (linked()) disconnect();
                 else s.edit("在独立浏览器中打开期刊官方投稿网址  ·  请在浏览器登录", "", this::connect);
             }
+            case "submit_copy" -> {
+                if (thread.uncertain()) return;
+                s.editPdfPath("选择投稿副本  ·  本机 PDF，仅用于本版投稿，不会改动书架原稿或上传", value -> {
+                    if (value == null || !active()) return;
+                    Path pdf = Path.of(value.strip().replaceAll("^\"|\"$", ""));
+                    if (!pdf.isAbsolute()) {
+                        s.message = "请选择本机 PDF 或填写完整路径。";
+                        return;
+                    }
+                    updateCopy(pdf);
+                });
+            }
+            case "submit_original" -> {
+                if (!thread.uncertain() && !thread.copyLabel().isBlank()) updateCopy(null);
+            }
             case "submit_receipt" -> StudioSubmissionReceipt.open(s);
             case "submit_check" -> checkResult();
             case "submit_note" -> recordProgress();
@@ -75,6 +91,22 @@ final class StudioSubmissionDesk implements AutoCloseable {
             case "submit_path" -> s.edit("投稿历史  ·  可复制本机目录", thread.history().directory().toString(), ignored -> {});
             default -> throw new IllegalArgumentException();
         }
+    }
+
+    private void updateCopy(Path pdf) {
+        s.async("正在更新本版的投稿用稿…", () -> {
+            try {
+                if (pdf == null) thread.clearCopy();
+                else thread.selectCopy(pdf);
+                return () -> s.message = pdf == null
+                        ? "已切回归档原稿。请核对网页上已有的附件。"
+                        : "已选用投稿副本。仅保存在本机，上传前请核对版式、署名和摘要。";
+            } catch (IOException | IllegalArgumentException unavailable) {
+                return () -> s.message = pdf == null
+                        ? "无法切回原稿，请同步记录后重试。"
+                        : "未能选用副本。请核对本机 PDF、当前版次和投稿记录。";
+            }
+        });
     }
 
     void receiptSaved() throws IOException {
@@ -250,7 +282,17 @@ final class StudioSubmissionDesk implements AutoCloseable {
         boolean pending = thread.uncertain();
         var plan = thread.plan();
         c.title(TITLE, 77, 155, 34, INK);
-        c.lines("第 " + s.edition + " 版   /   " + s.paper.title(), 259, 152, 721, 19, 1, MUTED);
+        String copy = thread.copyLabel();
+        boolean selected = !copy.isBlank();
+        int width = selected ? 377 : 548;
+        c.lines("第 " + s.edition + " 版   /   " + s.paper.title(), 259, 137, width, 19, 1, INK);
+        c.lines(selected ? StudioPublicationTimeline.copySummary(copy) : "当前用稿  ·  书架归档原稿",
+                259, 166, width, 17, 1, selected ? BRASS : MUTED);
+        if (!pending) {
+            c.publicationButton(s, "submit_copy", selected ? "更换投稿副本" : "选择投稿副本",
+                    selected ? 657 : 823, 119, 205, 45, false);
+            if (selected) c.publicationButton(s, "submit_original", "切回原稿", 877, 119, 151, 45, false);
+        }
         c.publicationButton(s, "submit_path", "历史目录", 1043, 119, 147, 45, false);
         c.button("report_close", "返回", 1205, 119, 147, 45, false, false);
         timeline.paint(c, s, log, s.publicationPartial(), false);
@@ -258,7 +300,8 @@ final class StudioSubmissionDesk implements AutoCloseable {
             c.title("我们准备投哪一本期刊？", 133, 295, 32, INK);
             c.text("告诉我目标期刊，或者先一起过一遍投稿要求。", 134, 355, 22, MUTED);
             c.text("打开期刊官网后，你可以让我核对表单、填写资料、上传主稿。", 134, 397, 22, MUTED);
-            c.text("登录由你完成。每次操作前你都能看到具体内容。", 134, 439, 22, MUTED);
+            c.text("期刊另有版式或匿名要求时，可在上方选择排好的投稿副本。", 134, 439, 22, MUTED);
+            c.text("登录由你完成。每次操作前你都能看到具体内容。", 134, 481, 22, MUTED);
             c.text("这篇论文的对话和网页操作会留在本机，重开后可以接着聊。", 134, 547, 19, BRASS);
         }
         c.publicationButton(s, "submit_reload", "同步记录", 510, 657, 166, 47, false);
