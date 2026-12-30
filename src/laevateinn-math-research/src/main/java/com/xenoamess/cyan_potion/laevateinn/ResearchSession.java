@@ -1055,6 +1055,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         render();
         if (accounts.alias.active() && accounts.alias.drag(x, y)) revision++;
         if (form.showing() && form.drag(x, y)) revision++;
+        if (knowledge.filters.drag(x, y)) revision++;
         if (chatOpen() && !modal() && chat.drag(x, y)) revision++;
         String id = canvas.hit(x, y);
         if (!id.equals(hovered)) {
@@ -1078,6 +1079,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (modal()) {
             if (form.showing() && form.drag(x, y)) revision++;
             form.cancelDrag();
+            if (knowledge.filters.drag(x, y)) revision++;
+            knowledge.filters.cancelDrag();
             return;
         }
         if (accounts.alias.active()) {
@@ -1115,7 +1118,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         accounts.alias.bind(window);
     }
 
-    public boolean formOpen() { return form.showing() || zenodoCredentials.showing(); }
+    public boolean formOpen() { return form.showing() || zenodoCredentials.showing() || knowledge.filters.showing(); }
 
     /** Account editors use their own input routing, but also hold unconfirmed changes. */
     public boolean exitEditorOpen() { return formOpen() || accounts.alias.active(); }
@@ -1134,6 +1137,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     public int textScope() {
         if (zenodoCredentials.showing()) return zenodoCredentials.scope();
+        if (knowledge.filters.showing()) return knowledge.filters.scope();
         if (form.showing()) return form.scope() - 100_000_000;
         return accounts.alias.active() ? accounts.alias.scope() : chatInputScope();
     }
@@ -1144,6 +1148,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         chat.cancelDrag();
         accounts.alias.cancelDrag();
         form.cancelDrag();
+        knowledge.filters.cancelDrag();
     }
 
     /** Identify the editor that owned a queued key, including changes inside the history panel. */
@@ -1158,6 +1163,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public void chatText(String committed) {
         if (textOpen()) {
             if (zenodoCredentials.showing()) zenodoCredentials.type(committed);
+            else if (knowledge.filters.showing()) knowledge.filters.type(committed);
             else if (form.showing()) form.type(committed);
             else if (accounts.alias.active()) accounts.alias.type(committed);
             else chat.type(this, committed);
@@ -1169,6 +1175,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public void chatKey(int key, int mods) {
         if (textOpen()) {
             if (zenodoCredentials.showing()) zenodoCredentials.key(key, mods);
+            else if (knowledge.filters.showing()) knowledge.filters.key(key, mods);
             else if (form.showing()) form.key(key, mods);
             else if (accounts.alias.active()) accounts.alias.key(key, mods);
             else chat.key(this, key, mods);
@@ -1186,6 +1193,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (!Double.isFinite(offset) || offset == 0) return;
         if (drawVisible()) drawWait.scroll(offset);
         else if (picker.showing()) picker.scroll(offset);
+        else if (knowledge.filters.showing()) knowledge.filters.scroll(offset);
         else if (form.showing()) form.scroll(offset);
         else if (reading != null && !modal() && progress.isEmpty()) reading.scroll(offset);
         else if (deckOpen() && !modal()) deck.move(offset > 0 ? -1 : 1);
@@ -1319,6 +1327,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     String id = canvas.hit(args.get("x").intValue(), args.get("y").intValue());
                     if (picker.showing() && local) picker.press(id);
                     else if (zenodoCredentials.showing() && local) zenodoCredentials.press(id);
+                    else if (knowledge.filters.showing() && local)
+                        knowledge.filters.click(canvas.find(id), args.get("x").intValue(), args.get("y").intValue());
                     else if (form.showing() && local) form.click(id, args.get("x").intValue(), args.get("y").intValue());
                     else if (accounts.alias.active() && local) {
                         accounts.alias.press(id, args.get("x").intValue(), args.get("y").intValue());
@@ -2016,6 +2026,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     void edit(String title, String initial, Edit edit) {
         editor.request(title, initial, checkedInput(edit));
+    }
+
+    void editKnowledge(Edit edit) {
+        knowledge.filters.open(papers, picker, checkedInput(edit));
     }
 
     void editPdfPath(String title, Edit edit) {

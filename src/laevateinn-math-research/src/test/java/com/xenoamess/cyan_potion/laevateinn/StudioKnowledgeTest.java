@@ -18,8 +18,7 @@ import java.util.Set;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
-import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
+import static org.lwjgl.glfw.GLFW.*;
 
 @Timeout(90)
 final class StudioKnowledgeTest {
@@ -33,11 +32,11 @@ final class StudioKnowledgeTest {
         assertTrue(room.input("ui_click", position).path("ok").asBoolean(), id);
     }
 
-    private static void submit(ResearchSession room, String form) throws InterruptedException {
+    private static void submit(ResearchSession room, String phrase, String... filters) throws InterruptedException {
         click(room, "shelf_knowledge");
         assertTrue(room.formOpen());
-        room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
-        room.chatText(form);
+        room.chatText(phrase);
+        for (String filter : filters) click(room, filter);
         click(room, "form_confirm");
         await(room);
         assertEquals(ResearchSession.Screen.REPORT, room.screen, room.message);
@@ -49,6 +48,140 @@ final class StudioKnowledgeTest {
         while (!room.progress.isEmpty()) {
             room.tick();
             Thread.sleep(5);
+        }
+    }
+
+    @Test void privateDropdownsSupportKeyboardResetAndLiteralPastedPhrases() throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.nativeEditor();
+            var store = room.notebook.store();
+            store.create("a", "Paths");
+            store.saveDraft("a", "A maximal trail.", null);
+            store.saveDraft("a", "A maximal trail.", null);
+            click(room, "library");
+            click(room, "shelf_knowledge");
+            room.chatText("maximal trail");
+            room.nativeCapture(() -> fail("Search text must not reach the capture device"));
+            assertTrue(room.screenshot().length > 0);
+            assertFalse(room.state().toString().contains("maximal trail"));
+            assertTrue(room.state().path("controls").valueStream().allMatch(c -> c.path("nativeOnly").asBoolean()));
+            assertThrows(IllegalArgumentException.class, () -> room.execute("press",
+                    JSON.createObjectNode().put("id", "form_confirm")));
+            int scope = room.textScope();
+            int y = room.state().path("controls").valueStream().filter(c -> c.path("id").asText().equals("knowledge_version"))
+                    .findFirst().orElseThrow().path("y").intValue();
+            click(room, "knowledge_version");
+            assertNotEquals(scope, room.textScope());
+            assertTrue(room.state().path("controls").valueStream().allMatch(c -> c.path("y").intValue() > y));
+            assertFalse(visible(room, "form_confirm"));
+            room.chatText("ignored while choosing");
+            room.chatKey(GLFW_KEY_DOWN, 0);
+            room.chatKey(GLFW_KEY_ENTER, 0);
+            assertTrue(room.formOpen());
+            click(room, "knowledge_type");
+            room.chatKey(GLFW_KEY_ESCAPE, 0);
+            assertFalse(room.picker.showing());
+            click(room, "knowledge_reset");
+            room.chatKey(GLFW_KEY_ENTER, 0);
+            await(room);
+            assertTrue(room.report.contains("已查 1 版，命中 1 处") && room.report.contains("第 2 版"), room.report);
+            click(room, "report_close");
+            submit(room, "maximal trail\n版本=全部");
+            assertTrue(room.report.contains("已查 1 版，命中 0 处"), room.report);
+            click(room, "report_close");
+            click(room, "shelf_knowledge");
+            click(room, "form_confirm");
+            assertTrue(room.formOpen());
+            room.chatKey(GLFW_KEY_ESCAPE, 0);
+            assertFalse(room.formOpen());
+        }
+    }
+
+    @Test void explicitPapersAndEditionRangeCannotFallBackToAllAndSurviveTypeChanges() throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.nativeEditor();
+            var store = room.notebook.store();
+            for (String id : List.of("a", "b", "c")) {
+                store.create(id, "Paths " + id);
+                store.saveDraft(id, "# Trees\nmaximal trail\n# Cycles\nmaximal trail", null);
+                store.saveDraft(id, "maximal trail", null);
+            }
+            click(room, "library");
+            click(room, "shelf_knowledge");
+            room.chatText("maximal trail");
+            click(room, "knowledge_scope");
+            click(room, "choice_1");
+            room.chatText("书架");
+            click(room, "form_confirm");
+            assertTrue(room.formOpen());
+            room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+            room.chatText("a，b");
+            click(room, "knowledge_version");
+            click(room, "choice_3");
+            room.chatText("2-1");
+            click(room, "form_confirm");
+            assertTrue(room.formOpen());
+            room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+            room.chatText("1-1");
+            click(room, "knowledge_section");
+            room.chatText("Trees");
+            click(room, "knowledge_type");
+            click(room, "choice_3");
+            assertFalse(visible(room, "knowledge_range") || visible(room, "knowledge_version")
+                    || visible(room, "knowledge_section"));
+            click(room, "knowledge_premise");
+            room.chatText("hidden filter");
+            click(room, "knowledge_type");
+            click(room, "choice_0");
+            assertFalse(visible(room, "knowledge_premise"));
+            assertTrue(visible(room, "knowledge_range"));
+            click(room, "form_confirm");
+            await(room);
+            assertTrue(room.report.contains("已查 2 版，命中 2 处"), room.report);
+            assertFalse(room.report.contains("Paths c") || room.report.contains("第 2 版"));
+        }
+    }
+
+    @Test void claimFiltersAcceptMultipleStatusesWithoutAQueryAndDoNotSendHiddenSectionOrEdition() throws Exception {
+        Path game = Files.isDirectory(Path.of("math_research_public")) ? Path.of("") : Path.of("src/laevateinn-math-research");
+        Path profile = Files.createDirectories(home.resolve("profile"));
+        Files.writeString(profile.resolve("collection.txt"), home.resolve("papers").toString());
+        try (var room = new ResearchSession(game, profile, false)) {
+            room.nativeEditor();
+            var store = room.notebook.store();
+            store.create("a", "Trees");
+            var paper = store.saveDraft("a", "Theorem.", null);
+            byte[] source = Files.readAllBytes(paper.versions().getFirst().source());
+            String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source));
+            var claim = new KnowledgeIndex.Claim("L1", "", "graph", "A theorem.", List.of("finite tree"),
+                    KnowledgeIndex.Status.CONJECTURE, "", List.of(), List.of("p.4"),
+                    new KnowledgeIndex.Evidence("notes", "author", digest), List.of());
+            store.saveEvidence("a", "research/claims.json",
+                    JSON.writeValueAsBytes(new KnowledgeIndex.Manuscript("a", 1, digest, List.of(claim))));
+            click(room, "library");
+            click(room, "shelf_knowledge");
+            click(room, "knowledge_section");
+            room.chatText("irrelevant");
+            click(room, "knowledge_version");
+            click(room, "choice_1");
+            click(room, "knowledge_type");
+            click(room, "choice_3");
+            click(room, "knowledge_domain");
+            room.chatText("graph");
+            room.chatKey(GLFW_KEY_TAB, 0);
+            room.chatText("finite");
+            click(room, "knowledge_status");
+            click(room, "choice_2");
+            click(room, "knowledge_status");
+            click(room, "choice_6");
+            click(room, "form_confirm");
+            await(room);
+            assertTrue(room.report.contains("结论 L1 · p.4 · 符合筛选条件 · 登记为猜想"), room.report);
+            assertFalse(room.report.contains("finite"));
+            click(room, "report_close");
+            submit(room, "", "knowledge_type", "choice_3", "knowledge_status", "choice_2",
+                    "knowledge_status", "choice_1", "knowledge_status", "choice_2");
+            assertTrue(room.report.contains("命中 0 处"), room.report);
         }
     }
 
@@ -73,7 +206,7 @@ final class StudioKnowledgeTest {
             assertFalse(room.formOpen());
             assertFalse(room.researchInProgress());
 
-            var query = SearchDesk.shelfTemplate().replace("词句=", "词句=maximal trail");
+            var query = "maximal trail";
             submit(room, query);
             assertTrue(room.report.contains("已查 2 版，命中 2 处"), room.report);
             assertTrue(room.report.contains("Paths · 第 2 版 · 源码第"), room.report);
@@ -92,7 +225,7 @@ final class StudioKnowledgeTest {
             var original = room.paper;
             assertEquals(1, room.edition);
             click(room, "library");
-            submit(room, query.replace("版本=最新", "版本=全部"));
+            submit(room, query, "knowledge_version", "choice_2");
             assertTrue(room.report.contains("已查 3 版，命中 3 处"), room.report);
             click(room, "knowledge_source");
             click(room, room.report.indexOf("Trees") < room.report.indexOf("Paths") ? "choice_2" : "choice_1");
@@ -116,7 +249,7 @@ final class StudioKnowledgeTest {
             for (int i = 1; i <= 25; i++) lines.append("A private trail numbered ").append(i).append(".\n");
             store.saveDraft("tree", lines.toString(), null);
             click(room, "library");
-            submit(room, "范围=书架\n词句=trail");
+            submit(room, "trail");
             String results = room.report;
             assertFalse(results.contains("private trail"));
             click(room, "report_next");
@@ -181,11 +314,12 @@ final class StudioKnowledgeTest {
                 store.saveDraft(id, "Path " + id + " new.", null);
             }
             click(room, "library");
-            submit(room, "范围=a\n版本=全部\n词句=Path");
+            submit(room, "Path", "knowledge_scope", "choice_" + (2 + room.papers.indexOf(store.open("a"))),
+                    "knowledge_version", "choice_2");
             assertTrue(room.report.contains("命中 11 处"), room.report);
             assertFalse(visible(room, "knowledge_compare"));
             click(room, "report_close");
-            submit(room, "范围=书架\n版本=全部\n词句=Path");
+            submit(room, "Path", "knowledge_version", "choice_2");
             String results = room.report;
             click(room, "report_next");
             click(room, "knowledge_compare");
@@ -237,7 +371,7 @@ final class StudioKnowledgeTest {
             click(room, "older");
             var original = room.paper;
             click(room, "library");
-            submit(room, "范围=书架\n类型=结论卡\n词句=statement");
+            submit(room, "statement", "knowledge_type", "choice_3");
             assertThrows(IllegalArgumentException.class,
                     () -> room.execute("press", JSON.createObjectNode().put("id", "knowledge_compare")));
             click(room, "knowledge_compare");
@@ -310,7 +444,7 @@ final class StudioKnowledgeTest {
             click(room, "older");
             var desk = room.paper;
             click(room, "library");
-            submit(room, "范围=书架\n类型=结论卡\n词句=theorem");
+            submit(room, "theorem", "knowledge_type", "choice_3");
             var report = room.report;
             click(room, "knowledge_source");
             click(room, "choice_0");
@@ -381,7 +515,7 @@ final class StudioKnowledgeTest {
             store.saveDraft("main", "A theorem.", null);
             register(book, "main", "Private theorem.\n".repeat(20), uses);
             click(room, "library");
-            submit(room, "范围=书架\n类型=结论卡\n词句=theorem");
+            submit(room, "theorem", "knowledge_type", "choice_3");
             String results = room.report;
             click(room, "knowledge_source");
             click(room, "choice_0");

@@ -5,12 +5,14 @@ import com.xenoamess.cyan_potion.laevateinn.crosspaper.ShelfResults;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 
 /** One read-only query over the visible shelf. No paper is opened or selected for the player. */
 final class StudioKnowledge {
     private static final String RESULTS = "数学知识库", SOURCE = "知识库来源";
     private static final int X = 265, Y = 122, WIDTH = 394, HEIGHT = 42;
+    final StudioKnowledgeFilters filters = new StudioKnowledgeFilters();
     private ShelfResults results;
     private record Visit(ShelfResults.Position position, int page, int dependency) {}
     private final ArrayDeque<Visit> history = new ArrayDeque<>();
@@ -19,6 +21,7 @@ final class StudioKnowledge {
     private int returnPage, selected, selectedDependency;
 
     void clear() {
+        filters.clear();
         results = null;
         source = null;
         comparison = null;
@@ -168,8 +171,8 @@ final class StudioKnowledge {
     static void open(ResearchSession s) {
         if (s.screen != ResearchSession.Screen.LIBRARY || !available(s)) return;
         var book = s.notebook;
-        var visible = s.papers;
-        s.edit("数学知识库  ·  确认后只在本机检索当前书架", SearchDesk.shelfTemplate(), form -> {
+        var visible = List.copyOf(s.papers);
+        s.editKnowledge(form -> {
             if (s.notebook != book || !available(s) || !s.papers.equals(visible)) {
                 s.message = "书架记录已变化，请重新打开数学知识库。";
                 return;

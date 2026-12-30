@@ -202,6 +202,8 @@ final class StudioCanvas {
                 s.drawWait.paint(this, s, System.nanoTime());
             } else if (s.zenodoCredentials.showing()) {
                 s.zenodoCredentials.paint(this);
+            } else if (s.knowledge.filters.showing()) {
+                s.knowledge.filters.paint(this);
             } else if (s.form.showing()) {
                 s.form.paint(this);
             } else if (s.approval.showing()) {

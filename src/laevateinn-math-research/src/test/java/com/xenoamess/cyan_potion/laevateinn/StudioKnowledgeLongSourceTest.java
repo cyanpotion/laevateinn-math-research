@@ -13,8 +13,6 @@ import java.util.List;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
-import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 
 final class StudioKnowledgeLongSourceTest {
     private static void register(Notebook book, String id) throws Exception {
@@ -75,8 +73,9 @@ final class StudioKnowledgeLongSourceTest {
             register(room.notebook, "b");
             click(room, "library");
             click(room, "shelf_knowledge");
-            room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
-            room.chatText("范围=书架\n类型=结论卡\n词句=Tree");
+            room.chatText("Tree");
+            click(room, "knowledge_type");
+            click(room, "choice_3");
             click(room, "form_confirm");
             String results = room.report;
             assertTrue(results.contains("命中 2 处") && results.contains("结论 L1 · p.4"), results);

@@ -17,6 +17,7 @@ final class StudioChoiceMenu {
     private String title;
     private Rectangle anchor;
     private int selected, focus, first, rows;
+    private boolean preferBelow;
     private IntConsumer choose;
 
     void open(String title, List<String> labels, int selected, int x, int y, int w, int h, IntConsumer choose) {
@@ -32,11 +33,17 @@ final class StudioChoiceMenu {
         this.choose = Objects.requireNonNull(choose);
     }
 
+    void dropdown(String title, List<String> labels, int selected, StudioCanvas.Control control, IntConsumer choose) {
+        open(title, labels, selected, control.x(), control.y(), control.w(), control.h(), choose);
+        preferBelow = true;
+    }
+
     boolean showing() { return choose != null; }
 
     void clear() {
         choose = null;
         labels = List.of();
+        preferBelow = false;
     }
 
     private void confirm(int index) {
@@ -96,7 +103,9 @@ final class StudioChoiceMenu {
         int height = HEADER + rows * ROW + PAD;
         int x = Math.clamp(anchor.x, PAD, c.frame.getWidth() - width - PAD);
         int y = anchor.y - height - PAD;
-        if (y < PAD) y = Math.clamp(anchor.y + anchor.height + PAD, PAD, c.frame.getHeight() - height - PAD);
+        int below = anchor.y + anchor.height + PAD;
+        int bottom = c.frame.getHeight() - height - PAD;
+        if (y < PAD || preferBelow && below <= bottom) y = Math.clamp(below, PAD, bottom);
         var g = c.g;
         g.setColor(new Color(7, 29, 24, 25));
         g.fillRoundRect(x - 4, y - 2, width + 8, height + 9, 23, 23);
