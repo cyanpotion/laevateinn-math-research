@@ -839,7 +839,11 @@ final class StudioChannel implements ResearchPilot.Channel {
                         && result.searchSources().stream().noneMatch(source -> !source.isBlank());
                 posts.finish(new Usage(missing ? Outcome.FAILED : Outcome.COMPLETED,
                         result.inputTokens(), result.outputTokens()));
-                if (missing) throw ResearchPilot.Unavailable.accepted(ResearchPilot.Unavailable.Issue.NO_SOURCE);
+                if (missing) {
+                    var failure = ResearchPilot.Unavailable.accepted(ResearchPilot.Unavailable.Issue.NO_SOURCE);
+                    if (request.stageReply() && !request.independent()) failure.withSearchDraft(result.text());
+                    throw failure;
+                }
                 return new ResearchPilot.Response(result.text(), result.searchSources());
             } finally {
                 synchronized (this) { active = null; }

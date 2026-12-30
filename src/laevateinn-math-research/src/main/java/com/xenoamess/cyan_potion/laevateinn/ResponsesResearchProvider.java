@@ -24,6 +24,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
     static final class Monitor implements StreamObserver, AutoCloseable {
         private final Path profile;
         private final boolean stageReply;
+        private final boolean mayCarryDraft;
         private final Control control;
         private final Set<UUID> used = new HashSet<>();
         private UUID id;
@@ -32,15 +33,17 @@ final class ResponsesResearchProvider implements ResearchProvider {
         private long attempted;
         private boolean dirty;
         private Unavailable blocked;
+        private String searchDraft;
 
         Monitor(Path profile, UUID id) {
-            this(profile, id, false, NIL, null);
+            this(profile, id, null, NIL, null);
         }
 
-        private Monitor(Path profile, UUID id, boolean stageReply, UUID owner, Control control) {
+        private Monitor(Path profile, UUID id, Request request, UUID owner, Control control) {
             this.profile = profile;
             this.id = id;
-            this.stageReply = stageReply;
+            this.stageReply = request != null && request.stageReply();
+            this.mayCarryDraft = stageReply && !request.independent() && request.searchMode() == WebSearch.REQUIRED;
             this.control = control;
             used.add(owner);
             used.add(NIL);
@@ -52,9 +55,21 @@ final class ResponsesResearchProvider implements ResearchProvider {
         @Override public void activity(Phase phase) { }
         @Override public void accept(String preview) { }
 
+        @Override public void withheldSearchDraft(String text) {
+            if (mayCarryDraft) searchDraft = text;
+        }
+
+        private Unavailable attachDraft(Unavailable failure) {
+            String draft = searchDraft;
+            searchDraft = null;
+            return draft != null && !Thread.currentThread().isInterrupted() && control.valid().getAsBoolean()
+                    ? failure.withSearchDraft(draft) : failure;
+        }
+
         private void switchRequest(UUID next) throws Unavailable {
             if (next == null || !used.add(next)) throw new Unavailable(Delivery.REJECTED);
             id = next;
+            searchDraft = null;
             latest = null;
             stop = null;
             attempted = 0;
@@ -192,7 +207,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 if (closed || worker != null) throw new Unavailable(Delivery.REJECTED);
                 worker = Thread.currentThread();
             }
-            var monitor = new Monitor(profile, request.id(), request.stageReply(), owner, control);
+            var monitor = new Monitor(profile, request.id(), request, owner, control);
             try (monitor) {
                 if (owner.equals(request.id()) || NIL.equals(request.id())) throw new Unavailable(Delivery.REJECTED);
                 var choice = new Advisor.Choice(request.model(), request.effort());
@@ -211,7 +226,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 var issue = Issue.valueOf(failure.diagnostic().name());
                 if (delivery == Delivery.ACCEPTED && failure.inputTokens() >= 0 && failure.outputTokens() >= 0) {
                     if (failure.budgetLimited()) throw Unavailable.budget(failure.inputTokens(), failure.outputTokens());
-                    throw Unavailable.withheld(failure.inputTokens(), failure.outputTokens(), issue);
+                    throw monitor.attachDraft(Unavailable.withheld(failure.inputTokens(), failure.outputTokens(), issue));
                 }
                 if (delivery != Delivery.UNKNOWN && failure.budgetLimited()) throw Unavailable.budget(delivery);
                 if (delivery != Delivery.UNKNOWN && failure.rateLimited() && !failure.usageLimited()) {
@@ -219,7 +234,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 }
                 throw switch (delivery) {
                     case UNKNOWN -> Unavailable.unconfirmed(issue);
-                    case ACCEPTED -> Unavailable.accepted(issue);
+                    case ACCEPTED -> monitor.attachDraft(Unavailable.accepted(issue));
                     case REJECTED -> issue == Issue.INPUT_TOO_LONG
                             ? Unavailable.rejected(issue) : new Unavailable(delivery);
                 };

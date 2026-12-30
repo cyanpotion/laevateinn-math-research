@@ -1481,6 +1481,12 @@ public final class Advisor implements AutoCloseable {
             @Override public boolean stageReply() { return listener != null && listener.stageReply(); }
             @Override public void receipt(Receipt value) { receipts.accept(value); }
             @Override public void stopped(ResponsesClient.StreamStop stop) { stops.accept(stop); }
+            @Override public void withheldSearchDraft(String text) {
+                if (round != null && lookup == Lookup.SOURCED && readable(text)
+                        && listener instanceof ResponsesClient.StreamObserver observer) {
+                    presentation(request, grant, round, observer::withheldSearchDraft).accept(text);
+                }
+            }
             @Override public void chatOpenedPages(List<String> pages) { opened.accept(pages); }
             @Override public void searchQuery(String text) { queries.accept(text); }
             @Override public void openedPage(String url) { pages.accept(url); }

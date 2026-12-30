@@ -163,6 +163,8 @@ public final class ResearchPilot implements AutoCloseable {
         private final Reason reason;
         private final long inputTokens;
         private final long outputTokens;
+        // A completed writer answer is useful for a follow-up search, never as a receipt.
+        private transient String searchDraft;
 
         public Unavailable(Delivery delivery) {
             this(delivery, Reason.OTHER);
@@ -199,6 +201,11 @@ public final class ResearchPilot implements AutoCloseable {
 
         public static Unavailable accepted(Issue issue) {
             return new Unavailable(Delivery.ACCEPTED, Reason.OTHER, -1, -1, java.util.Objects.requireNonNull(issue));
+        }
+
+        public Unavailable withSearchDraft(String text) {
+            if (missingSource(this) && text != null && !text.isBlank()) searchDraft = safeDraft(text);
+            return this;
         }
 
         public boolean rateLimited() { return reason == Reason.RATE_LIMIT; }
@@ -1159,7 +1166,15 @@ public final class ResearchPilot implements AutoCloseable {
                 sending = false;
                 accepted = true;
                 check(ctx, round, grant, policies);
-                return retry(ctx, run.step() == 6 ? MISSING_CITATION_SOURCE : MISSING_RESEARCH_SOURCE);
+                String issue = run.step() == 6 ? MISSING_CITATION_SOURCE : MISSING_RESEARCH_SOURCE;
+                if (!ctx.heldReplyOnly() && failure.searchDraft != null) {
+                    // Carry only into the next matching writer attempt. No durable checkpoint,
+                    // independent review input, search receipts, or adoption of this proposal.
+                    rememberDraft(grant, run, failure.searchDraft, issue
+                            + " 沿用草稿中的研究进度，先重新搜索并打开相关公开原文。"
+                            + "请核对每项结论与原文的对应关系，订正后再交付。草稿中的链接不能作为本次检索凭据。");
+                }
+                return retry(ctx, issue);
             } finally {
                 grant.coordinator = null;
             }

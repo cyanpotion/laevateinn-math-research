@@ -1209,6 +1209,67 @@ final class ResearchPilotFlowTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"1, NO_SOURCE", "2, NO_SOURCE", "2, SEARCH_PAGES_ONLY", "3, NO_SOURCE"})
+    void completedSearchDraftOnlyGoesToSameStageWriter(int step, ResearchPilot.Unavailable.Issue issue) throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, step).instruct("extra", STEER));
+        var channel = new LocalChannel() {
+            @Override String answer(int task, Message message) throws IOException {
+                assertEquals(step, task);
+                String draft = "原结论草案，需要重查来源";
+                if (main.size() == 1) {
+                    var failure = ResearchPilot.Unavailable.accepted(issue).withSearchDraft(draft);
+                    assertFalse(failure.toString().contains(draft));
+                    var bytes = new java.io.ByteArrayOutputStream();
+                    try (var stream = new java.io.ObjectOutputStream(bytes)) {
+                        stream.writeObject(failure);
+                    }
+                    assertFalse(bytes.toString(java.nio.charset.StandardCharsets.UTF_8).contains(draft));
+                    throw failure;
+                }
+                assertTrue(message.input().contains(draft));
+                assertTrue(message.input().contains("草稿中的链接不能作为本次检索凭据"));
+                assertTrue(message.instructions().contains("网页搜索工具提交查询"));
+                assertFalse(message.instructions().contains(draft));
+                if (main.size() == 2) {
+                    throw ResearchPilot.Unavailable.accepted(issue).withSearchDraft("修正过的选刊范围");
+                }
+                assertTrue(message.input().contains("修正过的选刊范围"));
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var result = run(pilot, channel);
+            assertEquals(List.of(step, step, step), channel.main);
+            assertTrue(applied.isEmpty());
+            assertEquals(step, result.step());
+            for (var event : result.history()) {
+                if (event.action() == Action.RETRY) {
+                    assertTrue(event.report().receipts().isEmpty());
+                    assertFalse(event.report().gaps(step).toString().contains("原结论草案"));
+                }
+            }
+        }
+    }
+
+    @Test void missingSearchDraftWithPrivateMaterialIsWithheld() throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, 2).instruct("extra", STEER));
+        var channel = new LocalChannel() {
+            @Override String answer(int task, Message message) throws IOException {
+                if (main.size() == 1) throw ResearchPilot.Unavailable.accepted(
+                        ResearchPilot.Unavailable.Issue.NO_SOURCE).withSearchDraft("草稿里有 editor@example.com");
+                assertFalse(message.input().contains("editor@example.com"));
+                assertTrue(message.input().contains("原文未带入本轮"));
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            assertEquals(2, run(pilot, channel).step());
+            assertEquals(List.of(2, 2), channel.main);
+            assertTrue(applied.isEmpty());
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"1, NO_SOURCE", "1, SEARCH_PAGES_ONLY", "2, NO_SOURCE", "2, SEARCH_PAGES_ONLY",
             "3, NO_SOURCE", "3, SEARCH_PAGES_ONLY"})
     void missingPublicEvidenceKeepsTheSameStageAndExplainsTheNextSearch(

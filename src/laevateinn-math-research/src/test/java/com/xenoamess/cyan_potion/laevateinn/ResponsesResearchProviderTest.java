@@ -1,29 +1,39 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.*;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -704,6 +714,92 @@ class ResponsesResearchProviderTest {
         assertWithheld(noPage.replace("3000000000", "12").replace("\"usage\":{", "\"usage\":{\"total_tokens\":19,"),
                 12, 7);
         assertEquals(5, calls.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"no-source", "pages-only", "blind", "non-stage", "revoked", "incomplete"})
+    @Timeout(60)
+    void onlyACompletedWriterDraftReachesTheNextRequiredSearch(String scenario, @TempDir Path home) throws Exception {
+        Path rules = Path.of("math_research_public");
+        for (String path : new RuleLoader(rules).snapshot(2, RuleLoader.Role.COORDINATOR).paths()) {
+            Path copy = home.resolve(rules).resolve(path);
+            Files.createDirectories(copy.getParent());
+            Files.copy(rules.resolve(path), copy);
+        }
+        var book = new Notebook(home, home.resolve("profile"));
+        var topic = book.topics().add("Trees", "How many edges does a finite tree have?");
+        var id = book.startReviewed(topic, "", ResearchRun.UNLIMITED, Notebook.Harness.DIRECT).id();
+        book.saveDraft(id, 0, "Trees", "A singleton tree has no edges.");
+        var run = book.saveRun(id, ResearchRun.start(id, 2).instruct("journals", "Check the journal scope."));
+        var stage = new Stage() {
+            @Override public String format(boolean independent) { return "Report the journal candidates."; }
+            @Override public Evidence apply(Context context, Answer main, Answer blind) {
+                return fail("Missing evidence cannot approve a journal");
+            }
+        };
+        String draft = "JournalCandidateToRecheck";
+        boolean pages = scenario.equals("pages-only");
+        var event = JsonNodeFactory.instance.objectNode().put("type", "response.completed");
+        var response = event.putObject("response").put("status", "completed");
+        if (!pages) response.putObject("usage").put("input_tokens", 13).put("output_tokens", 7);
+        var output = response.putArray("output");
+        var action = output.addObject().put("type", "web_search_call").put("status", "completed").putObject("action");
+        if (pages) action.put("type", "open_page").put("url", "https://example.org/page");
+        else action.put("type", "search").putArray("sources");
+        var item = output.addObject().put("type", "message").put("role", "assistant").put("status", "completed");
+        item.putArray("content").addObject().put("type", "output_text").put("text", draft);
+        // The server can echo our diagnostic code. Only a locally verified terminal answer may carry a draft.
+        if (scenario.equals("incomplete")) item.putObject("incomplete_details").put("reason", "web_search_no_source");
+        answer = """
+                data: {"type":"response.output_text.delta","delta":"StreamFragment"}
+
+                """ + "data: " + event + "\n\n";
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException, InterruptedException {
+                assertTrue(search);
+                assertFalse(independent);
+                assertEquals(2, step);
+                boolean first = calls.get() == 0;
+                if (!first) {
+                    assertEquals(1, calls.get());
+                    status = 400;
+                    answer = "{\"error\":{\"code\":\"invalid_request_error\"}}";
+                }
+                var approved = new AtomicBoolean(true);
+                var control = first && scenario.equals("revoked")
+                        ? new Control(() -> approved.getAndSet(false), READY.remaining()) : READY;
+                var input = new Request(request, message, "gpt-6-astra", "high", true,
+                        first && scenario.equals("blind"), null, !first || !scenario.equals("non-stage"));
+                try (var session = provider.open(input)) {
+                    return session.execute(control).text();
+                } catch (Unavailable failure) {
+                    if (first) {
+                        assertEquals(Delivery.ACCEPTED, failure.delivery());
+                        assertEquals(pages ? -1 : 13, failure.inputTokens());
+                        assertEquals(pages ? -1 : 7, failure.outputTokens());
+                        assertEquals(pages ? Unavailable.Issue.SEARCH_PAGES_ONLY : Unavailable.Issue.NO_SOURCE,
+                                failure.issue());
+                        assertFalse(failure.toString().contains(draft));
+                    }
+                    throw failure;
+                }
+            }
+        };
+        try (var pilot = new ResearchPilot(book, home, home.resolve("profile"), 1, Map.of(2, stage), ignored -> {})) {
+            var stopped = pilot.start(run, 70, Stage.revisionOf(book, id), channel).toCompletableFuture()
+                    .get(45, TimeUnit.SECONDS);
+            assertEquals(2, stopped.step());
+            assertFalse(stopped.history().toString().contains(draft));
+        }
+        assertEquals(2, posts.size());
+        posts.remove();
+        var next = new JsonMapper().readTree(posts.remove().body());
+        assertEquals("required", next.path("tool_choice").textValue());
+        assertFalse(next.path("instructions").asText().contains(draft));
+        assertFalse(next.toString().contains("StreamFragment"));
+        assertEquals(pages || scenario.equals("no-source"), next.at("/input/0/content").asText().contains(draft));
     }
 
     @Test void missingContradictoryOrIncompleteReceiptsCannotSupplyUsage() {

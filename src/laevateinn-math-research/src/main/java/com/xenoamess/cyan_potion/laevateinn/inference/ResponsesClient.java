@@ -133,6 +133,9 @@ public final class ResponsesClient implements AutoCloseable {
 
     public interface StreamObserver extends ResponseActivity {
         void stopped(StreamStop stop);
+
+        /** A verified final answer withheld solely for missing search evidence. Never a preview or a receipt. */
+        default void withheldSearchDraft(String text) { }
     }
 
     /** Only a local check can identify a protocol violation. Service-provided codes are untrusted. */
@@ -784,14 +787,16 @@ public final class ResponsesClient implements AutoCloseable {
             // A citation alone cannot establish that this chat turn used the search tool.
             if (search == Search.CHAT && !searched && !priorSearch) sources.clear();
             if (pending.isEmpty() && toolCalls.isEmpty()) {
+                String answer = text.toString();
                 if ((search == Search.REQUIRED || search == Search.SOURCED) && !searched && !priorSearch) {
+                    if (visitedPage && search == Search.SOURCED) withholdSearchDraft(delta, grant, answer);
                     throw new Failure(Kind.INCOMPLETE, "web_search_unverified",
                             visitedPage ? ProtocolIssue.SEARCH_PAGES_ONLY : ProtocolIssue.UNKNOWN);
                 }
                 if (search == Search.SOURCED && !hasSearchResultOrCitation) {
+                    withholdSearchDraft(delta, grant, answer);
                     throw new Failure(Kind.INCOMPLETE, "web_search_no_source");
                 }
-                String answer = text.toString();
                 if (answer.isBlank()) {
                     throw new Failure(Kind.INCOMPLETE, "no_answer");
                 }
@@ -856,6 +861,13 @@ public final class ResponsesClient implements AutoCloseable {
                 throw new Failure(Kind.TOOL, "invalid_image");
             }
             content.addObject().put("type", "input_image").put("image_url", image).put("detail", "high");
+        }
+    }
+
+    private static void withholdSearchDraft(Consumer<String> delta, ResearchTools grant, String answer) {
+        if (!answer.isBlank() && (grant == null || !grant.readOnlyReview())
+                && delta instanceof StreamObserver observer && observer.stageReply()) {
+            observer.withheldSearchDraft(answer);
         }
     }
 
