@@ -108,6 +108,7 @@ final class StudioChatTranscript {
     record Details(IntFunction<List<String>> sources, IntPredicate searched, IntFunction<StudioDialogue.TurnTimes> times,
                    IntPredicate hasActivity, ReadingProgress reading) {}
 
+    private final StudioMarkdownRenderer renderer;
     private List<Turn> history = List.of();
     private final List<Row> rows = new ArrayList<>();
     private Pair pending, selected;
@@ -116,6 +117,14 @@ final class StudioChatTranscript {
     private String prompt = "", preview = "";
     private double position, restored = -1;
     private long maximum;
+
+    StudioChatTranscript() {
+        this(StudioMarkdownRenderer.configured());
+    }
+
+    StudioChatTranscript(StudioMarkdownRenderer renderer) {
+        this.renderer = renderer.withFallback();
+    }
 
     private long scrollPixel() {
         return Math.round(position);
@@ -233,7 +242,7 @@ final class StudioChatTranscript {
                 var pair = pending != null && i == history.size() && prompt.equals(turn.question())
                         && preview.equals(turn.answer()) ? pending
                         : new Pair(new Bubble(turn.question(), c.g.getFontRenderContext()),
-                                StudioChatMarkdown.layout(c, turn.answer(), REPLY_WIDTH));
+                                renderer.layout(c, turn.answer(), REPLY_WIDTH));
                 rows.add(new Row(pair, top(i) + pair.height()));
             }
             history = turns instanceof StudioDialogue.TurnSnapshot ? turns : List.copyOf(turns);
@@ -243,7 +252,7 @@ final class StudioChatTranscript {
             pending = null;
         } else if (!prompt.equals(question) || !preview.equals(partial)) {
             Bubble bubble = prompt.equals(question) ? pending.bubble : new Bubble(question, c.g.getFontRenderContext());
-            pending = new Pair(bubble, partial.isBlank() ? null : StudioChatMarkdown.layout(c, partial, REPLY_WIDTH));
+            pending = new Pair(bubble, partial.isBlank() ? null : renderer.layout(c, partial, REPLY_WIDTH));
             prompt = question;
             preview = partial;
         }

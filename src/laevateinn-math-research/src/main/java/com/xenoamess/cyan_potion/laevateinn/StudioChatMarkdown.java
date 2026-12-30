@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 final class StudioChatMarkdown {
     private static final Color INK = new Color(0x143e37), MARK = new Color(0x8b5b1b);
     private static final Color CODE_PAPER = new Color(0xe5eadc), CODE_INK = new Color(0x174e48);
-    private static final Color CODE_EDGE = new Color(0x93ac94);
+    private static final Color CODE_EDGE = new Color(0x93ac94), LINK_INK = new Color(0x126375);
     private static final Color HIGHLIGHT = new Color(0x58219d85, true);
     private static final Font BODY = face(), STRONG = BODY.deriveFont(Font.BOLD);
     private static final Font FALLBACK_BOLD = new Font(Font.DIALOG, Font.BOLD, 21);
@@ -55,8 +55,48 @@ final class StudioChatMarkdown {
 
     int height() { return height; }
 
+    StudioChatMarkdown(int width) {
+        this.width = Math.max(1, width);
+    }
+
+    private static Font headingFont(int level) {
+        return switch (level) {
+            case 1 -> BODY.deriveFont(Font.BOLD, 27f);
+            case 2 -> BODY.deriveFont(Font.BOLD, 25f);
+            case 3, 4, 5, 6 -> BODY.deriveFont(Font.BOLD, 23f);
+            default -> BODY;
+        };
+    }
+
+    // Indentation and gaps are in pixels. Only paragraph gaps add a second newline when copying.
+    void appendLine(FontRenderContext context, Inline inline, int heading, int indent, String marker,
+                    boolean code, int gap) {
+        if (!rows.isEmpty()) height += Math.max(0, gap);
+        paragraphBreak = gap >= 10;
+        add(context, inline, code ? MONO : headingFont(heading), Math.max(0, indent),
+                marker == null || marker.isEmpty() ? null : marker, code);
+    }
+
+    void appendTable(FontRenderContext context, StudioChatTable table) {
+        appendTable(context, table, 7);
+    }
+
+    void appendTable(FontRenderContext context, StudioChatTable table, int gap) {
+        if (!rows.isEmpty()) height += Math.max(7, gap);
+        if (gap >= 10) paragraphBreak = true;
+        beginLine();
+        for (var band : table.layout(context, width, plainText)) {
+            rows.add(new Row(height, band.height(), 0, 0, null, null, false, 0, band));
+            height += band.height();
+        }
+    }
+
+    void finish() {
+        height = Math.max(height, 32);
+    }
+
     private StudioChatMarkdown(FontRenderContext context, String text, int width) {
-        this.width = width;
+        this(width);
         String fence = null;
         int gap = 0;
         var lines = text.replace('\u2028', '\n').replace('\u2029', '\n').replace("\t", "    ").lines().toList();
@@ -106,12 +146,7 @@ final class StudioChatMarkdown {
             }
             var table = StudioChatTable.parse(lines, i);
             if (table != null) {
-                if (!rows.isEmpty()) height += Math.max(7, gap);
-                beginLine();
-                for (var band : table.layout(context, width, plainText)) {
-                    rows.add(new Row(height, band.height(), 0, 0, null, null, false, 0, band));
-                    height += band.height();
-                }
+                appendTable(context, table, gap);
                 i += table.rows().size(); // The delimiter takes one more source line.
                 gap = 7;
                 continue;
@@ -122,11 +157,7 @@ final class StudioChatMarkdown {
             String label = null;
             int left = 2;
             if (heading.find()) {
-                font = BODY.deriveFont(Font.BOLD, switch (heading.group(1).length()) {
-                    case 1 -> 27f;
-                    case 2 -> 25f;
-                    default -> 23f;
-                });
+                font = headingFont(heading.group(1).length());
                 gap = Math.max(9, gap);
                 line = line.substring(heading.end());
             } else if (item.find()) {
@@ -140,7 +171,7 @@ final class StudioChatMarkdown {
             gap = font == BODY ? 0 : 3;
             add(context, inline(line), font, left, label, false);
         }
-        height = Math.max(height, 32);
+        finish();
     }
 
     private void beginLine() {
@@ -149,12 +180,20 @@ final class StudioChatMarkdown {
     }
 
     StudioChatMarkdown(FontRenderContext context, Inline content, int width, boolean header, StudioChatTable.Align align) {
-        this.width = width;
+        this(width);
         add(context, content, header ? STRONG : BODY, 2, null, false, align);
     }
 
     private void add(FontRenderContext context, Inline inline, Font font, int indent, String marker, boolean block) {
         add(context, inline, font, indent, marker, block, StudioChatTable.Align.LEFT);
+    }
+
+    static int markerIndent(FontRenderContext context, String marker) {
+        return marker == null || marker.isEmpty() ? 0 : markerIndent(new TextLayout(marker, STRONG, context));
+    }
+
+    private static int markerIndent(TextLayout label) {
+        return Math.max(23, (int) Math.ceil(label.getAdvance()) + 9);
     }
 
     // Match the same font runs for wrapping and painting. Keep grapheme clusters intact even
@@ -171,7 +210,7 @@ final class StudioChatMarkdown {
         TextLayout label = null;
         if (marker != null) {
             label = new TextLayout(marker, STRONG, context);
-            indent += Math.max(23, (int) Math.ceil(label.getAdvance()) + 9);
+            indent += markerIndent(label);
             plainText.append(marker).append(' ');
         }
         int offset = plainText.length();
@@ -312,7 +351,14 @@ final class StudioChatMarkdown {
         g.translate(-x, -y);
     }
 
-    private record Span(int from, int to, boolean code) {}
+    enum Style { STRONG, EMPHASIS, STRIKE, LINK, CODE }
+
+    record Span(int from, int to, Style style) {
+        Span(int from, int to, boolean code) {
+            this(from, to, code ? Style.CODE : Style.STRONG);
+        }
+    }
+
     record Inline(String text, List<Span> spans) {
         Inline(String text) { this(text, List.of()); }
 
@@ -323,23 +369,43 @@ final class StudioChatMarkdown {
         }
 
         AttributedString styled(Font font) {
+            if (text.isEmpty()) return new AttributedString(text);
             var result = StudioCard.styled(font, text);
             for (var span : spans) {
-                if (span.code) {
-                    result.addAttribute(TextAttribute.FONT, MONO, span.from, span.to);
-                    result.addAttribute(TextAttribute.BACKGROUND, CODE_PAPER, span.from, span.to);
-                    result.addAttribute(TextAttribute.FOREGROUND, CODE_INK, span.from, span.to);
-                } else if (!font.isBold()) {
-                    String part = text.substring(span.from, span.to);
-                    var bold = STRONG.canDisplayUpTo(part) < 0 ? STRONG : FALLBACK_BOLD;
-                    result.addAttribute(TextAttribute.FONT, bold, span.from, span.to);
+                if (span.from == span.to) continue;
+                switch (span.style) {
+                    case STRONG -> result.addAttribute(TextAttribute.WEIGHT, TextAttribute.WEIGHT_BOLD, span.from, span.to);
+                    case EMPHASIS -> result.addAttribute(TextAttribute.POSTURE, TextAttribute.POSTURE_OBLIQUE, span.from, span.to);
+                    case STRIKE -> result.addAttribute(TextAttribute.STRIKETHROUGH, TextAttribute.STRIKETHROUGH_ON, span.from, span.to);
+                    case LINK -> result.addAttribute(TextAttribute.UNDERLINE, TextAttribute.UNDERLINE_ON, span.from, span.to);
+                    case CODE -> result.addAttribute(TextAttribute.BACKGROUND, CODE_PAPER, span.from, span.to);
                 }
+            }
+            if (spans.isEmpty()) return result;
+            // FONT overrides WEIGHT and POSTURE in Java2D. Combine the decorations per run so
+            // nested spans can arrive in either order without replacing the heading or fallback face.
+            var runs = result.getIterator();
+            for (int from = 0; from < text.length();) {
+                runs.setIndex(from);
+                int to = runs.getRunLimit();
+                boolean code = runs.getAttribute(TextAttribute.BACKGROUND) != null;
+                boolean link = runs.getAttribute(TextAttribute.UNDERLINE) != null;
+                Font base = code ? MONO : (Font) runs.getAttribute(TextAttribute.FONT);
+                int style = base.getStyle();
+                // The legacy renderer keeps code at its normal fixed pitch even inside bold text.
+                if (!code && runs.getAttribute(TextAttribute.WEIGHT) != null) style |= Font.BOLD;
+                if (runs.getAttribute(TextAttribute.POSTURE) != null) style |= Font.ITALIC;
+                if (code || style != base.getStyle()) {
+                    result.addAttribute(TextAttribute.FONT, base.deriveFont(style), from, to);
+                }
+                if (link || code) result.addAttribute(TextAttribute.FOREGROUND, link ? LINK_INK : CODE_INK, from, to);
+                from = to;
             }
             return result;
         }
     }
 
-    private static String math(String source) {
+    static String math(String source) {
         String display = StudioChatMath.display(source);
         if (display == null || BODY.canDisplayUpTo(display) < 0) return display;
         return display.codePoints().allMatch(cp -> BODY.canDisplay(cp) || FALLBACK_BOLD.canDisplay(cp)) ? display : null;
