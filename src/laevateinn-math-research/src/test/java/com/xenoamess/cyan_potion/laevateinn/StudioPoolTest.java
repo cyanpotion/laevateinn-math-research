@@ -4,8 +4,12 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.awt.Color;
+import java.awt.Font;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.font.TextLayout;
+import java.awt.image.BufferedImage;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -15,6 +19,42 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StudioPoolTest {
+    @Test void previewWrapsAtWordsEvenWhenOnlyTheNextSpaceOverflows() {
+        String first = "How many independent sets does the cube";
+        String second = "graph have?";
+        assertPreview(first + " g", first + " " + second, first, second);
+        assertPreview(first, first + " " + second, first, second);
+        assertPreview("在 𝔽 上求 eigen", StudioPool.preview("在 𝔽 上求\r\n eigenvalue"), "在 𝔽 上求", "eigenvalue");
+    }
+
+    @Test void previewFallsBackToWholeCharactersForAnOverlongToken() {
+        String chunk = "n\u0303".repeat(8);
+        assertPreview(chunk, chunk.repeat(3), chunk, chunk, chunk);
+    }
+
+    private static void assertPreview(String fits, String text, String... rows) {
+        var font = new Font(Font.MONOSPACED, Font.PLAIN, 19);
+        var actual = new BufferedImage(1000, 120, BufferedImage.TYPE_INT_ARGB);
+        var expected = new BufferedImage(1000, 120, BufferedImage.TYPE_INT_ARGB);
+        var preview = actual.createGraphics();
+        var reference = expected.createGraphics();
+        try {
+            preview.setFont(font);
+            reference.setColor(Color.BLACK);
+            var layout = new TextLayout(StudioCard.styled(font, fits).getIterator(), preview.getFontRenderContext());
+            int width = (int) Math.ceil(layout.getAdvance()) + 4;
+            StudioPool.excerpt(preview, text, 8, 28, width, 19, 3, Color.BLACK, false);
+            for (int row = 0; row < rows.length; row++) {
+                reference.drawString(StudioCard.styled(font, rows[row]).getIterator(), 8, 28 + row * 27);
+            }
+            assertArrayEquals(expected.getRGB(0, 0, 1000, 120, null, 0, 1000),
+                    actual.getRGB(0, 0, 1000, 120, null, 0, 1000), text);
+        } finally {
+            preview.dispose();
+            reference.dispose();
+        }
+    }
+
     @Test void aTitleWithOneOverflowingCharacterBalancesBothLines() {
         var font = new java.awt.Font("Dialog", java.awt.Font.PLAIN, 25);
         var context = new java.awt.font.FontRenderContext(null, true, true);

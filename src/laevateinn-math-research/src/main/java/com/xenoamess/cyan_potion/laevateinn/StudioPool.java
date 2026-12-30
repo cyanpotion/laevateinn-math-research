@@ -278,6 +278,8 @@ final class StudioPool {
         var measure = new TextMeasurer(StudioCard.styled(font, text).getIterator(), context);
         var clusters = BreakIterator.getCharacterInstance(Locale.ROOT);
         clusters.setText(text);
+        var breaks = lines > 1 && !keepEnding ? BreakIterator.getLineInstance(Locale.CHINESE) : null;
+        if (breaks != null) breaks.setText(text);
         var area = (Graphics2D) g.create();
         try {
             area.clipRect(x, y - size - 3, width, (size + 8) * lines + 4);
@@ -287,6 +289,8 @@ final class StudioPool {
                 int end = fit(measure, clusters, start, width - 4);
                 if (keepEnding && lines == 2 && row == 0 && end < text.length()) {
                     end = titleBreak(text, measure, clusters, end, width - 4);
+                } else if (breaks != null && row + 1 < lines) {
+                    end = wordEnd(text, breaks, clusters, start, end);
                 }
                 String visible = text.substring(start, end);
                 if (row + 1 == lines && end < text.length()) {
@@ -303,7 +307,9 @@ final class StudioPool {
                         }
                         visible = text.substring(start, head).stripTrailing() + "…" + text.substring(tail).stripLeading();
                     } else {
-                        visible = text.substring(start, fit(measure, clusters, start, room)).stripTrailing() + "…";
+                        int cut = fit(measure, clusters, start, room);
+                        if (breaks != null) cut = wordEnd(text, breaks, clusters, start, cut);
+                        visible = text.substring(start, cut).stripTrailing() + "…";
                     }
                 }
                 area.drawString(StudioCard.styled(font, visible).getIterator(), x, y + row * (size + 8));
@@ -312,6 +318,18 @@ final class StudioPool {
         } finally {
             area.dispose();
         }
+    }
+
+    // A whole word can fit even when its following space does not. For an overlong
+    // token keep the measured grapheme boundary so every row still makes progress.
+    private static int wordEnd(String text, BreakIterator breaks, BreakIterator clusters, int start, int end) {
+        if (end < text.length() && text.charAt(end) == ' ') {
+            while (end < text.length() && text.charAt(end) == ' ' && clusters.isBoundary(end + 1)) end++;
+            return end;
+        }
+        if (breaks.isBoundary(end)) return end;
+        int previous = breaks.preceding(end);
+        return previous > start && clusters.isBoundary(previous) ? previous : end;
     }
 
     // Prefer two balanced lines to a lone suffix. Keep the existing head/tail rendering for longer titles.
