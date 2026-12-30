@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.LoopbackAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.LoopbackAdvisor.Route;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -55,7 +56,83 @@ final class StudioCodexConcurrentChatTest {
     private ResearchSession room;
 
     @Test void aBackgroundPdfToolCallAndTwoRepliesStayWithTheirOriginalChats() throws Exception {
-        withTwoChats(this::exercise);
+        withTwoChats((reader, plain) -> {
+            click("chat");
+            var pair = readSecondPage(reader, plain, false);
+            var chat = room.chat;
+            var dialogue = chat.dialogue;
+
+            // Each reply completes while the other conversation is selected.
+            pair.otherRequest().respond(chatResponse(PLAIN.answer(), null, null));
+            await(() -> !dialogue.running(pair.otherChat()));
+            assertTrue(chat.busy());
+            assertEquals(BOOK.question(), chat.question);
+            select(pair.otherChat());
+            assertEquals(List.of(PLAIN), dialogue.turns());
+            pair.pdfContinuation().respond(chatResponse(BOOK.answer(), null, null));
+            await(() -> !chat.anyBusy());
+            assertEquals(pair.otherChat(), dialogue.current());
+            assertEquals(List.of(PLAIN), dialogue.context());
+            select(pair.pdfChat());
+            assertEquals(List.of(BOOK), dialogue.turns());
+            assertEquals(List.of(BOOK), dialogue.context());
+        });
+    }
+
+    @Test void stoppingATemporaryChatProtectsTheBackgroundPdfTurnAndOnlyItsAnswerReopens() throws Exception {
+        withTwoChats((reader, plain) -> {
+            click("chat");
+            var login = control("chat_login");
+            assertNotNull(login);
+            var owner = room.advisor.selectedAccount().orElseThrow();
+            var pair = readSecondPage(reader, plain, true);
+            var pending = reader.pendingTurn().orElseThrow();
+            var chat = room.chat;
+            var dialogue = chat.dialogue;
+            click("chat_history");
+            assertNull(control("chat_delete"));
+            chat.press(room, "chat_delete");
+            assertFalse(chat.confirm);
+            click("chat_pick_" + pair.otherChat());
+            assertTrue(dialogue.temporary());
+
+            // Stop a live preview without waiting for another chunk or a terminal event.
+            try (var exchange = pair.otherRequest().exchange()) {
+                streamPreview(exchange, "还没答完");
+                await(() -> "还没答完".contentEquals(chat.partial) || !chat.busy());
+                assertEquals("还没答完", chat.partial.toString());
+                click("chat_stop");
+                await(() -> !dialogue.running(pair.otherChat()));
+            }
+            assertTrue(chat.hint.contains("已停止"), chat.hint);
+            assertTrue(dialogue.turns().isEmpty() && dialogue.context().isEmpty());
+            assertTrue(dialogue.running(pair.pdfChat()) && !chat.busy());
+            assertNull(control("chat_login"));
+            clickAt(login);
+            assertEquals(pair.otherChat(), room.chatInputScope());
+            assertEquals(owner, room.advisor.selectedAccount().orElseThrow());
+            assertEquals(pending, reader.pendingTurn().orElseThrow());
+
+            pair.pdfContinuation().respond(chatResponse(BOOK.answer(), null, null));
+            await(() -> !chat.anyBusy());
+            assertNotNull(control("chat_login"));
+            assertEquals(pair.otherChat(), dialogue.current());
+            assertTrue(dialogue.turns().isEmpty());
+            select(pair.pdfChat());
+            assertEquals(List.of(BOOK), dialogue.turns());
+        });
+
+        var profile = home.resolve("profile");
+        try (var restored = new ResearchSession(home, profile, false, SyntheticAdvisor.remembered(home, profile, 0))) {
+            room = restored;
+            room.accounts.refresh.close();
+            click("chat");
+            var dialogue = room.chat.dialogue;
+            assertEquals(1, dialogue.threads().size());
+            select(dialogue.threads().getFirst().id());
+            assertEquals(List.of(BOOK), dialogue.turns());
+            assertFalse(room.chat.anyBusy());
+        }
     }
 
     @Test void explainingANewTopicAfterAPdfStartsWithOnlyTheQuestion() throws Exception {
@@ -147,11 +224,25 @@ final class StudioCodexConcurrentChatTest {
         assertTrue(bookPosts.isEmpty() && plainPosts.isEmpty());
     }
 
-    private void exercise(CodexAppServer reader, CodexAppServer plain) throws Exception {
-        click("chat");
+    private static void streamPreview(HttpExchange exchange, String text) throws IOException {
+        var preview = new StringBuilder();
+        for (var line : chatResponse(text, null, null).lines().toList()) {
+            preview.append(line).append('\n');
+            if (line.contains("\"response.output_text.delta\"")) {
+                stream(exchange, preview.append('\n').toString());
+                return;
+            }
+        }
+        fail("Expected a preview delta in the synthetic chat response");
+    }
+
+    private record Chats(int pdfChat, int otherChat, Post pdfContinuation, Post otherRequest) {}
+
+    private Chats readSecondPage(CodexAppServer reader, CodexAppServer plain, boolean temporaryOther) throws Exception {
         var chat = room.chat;
         var dialogue = chat.dialogue;
-        int a = dialogue.current();
+        int pdfChat = dialogue.current();
+        assertFalse(dialogue.temporary());
         var file = figures();
         var attachments = chat.attachments();
         attachments.chooser = reply -> reply.complete(List.of(file), "");
@@ -164,7 +255,7 @@ final class StudioCodexConcurrentChatTest {
         assertTrue(room.approval.showing());
         assertTrue(bookPosts.isEmpty());
         click("approval_confirm");
-        var first = post(bookPosts, a);
+        var first = post(bookPosts, pdfChat);
         assertTrue(first.body().path("tools").toString().contains("read_attachment"));
         var content = first.question();
         assertTrue(content.at("/0/text").asText().endsWith(BOOK.question()));
@@ -172,13 +263,14 @@ final class StudioCodexConcurrentChatTest {
 
         // Keep the first HTTP request open. The other conversation must dispatch independently.
         click("chat_new");
-        int b = dialogue.current();
-        assertNotEquals(a, b);
+        if (temporaryOther) click("chat_temporary");
+        int otherChat = dialogue.current();
+        assertNotEquals(pdfChat, otherChat);
         assertTrue(chat.attachments().documents().isEmpty());
         send(PLAIN);
         assertFalse(room.approval.showing());
-        var second = post(plainPosts, b);
-        assertTrue(dialogue.running(a) && dialogue.running(b));
+        var second = post(plainPosts, otherChat);
+        assertTrue(dialogue.running(pdfChat) && dialogue.running(otherChat));
         assertNotEquals(reader.pendingTurn().orElseThrow().threadId(), plain.pendingTurn().orElseThrow().threadId());
         var parts = second.question();
         assertEquals(1, parts.size());
@@ -191,7 +283,7 @@ final class StudioCodexConcurrentChatTest {
 
         // Only now may the background thread request page two.
         first.respond(NEXT_PAGE);
-        var continuation = post(bookPosts, a);
+        var continuation = post(bookPosts, pdfChat);
         var input = continuation.body().path("input");
         assertFalse(input.toString().contains(PLAIN.question()));
         var outputs = input.valueStream().filter(i -> "function_call_output".equals(i.path("type").asText())).toList();
@@ -203,25 +295,12 @@ final class StudioCodexConcurrentChatTest {
         room.tick();
         assertEquals(PLAIN.question(), chat.question);
         assertNull(chat.readingProgress());
-        select(a);
+        select(pdfChat);
         await(() -> chat.readingProgress() != null || !chat.busy());
         assertNotNull(chat.readingProgress(), chat.hint);
         assertTrue(chat.readingProgress().page().contains("第 2 页 / 共 2 页"));
 
-        // Each reply completes while the other conversation is selected.
-        second.respond(chatResponse(PLAIN.answer(), null, null));
-        await(() -> !dialogue.running(b));
-        assertTrue(chat.busy());
-        assertEquals(BOOK.question(), chat.question);
-        select(b);
-        assertEquals(List.of(PLAIN), dialogue.turns());
-        continuation.respond(chatResponse(BOOK.answer(), null, null));
-        await(() -> !chat.anyBusy());
-        assertEquals(b, dialogue.current());
-        assertEquals(List.of(PLAIN), dialogue.context());
-        select(a);
-        assertEquals(List.of(BOOK), dialogue.turns());
-        assertEquals(List.of(BOOK), dialogue.context());
+        return new Chats(pdfChat, otherChat, continuation, second);
     }
 
     private void send(Turn turn) {
@@ -263,13 +342,23 @@ final class StudioCodexConcurrentChatTest {
         assertEquals(thread, room.chatInputScope());
     }
 
+    private JsonNode control(String id) {
+        return room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").asText()))
+                .findFirst().orElse(null);
+    }
+
+    private void clickAt(JsonNode button) {
+        int x = button.required("x").asInt(), y = button.required("y").asInt();
+        assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", x).put("y", y)).path("ok").asBoolean(),
+                button.required("id").asText());
+        room.nativeRelease(x, y);
+    }
+
     private void click(String... buttons) {
         for (String id : buttons) {
-            var button = room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").asText()))
-                    .findFirst().orElseThrow(() -> new AssertionError(id + " on " + room.screen + " " + room.chat.hint));
-            int x = button.required("x").asInt(), y = button.required("y").asInt();
-            assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", x).put("y", y)).path("ok").asBoolean(), id);
-            room.nativeRelease(x, y);
+            var button = control(id);
+            assertNotNull(button, () -> id + " on " + room.screen + " " + room.chat.hint);
+            clickAt(button);
         }
     }
 
