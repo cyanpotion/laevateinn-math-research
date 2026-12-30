@@ -104,7 +104,16 @@ public final class ResponsesClient implements AutoCloseable {
     public enum StreamCause {
         STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, SEARCH_UNVERIFIED, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT,
         ERROR_EVENT, INVALID_FAILURE, LIMIT_REPORTED, POLICY_REJECTED, REQUEST_REJECTED, BUSY, RETRIES_EXHAUSTED,
-        PROTOCOL_INVALID, HTTP_UNEXPECTED, TLS_FAILED, TLS_INTERRUPTED, NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE
+        PROTOCOL_INVALID, HTTP_UNEXPECTED, TLS_FAILED, TLS_INTERRUPTED, NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE,
+        HTTP_400, HTTP_401, HTTP_402, HTTP_403, HTTP_404, HTTP_405, HTTP_413, HTTP_415, HTTP_422;
+
+        public boolean rejectedRequest() {
+            return switch (this) {
+                case HTTP_400, HTTP_401, HTTP_402, HTTP_403, HTTP_404, HTTP_405, HTTP_413, HTTP_415, HTTP_422,
+                        REQUEST_REJECTED, POLICY_REJECTED, LIMIT_REPORTED -> true;
+                default -> false;
+            };
+        }
     }
 
     /** Eligibility at the transport boundary. A new POST still needs a valid grant and ticket. */

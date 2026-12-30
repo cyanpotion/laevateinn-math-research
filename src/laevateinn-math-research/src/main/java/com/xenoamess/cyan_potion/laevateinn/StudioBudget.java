@@ -577,19 +577,28 @@ final class StudioBudget {
                     .append(!running && receipt.usage().outcome() == Outcome.UNKNOWN ? " 记录至 " : " 至 ")
                     .append(running ? "现在" : receipt.ended().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
                     .append("\n");
-            if (!running && r.step() > 0 && (receipt.usage().outcome() == Outcome.FAILED
-                    || receipt.usage().outcome() == Outcome.UNKNOWN)) {
-                appendStreamStop(out, r.requestId(), reconnects.get(r.requestId()));
+            var outcome = receipt.usage().outcome();
+            if (!running && r.step() > 0 && outcome != Outcome.COMPLETED) {
+                appendStreamStop(out, r.requestId(), reconnects.get(r.requestId()), outcome == Outcome.REJECTED);
             }
         }
         return out.toString();
     }
 
-    private void appendStreamStop(StringBuilder out, String request, Integer reconnect) {
+    private void appendStreamStop(StringBuilder out, String request, Integer reconnect, boolean rejected) {
         try {
             var stop = BudgetLog.responseStop(profile, UUID.fromString(request)).orElse(null);
-            if (stop == null) return;
+            if (stop == null || rejected && !stop.cause().rejectedRequest()) return;
             String cause = switch (stop.cause()) {
+                case HTTP_400 -> "HTTP 400，请求无效，请核对模型和输入";
+                case HTTP_401 -> "HTTP 401，认证未通过，请核对登录状态";
+                case HTTP_402 -> "HTTP 402，请核对当前账号的付费方案";
+                case HTTP_403 -> "HTTP 403，无权访问，请核对权限和网络";
+                case HTTP_404 -> "HTTP 404，未找到请求的资源";
+                case HTTP_405 -> "HTTP 405，请求方法不受支持";
+                case HTTP_413 -> "HTTP 413，请求内容过大";
+                case HTTP_415 -> "HTTP 415，请求内容类型不受支持";
+                case HTTP_422 -> "HTTP 422，服务无法处理本次输入";
                 case PROTOCOL_INVALID -> "回复格式异常，未能核实本次结果";
                 case HTTP_UNEXPECTED -> "收到异常 HTTP 状态，未能核实本次结果";
                 case TLS_INTERRUPTED -> "建立 TLS 连接时对端中断";
@@ -610,7 +619,7 @@ final class StudioBudget {
                 case TRUNCATED_EVENT -> "回复流在事件中途结束";
                 case TRAILING_EVENT -> "结束标记后仍有残缺事件";
             };
-            out.append("直连中断 · ").append(cause)
+            out.append(rejected ? "直连未受理 · " : "直连中断 · ").append(cause)
                     .append(stop.reconnectAllowed() ? " · 当时允许自动接续" : " · 当时不允许自动接续")
                     .append(reconnect == null ? " · 未见重连记录" : " · 重连见第 " + reconnect + " 笔")
                     .append('\n');

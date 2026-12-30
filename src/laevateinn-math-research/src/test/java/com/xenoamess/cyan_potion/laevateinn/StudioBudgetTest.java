@@ -95,6 +95,25 @@ final class StudioBudgetTest {
         }
     }
 
+    @Test void reopensExplicitRefusalsWhileKeepingLegacyCausesDistinctFromHttpStatuses() throws Exception {
+        var room = new StudioBudget(profile, clock);
+        for (var cause : List.of(StreamCause.REQUEST_REJECTED, StreamCause.HTTP_400,
+                StreamCause.HTTP_401, StreamCause.HTTP_402, StreamCause.HTTP_403, StreamCause.HTTP_404,
+                StreamCause.HTTP_405, StreamCause.HTTP_413, StreamCause.HTTP_415, StreamCause.HTTP_422)) {
+            var id = UUID.randomUUID();
+            try (var ticket = room.begin(registration, "one", 6, false, "test-model", id)) {
+                stop(id, cause, false);
+                ticket.finish(Outcome.REJECTED);
+            }
+        }
+        var report = new StudioBudget(profile, clock).report("one");
+        assertTrue(report.contains("直连未受理 · 请检查请求参数、账号授权和可用模型"));
+        for (int status : List.of(400, 401, 402, 403, 404, 405, 413, 415, 422))
+            assertTrue(report.contains("直连未受理 · HTTP " + status + "，"));
+        assertFalse(report.contains("直连中断"));
+        assertFalse(report.contains("当时允许自动接续"));
+    }
+
     @Test void legacyOrCorruptDiagnosticsAndUnrelatedOutcomesCannotInventResearchFailures() throws Exception {
         var room = new StudioBudget(profile, clock);
         var legacy = UUID.randomUUID();

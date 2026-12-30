@@ -253,7 +253,15 @@ final class ResponseTransport implements AutoCloseable {
         if (failure.protocolIssue() != ProtocolIssue.UNKNOWN) return StreamCause.PROTOCOL_INVALID;
         if (failure.status() != 0 && failure.status() != 200) {
             return switch (failure.status()) {
-                case 400, 401, 402, 403, 404, 405, 413, 415, 422 -> StreamCause.REQUEST_REJECTED;
+                case 400 -> StreamCause.HTTP_400;
+                case 401 -> StreamCause.HTTP_401;
+                case 402 -> StreamCause.HTTP_402;
+                case 403 -> StreamCause.HTTP_403;
+                case 404 -> StreamCause.HTTP_404;
+                case 405 -> StreamCause.HTTP_405;
+                case 413 -> StreamCause.HTTP_413;
+                case 415 -> StreamCause.HTTP_415;
+                case 422 -> StreamCause.HTTP_422;
                 case 429 -> StreamCause.LIMIT_REPORTED;
                 default -> StreamCause.HTTP_UNEXPECTED;
             };
