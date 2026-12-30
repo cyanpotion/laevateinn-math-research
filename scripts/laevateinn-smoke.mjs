@@ -350,8 +350,11 @@ async function exercise(client, state, tag) {
   await capture('01b-draw');
   await key('RIGHT', { drawPoolOpen: true, drawPool: 'ALGEBRA', drawing: false });
   await key('LEFT', { drawPoolOpen: true, drawPool: 'MIXED', drawing: false });
-  await rejectDesktopPressAndClick(...draws, 'weights');
-  expect({ drawPoolOpen: true, drawPool: 'MIXED', drawing: false, revealing: false });
+  await rejectDesktopPressAndClick(...draws);
+  assert.ok(!visible('weights'), 'Retired draw weights control');
+  await assert.rejects(client.command('press', { id: 'weights' }), /Research room action unavailable/);
+  state = await client.state();
+  expect({ screen: 'POOL', drawPoolOpen: true, drawPool: 'MIXED', drawing: false, revealing: false, cards: 0, busy: false });
   await click('draw_pool_back', { ...deck, cards: 0, revealing: false });
   await click('reveal_replay', { ...deck, cards: 0, revealing: false });
   passed(runtime + ' 1, 10, 30 and 100 draws require desktop consent and leave no offline reveal');
@@ -610,7 +613,7 @@ async function exercise(client, state, tag) {
   }
   assert.ok(!events.some(event => event.arguments.id === 'add' || event.arguments.key === 'CTRL+V'));
   const rejected = [...watchDesktop, ...hiddenRules, 'exit_game', 'account_add', 'account_usage', 'login', 'logout',
-    'usage', 'verify_codex', ...hiddenExecution];
+    'usage', 'verify_codex', 'weights', ...hiddenExecution];
   assert.ok(!events.some(event => rejected.includes(event.arguments.id)), 'Rejected desktop action recorded');
   await writeFile(resolve(artifacts, 'events.json'), JSON.stringify(events, null, 2));
   passed(runtime + ' successful commands recorded by the MCP bridge');

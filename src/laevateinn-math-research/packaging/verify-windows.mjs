@@ -322,7 +322,8 @@ async function checkDrawPage(client) {
   assert.equal(draw.drawPoolOpen, true);
   assert.equal(draw.drawPool, 'MIXED');
   assert.equal(draw.deckOpen, false);
-  for (const id of ['draw_1', 'draw_10', 'draw_30', 'draw_100', 'weights']) {
+  await checkRemovedControls(client, draw, ['weights']);
+  for (const id of ['draw_1', 'draw_10', 'draw_30', 'draw_100']) {
     await rejectDesktopAction(client, draw, id);
   }
   await client.screenshot(join(run, 'draw-pool.png'));
