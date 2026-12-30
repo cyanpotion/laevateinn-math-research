@@ -79,9 +79,9 @@ final class RoomTrayResearchContinuityTest {
         try (var room = open(home, profile, server.getAddress().getPort());
              var tray = new RoomTray(window, inputs::add, () -> false, () -> fail(), () -> fail())) {
             room.nativeCollision(action -> fail("An ordinary block is not a collision"));
-            click(room, "library", "book_0", "research_record", "auto_start");
+            click(room, "library", "book_0", "research_record");
             assertEquals(0, sends.get());
-            click(room, "approval_confirm");
+            click(room, "auto_start");
             assertTrue(waiting.await(15, TimeUnit.SECONDS));
             frame(room, tray, window);
             assertTrue(room.researchInProgress());
@@ -173,13 +173,13 @@ final class RoomTrayResearchContinuityTest {
         try (var room = open(home, home.resolve("profile"), server.getAddress().getPort());
              var tray = new RoomTray(window, task -> fail(), () -> false, () -> fail(), () -> fail())) {
             room.nativeCollision(review -> tray.collision(review, (title, body) -> messages.add(title + " / " + body)));
-            click(room, "library", "book_0", "research_record", "auto_start", "approval_confirm");
+            click(room, "library", "book_0", "research_record", "auto_start");
             assertTrue(firstWaiting.await(15, TimeUnit.SECONDS));
-            click(room, "library", "book_1", "research_record", "auto_start");
-            // Let the first paper accrue a full second of room usage while the player reads the second preview.
-            assertFalse(waiting.await(1_100, TimeUnit.MILLISECONDS), "The second paper must wait for approval");
-            click(room, "approval_confirm");
-            assertTrue(waiting.await(15, TimeUnit.SECONDS), "Elapsed room time must not invalidate the second approval");
+            click(room, "library", "book_1", "research_record");
+            // Let the first paper accrue a full second of room usage while the player reads the second record.
+            assertFalse(waiting.await(1_100, TimeUnit.MILLISECONDS), "Opening the second record must not start research");
+            click(room, "auto_start");
+            assertTrue(waiting.await(15, TimeUnit.SECONDS), "Elapsed room time must not prevent starting the second paper");
             var pending = book.run(second).orElseThrow();
             assertEquals(ResearchRun.Status.PENDING, pending.status());
             tray.park(() -> true);
@@ -200,7 +200,7 @@ final class RoomTrayResearchContinuityTest {
             for (int i = 0; i < 4; i++) frame(room, tray, window);
             EventQueue.invokeAndWait(() -> { });
             assertEquals(1, messages.size());
-            assertEquals("研究室 · 撞题待处理 / 有研究暂停，等待你决定。打开研究室，在「研究记录」中点「处理研究」。", messages.remove());
+            assertEquals("研究室 · 撞题待处理 / 有研究暂停，等待你决定。打开研究室，在「研究记录」中点「处理撞题」。", messages.remove());
             tray.openReminder();
             tray.openReminder();
             frame(room, tray, window);

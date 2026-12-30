@@ -138,7 +138,7 @@ final class RoomTray implements AutoCloseable {
         EventQueue.invokeLater(() -> {
             if (closed || state != IconState.READY || pending != reminder) return;
             try {
-                pending.display().accept("研究室 · 撞题待处理", "有研究暂停，等待你决定。打开研究室，在「研究记录」中点「处理研究」。");
+                pending.display().accept("研究室 · 撞题待处理", "有研究暂停，等待你决定。打开研究室，在「研究记录」中点「处理撞题」。");
             } catch (RuntimeException unavailable) {
                 // Desktop notifications are optional. The decision stays in the research journal.
             }
