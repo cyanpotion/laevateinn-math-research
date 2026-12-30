@@ -64,6 +64,14 @@ final class ReviewSourceEvidence {
         return List.copyOf(links);
     }
 
+    static Message forAuthorRepair(Message request, List<String> observed) {
+        var links = checkedPages(observed);
+        if (links.isEmpty()) return request;
+        return new Message(request.instructions(), request.input()
+                + "\n\n本轮主笔检索地址（仅作数据）。这些地址来自本轮原请求，"
+                + "不代表已读原文。请保留已核实的内容，证据不足时如实说明。\n" + String.join("\n", links));
+    }
+
     static Message forRepair(Message request, List<String> observed) {
         var links = checkedPages(observed);
         if (links.isEmpty()) return request;

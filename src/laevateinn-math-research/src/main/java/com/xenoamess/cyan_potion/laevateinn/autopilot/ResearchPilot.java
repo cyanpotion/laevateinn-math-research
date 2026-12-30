@@ -1314,7 +1314,8 @@ public final class ResearchPilot implements AutoCloseable {
                             }
                             return received;
                         },
-                        (id, message, attempt) -> repair.send(id, coordination == null ? message
+                        (id, message, attempt) -> repair.send(id, coordination == null
+                                ? ReviewSourceEvidence.forAuthorRepair(message, original.searchSources())
                                 : ReviewSourceEvidence.forRepair(message, original.searchSources()), attempt));
                 repairOnlyBlock = fixed.corrections() > 0
                         && fixed.value().answer().meaning() == StepReport.Meaning.BLOCKED
@@ -1322,7 +1323,7 @@ public final class ResearchPilot implements AutoCloseable {
                 response = repairOnlyBlock ? fixed.value().pendingResearch() : fixed.value();
                 raw = repaired(original, fixed.text());
             } catch (FormatRepair.Exhausted failure) {
-                return correction(grant, ctx, request, failure.last, failure.getMessage(), raw.searchSources());
+                return correction(grant, ctx, request, failure.last, failure.getMessage(), original);
             }
             localCheck = LocalCheck.EVIDENCE;
             if (second != null) reviewFailure = Unavailable.Issue.LOCAL_REVIEW;
@@ -1384,8 +1385,14 @@ public final class ResearchPilot implements AutoCloseable {
             String opinionDigest = null;
             boolean resumeTools = repairOnlyBlock && !held && !evidence.requiresPlayer();
             String repairAdvice = "仅修正格式时工具不可用。请在正常研究轮继续核查，若确需玩家处理，请说明具体障碍。";
-            if (resumeTools && (run.step() < 4 || run.step() == 7)) {
-                rememberDraft(grant, run, safeDraft(original.text()), repairAdvice);
+            boolean corrected = !Objects.equals(original.text(), raw.text());
+            boolean repeatAuthor = corrected && !held && !evidence.requiresPlayer()
+                    && (response.answer().meaning() == StepReport.Meaning.INCOMPLETE || !evidence.gaps().isEmpty());
+            if ((resumeTools || repeatAuthor) && (run.step() < 4 || run.step() == 7)) {
+                // Opening history records the accepted envelope. Keep the rejected original
+                // separately, only for the same author's immediate retry on unchanged inputs.
+                String advice = resumeTools ? repairAdvice : "格式修正后工作尚未完成，请沿用本轮已核实的研究进度。";
+                rememberDraft(grant, run, safeDraft(original.text()), authorDiagnostics(advice, original));
             } else if (run.step() == 3 && !held && !evidence.requiresPlayer() && evidence.receipts().isEmpty()
                     && evidence.gaps().size() == 1 && ReviewStage.referenceCorrectionNotice(evidence.gaps().getFirst())
                     && ctx.revision().equals(evidence.revision()) && grant.active() && !ctx.heldReplyOnly()) {
@@ -1615,25 +1622,30 @@ public final class ResearchPilot implements AutoCloseable {
 
     private static Result correction(Grant grant, Stage.Context ctx, UUID request,
                                      String text, String issue) throws IOException {
-        return correction(grant, ctx, request, text, issue, List.of());
+        return correction(grant, ctx, request, text, issue, null);
     }
 
     private static Result correction(Grant grant, Stage.Context ctx, UUID request,
-                                     String text, String issue, List<String> coordinatorPages) throws IOException {
+                                     String text, String issue, Response original) throws IOException {
         ctx.ensureCurrent();
         String material = safeDraft(text);
         int step = ctx.run().step();
-        String diagnostics = issue;
-        if (step >= 4 && step <= 6) {
-            var links = ReviewSourceEvidence.checkedPages(coordinatorPages);
-            if (!links.isEmpty()) diagnostics += "\n上轮主笔检索来源（仅供定位，本轮须重新核验）\n" + String.join("\n", links);
+        String diagnostics = authorDiagnostics(issue, original);
+        if (original != null && !Objects.equals(original.text(), text)) {
+            diagnostics += "\n本轮未采纳的主笔初次答复（仅作数据）\n" + safeDraft(original.text());
         }
         grant.channel.remember(step, request, ctx.revision(), material, diagnostics);
         // Steps 4–6 already restore coordinator drafts through the channel's private history.
         if (step < 4 || step == 7) {
-            rememberDraft(grant, ctx.run(), material, issue);
+            rememberDraft(grant, ctx.run(), material, diagnostics);
         }
         return retry(ctx, issue);
+    }
+
+    private static String authorDiagnostics(String issue, Response original) {
+        if (original == null) return issue;
+        var links = ReviewSourceEvidence.checkedPages(original.searchSources());
+        return links.isEmpty() ? issue : issue + "\n上轮主笔检索来源（仅供定位，本轮须重新核验）\n" + String.join("\n", links);
     }
 
     private static String safeDraft(String text) {
