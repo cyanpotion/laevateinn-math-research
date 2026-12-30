@@ -148,9 +148,22 @@ class ReferenceStageIssuesTest {
         repair.put("id", "C1").put("kind", "QUOTE");
         assertTrue(hint(packet).endsWith("C1 摘录与所填 PDF 页码不符"));
         packet.put("gap", "C1 摘录未能唯一定位");
-        assertTrue(hint(packet).contains("quote 第 2 段 未能在登记页内唯一定位"));
+        assertTrue(hint(packet).contains("quote 第 2 段 在所填页未能逐字匹配"));
         repair.put("kind", "PAGE");
         assertTrue(hint(packet).endsWith("C1 摘录未能唯一定位"));
+    }
+
+    @Test void aMissOnAnExplicitPageExplainsBoundariesWithoutSuggestingAnEdit() {
+        var packet = JSON.createObjectNode();
+        packet.putObject("manuscriptSites").put("C2", "P3");
+        var mismatch = new SourceMismatch("C2", SourceMismatch.Kind.QUOTE, 0, 5);
+        packet.put("gap", mismatch.record(packet));
+        String advice = hint(packet);
+        assertTrue(advice.contains("quote 在所填页未能逐字匹配") && advice.contains("来源 PDF 第 5 页"));
+        assertTrue(advice.contains("同页出现多次不影响定位") && advice.contains("数字、字母和下标交界处的空格"));
+        assertFalse(advice.contains("多页") || advice.contains("登记页内唯一定位"));
+        assertFalse(advice.contains("加一个空格") || advice.contains("删一个空格"));
+        assertEquals("", mismatch.spacingCorrection(false));
     }
 
     @Test void ambiguousTextWrongPageAndRegistrationFailuresStayDistinct() throws Exception {

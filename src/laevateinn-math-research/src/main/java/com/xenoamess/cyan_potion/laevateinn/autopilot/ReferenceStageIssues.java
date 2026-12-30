@@ -168,11 +168,13 @@ final class ReferenceStageIssues {
                             ? "请在 origin 逐字照录本版书目末尾的完整网址，保留版本号或 DOI。若书目本身有误，先核实再修稿。" : "";
                     case REF -> id.startsWith("C") && sites.has("R" + position)
                             ? "请按正文标记核对该行，ref 应填 R" + position + "。" : "";
-                    case QUOTE -> "。" + part + " 未能在登记页内唯一定位。" + submitted
+                    case QUOTE -> "。" + part + (page.isInt()
+                            ? " 在所填页未能逐字匹配。" + submitted + "同页出现多次不影响定位。"
+                            : " 未能在登记页内唯一定位。")
                             + spacingHint(repair.path("spaces"))
                             + "请在本轮授权范围内重新打开同版公开 PDF，对照原页和提取文本，逐字摘录同页连续原文。"
                             + "核对大小写、标点和公式中括号、运算符两侧有无空格，勿自行改写公式。"
-                            + (page.isInt() ? "请核对所填页序和该页文字。" : "可能未命中或命中多页。"
+                            + (page.isInt() ? "请核对所填页序，留意数字、字母和下标交界处的空格。" : "可能未命中或命中多页。"
                             + "若多页重复，请补入能区分页面的相邻原文，或核实并填写来源 PDF 的实际页序。")
                             + "跨页时拆段，证据不足时列为待核。";
                     case PAGE -> {
