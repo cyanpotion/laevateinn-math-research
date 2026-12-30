@@ -133,6 +133,8 @@ final class StudioProofOpinionHistoryTest {
             Files.copy(rules.resolve(name), copy);
         }
         var profile = home.resolve("profile");
+        if (mode == Notebook.Harness.DIRECT)
+            new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var model = new Offline();
         var routes = new ResearchRoutes(List.of(model));
         String id, revision;

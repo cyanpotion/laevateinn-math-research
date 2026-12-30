@@ -76,6 +76,7 @@ final class StudioJournalAdviceDirectTest {
             Files.copy(PUBLIC.resolve(path), target);
         }
         Path profile = home.resolve("profile");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var book = new Notebook(home, profile);
         var card = book.topics().add("Trees", "How many edges does a tree have?");
         String id = book.startReviewed(card, "", 1, Notebook.Harness.DIRECT).id();

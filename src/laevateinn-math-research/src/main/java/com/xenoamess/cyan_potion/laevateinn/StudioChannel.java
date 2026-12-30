@@ -255,7 +255,7 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     StudioBudget.Preview previewBudget() throws IOException {
         var current = budget.preview(id);
-        if (budgetPreview == null) budgetPreview = current.forResearch(firstStep);
+        if (budgetPreview == null) budgetPreview = current.forResearch(firstStep, mode);
         if (!budgetPreview.matches(current)) throw new IOException("研究预算或占用已变化，请再次核对。");
         return budgetPreview;
     }

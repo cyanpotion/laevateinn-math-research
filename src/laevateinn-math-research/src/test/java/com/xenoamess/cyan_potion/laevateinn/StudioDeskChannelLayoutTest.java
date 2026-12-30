@@ -4,7 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.awt.Color;
 import java.nio.file.Path;
@@ -13,21 +13,23 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioDeskChannelLayoutTest {
-    @ParameterizedTest @EnumSource(StudioExecution.Mode.class)
-    void savedChannelAndReaderButtonStayLegibleAfterReopening(StudioExecution.Mode mode, @TempDir Path home)
-            throws Exception {
+    @ParameterizedTest
+    @CsvSource({"CODEX, false", "DIRECT, false", "CODEX, true", "DIRECT, true"})
+    void savedChannelAndReaderButtonStayLegibleAfterReopening(StudioExecution.Mode mode, boolean debug,
+                                                             @TempDir Path home) throws Exception {
         Path profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);
         var topic = notebook.topics().add("Finite paths", "How many edges can a simple path contain?");
         var paper = notebook.startReviewed(topic, "stable", 10, Notebook.Harness.valueOf(mode.name()));
         notebook.saveDraft(paper.id(), "Finite paths", "Let the graph have n vertices.");
-        new StudioExecution(profile).saveAll(mode == StudioExecution.Mode.CODEX
+        if (debug) new StudioExecution(profile).saveAll(mode == StudioExecution.Mode.CODEX
                 ? StudioExecution.Mode.DIRECT : StudioExecution.Mode.CODEX);
 
         try (var s = new ResearchSession(home, profile, false, SyntheticAdvisor.open(home, profile, 0))) {
             s.execute("press", JSON.createObjectNode().put("id", "library"));
             s.execute("press", JSON.createObjectNode().put("id", "book_0"));
             assertEquals(mode, s.activePaperMode);
+            assertEquals(debug, s.execution.debugEnabled());
             assertNotNull(s.pdf);
             var actual = new StudioCanvas();
             var expected = new StudioCanvas();
@@ -39,9 +41,18 @@ final class StudioDeskChannelLayoutTest {
                 assertNotNull(reader);
                 expected.button("reader", "放大阅读", reader.x(), reader.y(), reader.w(), reader.h(), true, false);
                 assertRegion(expected, actual, reader.x(), reader.y(), reader.w(), reader.h());
-                String channel = StudioDesk.paperChannel(mode);
+                boolean legacy = !debug && mode == StudioExecution.Mode.DIRECT;
+                String channel = legacy ? "旧版研究通道" : StudioDesk.paperChannel(mode);
                 expected.text(channel, 1358 - expected.width(channel, 16), 303, 16, new Color(0x143e37));
                 assertRegion(expected, actual, 1000, 274, 362, 42);
+                if (legacy) {
+                    expected.lines(StudioExecution.LEGACY_CHANNEL_NOTICE, 764, 663, 594, 17, 2, new Color(0x143e37));
+                    expected.text("可从「工具」导出已保存的稿件。", 764, 713, 17, new Color(0x52665c));
+                    assertRegion(expected, actual, 760, 641, 620, 85);
+                }
+                for (String id : new String[]{"auto_start", "discuss", "codex", "note", "target_rate", "pause"}) {
+                    assertEquals(!legacy, actual.find(id) != null, id);
+                }
             } finally {
                 actual.g.dispose();
                 expected.g.dispose();

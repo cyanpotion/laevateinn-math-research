@@ -39,7 +39,10 @@ final class StudioExecution {
     }
 
     private static final String CATEGORY = "execution";
-    private static final String FILE = "modes.tsv";
+    // An old playtest profile may contain modes.tsv with DIRECT selections. Never
+    // migrate those choices into the public Codex-only client, or rewrite that file.
+    private static final String FILE = "debug-modes.tsv";
+    static final String LEGACY_CHANNEL_NOTICE = "本篇使用旧版研究通道。当前版本只支持 Codex，已保留原稿与绑定。";
     private static final List<Feature> KEYS = List.of(Feature.CHAT, Feature.DRAW, Feature.RESEARCH, Feature.TEST);
     private final Path profile;
     private final boolean damaged;
@@ -63,6 +66,17 @@ final class StudioExecution {
     boolean codex(Feature feature) { return mode(feature) == Mode.CODEX; }
 
     boolean damaged() { return damaged; }
+
+    boolean debugEnabled() { return !modes.isEmpty(); }
+
+    boolean legacy(Mode mode) { return mode == Mode.DIRECT && !debugEnabled(); }
+
+    Mode requireAvailable(Mode mode) throws StudioConsent.Unavailable {
+        if (legacy(mode)) throw new StudioConsent.Unavailable(LEGACY_CHANNEL_NOTICE);
+        if (mode == Mode.DIRECT && !current())
+            throw new StudioConsent.Unavailable("调试配置已变更，请重新打开游戏。");
+        return mode;
+    }
 
     synchronized boolean current() {
         if (damaged) return false;

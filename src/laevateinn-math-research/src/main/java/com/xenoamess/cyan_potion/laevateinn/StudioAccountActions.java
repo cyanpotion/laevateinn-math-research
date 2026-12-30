@@ -70,6 +70,7 @@ final class StudioAccountActions {
                 return;
             }
             case "account_test_codex", "account_test_responses" -> {
+                if (!s.execution.debugEnabled() || test == null) throw new IllegalArgumentException();
                 test.chooseCodex(id.equals("account_test_codex"));
                 return;
             }

@@ -5,6 +5,8 @@ import com.xenoamess.cyan_potion.laevateinn.StudioExecution.Mode;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.awt.Rectangle;
 import java.io.IOException;
@@ -37,6 +39,7 @@ final class StudioExecutionPageTest {
     }
 
     @Test void localChoicesPersistIndependentlyAndCodexNeverSilentlyFallsBack() throws IOException {
+        new StudioExecution(home.resolve("profile")).saveAll(Mode.CODEX);
         try (var s = open()) {
             click(s, "settings");
             assertThrows(IllegalArgumentException.class,
@@ -75,6 +78,7 @@ final class StudioExecutionPageTest {
     }
 
     @Test void fourRowsAndBulkActionsHaveMatchingLocalTargetsAndMoveTheHighlight() throws IOException {
+        new StudioExecution(home.resolve("profile")).saveAll(Mode.CODEX);
         try (var s = open()) {
             click(s, "settings", "execution_settings");
             var page = new StudioCanvas();
@@ -112,16 +116,32 @@ final class StudioExecutionPageTest {
         }
     }
 
-    @Test void damagedPreferencesOnlyAllowReturningWithoutChanges() throws IOException {
-        Path file = Files.createDirectories(home.resolve("profile/execution")).resolve("modes.tsv");
-        Files.writeString(file, "truncated");
-        try (var s = open()) {
-            click(s, "settings", "execution_settings");
-            assertTrue(s.execution.damaged());
-            assertEquals(List.of("execution_back"), s.state().path("controls").valueStream()
-                    .map(b -> b.path("id").asText()).filter(id -> id.startsWith("execution_")).toList());
-            click(s, "execution_back");
-            assertEquals("truncated", Files.readString(file));
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void missingOrDamagedDebugSettingsExposeNoSelectorEvenWithStaleInput(boolean damaged) throws IOException {
+        var file = home.resolve("profile/execution/debug-modes.tsv");
+        if (damaged) {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "truncated");
         }
+        try (var s = open()) {
+            click(s, "settings");
+            assertFalse(s.execution.debugEnabled());
+            assertTrue(s.state().path("controls").valueStream().noneMatch(b -> b.path("id").asText().startsWith("execution_")));
+            assertTrue(s.input("ui_click", JSON.createObjectNode().put("x", 363).put("y", 687)).path("ok").asBoolean());
+            s.nativeRelease(363, 687);
+            assertFalse(StudioExecutionPage.handle(s, "execution_settings"));
+            assertFalse(s.executionOpen);
+            for (String id : List.of("execution_settings", "execution_all_direct", "execution_chat_direct"))
+                assertThrows(IllegalArgumentException.class, () -> s.execute("press", JSON.createObjectNode().put("id", id)));
+            s.executionOpen = true;
+            var page = new StudioCanvas();
+            page.paint(s);
+            assertNotNull(page.find("verify_codex"));
+            assertTrue(page.controls.stream().noneMatch(b -> b.id().startsWith("execution_")));
+            assertFalse(StudioExecutionPage.handle(s, "execution_all_direct"));
+            for (var feature : Feature.values()) assertEquals(Mode.CODEX, s.execution.mode(feature));
+        }
+        if (damaged) assertEquals("truncated", Files.readString(file));
+        else assertFalse(Files.exists(file));
     }
 }

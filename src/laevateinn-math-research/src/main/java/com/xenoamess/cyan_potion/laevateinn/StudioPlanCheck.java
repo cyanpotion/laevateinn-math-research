@@ -49,7 +49,7 @@ final class StudioPlanCheck {
             // Hold the exact settings reviewed here, even if the room later saves the same choice again.
             var settings = new StudioExecution(room.profile);
             if (settings.damaged() || !room.execution.current()) {
-                room.message = "推理通道设置已变化或损坏。请重新打开游戏后核对。未发送测试。";
+                room.message = "推理设置已变化或损坏。请重新打开游戏后核对。未发送测试。";
                 return null;
             }
             var rows = room.advisor.profiles();
@@ -62,6 +62,7 @@ final class StudioPlanCheck {
     }
 
     void chooseCodex(boolean enabled) {
+        if (!reviewedSettings.debugEnabled()) throw new IllegalArgumentException();
         if (submitted || enabled && !codexInstalled) throw new IllegalStateException();
         codex = enabled;
     }
@@ -90,8 +91,8 @@ final class StudioPlanCheck {
                     }
                 }
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                if (!reviewedSettings.current()) {
-                    return () -> finish("未发送测试", "推理通道设置已变化或无法读取。请重新核对设置后再测试。");
+                if (!reviewedSettings.current() || !codex && !room.execution.debugEnabled()) {
+                    return () -> finish("未发送测试", "推理设置已变化或无法读取。请重新打开游戏后再测试。");
                 }
                 boolean correct = codex ? room.advisor.checkCodexPlan(owner, model, executable,
                         room.profile.resolve("codex-checks"), room.network) : room.advisor.checkPlan(owner, model);
@@ -123,7 +124,7 @@ final class StudioPlanCheck {
         c.accountPanel();
         c.text("ChatGPT  方案连接", 96, 231, 19, GOLD);
         c.g.setColor(RULE);
-        if (!submitted && (codexInstalled || codex)) {
+        if (!submitted && reviewedSettings.debugEnabled() && (codexInstalled || codex)) {
             c.text("仅本次", 340, 231, 17, MUTED);
             method(c, 428, "直连 Responses", "account_test_responses", !codex);
             method(c, 636, "原版 Codex", "account_test_codex", codex);
@@ -144,8 +145,8 @@ final class StudioPlanCheck {
         c.g.fillRoundRect(96, 402, 730, 70, 14, 14);
         c.text(Advisor.CHECK_INPUT, 117, 446, 22, INK);
         if (missing) {
-            c.text("请返回设置检查 Codex，或点上方「直连 Responses」改用直连。", 96, 516, 20, INK);
-            c.text("尚未发送例题。临时切换仅影响本次测试。", 96, 555, 19, MUTED);
+            c.text("请返回「研究设置」点「检查 Codex」。", 96, 516, 20, INK);
+            c.text("尚未发送例题。若文件缺失，请重新解压完整发行包。", 96, 555, 19, MUTED);
             c.disabledButton("Codex 不可用", 96, 613, 352, 54);
         } else if (!submitted) {
             if (codex) {

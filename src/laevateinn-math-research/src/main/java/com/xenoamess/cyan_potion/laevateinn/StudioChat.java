@@ -389,7 +389,7 @@ final class StudioChat {
     // A delegation can keep the old registration selected after the preferred one changes.
     // Keep its conversation local until the switch. Every send, including retry, is a new task.
     static String sendBlock(ResearchSession s) {
-        if (s.execution.damaged()) return "推理通道设置损坏，请检查设置后重新打开游戏";
+        if (s.execution.damaged()) return "推理设置损坏，请检查设置后重新打开游戏";
         var rows = s.advisor.profiles();
         int preferred = StudioAccounts.chatPosition(rows);
         if (preferred == 0) return s.advisor.usageLimited() ? "用量受限，已暂停" : "请登录并启用已授权的账号";
@@ -413,7 +413,7 @@ final class StudioChat {
             return;
         }
         if (!s.execution.current()) {
-            hint = "推理通道设置已变，请重新打开游戏后核对。";
+            hint = "推理设置已变，请重新打开游戏后核对。";
             return;
         }
         if (!StudioDialogue.safe(input.text())) {

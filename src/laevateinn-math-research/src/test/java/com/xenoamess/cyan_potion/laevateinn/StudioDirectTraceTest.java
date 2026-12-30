@@ -50,6 +50,7 @@ final class StudioDirectTraceTest {
 
     @Test void aSourcedAndAWithheldSurveyKeepTheirOwnBudgetIdsAndUsage(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var posts = new CopyOnWriteArrayList<Post>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", exchange -> {

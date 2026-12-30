@@ -29,6 +29,11 @@ class StudioDrawPreparationTest {
     private final List<String> requests = new CopyOnWriteArrayList<>();
 
     private ResearchSession open(Path profile) throws IOException {
+        new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
+        return connect(profile);
+    }
+
+    private ResearchSession connect(Path profile) throws IOException {
         catalog = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         catalog.createContext("/", exchange -> {
             try (exchange) {
@@ -42,7 +47,6 @@ class StudioDrawPreparationTest {
             }
         });
         catalog.start();
-        new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         return new ResearchSession(home, profile, false,
                 SyntheticAdvisor.open(home, profile, catalog.getAddress().getPort()));
     }
@@ -146,6 +150,21 @@ class StudioDrawPreparationTest {
             assertEquals("", room.accounts.chatUsage.card(room.advisor.profiles().getFirst()));
             assertEquals("", output.finishTranscript());
             assertTrue(room.notebook.topics().batches().isEmpty());
+        }
+    }
+
+    @Test void aLegacyDirectDrawCannotBypassMissingCodex() throws Exception {
+        var profile = home.resolve("player");
+        new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
+        Files.move(profile.resolve("execution/debug-modes.tsv"), profile.resolve("execution/modes.tsv"));
+        try (var room = connect(profile)) {
+            var owner = room.advisor.addAccount("合成注册");
+            room.advisor.login(owner);
+            room.advisor.selectAccount(owner);
+            var denied = assertThrows(IOException.class, () -> StudioDraw.prepare(room, profile, 10, "图论", 1));
+            assertTrue(denied.getMessage().contains("检查 Codex"), denied::getMessage);
+            assertFalse(denied.getMessage().contains("直连"));
+            assertEquals(List.of("/v1/models"), requests);
         }
     }
 

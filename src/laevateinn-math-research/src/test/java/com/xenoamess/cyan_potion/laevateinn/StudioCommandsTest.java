@@ -120,6 +120,14 @@ final class StudioCommandsTest {
         }
     }
 
+    @Test void networkDiscoveryDescribesProxySettingsWithoutAdvertisingAProviderChoice() {
+        var press = StudioCommands.catalog().stream().filter(command -> command.name().equals("press"))
+                .findFirst().orElseThrow().description();
+        assertTrue(press.contains("In SETTINGS press network"));
+        assertTrue(press.contains("Only desktop users may change network routes or run a plan check"));
+        assertFalse(press.contains("Responses"));
+    }
+
     @Test void chatDiscoveryOnlyDescribesNavigationAndAcceptsNoMessageParameters() {
         var commands = StudioCommands.catalog().stream()
                 .collect(java.util.stream.Collectors.toMap(Command::name, Command::description));

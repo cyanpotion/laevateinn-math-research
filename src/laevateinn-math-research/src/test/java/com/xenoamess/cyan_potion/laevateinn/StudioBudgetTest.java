@@ -70,6 +70,8 @@ final class StudioBudgetTest {
         assertTrue(report.contains("第 2 笔 · 第 1 笔的重连"));
         assertTrue(report.contains("直连中断 · 回复流在事件中途结束 · 当时允许自动接续 · 重连见第 2 笔"));
         assertTrue(report.contains("直连中断 · 未收到成功完成事件 · 当时允许自动接续 · 未见重连记录"));
+        assertFalse(report.contains(StudioBudget.DIRECT_RECONNECT));
+        assertFalse(report.contains(StudioBudget.DIRECT_REVIEW));
         assertFalse(reopened.report("two").contains("直连中断"));
         var all = reopened.report(null);
         assertTrue(all.contains("第 3 笔 · 第 1 笔的重连"));

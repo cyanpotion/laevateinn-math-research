@@ -545,10 +545,97 @@ final class StudioResearchTest {
             s.edition = 1;
             assertChannel(s, "本篇通道待核对");
             s.activePaperMode = StudioExecution.Mode.DIRECT;
-            assertChannel(s, "本篇通道  ·  直连");
+            assertChannel(s, "旧版研究通道");
             s.edition = 2;
             s.activePaperMode = StudioExecution.Mode.CODEX;
             assertChannel(s, "本篇通道  ·  Codex");
+        }
+    }
+
+    private static void openResearchRecord(ResearchSession s) {
+        for (var action : List.of("library", "book_0", "research_record")) {
+            assertTrue(s.execute("press", JSON.createObjectNode().put("id", action)).path("ok").asBoolean(), action);
+        }
+    }
+
+    @Test void previousDirectPaperKeepsItsHistoryAndLocalExportsWithoutOfferingModelWork() throws Exception {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var topic = notebook.topics().add("Tree", "Which path?");
+        var id = notebook.startReviewed(topic, "", 3, Notebook.Harness.DIRECT).id();
+        notebook.saveDraft(id, "Tree", "Let T be a finite tree.");
+        var original = notebook.run(id).orElseThrow();
+        try (var s = new ResearchSession(home, profile, false)) {
+            openResearchRecord(s);
+            assertEquals(StudioExecution.Mode.DIRECT, s.activePaperMode);
+            assertFalse(StudioResearch.canStart(s, false));
+            assertChannel(s, "旧版研究通道");
+            assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
+                    "record_submission", "prepare_submission", "help_submit", "preprint_open"), paint(new StudioCanvas(), s));
+            s.execute("press", JSON.createObjectNode().put("id", "timeline"));
+            while (!s.progress.isEmpty()) {
+                s.tick();
+                Thread.sleep(5);
+            }
+            assertEquals(ResearchSession.Screen.REPORT, s.screen);
+            assertEquals("研究历程", s.reportTitle);
+        }
+        assertEquals(original, notebook.run(id).orElseThrow());
+        assertEquals(Notebook.Harness.DIRECT, notebook.harness(id).orElseThrow());
+        new StudioExecution(profile).saveAll(StudioExecution.Mode.CODEX);
+        try (var s = new ResearchSession(home, profile, false)) {
+            openResearchRecord(s);
+            assertChannel(s, "本篇通道  ·  直连");
+            assertTrue(StudioResearch.canStart(s, false));
+            assertTrue(paint(new StudioCanvas(), s).contains("auto_start"));
+        }
+    }
+
+    @Test void previousDirectPaperCanResolveAHeldReceiptWithoutRestartingResearch() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var topic = notebook.topics().add("Tree", "Which path?");
+        var id = notebook.startReviewed(topic, "", 3, Notebook.Harness.DIRECT).id();
+        var sent = notebook.run(id).orElseThrow().dispatch("version", "rules");
+        notebook.saveRun(id, sent.uncertain(sent.pending().id()).pause());
+        try (var s = new ResearchSession(home, profile, false)) {
+            openResearchRecord(s);
+            s.execute("press", JSON.createObjectNode().put("id", "resume"));
+            assertEquals(sent.pending(), s.run.pending());
+            assertEquals(ResearchRun.Status.UNKNOWN, s.run.status());
+            for (var button : List.of("reconcile", "manual_review")) {
+                var control = s.state().path("controls").valueStream()
+                        .filter(c -> button.equals(c.path("id").asText())).findFirst().orElseThrow();
+                assertTrue(control.path("nativeOnly").asBoolean());
+                String choice = button.equals("reconcile") ? "确认结果丢失" : "已解除";
+                s.editor = (title, initial, accept) -> accept.accept(initial.replaceFirst("选择=", "选择=" + choice));
+                assertTrue(s.input("ui_click", JSON.createObjectNode().put("x", control.path("x").asInt())
+                        .put("y", control.path("y").asInt())).path("ok").asBoolean());
+            }
+            assertEquals(ResearchRun.Status.READY, s.run.status());
+            assertEquals(1, s.run.used());
+            assertNull(s.run.pending());
+            assertFalse(StudioResearch.canStart(s, false));
+            assertFalse(s.state().path("busy").asBoolean());
+            assertEquals(s.run, notebook.run(id).orElseThrow());
+        }
+    }
+
+    @Test void previousDirectPaperNeverResumesAnActivePilotOrAnOrdinaryHold() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.paper = paper();
+            s.kind = Notebook.Kind.NOTES;
+            s.edition = 2;
+            s.activePaperMode = StudioExecution.Mode.DIRECT;
+            var ready = ResearchRun.start("p", 1);
+            var canvas = new StudioCanvas();
+            for (var run : List.of(ready.pause(), ready.stop())) {
+                s.run = run;
+                assertFalse(paint(canvas, s).contains("resume"));
+            }
+            s.run = ready.dispatch("v1", "rules").stop();
+            assertFalse(paint(canvas, () -> StudioResearch.paint(canvas, s, true, "")).contains("resume"));
+            assertTrue(paint(canvas, s).contains("resume"));
         }
     }
 

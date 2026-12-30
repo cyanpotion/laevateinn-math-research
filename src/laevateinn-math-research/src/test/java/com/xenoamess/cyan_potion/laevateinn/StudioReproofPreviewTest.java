@@ -44,6 +44,7 @@ final class StudioReproofPreviewTest {
     void restoredReviewPreviewsOnlyTheNecessaryReturnToProof(int step, boolean changed, @TempDir Path home)
             throws Exception {
         var profile = home.resolve("profile");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         var owner = advisor.addAccount("本机演示");
         var book = new Notebook(home, profile);

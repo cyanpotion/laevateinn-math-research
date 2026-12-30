@@ -87,8 +87,9 @@ final class StudioDesk {
             return;
         }
         c.title("研究问题", 764, 303, 23, GOLD);
+        boolean legacy = s.execution.legacy(s.activePaperMode);
         if (s.kind == Notebook.Kind.NOTES) {
-            String channel = paperChannel(s.activePaperMode);
+            String channel = legacy ? "旧版研究通道" : paperChannel(s.activePaperMode);
             c.text(channel, 1358 - c.width(channel, 16), 303, 16, INK);
         }
         preview(c, s.question.isBlank() ? "本篇没有关联题卡。" : s.question, 764, 342, 20, 3);
@@ -110,8 +111,9 @@ final class StudioDesk {
                 c.button("timeline", "研究历程", 890, 428, 140, 45, false, false);
             }
         }
-        boolean active = editable && run.id().equals(s.paper.id()) && s.automating();
-        c.text("第 " + run.step() + " 步   " + STEPS[run.step()] + "   ·   " + deskStatus(run, active),
+        boolean active = editable && !legacy && run.id().equals(s.paper.id()) && s.automating();
+        String progress = legacy && status == ResearchRun.Status.READY ? "仅限本机操作" : deskStatus(run, active);
+        c.text("第 " + run.step() + " 步   " + STEPS[run.step()] + "   ·   " + progress,
                 764, 501, 21, INK);
         c.text(StudioResearch.attempts(run) + "      本地指令 " + run.instructions().size() + " 条",
                 764, 537, 17, MUTED);
@@ -132,14 +134,20 @@ final class StudioDesk {
             activeControls(c, run, s.edition, s.automationLine());
             return;
         }
-        if (status == ResearchRun.Status.READY) {
+        if (!legacy && status == ResearchRun.Status.READY) {
             c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
-        } else if (status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED) {
+        } else if (!legacy && (status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED)) {
             c.button("resume", "恢复研究", 1220, 428, 138, 45, false, false);
         }
         if (run.pending() == null && s.progress.isEmpty()) {
             c.button("edit", s.formalArticle ? "编辑正式稿" : "快速笔记", 764, 578, 170, 52, true, true);
             if (!s.formalArticle) c.button("compile_article", "正式排版", 945, 578, 151, 52, false, true);
+        }
+        if (legacy) {
+            c.lines(StudioExecution.LEGACY_CHANNEL_NOTICE, 764, 663, 594, 17, 2, INK);
+            if (run.pending() != null) c.text("原请求尚未结算，请在「研究记录」核对。", 764, 713, 17, MUTED);
+            else if (s.edition > 0) c.text("可从「工具」导出已保存的稿件。", 764, 713, 17, MUTED);
+            return;
         }
         if (status != ResearchRun.Status.FAILED) {
             c.button("note", "留下指令", s.formalArticle ? 945 : 1108, 578, 120, 52, false, true);

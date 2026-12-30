@@ -49,10 +49,11 @@ final class StudioSettingsPage {
                 LEFT, 639, FULL, 17, 1, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 654, LEFT + FULL, 654);
-        c.text("Codex " + CodexAppServer.REQUIRED_VERSION, LEFT, 681, 18, GOLD);
-        c.text("Shell 仅限授权协调轮", LEFT, 705, 16, MUTED);
-        action(c, 1, 666, "execution_settings", "推理通道", false, idle);
-        if (models.canTest()) action(c, 2, 666, "account_test", "测试方案连接", false, idle);
+        boolean debug = s.execution.debugEnabled();
+        c.text((debug ? "Codex " : "原版 Codex ") + CodexAppServer.REQUIRED_VERSION, LEFT, 681, 18, GOLD);
+        c.text(debug ? "Shell 仅限授权协调轮" : "仅在你授权的协调轮次中使用 Shell", LEFT, 705, 16, MUTED);
+        if (debug) action(c, 1, 666, "execution_settings", "推理通道", false, idle);
+        action(c, 2, 666, "account_test", "测试方案连接", false, idle && models.canTest());
         action(c, 3, 666, "verify_codex", "检查 Codex", false, ready);
     }
 

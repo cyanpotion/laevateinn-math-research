@@ -363,7 +363,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         story = new StudioStory(this.profile);
         consent = new StudioConsent(this.profile);
         queue = new StudioQueue(this, this.profile, this.home, consent);
-        budget = new StudioBudget(this.profile);
+        budget = new StudioBudget(this.profile, execution);
         ledger = new com.xenoamess.cyan_potion.laevateinn.dispatch.DiscussionLedger(this.profile);
         lean = LeanToolchains.choose(Preference.LEAN.read(this.profile).orElse("stable"));
         releases = LeanToolchains.cached(this.profile);
@@ -552,6 +552,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     StudioExecution.Mode paperMode(String id) throws IOException {
+        return execution.requireAvailable(boundMode(id));
+    }
+
+    // Opening a paper is local. Keep its recorded harness visible even when it cannot run.
+    private StudioExecution.Mode boundMode(String id) throws IOException {
         if (!notebook.exists(id)) {
             return newPaperMode(); // A queued topic is still awaiting approval.
         }
@@ -594,7 +599,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         activePaperMode = null;
         if (state != null && kind != Notebook.Kind.IMPORTED) {
             try {
-                activePaperMode = kind == Notebook.Kind.NOTES ? paperMode(book.id())
+                activePaperMode = kind == Notebook.Kind.NOTES ? boundMode(book.id())
                         : notebook.harness(book.id()).map(h -> StudioExecution.Mode.valueOf(h.name())).orElse(null);
             } catch (IOException unavailable) {
                 // A broken binding blocks remote work, not reading an existing manuscript.
@@ -1418,7 +1423,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
         if (savingCorrection() && !id.equals("cancel") && !id.equals("exit_game")) return;
         if (executionOpen || id.equals("execution_settings")) {
-            if (!local || screen != Screen.SETTINGS || worker != null || drawing() || !StudioExecutionPage.handle(this, id)) {
+            if (!execution.debugEnabled() || !local || screen != Screen.SETTINGS
+                    || worker != null || drawing() || !StudioExecutionPage.handle(this, id)) {
                 throw new IllegalStateException();
             }
             return;

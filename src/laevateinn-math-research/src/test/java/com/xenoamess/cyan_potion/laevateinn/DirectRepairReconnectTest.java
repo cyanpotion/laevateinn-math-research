@@ -114,6 +114,7 @@ final class DirectRepairReconnectTest {
             Files.copy(rules.resolve(path), copy);
         }
         var profile = home.resolve("profile");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var posts = new CopyOnWriteArrayList<Post>();
         var writes = new AtomicInteger();
         var replies = List.of(completed("resp_search", null), interrupted("resp_author", "AUTHOR_FRAGMENT"),

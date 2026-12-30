@@ -39,7 +39,7 @@ final class StudioResearch {
 
     static boolean canStart(ResearchSession s, boolean automating) {
         if (automating || !s.progress.isEmpty() || !hasRecord(s) || s.kind != Notebook.Kind.NOTES || s.run.step() < 1
-                || s.run.status() != ResearchRun.Status.READY) return false;
+                || s.run.status() != ResearchRun.Status.READY || s.execution.legacy(s.activePaperMode)) return false;
         var editions = s.paper.versions();
         return s.edition == editions.size() && (editions.isEmpty() || editions.getLast().number() == s.edition);
     }
@@ -63,7 +63,9 @@ final class StudioResearch {
         String version = saved ? "第 " + s.edition + " 版   ·   " + (latest ? "最新版" : "历史版本，只读")
                 : opening ? "尚未保存第一版" : "未选中有效版本";
         c.lines(version, 256, 140, 217, 18, 1, GOLD);
-        String channel = s.activePaperMode == null ? "本篇通道待核对" : "本篇通道  ·  " + s.activePaperMode.label();
+        boolean legacy = s.execution.legacy(s.activePaperMode);
+        String channel = legacy ? "旧版研究通道" : s.activePaperMode == null ? "本篇通道待核对"
+                : "本篇通道  ·  " + s.activePaperMode.label();
         c.text(channel, 256, 165, 17, INK);
         if (saved) c.button("assistants", "研究助手", 652, 123, 180, 48, false, false);
         boundedLines(c, s.paper.title(), 81, 194, 738, 19);
@@ -73,7 +75,7 @@ final class StudioResearch {
         boolean idle = current && !automating && s.progress.isEmpty();
         boolean canStart = canStart(s, automating);
         boolean reconcile = idle && StudioReview.awaitingReceipt(s.run);
-        boolean transfer = idle && s.handoff.available(s);
+        boolean transfer = !legacy && idle && s.handoff.available(s);
         boolean discussionTransfer = transfer && s.handoff.discussion(s);
         String progress = current && (automating || reconcile) ? automationLine : "";
         if (current && !automating && progress.isBlank()) progress = StudioReview.interruptionNotice(s.run);
@@ -95,28 +97,40 @@ final class StudioResearch {
 
         section(c, "研究决策", 412, notice(s.run),
                 transfer && canStart ? 478 : canStart || reconcile || transfer ? 625 : 833);
-        if (idle && s.advisor.planEnabled() && !s.advisor.listModels().isEmpty()) {
+        if (!legacy && idle && s.advisor.planEnabled() && !s.advisor.listModels().isEmpty()) {
             c.button("paper_models", "本篇模型", 479, 123, 158, 48, false, true);
         }
         if (transfer) c.button("transfer_open", discussionTransfer ? "交接讨论" : "交接研究",
                 652, 375, 180, 48, true, true);
         if (canStart) c.button("auto_start", "自动研究", transfer ? 500 : 652, 375, transfer ? 138 : 180, 48, true, true);
         if (reconcile) c.button("reconcile", "核对请求", 652, 375, 180, 48, true, true);
-        if (editable) {
+        boolean heldReceipt = legacy && idle && s.run.pending() != null && s.run.hold() != ResearchRun.Hold.NONE;
+        if (heldReceipt) {
+            // Only release the local hold so the original reservation can be reconciled.
+            c.button("resume", "准备核对", 343, 438, 228, 48, true, false);
+        }
+        if (editable && !legacy) {
             c.button("target_rate", "优化目标", 82, 438, 228, 48, false, true);
             if (ready && idle && s.run.canReaudit()) {
                 c.button("manual_review", "重核引用", 604, 438, 228, 48, false, true);
             } else c.button("pin_lean", "固定 Lean", 604, 438, 228, 48, false, true);
             switch (s.run.status()) {
-                case LIMIT, BLOCKED, COLLISION -> c.button("manual_review", "处理研究", 343, 438, 228, 48, true, true);
                 case READY, PENDING, UNKNOWN -> c.button("pause", "暂停研究", 343, 438, 228, 48, false, false);
                 case PAUSED, STOPPED -> c.button("resume", "恢复研究", 343, 438, 228, 48, true, false);
                 default -> { }
             }
         }
+        if (editable && (!legacy || idle) && switch (s.run.status()) {
+            case LIMIT, BLOCKED, COLLISION -> true;
+            default -> false;
+        }) {
+            c.button("manual_review", "处理研究", 343, 438, 228, 48, true, true);
+        }
         String hint = transfer ? "可先核对用量，或预览交接给首选账号的内容。确认前不发送。"
-                : s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
+                : !legacy && s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
                 : reconcile ? receiptGuidance(s.run)
+                : heldReceipt ? "点「准备核对」解除暂停，再核对原请求。只更新本机记录，不会重发。"
+                : legacy && editable ? StudioExecution.LEGACY_CHANNEL_NOTICE
                 : guidance(s.run, saved && !latest, editable);
         var hintColor = c.find("manual_review") == null ? MUTED : GOLD;
         if (editable && s.run.status() == ResearchRun.Status.LIMIT) {

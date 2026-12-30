@@ -408,7 +408,7 @@ final class StudioChatPage {
         }
         boolean viaPlan = block.isEmpty() || chat.busy();
         String route = !viaPlan ? "本机预览  ·  可编辑草稿，暂不能发送"
-                : "ChatGPT 方案  ·  " + (chat.viaCodex(s) ? "原版 Codex" : "Responses 直连  ·  不经 Codex")
+                : "ChatGPT 方案  ·  " + (chat.viaCodex(s) ? "原版 Codex" : "调试  ·  Responses 直连")
                 + "  ·  " + (autoSearch ? "按需搜索公开资料" : "已关闭搜索");
         c.text(route, 564 - c.width(route, 16) / 2, 113, 16, GOLD);
         if (viaPlan) {

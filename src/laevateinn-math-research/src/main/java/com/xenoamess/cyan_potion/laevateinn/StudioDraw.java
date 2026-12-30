@@ -307,11 +307,12 @@ final class StudioDraw {
             throw new StudioConsent.Unavailable("抽卡推理路径已变化或无法读取，请重新核对设置。");
         }
         if (codex && !room.codex.installed()) {
-            throw new StudioConsent.Unavailable("抽卡需要随游戏提供的 Codex。请核对发行包是否完整，或在「推理通道」选择直连。");
+            throw new StudioConsent.Unavailable("抽卡需要随游戏提供的 Codex。请在「研究设置」点「检查 Codex」，若文件缺失请重新解压完整发行包。");
         }
         var weights = new TopicPreferences(profile).weights();
         BooleanSupplier authorized = () -> approved.current() && room.execution.codex(feature) == codex
-                && (!codex || room.codex.installed()) && models.valid(room) && usageAvailable(advisor)
+                && (codex ? room.codex.installed() : room.execution.debugEnabled())
+                && models.valid(room) && usageAvailable(advisor)
                 && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
                 && owner.equals(account.id()) && account.identity().orElse(null) == identity);
         var trace = new StudioDrawRequest(profile, output, codex, n, authorized);

@@ -170,6 +170,7 @@ final class ResponsesResearchReceiptTest {
                                String interrupted, Path home, StreamCause last, boolean beforeCursor,
                                boolean pause) throws Exception {
         Path profile = Files.createDirectory(home.resolve("profile"));
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         Path records = profile.resolve("research-session-receipts");
         if (blocked) Files.writeString(records, "unrelated");
         var request = UUID.randomUUID();

@@ -57,6 +57,7 @@ final class StudioRevisionHandoffTest {
     void revisionReturnsToTheProofModelApprovedAtHandoff(int editingStep, @TempDir Path home)
             throws Exception {
         Path profile = home.resolve("profile");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var advisor = SyntheticAdvisor.open(home, profile, (id, browser) -> {});
         try (var room = new ResearchSession(home, profile, false, advisor)) {
             var a = advisor.addAccount("Original");

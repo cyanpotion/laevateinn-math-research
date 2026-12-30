@@ -48,7 +48,7 @@ final class StudioHandoff {
     void opened(ResearchSession room) {
         dismiss();
         bound = null;
-        if (room.paper == null || room.run == null) return;
+        if (room.paper == null || room.run == null || room.execution.legacy(room.activePaperMode)) return;
         try {
             bound = room.consent.binding(room.paper.id());
         } catch (IOException unreadable) {
@@ -124,7 +124,8 @@ final class StudioHandoff {
     }
 
     private boolean eligible(ResearchSession s) {
-        if (s.paper == null || s.kind != Notebook.Kind.NOTES || s.run == null || s.run.step() < 1
+        if (s.execution.legacy(s.activePaperMode) || s.paper == null || s.kind != Notebook.Kind.NOTES
+                || s.run == null || s.run.step() < 1
                 || s.edition != s.paper.versions().size() || !s.run.id().equals(s.paper.id())
                 || s.run.pending() != null || s.automating() || !s.progress.isEmpty()) return false;
         if (s.run.status() == ResearchRun.Status.READY) return discussion(s);
@@ -149,6 +150,11 @@ final class StudioHandoff {
     }
 
     void press(ResearchSession s, String id) {
+        if (s.execution.legacy(s.activePaperMode)) {
+            dismiss();
+            s.message = StudioExecution.LEGACY_CHANNEL_NOTICE;
+            return;
+        }
         try {
             switch (id) {
                 case "transfer_open" -> open(s);

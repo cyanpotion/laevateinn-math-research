@@ -126,18 +126,23 @@ async function exercise(client, state, tag) {
       expect(unchanged);
     }
   }
+  const hiddenExecution = ['execution_settings', 'execution_back', 'account_test_responses', 'account_test_codex',
+    ...['chat', 'draw', 'research', 'test', 'all'].flatMap(row => ['execution_' + row + '_direct', 'execution_' + row + '_codex'])];
   async function checkExecutionSettings() {
     expect({ screen: 'SETTINGS', drawing: false, autoResearch: false });
-    await rejectDesktopPressAndClick('execution_settings');
-    for (const id of ['execution_research_direct', 'execution_all_direct', 'execution_all_codex']) {
-      assert.ok(!visible(id), 'Private channel selector exposed to MCP');
+    await rejectDesktopPressAndClick('verify_codex');
+    assert.ok(!state.controls.some(c => c.id.startsWith('execution_')), 'Unexpected channel settings');
+    for (const id of hiddenExecution) {
+      assert.ok(!visible(id), 'Unexpected channel selector ' + id);
       await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
     }
     state = await client.state();
     expect({ screen: 'SETTINGS', busy: false, drawing: false, autoResearch: false });
-    assert.equal(control('execution_settings').nativeOnly, true);
-    await assert.rejects(readFile(resolve(profile, 'execution', 'modes.tsv')), { code: 'ENOENT' });
-    passed(runtime + ' remote actions cannot open or change the local inference settings');
+    assert.equal(control('verify_codex').nativeOnly, true);
+    for (const file of ['modes.tsv', 'debug-modes.tsv']) {
+      await assert.rejects(readFile(resolve(profile, 'execution', file)), { code: 'ENOENT' });
+    }
+    passed(runtime + ' default settings expose only Codex and reject channel selection');
   }
   const watchDesktop = ['watch_settings', 'watch_history', 'watch_check'];
   const hiddenRules = ['rule_library', 'rule_back', 'rule_choose', 'rule_preview', 'rule_status', 'rule_revoke', 'rule_bundled'];
@@ -602,7 +607,7 @@ async function exercise(client, state, tag) {
   }
   assert.ok(!events.some(event => event.arguments.id === 'add' || event.arguments.key === 'CTRL+V'));
   const rejected = [...watchDesktop, ...hiddenRules, 'exit_game', 'account_add', 'account_usage', 'login', 'logout',
-    'usage', 'execution_settings', 'execution_research_direct', 'execution_all_direct', 'execution_all_codex'];
+    'usage', 'verify_codex', ...hiddenExecution];
   assert.ok(!events.some(event => rejected.includes(event.arguments.id)), 'Rejected desktop action recorded');
   const navigation = ['literature_watch', 'watch_back', 'literature_watch', 'watch_back'];
   const visits = events.filter(event => event.command === 'press' && navigation.includes(event.arguments.id));

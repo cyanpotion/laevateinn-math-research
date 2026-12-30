@@ -45,6 +45,7 @@ final class StudioExplicitLimitsJourneyTest {
     void oldPaperKeepsBothLimitsAcrossReopenHandoffAndAutomaticRetry(int budget, Status stop, int spent)
             throws Exception {
         profile = home.resolve("profile");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"]}}

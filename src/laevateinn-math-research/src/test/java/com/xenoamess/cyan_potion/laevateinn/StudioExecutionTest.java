@@ -22,7 +22,7 @@ class StudioExecutionTest {
     @TempDir Path root;
 
     private Path profile() { return root.resolve("profile"); }
-    private Path file() { return profile().resolve("execution/modes.tsv"); }
+    private Path file() { return profile().resolve("execution/debug-modes.tsv"); }
 
     private static void all(StudioExecution settings, Mode expected) {
         for (var feature : Feature.values()) {
@@ -57,6 +57,27 @@ class StudioExecutionTest {
         settings.saveAll(CODEX);
         all(new StudioExecution(profile()), CODEX);
         assertTrue(settings.current());
+    }
+
+    @Test void previousDirectChoicesNeverOptAPlayerIntoDeveloperMode() throws IOException {
+        new StudioExecution(profile()).saveAll(DIRECT);
+        Path old = Files.move(file(), file().resolveSibling("modes.tsv"));
+        var previous = Files.readAllBytes(old);
+        var player = new StudioExecution(profile());
+        assertFalse(player.debugEnabled());
+        assertTrue(player.current());
+        all(player, CODEX);
+        assertEquals(CODEX, player.requireAvailable(CODEX));
+        assertThrows(StudioConsent.Unavailable.class, () -> player.requireAvailable(DIRECT));
+        assertTrue(Files.notExists(file()));
+        player.saveAll(DIRECT);
+        assertTrue(player.debugEnabled());
+        assertEquals(DIRECT, player.requireAvailable(DIRECT));
+        Files.delete(file());
+        assertThrows(StudioConsent.Unavailable.class, () -> player.requireAvailable(DIRECT));
+        assertArrayEquals(previous, Files.readAllBytes(old));
+        Files.writeString(old, "damaged legacy setting");
+        assertTrue(new StudioExecution(profile()).current());
     }
 
     @Test void anotherWindowCannotReplaceAChangedRecordEvenAfterSwitchingBack() throws IOException {

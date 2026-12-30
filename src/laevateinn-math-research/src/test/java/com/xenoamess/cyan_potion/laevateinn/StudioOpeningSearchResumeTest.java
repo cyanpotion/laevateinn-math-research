@@ -67,6 +67,8 @@ final class StudioOpeningSearchResumeTest {
     void missingSourceRetriesWithinTheEmptyOpeningPreview(Notebook.Harness harness, @TempDir Path home)
             throws Exception {
         var profile = home.resolve("profile");
+        if (harness == Notebook.Harness.DIRECT)
+            new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"]}}

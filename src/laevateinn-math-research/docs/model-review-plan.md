@@ -4,9 +4,11 @@
 
 **模型读语义，程序核证据，调度器根据两者的结果继续工作。** 验收必须同时回答两个问题。证明或引文在数学上支持这篇论文的主张吗？本机能确认检查针对这份原稿、确实执行并且结果有效吗？任一问题没有解决，都不能前进。
 
+**首版范围。** 玩家只能使用随包的原版 Codex 0.180.0。双通道对照延期。下文保留早期直连测试的结果及对应版本，首版不提供切换或直连回退。
+
 ## 为什么旧版会误拒
 
-为防止仅凭一句“完成”放行，我把“支持结论的原句能在答复中找到”扩大成了“程序可以读懂这段话”。在 `dbf2c0279` 中，第 4、6 步的文字检查把摘要拆成分句，要求每句都能匹配。第 4 步虽然安排了独立模型，文字检查仍可能让答复在送审前出局。两条通道共用这一层。
+为防止仅凭一句“完成”放行，我把“支持结论的原句能在答复中找到”扩大成了“程序可以读懂这段话”。在 `dbf2c0279` 中，第 4、6 步的文字检查把摘要拆成分句，要求每句都能匹配。第 4 步虽然安排了独立模型，文字检查仍可能让答复在送审前出局。当时两条通道共用这一层。
 
 [原版实测](delivery/README.md#复现两次误拒)中，仅在相同完成声明后加“引理三采用数学归纳法。”或“共查阅十二篇文献。”就从接受变为拒绝。换成“仍有一个定理未证明。”也拒绝。三者结果相同，理由却完全不同。程序还可能漏掉委婉的否定。继续添加同义词无法解决这个设计问题。
 
@@ -26,13 +28,13 @@
 
 | 顺序 | 涉及步骤和改动位置 | 要修什么 | 验收条件 |
 | --- | --- | --- | --- |
-| 1 · 已接入，待实测模型判断质量 | 4、6 [ResearchPilot](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java) 和 [StepReport](../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java) | 正式形式化和引用对照取消中文句式否决。程序确认同版材料完整后，独立只读模型同时看原答、限定语和证据。两条通道共用 | 允许自由说明。否决和存疑返回具体问题，下一轮协调者能看见，重开仍在原步骤。材料过期或缺少本机凭据不能放行 |
+| 1 · 已接入，待实测模型判断质量 | 4、6 [ResearchPilot](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java) 和 [StepReport](../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java) | 正式形式化和引用对照取消中文句式否决。程序确认同版材料完整后，独立只读模型同时看原答、限定语和证据 | 允许自由说明。否决和存疑返回具体问题，下一轮协调者能看见，重开仍在原步骤。材料过期或缺少本机凭据不能放行 |
 | 2 · 已接入，待本版实测 | 3 [稿件优化](delivery/03-optimization.md)，`59717f5e8`、`3056c7208` | 协调者分别判断论证、改动效果与收束。程序核实实际差异、同版同刊同路线的估计及停止条件 | 申请完成但未达所选条件时保留现稿。只有主动提交的 `INCOMPLETE` 中间修订，且 `stop=continue`、论证和效果已确认、收束为否，才可在本机验收后换稿，仍留在第 3 步 |
 | 2 · 新自动审稿已接入，待真实改稿复审 | 5 及第 6 步触发的补审，重点为 [ReviewDesk](../src/main/java/com/xenoamess/cyan_potion/laevateinn/auditdesk/ReviewDesk.java)、[ReviewIssues](../src/main/java/com/xenoamess/cyan_potion/laevateinn/auditdesk/ReviewIssues.java) 和审稿归档 | 由模型根据原意见、修改和新稿判断每条问题是否解决。保留独立性、同版、实际分数、连续审稿和影响复查 | 叙述“原稿尚未完成的论证本版已补齐”不得单因“尚未完成”被拒。两次同分但仍有实质问题也不能过 |
 | 3 · 已接入，待本版实测 | 1 [开题](delivery/01-opening.md)，`f7fc26168`、`59717f5e8` | 收件时先对照本轮目标、前作定位、覆盖关系与模型结论，再检查初稿 | 前作已覆盖却申请完成，应先退回核对，不要求补写正文。撞题与新颖性判断冲突时不登记撞题。缺少本轮确认的草稿不能成为正式初稿 |
 | 3 · 已接入，待本版实测 | 2 [选刊](delivery/02-journal.md)，`90982feea` | 逐条判断条款、费用和能否预留，再检查实际选中的路线 | 不能借用同刊另一条路线的肯定判断。首投费用缺证不预留，锁定时路线改变则重新审阅 |
 | 3 · 已接入，待本版实测 | 7 [经验与上架](delivery/07-lessons.md)，`56878e0b7` | 写入共享记录前核对协调者决定、正文定位或修订依据，区分本稿待办与下篇建议 | 回读本篇经验、索引和检查单，再核本轮修订对照、引用依据和版次。仅有经验文件不能证明上架 |
-| 4 · 保持约定，回归 | 0 选题和双通道验收 | 抽卡另走 [TopicPool](../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java)，未发现本次的完成句式门槛。查重未定与已证实重复要分开 | 不发起额外抽卡。核对实际返回数、来源、待核和入池记录。真实抽卡测试仍按单抽、十连、三十连、一百连的先后做 |
+| 4 · 保持约定，回归 | 0 选题，双通道对照延期 | 抽卡另走 [TopicPool](../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java)，未发现本次的完成句式门槛。查重未定与已证实重复要分开 | 不发起额外抽卡。核对实际返回数、来源、待核和入池记录。真实抽卡测试仍按单抽、十连、三十连、一百连的先后做 |
 
 第 5 步和第 6 步补审自 `3f7723bab` 起沿用独立评审与协调者两次请求。协调者能读到独立评审的结构化状态、摘要、逐字摘句、缺口和表格。模型判断意见是否已经解决，程序复算分数、核对实际修订、归档和回执。独立评审未完成或明确列出缺口时，不能用同分代替完成。该判断仍可能有误，尤其要验证两位模型同时误读论文的情形。
 
@@ -53,7 +55,7 @@
 | --- | --- | --- |
 | 真实 Codex 开题，`66489587d` | 首答缺少可核对的查询或网页来源。游戏把本机补查提示误作开题线索，因与授权预览不符而拒绝第二次分派。记录为 `DISPATCH → RETRY → DISPATCH → REJECT`，第二次请求没有发出 | 修复后在真实订阅下能否在原委托内完成补查 |
 | [本地提示与模型摘要的区分](../src/test/java/com/xenoamess/cyan_potion/laevateinn/orchestration/OpeningFindingsTest.java)，`06870eb0a` | 同一句话出自本机时只保留补查任务，不作开题线索，也不取回更早的摘要。来自合格的模型答复时仍可供授权预览 | 实际模型补查后是否取得足够的前作依据 |
-| [两路同委托补查](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioOpeningSearchResumeTest.java)，`b011bee4f` 为本版补入的回归用例 | 原版 Codex 与直连均用合成检索答复通过回归。第二次请求沿用原题和原委托，使用新请求号，未带入首答。两笔用量依次为 `FAILED`、`COMPLETED`。补查后按证据登记撞题，未生成稿件版本，重开记录一致 | 该样本止于 `COLLISION`。本版两路均待用真实新稿验证一次授权、无人干预完成上架和重开 |
+| [两路同委托补查](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioOpeningSearchResumeTest.java)，`b011bee4f` 为本版补入的回归用例 | 原版 Codex 与直连均用合成检索答复通过回归。第二次请求沿用原题和原委托，使用新请求号，未带入首答。两笔用量依次为 `FAILED`、`COMPLETED`。补查后按证据登记撞题，未生成稿件版本，重开记录一致 | 该样本止于 `COLLISION`。首版仍待用 Codex 和真实新稿验证一次授权、无人干预完成上架和重开 |
 | [第 4 步反例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofOpinionJourneyTest.java) | 原文针对任意自然数，证明只写零值。本机 Lean 与 Comparator 均退出 0。模拟复核判语义失败，具体问题进入下一轮协调输入，重开仍在第 4 步 | 真实评审模型能否稳定发现命题弱化 |
 | [第 6 步反例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceOpinionJourneyTest.java) | 有待核项时不发最终复核。模拟复核判原文不支持数学结论时保留归档，协调者收到原问题，重开仍在第 6 步 | 真实评审模型面对长文、跨页和证据不足时的判断 |
 | [直连流程](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java)与 [Codex 流程](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/CodexFullJourneyTest.java) | 使用本地回环答复的五项流程测试通过，核对多句说明、独立请求号及材料摘要。TeX、Lean、Comparator 与 Git 在本机实际运行 | 真实订阅、真实检索和最终发行包尚未用这一版复跑 |
@@ -62,4 +64,4 @@
 
 ## 如何验收判断质量
 
-先用离线夹具检验流程，再用真实模型验证判断。把完成答复、含补充说明的同义答复、只差一个关键前提的错误答复、引用旧问题但已修正的答复、缺证据的答复做成对照组。每组固定稿件、工具输出和模型设置，事先写明预期结论与问题位置。两条通道分别记录误放、误拒、证据不足、返工次数、用量和耗时。检查评审是否指出了具体遗漏、弱化或不支持的引用。单次通过和离线模拟都不能证明模型准确率。
+先用离线夹具检验流程，再用真实模型验证判断。把完成答复、含补充说明的同义答复、只差一个关键前提的错误答复、引用旧问题但已修正的答复、缺证据的答复做成对照组。每组固定稿件、工具输出和模型设置，事先写明预期结论与问题位置。首版记录 Codex 的误放、误拒、证据不足、返工次数、用量和耗时。检查评审是否指出了具体遗漏、弱化或不支持的引用。单次通过和离线模拟都不能证明模型准确率。

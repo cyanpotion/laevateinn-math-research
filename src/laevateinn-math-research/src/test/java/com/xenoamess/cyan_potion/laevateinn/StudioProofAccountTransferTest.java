@@ -50,6 +50,7 @@ final class StudioProofAccountTransferTest {
 
     @BeforeEach void setUp() throws Exception {
         profile = home.resolve("profile");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var advisor = SyntheticAdvisor.open(home, profile, (id, browser) -> {});
         room = new ResearchSession(home, profile, false, advisor);
         original = advisor.addAccount("Original");

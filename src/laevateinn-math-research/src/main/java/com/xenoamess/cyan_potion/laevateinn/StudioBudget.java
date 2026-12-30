@@ -30,16 +30,16 @@ final class StudioBudget {
     private static final String INVALID = "请保留预算字段和最后一行，填写非负整数或「不限」。";
     private static final String SHARED = "自动研究与中文伴读共用预算。伴读按段发起请求，离线重读和手动修订不计次。";
     static final String DIRECT_RECONNECT = "直连断流或可恢复的失败最多接续 5 次。每次发送遇到临时 HTTP 5xx 时可另重试 4 次。每次额外发送均单独计入本机请求预算，可能消耗订阅用量。";
-    private static final String RECONNECT_COST = DIRECT_RECONNECT + "\n原版 Codex 在同一轮内重连，本机预算仍只计 1 次。";
+    private static final String CODEX_RECONNECT = "原版 Codex 在同一轮内重连，本机预算仍只计 1 次。";
     private static final String CORRECTION_COST = """
             交付格式有误时，原角色每份最多再修正 10 次。
             每次追加请求都有独立请求号，计入本机请求预算。
             这些请求可能消耗订阅用量，不另计研究轮次。""";
-    private static final String REVIEW_COST = "第 5 步审稿和第 6 步补审中，直连回传只读证据时每次另计 1 次请求。\n";
+    static final String DIRECT_REVIEW = "第 5 步审稿和第 6 步补审中，直连回传只读证据时每次另计 1 次请求。";
     static final String RESEARCH_COST = """
             第 4 步核验证明，第 6 步先盲核再对照引用。
             各自通过本机验收后，另发 1 次独立只读模型复核请求。
-            """ + REVIEW_COST + CORRECTION_COST;
+            """ + CORRECTION_COST;
     static final String REVIEW_MINIMUM = "第 5、6 步开始独立审稿或盲核前，全室和本篇均须至少剩 2 次请求。";
     private static final String REVIEW_LIMIT = REVIEW_MINIMUM + "\n" + """
             独立核对和协调答复分别记账，其他论文可能先用完余量。
@@ -47,6 +47,7 @@ final class StudioBudget {
     private static final Set<Path> HELD = new HashSet<>();
     private final Path profile;
     private final Clock clock;
+    private final StudioExecution execution;
     private final Set<String> active = new HashSet<>();
     private FileChannel lease;
     private volatile BudgetLog log;
@@ -58,9 +59,26 @@ final class StudioBudget {
     }
 
     StudioBudget(Path profile, Clock clock) {
+        this(profile, clock, null);
+    }
+
+    StudioBudget(Path profile, StudioExecution execution) {
+        this(profile, Clock.systemUTC(), execution);
+    }
+
+    private StudioBudget(Path profile, Clock clock, StudioExecution execution) {
         this.profile = profile.toAbsolutePath().normalize();
         this.clock = clock;
+        this.execution = execution;
         refresh();
+    }
+
+    private boolean debugEnabled() {
+        return execution != null && execution.debugEnabled() && execution.current();
+    }
+
+    private String transportCosts() {
+        return debugEnabled() ? DIRECT_RECONNECT + "\n" + DIRECT_REVIEW + "\n" + CODEX_RECONNECT : CODEX_RECONNECT;
     }
 
     private void refresh() {
@@ -338,7 +356,7 @@ final class StudioBudget {
                 # 订阅余额请在账号页面核对。
                 # %s
                 """.formatted(SHARED, scope,
-                        (RECONNECT_COST + "\n" + RESEARCH_COST + "\n" + REVIEW_LIMIT).replace("\n", "\n# "))
+                        (transportCosts() + "\n" + RESEARCH_COST + "\n" + REVIEW_LIMIT).replace("\n", "\n# "))
                 + fields("全室", log.room())
                 + (paper == null ? "" : fields("本篇", paperLimit(paper)))
                 + stamp(paper);
@@ -432,18 +450,20 @@ final class StudioBudget {
         }
     }
 
-    record Preview(UUID revision, Allowance room, Allowance paper, String roomLine, String paperLine) {
+    record Preview(UUID revision, Allowance room, Allowance paper, String roomLine, String paperLine, boolean debug) {
         boolean matches(Preview current) {
-            return revision.equals(current.revision) && room.equals(current.room) && paper.equals(current.paper);
+            return revision.equals(current.revision) && room.equals(current.room) && paper.equals(current.paper)
+                    && debug == current.debug;
         }
 
         // Single-paper approval and account handoff must only describe steps still in scope.
-        Preview forResearch(int firstStep) {
+        Preview forResearch(int firstStep, StudioExecution.Mode mode) {
             String costs = firstStep <= 4 ? RESEARCH_COST : firstStep == 7 ? CORRECTION_COST : """
                     修稿后按需回到第 4 步核验证明。第 6 步先盲核再对照引用。
                     各自通过本机验收后，另发 1 次独立只读模型复核请求。
-                    """ + REVIEW_COST + CORRECTION_COST;
-            return new Preview(revision, room, paper, roomLine, paperLine + "\n" + costs);
+                    """ + CORRECTION_COST;
+            if (debug && mode == StudioExecution.Mode.DIRECT && firstStep <= 6) costs += "\n" + DIRECT_REVIEW;
+            return new Preview(revision, room, paper, roomLine, paperLine + "\n" + costs, debug);
         }
     }
 
@@ -453,7 +473,7 @@ final class StudioBudget {
         var all = meter.summary(Scope.ROOM);
         var one = meter.summary(Scope.paper(paper));
         return new Preview(log.revision(), Allowance.at(all, log.room()), Allowance.at(one, paperLimit(paper)),
-                line(null, all, log), line(paper, one, log));
+                line(null, all, log), line(paper, one, log), debugEnabled());
     }
 
     private static String tokens(long known, int missing, int ended) {
@@ -534,7 +554,7 @@ final class StudioBudget {
         var out = new StringBuilder("研究预算 · 本机累计记录\n");
         append(out, null);
         if (paper != null) append(out, paper);
-        out.append(RESEARCH_COST).append('\n').append(SHARED).append('\n').append(RECONNECT_COST).append('\n').append("""
+        out.append(RESEARCH_COST).append('\n').append(SHARED).append('\n').append(transportCosts()).append('\n').append("""
                 全室和本篇限额同时生效。失败、未受理和结果未知的请求也占额度。
                 活跃时间只合并本机测得的请求区间。中断后只计到最后保存时刻。
                 不含抽题、手动讨论、编译和本地证明。不能从请求次数推算订阅余额。

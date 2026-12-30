@@ -6,7 +6,6 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -50,7 +49,12 @@ final class StudioCodexPlanCheckTest {
     private UUID owner;
     private byte[] mask;
 
-    @BeforeEach void open() throws Exception {
+    private void openDebug() throws Exception {
+        new StudioExecution(home.resolve("profile")).saveAll(StudioExecution.Mode.CODEX);
+        open();
+    }
+
+    private void open() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
@@ -148,7 +152,26 @@ final class StudioCodexPlanCheckTest {
         }
     }
 
-    @Test void directPreferenceAllowsAOneTimeCodexChoice() throws IOException {
+    @Test void missingCodexInOrdinarySettingsCannotEnableAOneTimeDirectRequest() throws Exception {
+        open();
+        click("account_test");
+        panel("account_test_back");
+        assertNotice("尚未发送例题。若文件缺失，请重新解压完整发行包。", 555, 19);
+        for (String id : List.of("account_test_responses", "account_test_codex")) {
+            assertThrows(IllegalArgumentException.class, () -> room.accounts.press(room, id));
+            assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", id)));
+        }
+        assertThrows(IllegalArgumentException.class, () -> room.accounts.test.chooseCodex(false));
+        assertThrows(IllegalStateException.class, () -> room.accounts.test.confirm(room));
+        assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", 520).put("y", 225)).path("ok").asBoolean());
+        panel("account_test_back");
+        click("account_test_back");
+        assertFalse(room.researchInProgress());
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test void directPreferenceAllowsAOneTimeCodexChoice() throws Exception {
+        openDebug();
         click("execution_settings");
         click("execution_test_direct");
         click("execution_back");
@@ -172,7 +195,8 @@ final class StudioCodexPlanCheckTest {
         assertEquals(StudioExecution.Mode.DIRECT, new StudioExecution(room.profile).mode(StudioExecution.Feature.TEST));
     }
 
-    @Test void absentDefaultCodexRequiresAnExplicitOneTimeSwitchToDirect() throws Exception {
+    @Test void missingCodexInDebugRequiresAnExplicitOneTimeSwitchToDirect() throws Exception {
+        openDebug();
         click("account_test");
         panel("account_test_back", "account_test_responses");
         assertThrows(IllegalStateException.class, () -> room.accounts.test.confirm(room));
@@ -199,6 +223,7 @@ final class StudioCodexPlanCheckTest {
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
     void changingSettingsAndSwitchingBackCannotRestoreThePreview(boolean anotherWindow) throws Exception {
+        openDebug();
         room.execution.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
         click("account_test");
         panel("account_test_send", "account_test_back");
@@ -208,7 +233,7 @@ final class StudioCodexPlanCheckTest {
         click("account_test_send");
         await(() -> !room.researchInProgress());
         panel("account_test_back", "account_usage");
-        assertTrue(room.accounts.test.detail().contains("推理通道"), room.accounts.test::detail);
+        assertTrue(room.accounts.test.detail().contains("推理设置"), room.accounts.test::detail);
         assertTrue(requests.isEmpty());
         click("account_test_back");
         click("account_test");
@@ -219,8 +244,9 @@ final class StudioCodexPlanCheckTest {
     }
 
     @Test void damagedPreferencesCannotAuthorizeEitherRoute() throws Exception {
+        openDebug();
         room.execution.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
-        Files.writeString(room.profile.resolve("execution/modes.tsv"), "invalid");
+        Files.writeString(room.profile.resolve("execution/debug-modes.tsv"), "invalid");
         click("account_test");
         assertNull(room.accounts.test);
         assertTrue(room.message.contains("未发送"));
@@ -228,9 +254,10 @@ final class StudioCodexPlanCheckTest {
     }
 
     @Test void invalidCodexNeverFallsBackAndDoubleClicksCannotStopOrOpenUsage() throws Exception {
+        open();
         installUnverifiedCodex();
         click("account_test");
-        panel("account_test_send", "account_test_back", "account_test_responses");
+        panel("account_test_send", "account_test_back");
         var send = point("account_test_send");
         click("account_test_send");
         // The worker's result is only applied at the next tick, even for a tiny invalid executable.

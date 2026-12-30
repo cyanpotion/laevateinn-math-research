@@ -43,11 +43,11 @@ final class StudioChatTransport {
 
         void verify(ResearchSession room, UUID owner, Advisor.Choice choice) throws IOException {
             if (room.chat.approved != this || !account.id().equals(owner)
-                    || room.execution.mode(CHAT) != mode || !room.execution.current()
+                    || room.execution.legacy(mode) || room.execution.mode(CHAT) != mode || !room.execution.current()
                     || room.advisor.refreshUsagePause() || room.advisor.selectedAccount().filter(owner::equals).isEmpty()
                     || !StudioAccountActions.sameProfile(account, StudioConsent.previewAccount(room.advisor.profiles()))
                     || !room.advisor.resolveChoice(choice).equals(choice)) {
-                throw new Unavailable("账号、模型或推理通道已变，请重新核对后发送。");
+                throw new Unavailable("账号、模型或推理设置已变，请重新核对后发送。");
             }
         }
 
@@ -66,7 +66,7 @@ final class StudioChatTransport {
             try {
                 exe = room.codex.verified();
             } catch (IOException unavailable) {
-                throw new Unavailable("Codex 未安装或校验失败。请检查安装或在「推理通道」选直连。");
+                throw new Unavailable("请在「研究设置」点「检查 Codex」。若文件缺失或校验失败，请重新解压完整发行包。");
             }
             return room.advisor.codex(id, exe, state, request, model, search);
         });
@@ -102,7 +102,7 @@ final class StudioChatTransport {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (failure.usageLimited()) throw new Unavailable("用量已受限，请在账号管理中核对。");
             if (failure.rateLimited()) throw new Unavailable("Codex 请求频繁，请稍后再试。");
-            throw new Unavailable("Codex 未完成回复，请核对账号、推理通道和网络。游戏未另起一轮。");
+            throw new Unavailable("Codex 未完成回复，请核对账号、模型和网络。游戏未另起一轮。");
         }
     }
 

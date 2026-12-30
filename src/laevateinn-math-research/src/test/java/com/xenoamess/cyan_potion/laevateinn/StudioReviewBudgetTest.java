@@ -342,7 +342,7 @@ final class StudioReviewBudgetTest {
             var form = budget.template(paper);
             for (String text : new String[]{form.replace("# ", ""), budget.report(paper)}) {
                 assertTrue(text.contains(StudioBudget.RESEARCH_COST));
-                assertTrue(text.contains(StudioBudget.DIRECT_RECONNECT));
+                assertFalse(text.contains("直连"));
                 assertTrue(text.contains("原版 Codex 在同一轮内重连，本机预算仍只计 1 次"));
                 assertTrue(text.contains("至少剩 2 次请求"));
                 assertTrue(text.contains("最终复核和格式修正各按 1 次"));
@@ -354,16 +354,42 @@ final class StudioReviewBudgetTest {
         assertFalse(budget.summaries().apply(null).contains(StudioBudget.RESEARCH_COST));
     }
 
+    @Test void onlyCurrentDebugSettingsShowTheExtraDirectRequestCosts() throws Exception {
+        var execution = new StudioExecution(profile);
+        var budget = new StudioBudget(profile, execution);
+        assertFalse(execution.debugEnabled());
+        assertFalse(budget.template(null).contains("直连"));
+        assertFalse(budget.report("one").contains("直连"));
+        assertFalse(budget.preview("one").forResearch(5, StudioExecution.Mode.DIRECT).paperLine().contains("直连"));
+
+        execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
+        for (String text : List.of(budget.template("one"), budget.report(null))) {
+            assertTrue(text.contains(StudioBudget.DIRECT_RECONNECT));
+            assertTrue(text.contains(StudioBudget.DIRECT_REVIEW));
+        }
+        // Another window changed the preference. This room no longer has current debug settings.
+        new StudioExecution(profile).saveAll(StudioExecution.Mode.CODEX);
+        assertFalse(execution.current());
+        assertFalse(budget.template(null).contains("直连"));
+        assertFalse(budget.report("one").contains("直连"));
+        assertFalse(budget.preview("one").forResearch(5, StudioExecution.Mode.DIRECT).paperLine().contains("直连"));
+    }
+
     @Test void approvalOnlyDescribesReviewsWithinTheDelegation() throws Exception {
-        var preview = configured(12, 10).preview("one");
+        var execution = new StudioExecution(profile);
+        execution.saveAll(StudioExecution.Mode.CODEX);
+        var preview = new StudioBudget(profile, execution).preview("one");
         for (int step = 1; step <= 7; step++) {
-            var approved = preview.forResearch(step);
+            var approved = preview.forResearch(step, StudioExecution.Mode.CODEX);
             assertTrue(approved.matches(preview));
             assertEquals(step <= 6, approved.paperLine().contains("第 4 步"));
             assertEquals(step == 5 || step == 6, approved.paperLine().contains("修稿后按需回到"));
             assertEquals(step <= 6, approved.paperLine().contains("第 6 步先盲核再对照"));
             assertEquals(step <= 6, approved.paperLine().contains("独立只读模型复核"));
-            assertEquals(step <= 6, approved.paperLine().contains("直连回传只读证据"));
+            assertFalse(approved.paperLine().contains("直连"));
+            // A previously bound paper can use a different route from new papers in a debug room.
+            var direct = preview.forResearch(step, StudioExecution.Mode.DIRECT);
+            assertEquals(step <= 6, direct.paperLine().contains(StudioBudget.DIRECT_REVIEW));
             assertTrue(approved.paperLine().contains("最多再修正 10 次"));
         }
     }

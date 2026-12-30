@@ -48,6 +48,8 @@ final class StudioAdviceConsentTest {
         var bundled = rules("math_research_public");
         var privateFile = rules("private-library");
         var profile = home.resolve("profile");
+        if (harness == Notebook.Harness.DIRECT)
+            new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var book = new Notebook(home, profile);
         var card = book.topics().add("Trees", "How many edges?");
         var id = book.startReviewed(card, "", 10, harness).id();

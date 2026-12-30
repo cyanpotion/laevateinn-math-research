@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -236,12 +237,28 @@ final class StudioQueueJourneyTest {
         assertTrue(room.budget.report(id).contains("输入 112，输出 21"));
     }
 
+    @Test void codexPreviewDisclosesToolSharingWithoutDirectRequestCharges() throws Exception {
+        // Presence is enough for preview. Never approve the batch or launch this fixture.
+        var bin = Files.createDirectories(home.resolve("runtime/codex/" + CodexAppServer.REQUIRED_VERSION + "/bin"));
+        for (String name : List.of("codex", "codex.exe")) Files.writeString(bin.resolve(name), "offline fixture");
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.CODEX);
+        var prompt = preview();
+        assertTrue(prompt.text().contains("Codex"));
+        assertTrue(prompt.text().contains("工具结果会发送给模型"));
+        assertFalse(prompt.title().contains("直连"));
+        assertFalse(prompt.text().contains("直连"));
+        assertFalse(prompt.text().contains("每次回传工具结果另计一次请求"));
+        assertFalse(active());
+        assertTrue(calls.isEmpty());
+    }
+
     @Test void onlyTheUnchangedNativePreviewAuthorizesOnePaperAtATime() throws Exception {
         var at = startButton();
         assertThrows(IllegalArgumentException.class, () -> press("queue_start"));
         assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
         var cancelled = preview();
         assertTrue(cancelled.title().contains("合成队列账号"));
+        assertTrue(cancelled.text().contains(StudioBudget.DIRECT_REVIEW));
         for (String field : List.of(FIRST, SECOND, "gpt-6-astra", "xhigh", "Responses 直连",
                 "每步每组最多 1 轮", "第 4、6 步未通过且可修复时", "第 5 步已保存独立审稿表", "自动续组重新检索", "本组轮次用尽后自动续组，直至通过",
                 "必要时自动回第 4 步补验", "其他步骤达到本组轮次上限会停下", "续组不增加预算",

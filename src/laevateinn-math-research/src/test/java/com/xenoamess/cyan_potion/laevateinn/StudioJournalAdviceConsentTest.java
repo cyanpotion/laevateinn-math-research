@@ -34,6 +34,8 @@ final class StudioJournalAdviceConsentTest {
             for (String name : List.of("codex", "codex.exe")) Files.writeString(bin.resolve(name), "offline fixture");
         }
         var profile = home.resolve("profile");
+        if (route == Notebook.Harness.DIRECT)
+            new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var book = new Notebook(home, profile);
         var card = book.topics().add("Trees", "How many edges?");
         String paper = book.startReviewed(card, "", ResearchRun.UNLIMITED, route).id();

@@ -390,12 +390,20 @@ final class StudioChatTransportTest {
         assertNull(codex.pipe);
     }
 
+    @Test void aDirectApprovalCannotEnableDebugChat() throws Exception {
+        assertFalse(room.execution.debugEnabled());
+        room.chat.approved = new StudioChatTransport.Approval(
+                StudioConsent.previewAccount(room.advisor.profiles()), DIRECT, false);
+        assertThrows(StudioChatTransport.Unavailable.class, () -> send(List.of()));
+        assertNull(codex.pipe);
+    }
+
     @Test void anExternalRouteChangeKeepsTheDraftOnScreenBeforeDispatch() throws Exception {
         room.chatText(QUESTION);
         new StudioExecution(room.profile).save(CHAT, DIRECT);
         room.chatKey(GLFW_KEY_ENTER, 0);
         assertFalse(room.chat.busy());
-        assertTrue(room.chat.hint.contains("推理通道"));
+        assertTrue(room.chat.hint.contains("推理设置"));
         assertEquals(QUESTION, room.chat.input.text());
         assertTrue(room.chat.dialogue.turns().isEmpty());
     }
@@ -407,7 +415,8 @@ final class StudioChatTransportTest {
             room.tick();
             Thread.sleep(5);
         }
-        assertTrue(room.chat.hint.contains("Codex"), () -> room.chat.hint);
+        assertTrue(room.chat.hint.contains("检查 Codex"), () -> room.chat.hint);
+        assertFalse(room.chat.hint.contains("直连"));
         assertEquals(QUESTION, room.chat.input.text());
         assertTrue(room.chat.dialogue.turns().isEmpty());
         assertNull(room.chat.approved);

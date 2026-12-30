@@ -157,6 +157,7 @@ final class StudioReviewRenewalJourneyTest {
             Files.copy(source.resolve(path), copy);
         }
         profile = home.resolve("profile");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var seed = SyntheticAccounts.open(profile);
         owner = seed.add("Author");
         seed.login(owner);

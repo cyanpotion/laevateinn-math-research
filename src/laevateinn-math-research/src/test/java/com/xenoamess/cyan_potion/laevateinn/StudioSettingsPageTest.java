@@ -23,7 +23,7 @@ final class StudioSettingsPageTest {
     private static final Rectangle PANEL = new Rectangle(58, 115, 807, 598);
     private static final Set<String> NAVIGATION = Set.of("literature_watch", "accounts", "network");
     private static final Set<String> OFFLINE = Set.of("identity", "collection", "copy_collection",
-            "zenodo_settings", "proof_settings", "lean", "schedule", "execution_settings", "verify_codex");
+            "zenodo_settings", "proof_settings", "lean", "schedule", "verify_codex");
 
     @Test void inProgressSettingsKeepNavigationAndDimLockedActionsInPlace(@TempDir Path home) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
@@ -40,10 +40,11 @@ final class StudioSettingsPageTest {
             aligned(open, "identity", "lean");
             aligned(open, "collection", "schedule");
             aligned(open, "copy_collection", "proof_settings");
+            aligned(open, "proof_settings", "verify_codex");
             neighbors(open, "collection", "copy_collection");
             // An update remains queued until tick(), so the research lock is deterministic.
             s.async("", () -> () -> { });
-            var locked = Set.of("proof_settings", "copy_collection", "execution_settings");
+            var locked = Set.of("proof_settings", "copy_collection");
             actions.removeAll(locked);
             var background = paint(s, actions);
             for (String id : locked) disabled(background, open.find(id));
@@ -54,6 +55,21 @@ final class StudioSettingsPageTest {
                 assertEquals(open.find(id), background.find(id));
                 assertEquals(open.find(id), foreground.find(id));
             }
+        }
+    }
+
+    @Test void debugSettingsKeepTheirLocalButtonUntilResearchStarts(@TempDir Path home) throws IOException {
+        var profile = home.resolve("profile");
+        new StudioExecution(profile).saveAll(StudioExecution.Mode.CODEX);
+        try (var s = new ResearchSession(home, profile, false)) {
+            var actions = new HashSet<>(OFFLINE);
+            actions.addAll(NAVIGATION);
+            actions.add("execution_settings");
+            var open = paint(s, actions);
+            aligned(open, "network", "execution_settings");
+            s.async("", () -> () -> { });
+            actions.removeAll(Set.of("proof_settings", "copy_collection", "execution_settings"));
+            disabled(paint(s, actions), open.find("execution_settings"));
         }
     }
 
@@ -92,8 +108,10 @@ final class StudioSettingsPageTest {
             neighbors(available, "network", "models");
             neighbors(available, "models", "step_models");
             neighbors(available, "model", "effort");
-            neighbors(available, "execution_settings", "account_test");
+            aligned(available, "models", "account_test");
+            aligned(available, "step_models", "verify_codex");
             neighbors(available, "account_test", "verify_codex");
+            disabled(empty, available.find("account_test"));
             s.progress = "测试中";
             var busy = paint(s, NAVIGATION);
             for (String action : actions) if (!NAVIGATION.contains(action)) disabled(busy, available.find(action));
@@ -162,6 +180,7 @@ final class StudioSettingsPageTest {
         assertEquals(expected, controls);
         assertNull(c.find("rule_library"));
         assertEquals("", c.hit(363, 141), "The former rules button must not trigger another action");
+        if (!s.execution.debugEnabled()) assertEquals("", c.hit(363, 687), "Former channel selector");
         neighbors(c, "accounts", "network");
         for (int y = 0; y < c.frame.getHeight(); y++) {
             for (int x = 0; x < c.frame.getWidth(); x++) {

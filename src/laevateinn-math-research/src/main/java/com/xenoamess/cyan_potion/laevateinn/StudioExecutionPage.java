@@ -8,13 +8,12 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
-/** Local inference preferences. Existing papers keep the channel recorded when they were opened. */
+/** Local debug preferences. Existing papers keep the channel recorded when they were opened. */
 final class StudioExecutionPage {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), FOIL = new Color(0xFFDD95);
     private static final int LEFT = 78, RIGHT = 844, WIDTH = 181, HEIGHT = 46;
     private static final String INSTALL = "未安装 Codex。请核对发行包是否完整，再点「检查 Codex」。";
-    private static final String DAMAGED = "无法读取推理通道设置，已保留原文件。请检查本机档案后重新打开游戏。";
     private record Row(Feature feature, String title, String hint) { }
     private static final List<Row> ROWS = List.of(
             new Row(Feature.CHAT, "和博士聊聊", "研究室里的日常对话"),
@@ -26,9 +25,8 @@ final class StudioExecutionPage {
 
     static void paint(StudioCanvas c, ResearchSession s) {
         c.accountPanel();
-        boolean damaged = s.execution.damaged();
         c.title("推理通道", LEFT, 225, 36, INK);
-        if (!damaged) c.text("默认使用 Codex  ·  金色为当前选择", LEFT + 175, 222, 17, GOLD);
+        c.text("默认使用 Codex  ·  金色为当前选择", LEFT + 175, 222, 17, GOLD);
         c.button("execution_back", "返回设置", RIGHT - WIDTH, 191, WIDTH, 42, false, true);
         c.text("发行包自带原版 Codex。直连由游戏发送请求。通道不可用时不会自动切换。", LEFT, 263, 18, MUTED);
         for (int i = 0; i < ROWS.size(); i++) {
@@ -40,13 +38,13 @@ final class StudioExecutionPage {
             c.text("0" + (i + 1), LEFT + 11, y + 28, 17, FOIL);
             c.title(row.title, LEFT + 56, y + 16, 23, INK);
             c.text(row.hint, LEFT + 56, y + 45, 17, MUTED);
-            choices(c, y, row.feature.name(), s.execution.mode(row.feature), damaged);
+            choices(c, y, row.feature.name(), s.execution.mode(row.feature));
         }
         rule(c, 562);
         c.title("统一设置", LEFT, 608, 23, GOLD);
-        choices(c, 578, "all", null, damaged);
+        choices(c, 578, "all", null);
         c.text("已开题论文沿用原通道。独立审稿只读本版证据，不能改稿。", LEFT, 661, 19, INK);
-        c.lines(damaged ? DAMAGED : s.message, LEFT, 698, RIGHT - LEFT, 17, 1, GOLD);
+        c.lines(s.message, LEFT, 698, RIGHT - LEFT, 17, 1, GOLD);
     }
 
     private static void rule(StudioCanvas c, int y) {
@@ -54,12 +52,11 @@ final class StudioExecutionPage {
         c.g.drawLine(LEFT, y, RIGHT, y);
     }
 
-    private static void choices(StudioCanvas c, int y, String key, Mode selected, boolean damaged) {
+    private static void choices(StudioCanvas c, int y, String key, Mode selected) {
         for (Mode mode : Mode.values()) {
             int x = mode == Mode.DIRECT ? RIGHT - 2 * WIDTH - 14 : RIGHT - WIDTH;
             String label = selected != null ? mode.label() : mode == Mode.DIRECT ? "全部直连" : "全部 Codex";
-            if (damaged) c.disabledButton(label, x, y, WIDTH, HEIGHT);
-            else c.button(buttonId(key, mode), label, x, y, WIDTH, HEIGHT, selected == mode, true);
+            c.button(buttonId(key, mode), label, x, y, WIDTH, HEIGHT, selected == mode, true);
         }
     }
 
@@ -68,10 +65,10 @@ final class StudioExecutionPage {
     }
 
     static boolean handle(ResearchSession s, String id) throws IOException {
+        if (!s.execution.debugEnabled() || s.screen != ResearchSession.Screen.SETTINGS) return false;
         if (id.equals("execution_settings")) {
             s.executionOpen = true;
-            if (s.execution.damaged()) s.message = DAMAGED;
-            else if (ROWS.stream().anyMatch(row -> s.execution.codex(row.feature)) && !s.codex.installed())
+            if (ROWS.stream().anyMatch(row -> s.execution.codex(row.feature)) && !s.codex.installed())
                 s.message = INSTALL;
             else s.message = "推理通道的选择会自动保存在本机。";
             return true;
@@ -80,7 +77,7 @@ final class StudioExecutionPage {
             s.executionOpen = false;
             return true;
         }
-        if (!s.executionOpen || s.execution.damaged()) return false;
+        if (!s.executionOpen) return false;
         for (Mode mode : Mode.values()) {
             if (id.equals(buttonId("all", mode))) {
                 s.execution.saveAll(mode);

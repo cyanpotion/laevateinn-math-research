@@ -34,6 +34,8 @@ class StudioCommandHistoryTest {
     void onlyTheCoordinatorCanRecoverThePreviousCommand(StudioExecution.Mode mode, @TempDir Path home)
             throws Exception {
         var profile = home.resolve("profile");
+        if (mode == StudioExecution.Mode.DIRECT)
+            new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var advisor = SyntheticAdvisor.open(home, profile, (id, browser) -> {});
         try (var room = new ResearchSession(home, profile, false, advisor)) {
             advisor.login(advisor.addAccount("合成测试"));

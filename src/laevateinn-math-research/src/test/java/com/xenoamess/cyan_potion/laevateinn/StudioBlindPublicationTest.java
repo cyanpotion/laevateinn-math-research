@@ -63,6 +63,8 @@ class StudioBlindPublicationTest {
     void toolsAndSearchBelongToTheReservedRole(Harness harness, Role role, @TempDir Path home)
             throws Exception {
         var profile = home.resolve("profile");
+        if (harness == Harness.DIRECT)
+            new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         http.createContext("/v1/responses", exchange -> answer(exchange, role));
         http.start();

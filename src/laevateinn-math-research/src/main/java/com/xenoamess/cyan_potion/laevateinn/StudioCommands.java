@@ -65,7 +65,7 @@ final class StudioCommands {
                     + "preprint_report, browser actions and receipts are private. While either conversation is open, "
                     + "screenshots are masked and only quit is available through automation. "
                     + "In SETTINGS press network to inspect connection modes. Only desktop users "
-                    + "may change routes, select Responses or Codex for a plan check, or send the test. Paper, batch, topic and account change approvals "
+                    + "may change network routes or run a plan check. Paper, batch, topic and account change approvals "
                     + "are private to the desktop. While pending only quit is available through automation. "
                     + "In SETTINGS or PAPER_TOOLS use literature_watch to "
                     + "inspect LITERATURE_WATCH and watch_back to return. Settings, queries and history are desktop only. "

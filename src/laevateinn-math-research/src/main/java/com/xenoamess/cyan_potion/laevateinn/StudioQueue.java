@@ -311,6 +311,8 @@ final class StudioQueue implements AutoCloseable {
         boolean unlimited = schedule.attempts() == ResearchRun.UNLIMITED;
         String parallel = schedule.parallel() < 0 ? "并行篇数不限" : "最多同时研究 " + schedule.parallelText() + " 篇";
         String rounds = unlimited ? "" : "，每步每组最多 " + schedule.attemptsText() + " 轮";
+        String directCosts = room.execution.debugEnabled() && settings.mode() == StudioExecution.Mode.DIRECT
+                ? "使用直连时，每次回传工具结果另计一次请求。\n" + StudioBudget.DIRECT_REVIEW : "";
         String payload = """
                 %s
                 本次只委托下列 %d 篇，每篇从第 1 步研究至上架。%s%s。
@@ -325,7 +327,7 @@ final class StudioQueue implements AutoCloseable {
                 编译 PDF、自动启用各篇生成的证明，执行受限本机核验并由独立模型复核全文。允许记录本机经验并上架。
                 %s
                 确认后，主笔可在各篇独立的持久工作目录中读写文件，以当前用户权限执行 Shell 命令。
-                工具结果会发送给模型。使用直连时，每次回传工具结果另计一次请求。
+                工具结果会发送给模型。%s
                 审稿双方可只读本版正文、PDF 文字层、构建摘要、已核验证明、执行记录与匿名轮次和核验计时。
                 %s主笔可按需检索并续读本篇同账号、同通道、同一步的修稿和检索记录。独立审稿不能操作工作区。
                 主笔可向 Crossref 匿名查询公开期刊 DOI 的更正和撤稿记录，结果发回模型。
@@ -333,7 +335,7 @@ final class StudioQueue implements AutoCloseable {
                 已委托的论文可单独插话或暂停。退出后待开题项须重新授权。请逐篇核对题目，原样确认。"""
                 .formatted(StudioResearch.authorizationHeading(1), list.size(), parallel, rounds,
                         StudioApproval.researchLimits(1, unlimited), skipped, budgets.apply(null), lean,
-                        StudioResearch.SOURCE_CONSENT, ResearchSession.REVIEW_PAIR_CONSENT)
+                        StudioResearch.SOURCE_CONSENT, directCosts, ResearchSession.REVIEW_PAIR_CONSENT)
                 + preview;
         long permission = ++ticket;
         // Check before requestBatch records the account for unopened papers, then again at handoff.

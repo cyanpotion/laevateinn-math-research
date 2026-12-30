@@ -39,6 +39,7 @@ final class StudioOpeningDraftTest {
 
     @BeforeEach void prepare() throws Exception {
         profile = home.resolve("player");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"]}}

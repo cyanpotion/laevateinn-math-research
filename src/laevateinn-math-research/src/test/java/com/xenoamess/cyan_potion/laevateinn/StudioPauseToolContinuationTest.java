@@ -88,6 +88,7 @@ final class StudioPauseToolContinuationTest {
     @Test @Timeout(60)
     void pauseBeforeTheToolReplySettlesOnlyTheSentPostAndRequiresFreshConsent(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("opening.md"), "Check the tree draft.");
         Files.writeString(rules.resolve("rules.json"), """

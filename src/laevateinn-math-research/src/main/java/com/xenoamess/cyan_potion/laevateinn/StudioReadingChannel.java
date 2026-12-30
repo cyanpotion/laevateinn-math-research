@@ -65,6 +65,7 @@ final class StudioReadingChannel implements AutoCloseable {
         mode = imported == null ? notebook.harness(id).map(h -> StudioExecution.Mode.valueOf(h.name()))
                 .orElseThrow(() -> new StudioConsent.Unavailable("无法核对本篇固定通道，请重新打开论文。"))
                 : imported.mode(StudioExecution.Feature.RESEARCH);
+        room.execution.requireAvailable(mode);
         network = room.network.setting();
         routes = supplied == null ? StudioProviders.research(room, account.id(), room.profile, id, mode) : supplied;
         policy = BudgetLog.load(room.profile).revision();
@@ -90,7 +91,7 @@ final class StudioReadingChannel implements AutoCloseable {
             if (imported != null) {
                 if (!imported.current() || !room.execution.current()
                         || notebook.kind(paper.id()) != Notebook.Kind.IMPORTED) return false;
-            } else if (room.activePaperMode != mode
+            } else if (room.activePaperMode != mode || mode == StudioExecution.Mode.DIRECT && !room.execution.current()
                     || notebook.harness(paper.id()).orElse(null) != Notebook.Harness.valueOf(mode.name())) return false;
             synchronized (room.advisor) {
                 return !room.advisor.refreshUsagePause() && grant == room.advisor.selectedGrantRevision()
