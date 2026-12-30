@@ -14,6 +14,7 @@ import java.awt.RenderingHints;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
+import java.awt.image.WritableRaster;
 import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,6 +43,10 @@ final class StudioReveal {
     private final String heading, result;
     private final StudioCardSkin skin;
     private BufferedImage reverse;
+    private final long finalHold;
+    private BufferedImage fadeTarget;
+    private WritableRaster fadeView;
+    private long fadeRevision;
     private Future<BufferedImage> openingFace;
     private final boolean reducedMotion;
     private final long start, duration;
@@ -80,6 +85,9 @@ final class StudioReveal {
         groups = Math.ceilDiv(dealt.size(), 10);
         duration = groups == 0 ? 0 : OPENING + GROUP * groups + FADE;
         badges = new Material[dealt.size()];
+        int lastCount = groups == 0 ? 0 : count(groups - 1);
+        finalHold = groups == 0 || reducedMotion ? duration
+                : duration - FADE - GROUP + settledAt(lastCount - 1, lastCount) + TRACE;
         totals = new int[badges.length + 1][];
         totals[0] = new int[MATERIALS.length];
         best = new Material[groups];
@@ -134,6 +142,26 @@ final class StudioReveal {
         return active(nowNanos) && (reducedMotion || duration - (nowNanos - start) >= FADE);
     }
 
+    // Prepare the destination once as the final page settles. This keeps each layer's
+    // original alpha during the fade, including translucent shadows and the live Skip button.
+    boolean paintBeforeView(StudioCanvas c, long nowNanos, long revision) {
+        if (!active(nowNanos)) return false;
+        if (nowNanos - start >= finalHold) {
+            if (fadeTarget != c.frame || fadeRevision != revision) return false;
+            if (!opaque(nowNanos)) c.frame.getRaster().setDataElements(0, 0, fadeView);
+        }
+        paint(c, nowNanos);
+        return true;
+    }
+
+    void paintOverView(StudioCanvas c, long nowNanos, long revision) {
+        if (!active(nowNanos)) return;
+        fadeView = c.frame.copyData(fadeView);
+        fadeTarget = c.frame;
+        fadeRevision = revision;
+        paint(c, nowNanos);
+    }
+
     /** Animate at 60 Hz and reuse the settled frame while the player reads. */
     boolean redraw(long nowNanos) {
         if (!active(nowNanos)) return false;
@@ -152,6 +180,9 @@ final class StudioReveal {
         }
         if (frame == lastFrame) return false;
         lastFrame = frame;
+        // ResearchSession increments its revision for each requested animation frame.
+        // Any additional visual change invalidates the destination on the next paint.
+        if (fadeView != null) fadeRevision++;
         return true;
     }
 

@@ -189,9 +189,8 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             long frameTime = System.nanoTime();
             var reveal = s.formOpen() ? null : s.reveal;
-            // The reveal covers the full opaque framebuffer. Paint the underlying view only during the fade.
-            if (reveal != null && reveal.opaque(frameTime)) {
-                reveal.paint(this, frameTime);
+            // Capture the destination as the last page settles, then refresh it on visual changes.
+            if (reveal != null && reveal.paintBeforeView(this, frameTime, s.revision())) {
                 if (s.picker.showing()) s.picker.paint(this);
                 return;
             }
@@ -232,7 +231,7 @@ final class StudioCanvas {
                 dialogue(s);
                 if (s.screen == ResearchSession.Screen.ACCOUNTS) s.accounts.paintDrag(this);
             }
-            if (reveal != null) reveal.paint(this, frameTime);
+            if (reveal != null) reveal.paintOverView(this, frameTime, s.revision());
             if (s.picker.showing()) s.picker.paint(this);
         } finally {
             g.dispose();

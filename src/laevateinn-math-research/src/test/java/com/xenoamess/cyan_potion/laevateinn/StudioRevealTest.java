@@ -11,6 +11,7 @@ import java.awt.FontMetrics;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.stream.IntStream;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -403,6 +405,54 @@ class StudioRevealTest {
         assertNotEquals(firstFace, otherFace);
         assertEquals(firstFace, bilinearHash(canvas, new StudioReveal(first, START), 5100, slot));
         assertEquals(otherFace, bilinearHash(canvas, new StudioReveal(second, START), 5100, slot));
+    }
+
+    @Test
+    void fadeMatchesFreshLayersAndRefreshesWhenTheViewOrCanvasChanges() throws IOException {
+        var draw = batch(10, 16);
+        var replay = new StudioReveal(draw, START);
+        var reference = new StudioReveal(draw, START);
+        var canvas = new StudioCanvas();
+        var fresh = new StudioCanvas();
+        long revision = 40;
+        Color view = Color.CYAN;
+        canvas.g = canvas.frame.createGraphics();
+        fresh.g = fresh.frame.createGraphics();
+        try {
+            for (var c : List.of(canvas, fresh)) {
+                c.g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                c.g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            }
+            for (int ms : new int[]{8023, 8024, 9750, 9770, 9800, 9850, 9920, 9999}) {
+                long now = START + ms * 1_000_000L;
+                if (replay.redraw(now)) revision++;
+                if (ms == 9850) {
+                    view = Color.MAGENTA;
+                    revision++;
+                }
+                boolean painted = replay.paintBeforeView(canvas, now, revision);
+                assertEquals(ms != 8024 && ms != 9850, painted, "at " + ms);
+                if (!painted) {
+                    canvas.g.setColor(view);
+                    canvas.g.fillRect(0, 0, 1440, 900);
+                    replay.paintOverView(canvas, now, revision);
+                }
+                fresh.g.setColor(view);
+                fresh.g.fillRect(0, 0, 1440, 900);
+                reference.paint(fresh, now);
+                assertArrayEquals(((DataBufferInt) fresh.frame.getRaster().getDataBuffer()).getData(),
+                        ((DataBufferInt) canvas.frame.getRaster().getDataBuffer()).getData(), "at " + ms);
+                assertEquals(fresh.controls, canvas.controls);
+            }
+            long end = START + replay.durationNanos();
+            assertFalse(replay.paintBeforeView(fresh, end - 1, revision));
+            assertFalse(replay.paintBeforeView(canvas, end, revision));
+            assertFalse(new StudioReveal(draw, START).paintBeforeView(canvas, end - 1, revision));
+            assertTrue(new StudioReveal(draw, START, true).paintBeforeView(canvas, end - 1, revision));
+        } finally {
+            canvas.g.dispose();
+            fresh.g.dispose();
+        }
     }
 
     private static int bilinearHash(StudioCanvas canvas, StudioReveal reveal, int ms, Rectangle region) {
