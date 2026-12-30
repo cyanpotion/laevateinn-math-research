@@ -45,7 +45,7 @@ final class ReferenceStageSources {
                 if (!current.getAsBoolean()) return;
                 if (!SourceDesk.canRegisterPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin)) continue;
                 String id = index.works().get(i).id();
-                progress.accept("正在从 arXiv 获取 " + id + " 的公开原文");
+                progress.accept("正在从 " + PublicPreprint.provider(origin) + " 获取 " + id + " 的公开原文");
                 c.ensureCurrent();
                 PublicPreprint file;
                 try {

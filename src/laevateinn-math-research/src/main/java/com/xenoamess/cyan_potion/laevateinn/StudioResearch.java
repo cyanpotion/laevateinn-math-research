@@ -11,7 +11,7 @@ import java.util.stream.Collectors;
 /** The paper's live research checkpoint and the edition selected for submission records. */
 final class StudioResearch {
     static final String PRINCIPLE = "研究原则　正常情况下，玩家应该可以从开题一直放手到论文完成。";
-    static final String SOURCE_CONSENT = "引用初核时，可向 arxiv.org 发送书目中的公开编号，下载并登记缺少的原文。"
+    static final String SOURCE_CONSENT = "引用初核时，可向 arxiv.org 或 dmtcs.episciences.org 发送对应的公开编号，核对版本并下载登记原文。"
             + "自动修稿后，书目和原件未变时，沿用本篇上版已登记的页码。仅在本机核对，不上传来源 PDF。";
     private static final String UNKNOWN_CITATION = "受理未知，不能判定本轮失败，请勿重发";
     private static final Color INK = new Color(0x143e37), GOLD = new Color(0x97601e);

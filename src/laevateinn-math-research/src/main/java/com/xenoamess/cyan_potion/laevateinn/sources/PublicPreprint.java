@@ -46,12 +46,12 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
-/** One anonymous, on-demand lookup of an identified arXiv original. No registration or citation verdict. */
+/** Anonymous access to selected public originals. No registration or citation verdict. */
 public final class PublicPreprint {
     private static final int PDF_LIMIT = 32 << 20;
     private static final int ABSTRACT_LIMIT = 1 << 20;
     private static final Duration TIMEOUT = Duration.ofSeconds(45);
-    private static final String UNAVAILABLE = "未能取得可核对的 arXiv 原件。";
+    private static final String UNAVAILABLE = "未能取得可核对的公开原件。";
     private static final String INVALID = "无法确认 arXiv 原文及其确切版本。";
     private static final String CANCELLED = "已取消获取公开原文。";
     // https://info.arxiv.org/help/arxiv_identifier.html and https://info.arxiv.org/help/doi.html
@@ -91,7 +91,14 @@ public final class PublicPreprint {
     }
 
     /** Recognition only. This never opens a connection. */
-    public static boolean supports(String origin) { return target(origin).isPresent(); }
+    public static boolean supports(String origin) {
+        return target(origin).isPresent() || DmtcsArticle.parse(origin).isPresent();
+    }
+
+    public static String provider(String origin) {
+        if (target(origin).isPresent()) return "arXiv";
+        return DmtcsArticle.parse(origin).isPresent() ? "DMTCS" : "";
+    }
 
     /** Aliases and different revisions of one paper share an identity for local removal decisions. */
     static Optional<String> identity(String origin) {
@@ -99,7 +106,8 @@ public final class PublicPreprint {
         // Older manual registrations can veto a download without authorizing any additional routes.
         String local = origin.replaceFirst("(?i)^https://www\\.arxiv\\.org/", "https://arxiv.org/")
                 .replaceFirst("(?i)^https://dx\\.doi\\.org/", "https://doi.org/");
-        return target(local).or(() -> target("arXiv:" + local)).map(Target::id);
+        return target(local).or(() -> target("arXiv:" + local)).map(Target::id)
+                .or(() -> DmtcsArticle.parse(local).map(article -> "dmtcs." + article.id()));
     }
 
     private final String version;
@@ -117,16 +125,19 @@ public final class PublicPreprint {
     Receipt receipt() { return receipt; }
 
     boolean matches(String origin) {
+        if (DmtcsArticle.parse(origin).isPresent())
+            return receipt != null && receipt.matches(origin, version, SourceDesk.hash(pdf));
         return target(origin).filter(t -> t.suffix.isEmpty() ? receipt == null && version.startsWith(t.id + "v")
                 : version.equals(t.version())).isPresent();
     }
 
-    /** Only the fixed official routes can issue this additional check for a PDF without a margin stamp. */
+    /** Only fixed official routes can issue a receipt binding PDF bytes to their public metadata. */
     record Receipt(String version, String title, String pdfSha256, String abstractSha256) {
         boolean matches(String origin, String registered, String digest) {
             return version.equals(registered) && pdfSha256.equals(digest) && !title.isBlank()
                     && abstractSha256.matches("[0-9a-f]{64}")
-                    && target(origin).filter(t -> !t.suffix.isEmpty() && t.version().equals(version)).isPresent();
+                    && (target(origin).filter(t -> !t.suffix.isEmpty() && t.version().equals(version)).isPresent()
+                    || DmtcsArticle.parse(origin).filter(article -> article.acceptsVersion(version)).isPresent());
         }
     }
 
@@ -186,15 +197,31 @@ public final class PublicPreprint {
 
     static Optional<PublicPreprint> fetch(String origin, BooleanSupplier active, Sender sender, Duration timeout)
             throws IOException, InterruptedException {
+        var journal = DmtcsArticle.parse(origin);
+        if (journal.isPresent()) {
+            var article = journal.get();
+            try {
+                var record = get(article.metadataUri(), Media.JSON, active, sender, timeout);
+                var info = article.read(record.body());
+                var response = get(article.pdfUri(), Media.PDF, active, sender, timeout);
+                int pages = DmtcsPdf.verify(info.title(), response.body());
+                var receipt = new Receipt(info.version(), info.title(), SourceDesk.hash(response.body()),
+                        SourceDesk.hash(record.body()));
+                return Optional.of(new PublicPreprint(new Inspection(info.version(), response.body().clone(),
+                        pages, info.title()), receipt));
+            } finally {
+                check(active);
+            }
+        }
         var target = target(origin);
         if (target.isEmpty()) return Optional.empty();
         var expected = target.get();
-        var response = get(expected.uri(), false, active, sender, timeout);
+        var response = get(expected.uri(), Media.PDF, active, sender, timeout);
         try {
             boolean pinned = pinnedResponse(expected, response.headers());
             var checked = inspect(expected, response.body(), pinned);
             if (checked.heading == null) return Optional.of(new PublicPreprint(checked, null));
-            var summary = get(expected.summary(), true, active, sender, timeout);
+            var summary = get(expected.summary(), Media.HTML, active, sender, timeout);
             String title = AbstractPage.confirm(expected, checked.heading, summary.body());
             var receipt = new Receipt(expected.version(), title,
                     SourceDesk.hash(checked.pdf), SourceDesk.hash(summary.body()));
@@ -204,17 +231,37 @@ public final class PublicPreprint {
         }
     }
 
-    private static HttpResponse<byte[]> get(URI uri, boolean summary, BooleanSupplier active,
+    private enum Media {
+        PDF("application/pdf", PDF_LIMIT), HTML("text/html", ABSTRACT_LIMIT), JSON("application/json", ABSTRACT_LIMIT);
+
+        final String accept;
+        final int limit;
+
+        Media(String accept, int limit) {
+            this.accept = accept;
+            this.limit = limit;
+        }
+
+        boolean matches(String type) {
+            if (this == HTML) return "text/html; charset=utf-8".equalsIgnoreCase(type);
+            return accept.equalsIgnoreCase(type)
+                    || this == JSON && type.matches("(?i)application/json; *charset=utf-8");
+        }
+    }
+
+    private static HttpResponse<byte[]> get(URI uri, Media media, BooleanSupplier active,
                                             Sender sender, Duration timeout) throws IOException, InterruptedException {
-        var request = HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", summary ? "text/html" : "application/pdf")
-                .header("User-Agent", "Laevateinn/1.0 (arXiv citation lookup)").GET().build();
-        int limit = summary ? ABSTRACT_LIMIT : PDF_LIMIT;
+        var builder = HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", media.accept)
+                .header("User-Agent", "Laevateinn/1.0 (citation lookup)");
+        if (media == Media.JSON) builder.header("Accept-Encoding", "identity");
+        var request = builder.GET().build();
+        int limit = media.limit;
         var limited = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), limit);
         check(active);
         HttpResponse<byte[]> response;
         try {
             var future = sender.send(request, info -> {
-                if (!accept(info.statusCode(), info.headers(), summary, limit)) throw new IllegalArgumentException();
+                if (!accept(info.statusCode(), info.headers(), media)) throw new IllegalArgumentException();
                 return limited.apply(info);
             });
             try {
@@ -235,7 +282,7 @@ public final class PublicPreprint {
             }
             check(active);
             if (!uri.equals(response.uri()) || response.previousResponse().isPresent()
-                    || !accept(response.statusCode(), response.headers(), summary, limit)
+                    || !accept(response.statusCode(), response.headers(), media)
                     || response.body().length > limit
                     || response.headers().firstValueAsLong("Content-Length").orElse(response.body().length)
                     != response.body().length) throw new IOException(UNAVAILABLE);
@@ -246,14 +293,13 @@ public final class PublicPreprint {
         return response;
     }
 
-    private static boolean accept(int status, HttpHeaders headers, boolean summary, int limit) {
+    private static boolean accept(int status, HttpHeaders headers, Media media) {
         var types = headers.allValues("Content-Type");
         var sizes = headers.allValues("Content-Length");
-        String type = summary ? "text/html; charset=utf-8" : "application/pdf";
-        return status == 200 && types.size() == 1 && type.equalsIgnoreCase(types.getFirst())
+        return status == 200 && types.size() == 1 && media.matches(types.getFirst())
                 && headers.allValues("Content-Encoding").isEmpty() && headers.allValues("Content-Range").isEmpty()
                 && headers.allValues("Location").isEmpty() && (sizes.isEmpty() || sizes.size() == 1
-                && sizes.getFirst().matches("[1-9][0-9]{0,7}") && Integer.parseInt(sizes.getFirst()) <= limit);
+                && sizes.getFirst().matches("[1-9][0-9]{0,7}") && Integer.parseInt(sizes.getFirst()) <= media.limit);
     }
 
     // A filename alone cannot establish the version. A missing, malformed or duplicate header
@@ -342,6 +388,10 @@ public final class PublicPreprint {
 
     /** Recheck a managed snapshot with its persisted receipt. Never mints a fresh download. */
     static boolean verifyCached(String origin, String version, int pages, byte[] pdf, Receipt receipt) throws IOException {
+        if (DmtcsArticle.parse(origin).isPresent()) {
+            return receipt != null && receipt.matches(origin, version, SourceDesk.hash(pdf))
+                    && pages == DmtcsPdf.verify(receipt.title, pdf);
+        }
         var expected = target(origin).orElseThrow(() -> new IOException(INVALID));
         var checked = inspect(expected, pdf, receipt != null);
         return pages == checked.pages && version.equals(checked.version) && (receipt == null
