@@ -36,10 +36,19 @@ final class StudioLegacyPaperDeskTest {
         var controls = room.state().path("controls").valueStream().map(c -> c.path("id").asText()).toList();
         assertTrue(controls.containsAll(List.of("reader", "paper_tools", "research_record")));
         for (String id : List.of("auto_start", "target_rate", "discuss", "codex", "note", "transfer_open",
-                "manual_review", "pause", "resume")) {
+                "manual_review", "pause", "resume", "desk_resume", "desk_retry", "desk_input", "desk_send")) {
             assertFalse(controls.contains(id), id);
         }
         assertFalse(room.researchInProgress());
+    }
+
+    private static void manuscript(ResearchSession room) {
+        assertLocalDesk(room);
+        assertFalse(room.manuscriptTools);
+        click(room, "paper_tools");
+        click(room, "manuscript");
+        assertTrue(room.manuscriptTools);
+        assertLocalDesk(room);
     }
 
     @Test void previousBindingSurvivesLocalEditingReopeningAndExport() throws Exception {
@@ -54,7 +63,7 @@ final class StudioLegacyPaperDeskTest {
             room.nativeEditor();
             click(room, "library");
             click(room, "book_0");
-            assertLocalDesk(room);
+            manuscript(room);
             click(room, "edit");
             assertTrue(room.formOpen());
             room.chatKey(GLFW_KEY_END, GLFW_MOD_CONTROL);
@@ -65,9 +74,10 @@ final class StudioLegacyPaperDeskTest {
                 Thread.sleep(5);
             }
             assertEquals(2, room.edition, room.message);
-            assertLocalDesk(room);
+            manuscript(room);
             click(room, "older");
-            assertLocalDesk(room);
+            manuscript(room);
+            assertEquals(1, room.edition);
             assertFalse(room.state().path("controls").valueStream().anyMatch(c -> c.path("id").asText().equals("edit")));
         }
         try (var room = new ResearchSession(home, profile, false, SyntheticAdvisor.open(home, profile, 0))) {
@@ -111,7 +121,7 @@ final class StudioLegacyPaperDeskTest {
             try (var room = new ResearchSession(home, profile, false, SyntheticAdvisor.open(home, profile, 0))) {
                 click(room, "library");
                 click(room, "book_0");
-                assertLocalDesk(room);
+                manuscript(room);
                 var controls = room.state().path("controls").valueStream().map(c -> c.path("id").asText()).toList();
                 assertEquals(state.pending() == null, controls.contains("edit"));
                 assertEquals(state.pending() == null, controls.contains("compile_article"));
@@ -153,10 +163,11 @@ final class StudioLegacyPaperDeskTest {
                 room.accountUpdate(() -> room.handoff.stopped(stopped));
                 room.tick();
                 assertEquals(debug, room.handoff.available(room));
+                if (!debug) assertLocalDesk(room);
+                click(room, "research_record");
                 assertEquals(debug, room.state().path("controls").valueStream()
                         .anyMatch(c -> c.path("id").asText().equals("transfer_open")));
                 if (!debug) {
-                    assertLocalDesk(room);
                     assertFalse(room.handoff.needsUsageCheck(room));
                     room.handoff.press(room, "transfer_open");
                     assertEquals(StudioExecution.LEGACY_CHANNEL_NOTICE, room.message);

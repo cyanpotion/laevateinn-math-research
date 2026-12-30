@@ -97,17 +97,20 @@ final class StudioDirectHandoffTest {
                     QUESTION, "", "Partial reasoning.", true);
             room.accountUpdate(() -> room.handoff.stopped(interrupted));
             room.tick();
+            for (String id : List.of("paper_tools", "research_record"))
+                assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean());
             click(room, "transfer_open");
             assertTrue(room.handoff.showing(), room.message);
             assertDirectPreview(room);
             click(room, "transfer_cancel");
             assertEquals(first, consent.binding(paper));
             assertTrue(requests.isEmpty());
-            for (String page : List.of("research_record", "desk")) {
-                assertTrue(room.execute("press", JSON.createObjectNode().put("id", page)).path("ok").asBoolean());
+            for (var route : List.of(List.of("desk"), List.of("paper_tools", "research_record"))) {
+                for (var id : route)
+                    assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean());
                 click(room, "auto_start");
-                click(room, "approval_confirm");
-                click(room, "approval_cancel");
+                assertFalse(room.approval.showing());
+                assertFalse(room.handoff.showing());
                 assertEquals(first, consent.binding(paper));
                 assertEquals(interrupted.run(), room.notebook.run(paper).orElseThrow());
                 assertFalse(room.researchInProgress());

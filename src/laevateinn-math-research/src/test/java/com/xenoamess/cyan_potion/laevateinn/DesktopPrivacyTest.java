@@ -74,6 +74,10 @@ final class DesktopPrivacyTest {
                     session.execute("add_topic", JSON.createObjectNode().put("title", "Local question")
                             .put("question", "Which finite paths have a perfect matching?"));
                     session.execute("ui_key", key("ENTER"));
+                    assertTrue(control(session.state(), "desk_input").path("nativeOnly").asBoolean());
+                    assertThrows(IllegalArgumentException.class, () -> session.execute("press", id("desk_input")));
+                    session.execute("press", id("paper_tools"));
+                    session.execute("press", id("manuscript"));
                 }
             }
             assertTrue(session.advisor.selectedAccount().isEmpty());

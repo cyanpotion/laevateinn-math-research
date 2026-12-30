@@ -37,7 +37,9 @@ final class StudioDiscussionPreviewTest {
             room.accounts.refresh.close();
             advisor.login(advisor.addAccount("测试账号"));
             assertTrue(advisor.followPriority());
-            for (String id : List.of("library", "book_0")) room.execute("press", JSON.createObjectNode().put("id", id));
+            for (String id : List.of("library", "book_0", "paper_tools", "manuscript")) {
+                assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
+            }
             var titles = new ArrayList<String>();
             var materials = new ArrayList<String>();
             room.editor = (title, initial, submit) -> {

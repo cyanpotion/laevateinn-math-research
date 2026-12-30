@@ -13,8 +13,9 @@ final class StudioPaperTools {
     static void paint(StudioCanvas c, ResearchSession s) {
         boolean saved = s.paper != null && s.edition > 0 && s.edition <= s.paper.versions().size()
                 && s.paper.versions().get(s.edition - 1).number() == s.edition;
+        boolean hasRecord = StudioResearch.hasRecord(s);
         boolean editable = saved && s.edition == s.paper.versions().size()
-                && s.kind == Notebook.Kind.NOTES && s.run != null;
+                && s.kind == Notebook.Kind.NOTES && hasRecord;
         boolean imported = s.kind == Notebook.Kind.IMPORTED;
         boolean pdf = saved && s.paper.versions().get(s.edition - 1).pdf().isPresent();
         boolean missingImport = imported && !pdf && !s.legacyText;
@@ -25,25 +26,33 @@ final class StudioPaperTools {
             String status = imported ? "导入副本  ·  只读" : old ? "历史版本  ·  只读"
                     : editable ? "本机草稿" : s.kind == Notebook.Kind.COMPLETED ? "已上架  ·  只读" : "只读";
             c.text("第 " + s.edition + " 版   ·   " + status, 254, 157, 18, GOLD);
-            c.button("folder", imported ? "打开副本目录" : "打开论文目录", 646, 120, 184, 48, false, true);
         } else {
-            c.text("未选中已保存版本", 254, 157, 18, GOLD);
+            c.text(hasRecord && s.paper.versions().isEmpty() ? "尚未生成第一版" : "未选中已保存版本", 254, 157, 18, GOLD);
         }
+        if (s.paper != null && (!imported || saved))
+            c.button("folder", imported ? "打开副本目录" : "打开论文目录", 646, 120, 184, 48, false, true);
         c.lines(s.paper == null ? "请先在书架选择论文。" : s.paper.title(), 81, 197, 740, 20, 1, INK);
 
-        section(c, "稿件检查", 242);
+        section(c, hasRecord ? "研究稿件" : "稿件检查", 242);
+        if (saved && !imported && s.edition > 1)
+            c.button("diff", "对比前版", hasRecord ? 326 : 672, 213, 158, 40, false, false);
+        if (hasRecord) {
+            c.button("manuscript", "稿件操作", 197, 213, 120, 40, false, false);
+            c.button("research_record", "研究记录", 499, 213, 158, 40, false, false);
+            if (s.progress.isEmpty()) c.button("timeline", "研究历程", 672, 213, 158, 40, false, false);
+        }
         if (editable) {
-            entry(c, "preflight", "源码预检", "只读检查本版存档 main.tex，不编译，也不检查另存的「TeX 原稿」。", 262, false);
+            entry(c, "preflight", "源码预检", "只读检查本版 main.tex，不编译，不含另存的「TeX 原稿」。", 262, false);
             entry(c, "citations", "引用索引", "在本版源码中定位引文和文献键，不解析 PDF。", 328, false);
         } else {
             c.title("源码预检与引用索引", 85, 300, 23, MUTED);
             String hint;
             if (missingImport) hint = "导入副本只读，未找到可供检查的稿件。";
-            else if (!saved) hint = "保存第一份草稿后即可使用。";
+            else if (!saved) hint = "生成第一版稿件后即可使用。";
             else if (s.legacyText) hint = "历史材料仅供查阅。请返回研究桌查看原稿，旧证据不会自动生效。";
             else if (imported) hint = "本机只导入了 PDF，没有可供检查的 TeX 原稿。原文件仍在导入前的位置。";
             else if (s.kind == Notebook.Kind.COMPLETED) hint = "上架论文仅供阅读。可打开论文目录查看原稿，或导出所选版本。";
-            else if (old && s.run != null) {
+            else if (old && hasRecord) {
                 hint = "两项检查只适用于最新草稿。点「下一版」回到研究桌，切到第 "
                         + s.paper.versions().size() + " 版后再打开工具。";
             } else hint = "这篇笔记缺少研究记录。请打开论文目录核对稿件。";
@@ -77,7 +86,7 @@ final class StudioPaperTools {
                 c.text("打开目录后查看本版存档   " + archive + (imported ? "main.pdf" : "main.tex"), 84, 710, 17, MUTED);
             }
         } else {
-            c.text("请先保存草稿或选择书架上的已有版本，再导出复现包。", 85, 652, 19, MUTED);
+            c.text("生成稿件后即可导出，也可以从书架选择已有版本。", 85, 652, 19, MUTED);
         }
     }
 

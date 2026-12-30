@@ -162,7 +162,7 @@ final class StudioTimeline {
     }
 
     // Only the edition number from a canonical archived revision is safe to show. Compare the full keys.
-    private static int edition(String revision) {
+    static int edition(String revision) {
         return revision.matches("v[1-9][0-9]{0,8}-[0-9a-f]{64}")
                 ? Integer.parseInt(revision, 1, revision.indexOf('-'), 10) : 0;
     }
@@ -272,13 +272,13 @@ final class StudioTimeline {
     private static String status(ResearchRun run) {
         return switch (run.phase()) {
             case READY -> run.hold() != ResearchRun.Hold.NONE ? "本步尚未结束。"
-                    : run.step() == 0 ? "就绪，等待派发。" : "本步已就绪。重启游戏后请在「研究记录 → 自动研究」重新授权。";
-            case PENDING -> run.step() == 0 ? "已预留请求，正在等待回执。"
-                    : "原请求已预留，尚无回执。重启后请先确认其他窗口和后台都已停止处理本篇，"
-                    + "再到「研究记录 → 核对请求」处理，不自动重发。";
-            case UNKNOWN -> "尚未确认请求是否受理。确认后台处理已停止后，到「研究记录 → 核对请求」处理，不自动重发。";
-            case BLOCKED -> "遇到阻碍。核对并解决后到「研究记录 → 处理研究」选择「已解除」。"
-                    + (StudioResearch.exhausted(run) ? "本组已用完，解除后还须决定" + StudioReview.limitOptions(run) + "。" : "")
+                    : run.step() == 0 ? "就绪，等待派发。" : "本步已就绪。若研究尚未启动，可在「研究记录」点「继续研究」。";
+            case PENDING -> run.step() == 0 ? "已预留请求，尚无回执。"
+                    : "原请求已预留，尚无回执。若显示「原请求待核对」，请先确认其他窗口和后台都已停止处理本篇，"
+                    + "再到「研究记录 → 核对请求」核实，不自动重发。";
+            case UNKNOWN -> "原请求待核对。尚未确认请求是否受理。确认后台处理已停止后，到「研究记录 → 核对请求」核实，不自动重发。";
+            case BLOCKED -> "遇到阻碍。请在「研究记录」核对本轮情况，再决定是否继续。"
+                    + (StudioResearch.exhausted(run) ? "本组已用完，继续前还须决定" + StudioReview.limitOptions(run) + "。" : "")
                     + run.skipBlock();
             case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步。" + run.skipBlock()
                     : "本步结果已通过，恢复后才推进。";
@@ -286,8 +286,8 @@ final class StudioTimeline {
             case LIMIT -> "本组已达上限，本步未通过。" + run.skipBlock()
                     + (run.hold() == ResearchRun.Hold.NONE ? "请选择" : "恢复后可选择")
                     + (run.skipBlock().isEmpty() ? "继续一组、停止或跳过本步" : StudioReview.limitOptions(run))
-                    + "。请到「研究记录 → 处理研究」决定。" + StudioResearch.extensionHint(run);
-            case COLLISION -> "遇到撞题。到「研究记录 → 处理研究」决定寻找衍生问题，或保留文件并结束本篇。";
+                    + "。请到「研究记录 → 调整轮次」决定。" + StudioResearch.extensionHint(run);
+            case COLLISION -> "遇到撞题。到「研究记录 → 处理撞题」决定寻找衍生问题，或保留文件并结束本篇。";
             case SHELVED -> "流程已结束，论文已上架。结论和引用仍以核验记录为准。";
             case POOL -> "本批已结束，仅保留核实的题卡。";
             case FAILED -> "本篇研究已终止，未上架。";
@@ -363,7 +363,7 @@ final class StudioTimeline {
         return "预留请求";
     }
 
-    private static String describe(List<ResearchRun.Event> history, int index, int instruction) {
+    static String describe(List<ResearchRun.Event> history, int index, int instruction) {
         var event = history.get(index);
         return switch (event.action()) {
             case DISPATCH -> dispatchLabel(history, index);

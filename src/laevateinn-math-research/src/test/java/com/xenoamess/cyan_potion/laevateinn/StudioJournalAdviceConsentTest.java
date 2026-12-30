@@ -59,6 +59,8 @@ final class StudioJournalAdviceConsentTest {
             });
             click(room, "library");
             click(room, "book_0");
+            click(room, "paper_tools");
+            click(room, "manuscript");
             click(room, action);
             assertTrue(room.form.showing(), () -> room.message);
             var controls = room.state().path("controls");

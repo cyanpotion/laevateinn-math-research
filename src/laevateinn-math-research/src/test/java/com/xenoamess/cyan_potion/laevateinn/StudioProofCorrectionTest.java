@@ -340,7 +340,11 @@ final class StudioProofCorrectionTest {
             assertEquals(review.w(), canvas.find(BUTTON).w());
             press(room, "library");
             press(room, "book_0");
+            press(room, "reader");
             press(room, "older");
+            assertEquals(ResearchSession.Screen.READER, room.screen);
+            assertEquals(1, room.edition);
+            press(room, "paper_tools");
             press(room, "research_record");
             press(room, "assistants");
             assertEquals(1, room.edition);

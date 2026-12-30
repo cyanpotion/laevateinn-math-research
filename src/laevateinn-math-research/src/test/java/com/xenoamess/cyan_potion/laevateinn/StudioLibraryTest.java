@@ -173,13 +173,14 @@ final class StudioLibraryTest {
             s.notebook.saveDraft(paper.id(), 1, "A line", "There are n minus one edges.");
             press(s, "library");
             press(s, "book_0");
+            press(s, "reader");
             press(s, "older");
             assertEquals(1, s.edition);
         }
         try (var s = new ResearchSession(root, profile, false)) {
             press(s, "library");
             press(s, "last_page");
-            assertEquals(ResearchSession.Screen.DESK, s.screen);
+            assertEquals(ResearchSession.Screen.READER, s.screen);
             assertEquals(1, s.edition);
             press(s, "library");
             var book = s.papers.getFirst();
@@ -190,6 +191,8 @@ final class StudioLibraryTest {
             assertEquals("", StudioLibrary.position(s, new Paper(book.id(), book.title(),
                     root.resolve("other-shelf"), book.versions())));
             press(s, "book_0");
+            assertEquals(1, s.edition);
+            press(s, "newer");
             assertEquals(2, s.edition);
             assertFalse(StudioLibrary.position(s, book).contains("已有"));
         }

@@ -37,6 +37,12 @@ final class StudioResearch {
         paint(c, s, hasRun && s.automating(), hasRun ? s.automationLine() : "");
     }
 
+    // A saved reservation, a queued paper or a progress line from another turn is not a live reply.
+    static String currentActivity(ResearchRun run, String live) {
+        String prefix = "第 " + run.step() + " 步 · 第 " + run.group() + " 组 · 第 " + (run.used() + 1) + " 轮 · ";
+        return live.startsWith(prefix) ? live.substring(prefix.length()).strip() : "";
+    }
+
     static boolean canStart(ResearchSession s, boolean automating) {
         if (automating || !s.progress.isEmpty() || !hasRecord(s) || s.kind != Notebook.Kind.NOTES || s.run.step() < 1
                 || s.run.status() != ResearchRun.Status.READY || s.execution.legacy(s.activePaperMode)) return false;
@@ -75,25 +81,30 @@ final class StudioResearch {
         boolean idle = current && !automating && s.progress.isEmpty();
         boolean canStart = canStart(s, automating);
         boolean reconcile = idle && StudioReview.awaitingReceipt(s.run);
+        boolean live = automating && !currentActivity(s.run, automationLine).isEmpty();
         boolean transfer = !legacy && idle && s.handoff.available(s);
         boolean discussionTransfer = transfer && s.handoff.discussion(s);
-        String progress = current && (automating || reconcile) ? automationLine : "";
-        if (current && !automating && progress.isBlank()) progress = StudioReview.interruptionNotice(s.run);
-        if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
-            progress = progress.isBlank() ? "自动研究中" : "自动研究中  ·  " + progress;
+        String progress = "";
+        if (current && StudioReview.awaitingReceipt(s.run) && (!live || s.run.phase() == ResearchRun.Status.UNKNOWN)) {
+            // A completion notice can carry additional usage details, unlike the last live activity.
+            if (reconcile && !automationLine.startsWith("第 ")) progress = automationLine;
+            if (progress.isBlank()) progress = StudioReview.interruptionNotice(s.run);
+            if (progress.isEmpty()) progress = "没有收到本轮结束回执。已保留原请求和本轮名额。";
+        } else if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
+            progress = "自动研究中  ·  " + (live ? automationLine : "等待调度");
         } else if (discussionTransfer) {
-            progress = "上次论文讨论已中止。可交接讨论，或单独委托自动研究。";
+            progress = "上次论文讨论已中止。可交接讨论，或点「继续研究」接着写。";
         } else if (transfer) {
             progress = "本轮已中止，等待你选择是否交接";
         } else if (canStart) {
-            progress = "授权后，博士会从当前步骤开始自动研究。你可以随时暂停。";
+            progress = "点「继续研究」，博士会从当前步骤接着写。你可以随时暂停。";
         }
         if (current && latest && (automating || canStart)) {
             String caption = proofCaption(s.run, s.edition);
             if (!caption.isEmpty()) progress = caption + "  " + progress;
         }
         section(c, "研究进展", 259, progress);
-        progressTools(c, s.run, reconcile);
+        progressTools(c, s.run, live);
 
         section(c, "研究决策", 412, notice(s.run),
                 transfer && canStart ? 478 : canStart || reconcile || transfer ? 625 : 833);
@@ -102,7 +113,7 @@ final class StudioResearch {
         }
         if (transfer) c.button("transfer_open", discussionTransfer ? "交接讨论" : "交接研究",
                 652, 375, 180, 48, true, true);
-        if (canStart) c.button("auto_start", "自动研究", transfer ? 500 : 652, 375, transfer ? 138 : 180, 48, true, true);
+        if (canStart) c.button("auto_start", "继续研究", transfer ? 500 : 652, 375, transfer ? 138 : 180, 48, true, true);
         if (reconcile) c.button("reconcile", "核对请求", 652, 375, 180, 48, true, true);
         boolean heldReceipt = legacy && idle && s.run.pending() != null && s.run.hold() != ResearchRun.Hold.NONE;
         if (heldReceipt) {
@@ -120,11 +131,9 @@ final class StudioResearch {
                 default -> { }
             }
         }
-        if (editable && (!legacy || idle) && switch (s.run.status()) {
-            case LIMIT, BLOCKED, COLLISION -> true;
-            default -> false;
-        }) {
-            c.button("manual_review", "处理研究", 343, 438, 228, 48, true, true);
+        if (editable && (!legacy || idle)) {
+            String decision = decisionLabel(s.run);
+            if (!decision.isEmpty()) c.button("manual_review", decision, 343, 438, 228, 48, true, true);
         }
         String hint = transfer ? "可先核对用量，或预览交接给首选账号的内容。确认前不发送。"
                 : !legacy && s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
@@ -159,8 +168,17 @@ final class StudioResearch {
         }
     }
 
-    private static void progressTools(StudioCanvas c, ResearchRun run, boolean reconcile) {
-        String status = reconcile ? "原请求待核对" : StudioResources.status(run);
+    static String decisionLabel(ResearchRun run) {
+        return switch (run.status()) {
+            case LIMIT -> "调整轮次";
+            case BLOCKED -> StudioReview.budgetPause(run) ? "查看用量" : "查看阻碍";
+            case COLLISION -> "处理撞题";
+            default -> "";
+        };
+    }
+
+    private static void progressTools(StudioCanvas c, ResearchRun run, boolean live) {
+        String status = StudioResources.status(run, live);
         c.lines("第 " + run.step() + " 步  ·  " + status, 83, 293, 318, 18, 1, INK);
         c.lines(attempts(run), 405, 293, 430, 16, 1, GOLD);
         boolean draft = StudioOpeningDraft.available(run);
@@ -262,7 +280,7 @@ final class StudioResearch {
     }
 
     static String limitMessage(ResearchRun run) {
-        return "本组轮次已用完。点「处理研究」选择" + StudioReview.limitOptions(run) + "。"
+        return "本组轮次已用完。点「调整轮次」选择" + StudioReview.limitOptions(run) + "。"
                 + extensionHint(run)
                 + (run.skipBlock().isEmpty() ? "" : "\n" + run.skipBlock());
     }
@@ -288,24 +306,24 @@ final class StudioResearch {
         return switch (run.status()) {
             case LIMIT -> limitMessage(run) + (run.skipBlock().isEmpty() ? "\n跳过的环节仍记为未核验。" : "");
             case BLOCKED -> (StudioReview.budgetPause(run)
-                    ? "本机预算暂停。点「处理研究」核对本篇和全室的请求用量与上限。"
-                    : "请在「研究历程」核对阻碍，再点「处理研究」确认已解除或停下。")
-                    + (exhausted(run) ? "\n本组已达上限。解除后仍需决定" + StudioReview.limitOptions(run) + "。" : "");
-            case COLLISION -> "点「处理研究」选择 A 另找衍生问题并重新查重，或 C 结束本篇。\n两种选择都保留原稿和记录。";
+                    ? "本机预算暂停。点「查看用量」核对本篇和全室的请求用量与上限。"
+                    : "点「查看阻碍」核对本轮记录，再决定是否继续。")
+                    + (exhausted(run) ? "\n本组已达上限。继续前需决定" + StudioReview.limitOptions(run) + "。" : "");
+            case COLLISION -> "点「处理撞题」选择 A 另找衍生问题并重新查重，或 C 结束本篇。\n两种选择都保留原稿和记录。";
             case PENDING, UNKNOWN -> unknownCitation(run)
                     ? UNKNOWN_CITATION + "。\n确认后台已停止后，到「研究记录 → 核对请求」逐项核对。"
                     : "本次请求已预留。暂停只阻止后续派发，原请求的结果仍需核对。";
             case PAUSED, STOPPED -> switch (run.phase()) {
                 case LIMIT -> "本组已达上限。恢复研究后，仍需决定" + StudioReview.limitOptions(run) + "。"
                         + (run.skipBlock().isEmpty() ? "" : "\n" + run.skipBlock());
-                case BLOCKED -> "恢复研究后，仍须核对阻碍并在「处理研究」中确认。";
-                case COLLISION -> "恢复研究后，仍须在「处理研究」中选择 A 或 C。";
+                case BLOCKED -> "恢复研究后，先核对本轮遇到的阻碍。";
+                case COLLISION -> "恢复研究后，点「处理撞题」选择 A 或 C。";
                 case PENDING, UNKNOWN -> "恢复研究后保留原请求，不会重发。请先核对受理情况和回执。";
                 case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步。\n" + run.skipBlock()
                         : run.step() == 7 ? "本步已通过。恢复研究后将上架本篇。"
                         : "本步已通过。恢复研究后将进入下一步。";
-                default -> "进度和计数已保留。点「恢复研究」解除暂停，不会自动发送请求。\n"
-                        + "如需继续，请在「自动研究」重新授权。";
+                default -> "进度和计数已保留。此处点「恢复研究」只恢复本机进度，不会发送请求。\n"
+                        + "点「继续研究」从当前步骤接着写。";
             };
             default -> readyHint(run);
         };

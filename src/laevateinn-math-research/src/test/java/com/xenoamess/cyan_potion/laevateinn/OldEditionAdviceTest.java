@@ -46,7 +46,9 @@ final class OldEditionAdviceTest {
             press(room, "report_close");
             room.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE"));
             press(room, "desk");
+            press(room, "reader");
             press(room, "older");
+            assertEquals(ResearchSession.Screen.READER, room.screen);
             assertEquals(1, room.edition);
             assistants(room);
             assertNull(control(room, "edit_claims"));
@@ -68,6 +70,7 @@ final class OldEditionAdviceTest {
     }
 
     private static void assistants(ResearchSession room) {
+        press(room, "paper_tools");
         press(room, "research_record");
         press(room, "assistants");
     }

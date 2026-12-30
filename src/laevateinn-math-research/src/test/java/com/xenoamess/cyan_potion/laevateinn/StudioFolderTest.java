@@ -16,6 +16,7 @@ class StudioFolderTest {
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
             room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "How many leaves?"));
             room.execute("press", JSON.createObjectNode().put("id", "start"));
+            room.execute("press", JSON.createObjectNode().put("id", "paper_tools"));
             var folder = room.paper.directory();
             assertTrue(Files.isDirectory(folder.resolve(".git")));
             var opened = new ArrayList<Path>();

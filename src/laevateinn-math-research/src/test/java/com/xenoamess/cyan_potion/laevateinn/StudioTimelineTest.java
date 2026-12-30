@@ -167,10 +167,10 @@ class StudioTimelineTest {
         var unknown = second.uncertain(second.pending().id());
         String waiting = StudioTimeline.report(unknown);
         assertTrue(waiting.contains("研究记录 → 核对请求"));
-        assertFalse(waiting.contains("预算") || waiting.contains("打开目录"));
+        assertFalse(waiting.contains("预算") || waiting.contains("打开论文目录"));
         var settled = unknown.interrupted(second.pending().id(), PRIVATE);
         String result = StudioTimeline.report(settled);
-        assertTrue(result.contains("受理后中断") && result.contains("打开目录"));
+        assertTrue(result.contains("受理后中断") && result.contains("打开论文目录"));
         assertFalse(result.contains("预算") || result.contains(PRIVATE));
     }
 
@@ -180,8 +180,9 @@ class StudioTimelineTest {
         var pending = ResearchRun.start(PRIVATE, 1, 1).dispatch("v", PRIVATE);
         var paused = pending.pause().interrupted(pending.pending().id(), PRIVATE);
         String view = StudioTimeline.report(paused);
-        assertTrue(view.contains("「恢复研究」") && view.indexOf("「恢复研究」") < view.indexOf("「已解除」"));
-        assertTrue(view.contains("解除后还须决定续组、停下或跳过"));
+        assertTrue(view.contains("「恢复研究」") && view.indexOf("「恢复研究」") < view.indexOf("核对本轮情况"));
+        assertTrue(view.contains("继续前还须决定续组、停下或跳过"));
+        assertFalse(view.contains("「已解除」") || view.contains("「处理研究」"));
         assertFalse(view.contains(PRIVATE));
         assertFalse(StudioTimeline.report(paused.resume()).contains("「恢复研究」"));
         String recovered = StudioTimeline.report(paused.resume().recover());

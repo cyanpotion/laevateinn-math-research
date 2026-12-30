@@ -798,8 +798,11 @@ final class StudioZenodoTest {
             var production = ZenodoClient.Site.PRODUCTION;
             vault.apply(production, "local", 0, ZenodoCredentialDialog.Choice.SAVE, "mock-live".toCharArray());
             long original = vault.revision(production, "local");
-            for (String key : List.of("library", "book_0", "older", "research_record", "assistants",
-                    "help_next", "help_next", "helper_preprints")) press(room, key);
+            for (String key : List.of("library", "book_0", "reader", "older")) press(room, key);
+            assertEquals(ResearchSession.Screen.READER, room.screen);
+            assertEquals(1, room.edition);
+            for (String key : List.of("paper_tools", "research_record", "assistants", "help_next", "help_next",
+                    "helper_preprints")) press(room, key);
             settle(room);
             assertEquals(1, room.edition);
             assertTrue(room.report.contains("草稿创建结果未知"), room.report);

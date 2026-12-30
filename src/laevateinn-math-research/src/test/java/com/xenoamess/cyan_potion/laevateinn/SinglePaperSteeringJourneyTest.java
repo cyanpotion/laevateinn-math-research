@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.laevateinn.codex.CodexRoundProbeTest.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
 
 /** Exercise the desktop input path without a window, using an unmodified client and synthetic local streams. */
 @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
@@ -82,11 +83,10 @@ class SinglePaperSteeringJourneyTest {
                 openDesk(room);
                 assertEquals(original, room.run);
                 room.budget.save(id, room.budget.template(id).replace("本篇累计请求=不限", "本篇累计请求=1"));
-                click(room, "auto_start");
-                assertTrue(room.approval.showing());
                 assertNull(binding.requestId());
                 assertTrue(BudgetLog.load(profile).receipts().isEmpty());
-                click(room, "approval_confirm");
+                click(room, "auto_start");
+                assertFalse(room.approval.showing());
                 assertTrue(room.automating(), () -> room.message);
                 steer(room, owner, binding, server, completed);
                 settle(room);
@@ -147,9 +147,11 @@ class SinglePaperSteeringJourneyTest {
                 .filter(c -> id.equals(c.path("id").textValue())).findFirst().orElse(null);
         assertNotNull(button, () -> id + " on " + room.screen + " " + room.message);
         var point = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
-        if (List.of("auto_start", "approval_confirm", "note", "form_confirm").contains(id)) {
+        if (List.of("auto_start", "desk_input", "desk_resume", "desk_receipt", "desk_retry", "form_confirm").contains(id)
+                || id.equals("pause") && StudioConversationDesk.active(room)) {
             assertTrue(button.path("nativeOnly").asBoolean(), id);
             assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point), id);
+            assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", id)), id);
         }
         assertTrue(room.input("ui_click", point).path("ok").asBoolean(), () -> id + " " + room.message);
     }
@@ -177,13 +179,15 @@ class SinglePaperSteeringJourneyTest {
             var pending = room.notebook.run(room.paper.id()).orElseThrow();
             assertEquals(Status.PENDING, pending.status());
             assertEquals(1, pending.pending().instructionCount());
-            click(room, "note");
-            assertTrue(room.formOpen());
+            click(room, "desk_input");
+            assertTrue(room.textOpen());
             room.chatText(NOTE);
             assertEquals(pending, room.notebook.run(room.paper.id()).orElseThrow());
-            click(room, "form_confirm");
+            room.chatKey(GLFW_KEY_ENTER, 0);
             var amended = room.notebook.run(room.paper.id()).orElseThrow();
             assertEquals(pending.pending(), amended.pending());
+            String instruction = amended.instructions().getLast().id();
+            assertTrue(room.deskTimes.containsKey(instruction));
             assertTrue(StudioTimeline.report(amended).contains("第 2 条  ·  同轮送达未知"));
             assertEquals(List.of(INITIAL, NOTE), amended.instructions().stream().map(ResearchRun.Instruction::text).toList());
 
@@ -195,6 +199,21 @@ class SinglePaperSteeringJourneyTest {
                 checkPaperRequest(home, wire, developer, user, NOTE);
                 assertEquals(original.path("prompt_cache_key"), wire.path("prompt_cache_key"));
                 assertFalse(wire.toString().contains("OLD_PREVIEW"));
+                // The original response and its replacement are both still open. The desk must
+                // refresh from the native acknowledgement alone, without a new workflow event.
+                var view = room.conversation.current(room);
+                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (true) {
+                    var row = view.rows(room).stream().filter(entry -> entry.id().equals(instruction))
+                            .findFirst().orElseThrow();
+                    assertFalse(row.title().contains("已回应"));
+                    assertTrue(row.replyId().isEmpty());
+                    if (row.title().contains("本轮已送达")) break;
+                    assertTrue(System.nanoTime() < deadline, row::title);
+                    Thread.sleep(10);
+                }
+                assertEquals(amended, room.notebook.run(room.paper.id()).orElseThrow());
+                assertTrue(server.canAwait(active));
                 previous = wire.path("input");
                 stream(next, reply(completed));
             }

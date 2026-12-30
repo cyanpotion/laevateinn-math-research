@@ -91,10 +91,12 @@ async function exercise(client, state, tag) {
     assert.ok(state.revision > before, 'Unchanged revision after ' + action);
     expect({ shellEnabled: false, busy: false, ...expected });
     const { screen, cards, trash, papers, kind, step, status, versions, edition, page, pages } = state;
+    const { deskConversation, deskPdf, deskStep, autoResearch } = state;
     const { chatTurns, chatContext, chatSessions, chatHistory, chatAutoSearch, chatSearching } = state;
     const { badge, cardSkin, skinPreview, skinView } = state;
     const { deckOpen, deckTab, deckCount, deckFiltered, drawPoolOpen, drawPool } = state;
     transitions.push({ tag, command, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages,
+      deskConversation, deskPdf, deskStep, autoResearch,
       deckOpen, deckTab, deckCount, deckFiltered, drawPoolOpen, drawPool,
       chatTurns, chatContext, chatSessions, chatHistory, chatAutoSearch, chatSearching, badge, cardSkin, skinPreview, skinView });
   }
@@ -193,17 +195,29 @@ async function exercise(client, state, tag) {
     assert.ok(command?.inputSchema, 'Missing command ' + name);
     for (const field of fields) assert.ok(command.inputSchema.properties[field], name + '.' + field);
     if (name === 'press' || name === 'ui_key') {
+      assert.ok(command.description.includes('state.deskConversation'), 'Missing research desk guidance for ' + name);
       assert.ok(command.description.includes('CHAT'), 'Missing offline chat guidance for ' + name);
       assert.ok(command.description.includes('CARD_SKINS'), 'Missing skin gallery guidance for ' + name);
       assert.deepEqual(Object.keys(command.inputSchema.properties), fields);
       assert.equal(command.inputSchema.additionalProperties, false);
     }
     if (name === 'press') {
+      for (const term of ['desk_step_0', 'desk_version_', 'reader_whole', 'desk_send', 'queue_start']) {
+        assert.ok(command.description.includes(term), 'Missing desk control ' + term);
+      }
       assert.doesNotMatch(command.description, /literature_watch|watch_back/i, 'Hidden literature watch advertised by MCP');
       assert.doesNotMatch(command.description, /\brule_\w+/i, 'Hidden rule library advertised by MCP');
     }
   }
-  const reopened = { screen: 'DESK', kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
+  const conversation = { screen: 'DESK', deskConversation: true, deskPdf: false, autoResearch: false };
+  const pdf = { screen: 'READER', deskConversation: false, deskPdf: true, autoResearch: false };
+  async function checkManuscriptTools() {
+    await click('paper_tools', { screen: 'PAPER_TOOLS' });
+    await click('manuscript', { screen: 'DESK', deskConversation: false, deskPdf: false });
+    await rejectDesktopPressAndClick('codex', 'discuss', 'edit', 'compile_article', 'target_rate');
+    await click('manuscript_back', conversation);
+  }
+  const reopened = { ...conversation, kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
   const deck = { screen: 'POOL', deckOpen: true, drawPoolOpen: false, deckTab: 'ALL', deckPage: 1 };
   const single = { screen: 'POOL', deckOpen: false, drawPoolOpen: false, badge: 'X', cards: 1, selected: 0 };
   // Narrow offline acceptance path. A handwritten topic never requests a draw or a model response.
@@ -224,10 +238,13 @@ async function exercise(client, state, tag) {
       await click('book_0', desk);
     }
     await capture(tag + '-desk');
-    await rejectDesktopPressAndClick('discuss', 'codex');
-    await click('reader', { screen: 'READER', page: 1 });
+    expect(conversation);
+    await rejectDesktopPressAndClick('desk_input', 'auto_start');
+    await checkManuscriptTools();
+    await click('reader', { ...pdf, page: 1 });
+    await rejectDesktopPressAndClick('desk_cite');
     await key('ESCAPE', desk);
-    await click('research_record', { ...desk, screen: 'RESEARCH' });
+    await click('research_record', { ...desk, screen: 'RESEARCH', deskConversation: false });
     await captureResearchRecord(tag + '-research-record');
     await rejectDesktopPressAndClick('auto_start');
     await key('ESCAPE', desk);
@@ -241,8 +258,10 @@ async function exercise(client, state, tag) {
     expect({ cards: 1, badge: 'X', papers: 1, cardSkin: 'ink' });
     await key('ALT+3', { screen: 'LIBRARY' });
     await click('book_0', reopened);
+    await click('reader', { ...pdf, page: 1 });
     await key('RIGHT', { page: 2, edition: 2 });
     await capture('08-reloaded-page');
+    await click('reader_close', { ...conversation, page: 2 });
     await key('ALT+2', { ...deck, deckCount: 1, cards: 1, badge: 'X', cardSkin: 'ink' });
     await click('deck_tab_pool', { ...deck, deckTab: 'POOL', deckCount: 1 });
     await click('deck_row_0', { ...single, papers: 1, cardSkin: 'ink' });
@@ -477,17 +496,36 @@ async function exercise(client, state, tag) {
     await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
   }
   await key('ESCAPE', { screen: 'POOL', poolQueueOpen: false, poolQueueSize: 1, papers: 0 });
-  passed(runtime + ' local queue excludes discarded cards and blocks remote batch authorization');
-  await click('start', { screen: 'DESK', status: 'READY', kind: 'NOTES', step: 1, versions: 0, papers: 1 });
+  passed(runtime + ' local queue excludes discarded cards and blocks remote batch start');
+  await click('start', { ...conversation, status: 'READY', kind: 'NOTES', step: 1, deskStep: -1, versions: 0, papers: 1 });
+  await rejectDesktopPressAndClick('desk_input', 'auto_start');
+  for (const id of ['edit', 'compile_article', 'discuss', 'codex', 'note']) assert.ok(!visible(id), id);
+  await click('desk_step_0', { deskStep: 0, step: 1 });
+  await capture('03e-topic-evidence');
+  await click('desk_graph', { deskStep: 0 });
+  assert.ok(!visible('desk_step_0'));
+  await click('desk_graph', { deskStep: 0 });
+  await key('END', { deskStep: -1, step: 1 });
+  await click('reader', { ...pdf, edition: 0, pages: 0, page: 0 });
+  await capture('03f-no-pdf');
+  await click('reader_close', conversation);
+  passed(runtime + ' remote start opens a local paper, node browsing leaves the research step unchanged and the PDF starts empty');
   await act('instruct', { text: instruction }, { step: 1 });
+  assert.ok(!JSON.stringify(state).includes(instruction), 'Research text exposed by status');
+  await click('research_record', { screen: 'RESEARCH' });
   await click('pause', { status: 'PAUSED' });
+  await click('desk', { ...conversation, status: 'PAUSED' });
+  await rejectDesktopPressAndClick('desk_resume');
+  await click('research_record', { screen: 'RESEARCH' });
   await click('resume', { status: 'READY' });
+  await click('desk', { ...conversation, status: 'READY' });
   passed(runtime + ' card recovery, local paper, instruction, pause and resume');
 
   await act('save_draft', { title, body: first }, { versions: 1, edition: 1, page: 1, pages: 1 });
   await act('save_draft', { title, body: second }, reopened);
   assert.ok(state.pages >= 2);
   const pages = state.pages;
+  await click('paper_tools', { screen: 'PAPER_TOOLS' });
   await click('diff', { screen: 'DIFF', versions: 2, edition: 2 });
   await capture('03b-diff');
   if (visible('diff_next')) {
@@ -496,19 +534,24 @@ async function exercise(client, state, tag) {
   }
   await click('diff_close', reopened);
   passed(runtime + ' full topic card and read-only comparison of adjacent drafts');
-  await click('older', { versions: 2, edition: 1, pages: 1 });
+  await click('reader', { ...pdf, edition: 2 });
+  await click('older', { ...pdf, versions: 2, edition: 1, pages: 1 });
+  await click('reader_close', { ...conversation, edition: 1 });
   assert.equal(visible('note'), false);
   await assert.rejects(client.command('save_draft', { title, body: 'Stale edit' }), /Research room action unavailable/);
   await assert.rejects(client.command('instruct', { text: 'Stale instruction' }), /Research room action unavailable/);
   state = await client.state();
   expect({ versions: 2, edition: 1 });
-  await click('newer', { edition: 2, page: 1, pages });
+  await click('reader', { ...pdf, edition: 1 });
+  await click('newer', { ...pdf, edition: 2, page: 1, pages });
   await capture('04-draft');
-  await rejectDesktopActions('codex', 'discuss', 'edit', 'compile_article', 'folder', 'auto_start', 'target_rate');
+  await rejectDesktopPressAndClick('desk_cite');
+  await click('reader_close', reopened);
+  await checkManuscriptTools();
   await click('paper_tools', { screen: 'PAPER_TOOLS' });
   await capture('04b-tools');
   await checkWatchHidden('PAPER_TOOLS');
-  await rejectDesktopActions('tools_scan', 'export_zip', 'rebuild_zip', 'verify_zip');
+  await rejectDesktopActions('folder', 'tools_scan', 'export_zip', 'rebuild_zip', 'verify_zip');
   for (const id of ['preflight', 'citations', 'check_library']) {
     await click(id, { screen: 'REPORT' });
     await capture('04c-' + id);
@@ -570,17 +613,22 @@ async function exercise(client, state, tag) {
   await key('ESCAPE', reopened);
   passed(runtime + ' research reports, desktop-only submission controls and return to the same draft');
 
-  await click('reader', { screen: 'READER', readOffset: 0 });
+  await click('reader', { ...pdf, readOffset: 0 });
+  await click('reader_whole', { ...pdf, readOffset: 0 });
+  assert.ok(state.readZoom < 100 && !visible('scroll_down'));
+  await click('reader_fit', { ...pdf, readZoom: 100 });
   await key('DOWN', {});
   assert.ok(state.readOffset > 0);
   await capture('04a-reader');
   await key('RIGHT', { screen: 'READER', page: 2, readOffset: 0 });
-  await click('previous', { screen: 'READER', page: 1 });
-  await key('ESCAPE', { screen: 'DESK', page: 1 });
-  passed(runtime + ' enlarged PDF, scrolling, page reset and return to desk');
-  await click('next', { page: 2 });
+  await key('ESCAPE', { ...conversation, page: 2 });
+  await click('reader', { ...pdf, page: 2, readZoom: 100 });
+  passed(runtime + ' whole page, fit width, scrolling and restored PDF position');
+  await click('previous', { ...pdf, page: 1 });
+  await click('next', { ...pdf, page: 2 });
   await capture('05-next-page');
   await click('previous', { page: 1 });
+  await click('reader_close', reopened);
   await click('library', { screen: 'LIBRARY', papers: 1 });
   await capture('06-library');
   for (const id of ['check_library', 'legacy_import']) assert.ok(!visible(id), 'Retired shelf control ' + id);

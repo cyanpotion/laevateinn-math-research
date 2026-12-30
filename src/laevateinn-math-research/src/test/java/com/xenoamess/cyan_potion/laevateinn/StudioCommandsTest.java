@@ -62,6 +62,10 @@ final class StudioCommandsTest {
             var desk = session.state();
             assertEquals(0, desk.get("edition").intValue());
             assertEquals(0, desk.get("versions").intValue());
+            assertTrue(desk.required("deskConversation").booleanValue());
+            assertFalse(desk.required("deskPdf").booleanValue());
+            assertEquals(-1, desk.required("deskStep").intValue());
+            assertFalse(desk.required("autoResearch").booleanValue());
             for (String action : List.of("save_draft", "instruct")) {
                 String description = commands.get(action);
                 assertTrue(description.contains("state.screen=" + desk.get("screen").asText()));
@@ -70,19 +74,87 @@ final class StudioCommandsTest {
             }
             session.execute("instruct", JSON.createObjectNode().put("text", "Synthetic instruction"));
             assertFalse(session.state().get("busy").asBoolean());
+            assertFalse(session.state().toString().contains("Synthetic instruction"));
             assertEquals(desk.get("status"), session.state().get("status"));
             session.execute("save_draft", JSON.createObjectNode().put("title", "Example").put("body", "Sample."));
             var saved = session.state();
             assertEquals(1, saved.get("edition").intValue());
             assertEquals(saved.get("edition"), saved.get("versions"));
+            assertFalse(saved.toString().contains("Sample."));
             for (var button : saved.get("controls")) {
                 if (button.get("nativeOnly").booleanValue()) continue;
                 StudioCommands.check("press", JSON.createObjectNode().set("id", button.get("id")));
                 StudioCommands.check("ui_click", JSON.createObjectNode().put("x", button.get("x").intValue())
                         .put("y", button.get("y").intValue()));
             }
+            session.execute("press", JSON.createObjectNode().put("id", "reader"));
+            session.execute("press", JSON.createObjectNode().put("id", "reader_whole"));
+            assertEquals(0, session.state().required("readOffset").intValue());
+            assertThrows(IllegalArgumentException.class, () -> session.execute("press",
+                    JSON.createObjectNode().put("id", "desk_cite")));
             session.execute("quit", JSON.createObjectNode());
             assertTrue(session.state().get("quitting").asBoolean());
+        }
+    }
+
+    @Test void deskDiscoveryUsesLiveControlIdsAndExistingNavigationKeys() {
+        var descriptions = StudioCommands.catalog().stream()
+                .collect(java.util.stream.Collectors.toMap(Command::name, Command::description));
+        var press = descriptions.get("press");
+        assertTrue(schema("press", "id").required("description").textValue().contains("state.controls"));
+        for (String term : List.of("remote start", "local paper", "queue_start", "state.deskConversation", "state.deskPdf",
+                "state.deskStep", "desk_graph", "desk_step_0..7", "desk_latest", "desk_toggle_<row>", "desk_reply_<row>",
+                "desk_version_<edition>", "paper_tools", "manuscript", "manuscript_back", "research_record", "reader_close", "reader_whole", "older",
+                "newer", "desk_input", "desk_uncite", "desk_send", "desk_cite", "desk_resume", "desk_retry",
+                "desk_receipt", "desk_decide", "auto_start", "pause")) {
+            assertTrue(press.contains(term), term);
+        }
+        for (String key : List.of("UP", "DOWN", "PAGE_UP", "PAGE_DOWN", "END")) {
+            assertTrue(descriptions.get("ui_key").contains(key), key);
+            StudioCommands.check("ui_key", JSON.createObjectNode().put("key", key));
+        }
+        for (String id : List.of("desk_step_7", "desk_toggle_12", "desk_reply_12", "desk_version_42")) {
+            assertTrue(allowed("press", "id", id));
+            StudioCommands.check("press", JSON.createObjectNode().put("id", id));
+        }
+        reject("press", JSON.createObjectNode().put("id", "desk_send").put("text", "private"));
+    }
+
+    @Test void browsingAnEmptyDeskCannotAdvanceResearchOrSendMessages(@TempDir Path home) throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "Synthetic question"));
+            room.execute("press", JSON.createObjectNode().put("id", "start"));
+            var desk = room.state();
+            assertFalse(desk.toString().contains("Synthetic question"));
+            for (String id : List.of("desk_input", "auto_start")) {
+                var button = desk.required("controls").valueStream()
+                        .filter(item -> id.equals(item.path("id").asText())).findFirst().orElseThrow();
+                assertTrue(button.required("nativeOnly").booleanValue(), id);
+                assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", id)));
+                assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", JSON.createObjectNode()
+                        .put("x", button.required("x").intValue()).put("y", button.required("y").intValue())));
+            }
+            room.execute("press", JSON.createObjectNode().put("id", "desk_step_0"));
+            assertEquals(0, room.state().required("deskStep").intValue());
+            assertEquals(desk.required("step"), room.state().required("step"));
+            room.execute("press", JSON.createObjectNode().put("id", "desk_graph"));
+            assertThrows(IllegalArgumentException.class, () -> room.execute("press",
+                    JSON.createObjectNode().put("id", "desk_step_0")));
+            room.execute("ui_key", JSON.createObjectNode().put("key", "END"));
+            assertEquals(-1, room.state().required("deskStep").intValue());
+            room.execute("press", JSON.createObjectNode().put("id", "reader"));
+            var pdf = room.state();
+            assertEquals("READER", pdf.required("screen").textValue());
+            assertFalse(pdf.required("deskConversation").booleanValue());
+            assertTrue(pdf.required("deskPdf").booleanValue());
+            assertEquals(0, pdf.required("pages").intValue());
+            room.execute("press", JSON.createObjectNode().put("id", "reader_close"));
+            var back = room.state();
+            assertTrue(back.required("deskConversation").booleanValue());
+            assertFalse(back.required("autoResearch").booleanValue());
+            assertEquals(desk.required("status"), back.required("status"));
+            assertEquals(desk.required("step"), back.required("step"));
         }
     }
 

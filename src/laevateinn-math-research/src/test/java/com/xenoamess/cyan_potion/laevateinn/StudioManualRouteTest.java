@@ -40,7 +40,7 @@ final class StudioManualRouteTest {
         room.accounts.refresh.close();
         advisor.login(advisor.addAccount("测试账号"));
         assertTrue(advisor.followPriority());
-        for (String name : List.of("library", "book_0")) {
+        for (String name : List.of("library", "book_0", "paper_tools", "manuscript")) {
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", name)).path("ok").asBoolean());
         }
         assertEquals(mode, room.activePaperMode);

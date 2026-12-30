@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -198,7 +199,7 @@ final class StudioResourcesTest {
         String present = StudioResources.runtime(true);
         assertTrue(present.contains("已找到文件"));
         assertTrue(present.contains("检查 Codex"));
-        assertTrue(present.contains("授权主笔") && present.contains("当前用户权限") && present.contains("联网 Shell"));
+        assertTrue(present.contains("主笔以当前用户权限运行联网 Shell"));
         assertFalse(present.contains("隔离副本"));
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
@@ -213,18 +214,38 @@ final class StudioResourcesTest {
     @Test void countsOnlySettledAttemptsAndSeparatesReconciliationFromProgress() {
         var sent = ResearchRun.start("paper", 1, 1).dispatch("v1", "rules");
         var pending = sent.uncertain(sent.pending().id());
-        assertEquals("受理情况待核对", StudioResources.status(pending));
+        assertEquals("原请求待核对", StudioResources.status(sent, false));
+        assertEquals("等待回复", StudioResources.status(sent, true));
+        assertEquals("原请求待核对", StudioResources.status(pending, false));
+        assertEquals("原请求待核对", StudioResources.status(pending, true));
+        assertTrue(StudioResources.reservation(sent, false).contains("原请求待核对"));
+        assertTrue(StudioResources.reservation(sent, true).contains("等待回复"));
+        assertTrue(StudioResources.reservation(pending, true).contains("请勿重复发送"));
         assertEquals("第 1 组    ·    已计 0 / 1 轮    ·    累计 0 轮", StudioResources.attempts(pending));
         var interrupted = pending.interrupted(pending.pending().id(), "模拟中断");
-        assertEquals("等待处理", StudioResources.status(interrupted));
+        assertEquals("本轮中断", StudioResources.status(interrupted, false));
+        assertEquals("本轮中断", StudioResources.status(interrupted.pause().resume().instruct("a", "private"), false));
+        var refused = pending.reject(pending.pending().id(), "模拟拒绝");
+        assertEquals("本轮未受理", StudioResources.status(refused, false));
+        assertEquals(0, refused.used());
         assertEquals("第 1 组    ·    已计 1 / 1 轮    ·    累计 1 轮", StudioResources.attempts(interrupted));
         var next = interrupted.recover().extend();
         assertEquals("第 2 组    ·    已计 0 / 1 轮    ·    累计 1 轮", StudioResources.attempts(next));
-        assertEquals("已暂停", StudioResources.status(next.pause()));
+        assertEquals("已暂停", StudioResources.status(next.pause(), false));
         var custom = interrupted.recover().extend(3).dispatch("v1", "rules");
         assertEquals("第 2 组    ·    已计 0 / 3 轮    ·    累计 1 轮", StudioResources.attempts(custom));
         var retry = custom.finish(custom.pending().id(), StepReport.unverified("v1", "未核验"));
         assertEquals("第 2 组    ·    已计 1 / 3 轮    ·    累计 2 轮", StudioResources.attempts(retry));
+    }
+
+    @Test void aBudgetPauseShowsUsageForBothRejectedAndInterruptedRequests() {
+        var sent = ResearchRun.start("paper", 5).dispatch("v1", "rules");
+        String reason = ResearchPilot.budgetGap(sent.gaps());
+        for (var run : List.of(sent.reject(sent.pending().id(), reason), sent.interrupted(sent.pending().id(), reason))) {
+            assertEquals("本机预算暂停", StudioResources.status(run, false));
+            assertEquals("查看用量", StudioResearch.decisionLabel(run));
+            assertTrue(StudioResearch.guidance(run, false, true).contains("查看用量"));
+        }
     }
 
     @Test void reportsSystemFreeAndTotalMemoryIndependentlyOfJvmHeap() {
@@ -238,11 +259,14 @@ final class StudioResourcesTest {
     @Test void pausingCannotHideAReservedAttemptOrCountItTwice() {
         var first = ResearchRun.start("paper", 1).dispatch("v1", "rules");
         var sent = first.interrupted(first.pending().id(), "中断").recover().dispatch("v1", "rules");
-        assertTrue(StudioResources.reservation(sent.pause()).contains("第 2 轮尚未计入"));
+        assertEquals("已暂停", StudioResources.status(sent.pause(), true));
+        assertEquals("已停止", StudioResources.status(sent.stop(), false));
+        assertTrue(StudioResources.reservation(sent.pause(), true).contains("第 2 轮尚未计入"));
+        assertTrue(StudioResources.reservation(sent.pause(), false).contains("原请求待核对"));
         var uncertain = sent.uncertain(sent.pending().id()).pause();
-        assertTrue(StudioResources.reservation(uncertain).contains("受理情况待核对"));
+        assertTrue(StudioResources.reservation(uncertain, false).contains("受理情况待核对"));
         assertEquals(1, uncertain.total());
-        assertTrue(StudioResources.reservation(uncertain.reject(sent.pending().id(), "拒绝")).isEmpty());
+        assertTrue(StudioResources.reservation(uncertain.reject(sent.pending().id(), "拒绝"), false).isEmpty());
     }
 
     @Test void queueCountsPapersIndependentlyOfChangesToConcurrencyOrTurnLimits() {
@@ -290,12 +314,12 @@ final class StudioResourcesTest {
     }
 
     @Test void resourcePanelOpensTheCurrentResearchRecordWithoutResumingIt() throws Exception {
-        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+        Path profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var paper = notebook.start(notebook.topics().add("行数", "前三排共有多少座位？").id(), "");
+        try (var session = new ResearchSession(home, profile, false)) {
             var args = AutomationBridge.JSON.createObjectNode();
-            session.execute("press", args.put("id", "pool"));
-            session.execute("add_topic", AutomationBridge.JSON.createObjectNode()
-                    .put("title", "行数").put("question", "前三排共有多少座位？"));
-            for (String id : List.of("start", "pause", "more", "resources", "resource_refresh")) {
+            for (String id : List.of("library", "book_0", "research_record", "pause", "more", "resources", "resource_refresh")) {
                 session.execute("press", args.put("id", id));
             }
             var before = session.run;
@@ -307,6 +331,8 @@ final class StudioResourcesTest {
             assertEquals("RESEARCH", session.state().get("screen").asText());
             assertEquals(before, session.run);
             assertEquals(before.id(), session.paper.id());
+            assertEquals(before, notebook.run(paper.id()).orElseThrow());
+            assertFalse(session.automating());
         }
     }
 

@@ -47,6 +47,9 @@ class StudioRevisionTest {
         prior = Files.readString(head);
         click("library");
         click("book_0");
+        click("paper_tools");
+        click("manuscript");
+        assertTrue(room.manuscriptTools);
         click("compile_article");
     }
 

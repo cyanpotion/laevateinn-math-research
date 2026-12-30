@@ -25,7 +25,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -63,7 +62,7 @@ final class StudioProofAccountTransferTest {
         id = book.startReviewed(topic, "", 10, Notebook.Harness.DIRECT).id();
         book.saveDraft(id, 0, "Identity", "Each natural number equals itself.");
         revision = Stage.revisionOf(book, id);
-        approve("First grant", 1);
+        room.consent.bind(id, StudioConsent.previewAccount(advisor.profiles()), advisor::profiles, () -> {});
         assertEquals(original, room.consent.binding(id));
         var pending = ResearchRun.start(id, 4, 10).dispatch(revision, "rules");
         stopped = book.saveRun(id, pending.interrupted(pending.pending().id(), "Interrupted"));
@@ -84,16 +83,6 @@ final class StudioProofAccountTransferTest {
 
     @AfterEach void close() {
         if (room != null) room.close();
-    }
-
-    private void approve(String text, int count) throws IOException {
-        record Dialog(String text, ResearchSession.Edit edit) { }
-        var dialogs = new ArrayList<Dialog>();
-        room.consent.request(room.advisor::profiles,
-                (title, body, accept) -> dialogs.add(new Dialog(body, accept)),
-                error -> fail(error), id, "Study", text, approved -> assertEquals(text, approved));
-        for (int i = 0; i < count; i++) dialogs.get(i).edit().accept(dialogs.get(i).text());
-        assertEquals(count, dialogs.size());
     }
 
     private record Local(boolean editTransferredDraft, ProofScratch otherWindow) implements ResearchProvider {
@@ -151,15 +140,18 @@ final class StudioProofAccountTransferTest {
                 false, 4, revision, true).sources();
     }
 
-    @Test void ordinaryAccountChangeDoesNotApproveOrImportThePreviousRegistrationsWorkspace() throws Exception {
-        room.checkpoint(stopped.recover());
+    @Test void switchingAccountsRequiresAHandoffAndDoesNotImportThePreviousWorkspaceByDefault() throws Exception {
+        var target = StudioConsent.previewAccount(room.advisor.profiles());
+        assertThrows(StudioConsent.Unavailable.class, () -> room.consent.bind(id, target, room.advisor::profiles,
+                () -> fail("An ordinary retry must not hand off a paper")));
+        assertEquals(original, room.consent.binding(id));
+        assertEquals(stopped, room.notebook.run(id).orElseThrow());
         try (var channel = channel(false)) {
-            String text = room.authorizationText(room.run, 70, channel);
+            String text = room.authorizationText(stopped, 70, channel);
             assertFalse(text.contains("unfinished"));
             assertFalse(text.contains("original-answer"));
             assertFalse(text.contains("original-diagnostics"));
-            approve(text, 2);
-            assertEquals(next, room.consent.binding(id));
+            handoff(channel, text);
             assertTrue(channel.previousAttempts(4).isEmpty());
             assertTrue(BudgetLog.load(profile).receipts().isEmpty());
             assertEquals(new ProofSources("", "", ""), files(channel));

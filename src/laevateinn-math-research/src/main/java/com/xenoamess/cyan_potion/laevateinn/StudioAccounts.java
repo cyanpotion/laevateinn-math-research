@@ -135,7 +135,7 @@ final class StudioAccounts {
         c.text(LOGIN_POLICY, 81, 681, pages > 1 ? 15 : 16, MUTED);
         if (count > 0) {
             c.text((ambiguous ? "别名重复或隐藏，请改名。" : "") +
-                            "已绑定论文换号需在「自动研究」逐篇同意。已绑定题卡仅限原账号批量授权。",
+                            "已绑定题卡只能用原账号批量开题。原账号到限时，可到「研究记录」逐篇交接。",
                     81, 705, 16, ambiguous ? ALERT : INK);
         }
         if (pages > 1) {
@@ -168,7 +168,7 @@ final class StudioAccounts {
     // The dialogue bar has room for one line, including while another paper can be steered.
     static String usagePauseHint(boolean batch) {
         return "用量暂停。到「研究设置 → 账号管理」核对后恢复，"
-                + (batch ? "原批次点「批量授权」。" : "点「自动研究」授权本篇。");
+                + (batch ? "回队列点「开始研究」。" : "回到本篇继续研究。");
     }
 
     /** The first eligible account in the list is preferred for new tasks only. */

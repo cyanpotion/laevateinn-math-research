@@ -29,7 +29,6 @@ import static com.xenoamess.cyan_potion.laevateinn.SinglePaperSteeringJourneyTes
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.lwjgl.glfw.GLFW.GLFW_KEY_END;
 
 final class StudioPauseToolContinuationTest {
     private record Post(UUID id, JsonNode input) { }
@@ -86,7 +85,7 @@ final class StudioPauseToolContinuationTest {
     }
 
     @Test @Timeout(60)
-    void pauseBeforeTheToolReplySettlesOnlyTheSentPostAndRequiresFreshConsent(@TempDir Path home) throws Exception {
+    void pauseSettlesOnlyTheSentPostAndOneResumeStartsANewTurn(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
         new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var rules = Files.createDirectory(home.resolve("math_research_public"));
@@ -111,8 +110,9 @@ final class StudioPauseToolContinuationTest {
             advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
             click(room, "library");
             click(room, "book_0");
+            assertFalse(room.automating());
             click(room, "auto_start");
-            click(room, "approval_confirm");
+            assertFalse(room.approval.showing());
             try {
                 assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
                 room.tick();
@@ -136,22 +136,13 @@ final class StudioPauseToolContinuationTest {
             assertEquals(1, room.run.used());
             assertEquals(ResearchRun.Action.INTERRUPT, room.run.history().getLast().action());
 
-            click(room, "resume");
-            assertEquals(Status.BLOCKED, room.run.status());
-            click(room, "manual_review");
-            assertTrue(room.formOpen());
-            room.render();
-            room.chatKey(GLFW_KEY_END, 0);
-            room.chatText("已解除");
-            click(room, "form_confirm");
-            assertEquals(Status.READY, room.run.status());
-            assertFalse(room.automating());
-            click(room, "auto_start");
-            assertEquals(1, posts.size());
-            click(room, "approval_confirm");
+            click(room, "desk_resume");
+            assertFalse(room.approval.showing());
+            assertFalse(room.formOpen());
             settle(room);
             assertEquals(3, posts.size());
             assertNotEquals(original, posts.get(1).id());
+            assertFalse(posts.get(1).input().toString().contains("call_1"));
             assertEquals(posts.stream().map(post -> post.id().toString()).toList(),
                     BudgetLog.load(profile).receipts().stream().map(row -> row.request().requestId()).toList());
             var output = posts.getLast().input().valueStream()

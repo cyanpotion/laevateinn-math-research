@@ -37,9 +37,10 @@ final class StudioReviewUnlimitedTest {
         var blocked = choose(reopen(lost.stop()), "恢复");
         assertEquals(Status.BLOCKED, blocked.status());
         var text = StudioReview.template(blocked);
-        assertTrue(text.contains("已用 1 轮，轮次不限") && text.contains("重新授权"), text);
+        assertTrue(text.contains("已用 1 轮，轮次不限") && text.contains("「重试本轮」"), text);
+        assertFalse(text.contains("重新授权") || text.contains("「已解除」"), text);
         assertFalse(text.contains("还剩") || text.contains("用完") || text.contains("续组"), text);
-        var ready = choose(blocked, "已解除");
+        var ready = choose(blocked, "重试本轮");
         assertEquals(Status.READY, ready.status());
         assertEquals(1, ready.used());
         assertEquals(1, ready.total());
@@ -53,7 +54,7 @@ final class StudioReviewUnlimitedTest {
         var text = StudioReview.template(blocked);
         assertTrue(text.contains("已用 0 轮，轮次不限") && text.contains("至少剩 2 次请求"), text);
         assertFalse(text.contains("还剩 -") || text.contains("续组"), text);
-        assertEquals(0, choose(blocked, "已解除").used());
+        assertEquals(0, choose(blocked, "重试本轮").used());
     }
 
     @Test void aLargeExplicitRenewalKeepsTheFinitePaperDefaultAndItsRemainingCount() throws IOException {
@@ -67,6 +68,6 @@ final class StudioReviewUnlimitedTest {
         var blocked = pending.interrupted(pending.pending().id(), "中断");
         var text = StudioReview.template(blocked);
         assertTrue(text.contains("已用 1/1000 次") && text.contains("还剩 999 次"), text);
-        assertEquals(1, choose(blocked, "已解除").used());
+        assertEquals(1, choose(blocked, "重试本轮").used());
     }
 }

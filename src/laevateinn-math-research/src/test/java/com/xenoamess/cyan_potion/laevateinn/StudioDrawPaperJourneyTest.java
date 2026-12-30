@@ -112,6 +112,9 @@ final class StudioDrawPaperJourneyTest {
     }
 
     private void edit(String body) {
+        click("paper_tools");
+        click("manuscript");
+        assertTrue(room.manuscriptTools);
         click("edit");
         assertTrue(room.formOpen());
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);

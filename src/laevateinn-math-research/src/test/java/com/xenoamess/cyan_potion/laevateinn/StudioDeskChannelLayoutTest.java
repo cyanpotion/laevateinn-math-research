@@ -36,30 +36,54 @@ final class StudioDeskChannelLayoutTest {
             actual.g = actual.frame.createGraphics();
             expected.g = expected.frame.createGraphics();
             try {
-                StudioDesk.paint(actual, s);
+                assertTrue(StudioConversationDesk.active(s));
+                s.conversation.paint(actual, s);
                 var reader = actual.find("reader");
                 assertNotNull(reader);
-                expected.button("reader", "放大阅读", reader.x(), reader.y(), reader.w(), reader.h(), true, false);
+                expected.button("reader", "论文 PDF", reader.x(), reader.y(), reader.w(), reader.h(), false, false);
                 assertRegion(expected, actual, reader.x(), reader.y(), reader.w(), reader.h());
                 boolean legacy = !debug && mode == StudioExecution.Mode.DIRECT;
+                assertEquals(!legacy, actual.find("auto_start") != null);
+                assertEquals(!legacy, actual.find("desk_input") != null);
+                for (String id : new String[]{"discuss", "codex", "note", "target_rate", "pause"}) {
+                    assertNull(actual.find(id), id);
+                }
+                s.execute("press", JSON.createObjectNode().put("id", "reader"));
+                assertEquals(ResearchSession.Screen.READER, s.screen);
+                s.execute("press", JSON.createObjectNode().put("id", "reader_close"));
+                s.execute("press", JSON.createObjectNode().put("id", "paper_tools"));
+                s.execute("press", JSON.createObjectNode().put("id", "manuscript"));
+                assertTrue(s.manuscriptTools);
+                clear(actual);
+                StudioDesk.paint(actual, s);
                 String channel = legacy ? "旧版研究通道" : StudioDesk.paperChannel(mode);
                 expected.text(channel, 1358 - expected.width(channel, 16), 303, 16, new Color(0x143e37));
                 assertRegion(expected, actual, 1000, 274, 362, 42);
-                if (legacy) {
-                    expected.lines(StudioExecution.LEGACY_CHANNEL_NOTICE, 764, 663, 594, 17, 2, new Color(0x143e37));
-                    expected.text("可从「工具」导出已保存的稿件。", 764, 713, 17, new Color(0x52665c));
-                    assertRegion(expected, actual, 760, 641, 620, 85);
+                for (String id : new String[]{"discuss", "codex", "target_rate"}) {
+                    assertEquals(!legacy, actual.find(id) != null, id);
                 }
-                for (String id : new String[]{"auto_start", "discuss", "codex", "note", "target_rate", "pause"}) {
+                s.execute("press", JSON.createObjectNode().put("id", "research_record"));
+                assertEquals(ResearchSession.Screen.RESEARCH, s.screen);
+                clear(actual);
+                StudioResearch.paint(actual, s);
+                if (legacy) {
+                    expected.lines(StudioExecution.LEGACY_CHANNEL_NOTICE, 83, 512, 743, 18, 2, new Color(0x57685f));
+                    assertRegion(expected, actual, 80, 490, 750, 56);
+                }
+                for (String id : new String[]{"auto_start", "target_rate", "pause"}) {
                     assertEquals(!legacy, actual.find(id) != null, id);
                 }
             } finally {
                 actual.g.dispose();
                 expected.g.dispose();
             }
-            s.execute("press", JSON.createObjectNode().put("id", "reader"));
-            assertEquals(ResearchSession.Screen.READER, s.screen);
         }
+    }
+
+    private static void clear(StudioCanvas canvas) {
+        canvas.controls.clear();
+        canvas.g.setBackground(new Color(0, true));
+        canvas.g.clearRect(0, 0, canvas.frame.getWidth(), canvas.frame.getHeight());
     }
 
     private static void assertRegion(StudioCanvas expected, StudioCanvas actual, int x, int y, int w, int h) {

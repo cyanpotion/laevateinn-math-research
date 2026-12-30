@@ -34,6 +34,7 @@ import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
 
 /** Headless desktop control routing, with a recording editor and a loopback subscription service. */
 @Timeout(75)
@@ -44,9 +45,7 @@ final class StudioAutoStartTest {
     private static final String BLOCKED = """
             {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{}}
             """;
-    private record Prompt(String title, String text, Consumer<String> accept) {
-        void confirm() { accept.accept(text); }
-    }
+    private record Prompt(String title, String text, Consumer<String> accept) {}
     private record Request(String authorization, JsonNode body) {
         String input() { return body.at("/input/0/content").textValue(); }
     }
@@ -151,7 +150,36 @@ final class StudioAutoStartTest {
         return room.notebook.run(room.paper.id()).orElseThrow();
     }
 
-    @Test void usagePauseRequiresRecoveryThenFreshSinglePaperApproval() throws Exception {
+    private StudioChannel channel() throws IOException {
+        String id = room.paper.id();
+        return new StudioChannel(room, id, room.profile, StudioGoal.target(room.profile, id), room.run.step());
+    }
+
+    private String authorizationText() throws IOException {
+        try (var channel = channel()) {
+            return room.authorizationText(room.run, StudioGoal.target(room.profile, room.paper.id()), channel);
+        }
+    }
+
+    private void clickStart() {
+        assertTrue(prompts.isEmpty());
+        assertTrue(room.input("ui_click", coordinates("auto_start", true)).path("ok").asBoolean(), () -> room.message);
+        assertTrue(prompts.isEmpty(), "Starting this paper must not open a second authorization");
+        assertFalse(room.approval.showing());
+    }
+
+    private void instruct(String text) {
+        var input = coordinates("desk_input", true);
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", input));
+        assertTrue(room.input("ui_click", input).path("ok").asBoolean());
+        assertTrue(room.textOpen());
+        room.chatText(text);
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", coordinates("desk_send", true)));
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertTrue(prompts.isEmpty());
+    }
+
+    @Test void usagePauseRequiresRecoveryThenAFreshStart() throws Exception {
         var initial = saved();
         SyntheticAccounts.open(home.resolve("profile")).markUsageLimited(owner);
         var start = coordinates("auto_start", true);
@@ -163,9 +191,12 @@ final class StudioAutoStartTest {
         assertTrue(prompts.isEmpty());
         assertFalse(room.automating());
         room.advisor.resumeAfterUsageCheck(owner);
-        assertTrue(preview("auto_start").text().contains(QUESTION));
+        assertTrue(authorizationText().contains(QUESTION));
         assertEquals(initial, saved());
         assertTrue(calls.isEmpty());
+        start();
+        settle(Status.BLOCKED);
+        assertEquals(1, calls.size());
     }
 
     @Test void aStopAndRecoveryElsewhereRequiresReviewInsteadOfUsingTheOldRegistrationSnapshot() throws Exception {
@@ -203,8 +234,7 @@ final class StudioAutoStartTest {
     }
 
     private void start() throws Exception {
-        var dialog = preview("auto_start");
-        dialog.confirm();
+        clickStart();
         assertTrue(room.automating(), () -> room.message);
         assertTrue(received.await(15, TimeUnit.SECONDS), () -> { room.tick(); return room.message; });
         room.tick();
@@ -248,9 +278,8 @@ final class StudioAutoStartTest {
         assertTrue(dialog.text().contains("本篇累计请求=不限"));
         dialog.accept().accept(dialog.text().replace("本篇累计请求=不限", "本篇累计请求=0"));
         press("research_record");
-        var grant = preview("auto_start");
-        assertTrue(grant.text().contains("累计 0/0"));
-        grant.confirm();
+        assertTrue(authorizationText().contains("累计 0/0"));
+        clickStart();
         var blocked = settle(Status.BLOCKED);
         assertEquals(0, blocked.used());
         assertTrue(blocked.gaps().stream().anyMatch(gap -> gap.contains("预算")));
@@ -258,29 +287,33 @@ final class StudioAutoStartTest {
         assertTrue(room.budget.summary(null).contains("累计 0/"));
     }
 
-    @Test void automationCannotOpenThePaidDialogAndCancellingDoesNotDelegate() throws Exception {
+    @Test void automationCannotStartResearchAndChangedSettingsInvalidateThePreparedChannel() throws Exception {
         var before = saved();
         var button = coordinates("auto_start", true);
         assertThrows(IllegalArgumentException.class, () -> room.execute("auto_start", JSON.createObjectNode()));
         assertThrows(IllegalArgumentException.class, () -> press("auto_start"));
         assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", button));
         assertTrue(prompts.isEmpty());
-        var cancelled = preview("auto_start");
-        assertTrue(cancelled.title().contains("本机测试"));
+        var description = authorizationText();
+        assertEquals("本机测试", StudioConsent.previewAccount(room.advisor.profiles()).alias());
         for (String field : List.of(QUESTION, DRAFT, "gpt-6-astra", "xhigh", "订阅", "上架", "公开检索", "Responses 直连")) {
-            assertTrue(cancelled.text().contains(field), field);
+            assertTrue(description.contains(field), field);
         }
-        // Dismissing the desktop editor does not invoke its acceptance callback.
+        // Inspecting the scope must not delegate work or accept substituted material.
         room.tick();
         assertFalse(Files.exists(home.resolve("profile/send-accounts.json")));
-        var changed = preview("auto_start");
-        changed.accept().accept(changed.text() + "改动");
+        assertThrows(IllegalArgumentException.class,
+                () -> room.execute("ui_click", button.deepCopy().put("text", description + "改动")));
         assertFalse(room.automating());
         assertTrue(calls.isEmpty());
         assertEquals(before, saved());
-        var stale = preview("auto_start");
-        room.advisor.select("gpt-6-astra", "high");
-        stale.confirm();
+        try (var stale = channel()) {
+            String revision = Stage.revisionOf(room.notebook, before.id());
+            stale.previewOpening(before, revision);
+            room.advisor.select("gpt-6-astra", "high");
+            assertFalse(stale.valid());
+            assertThrows(IOException.class, () -> stale.approveOpening(before, revision));
+        }
         assertFalse(room.automating());
         assertTrue(calls.isEmpty());
         assertEquals(before, saved());
@@ -301,17 +334,18 @@ final class StudioAutoStartTest {
                 StepReport.Meaning.INCOMPLETE, summary, List.of("private unfinished work"), List.of())));
         var file = home.resolve("math_research_public/opening.md");
         Files.writeString(file, "Revised policy");
-        var prior = preview("auto_start");
-        assertFalse(prior.text().contains(summary));
-        Files.writeString(file, "Synthetic opening rule");
-        prior.confirm();
+        try (var prior = channel()) {
+            assertFalse(room.authorizationText(room.run, 70, prior).contains(summary));
+            Files.writeString(file, "Synthetic opening rule");
+            assertThrows(IOException.class, () -> prior.approveOpening(room.run, revision));
+        }
         assertFalse(room.automating());
         assertTrue(calls.isEmpty());
 
-        var current = preview("auto_start");
-        assertTrue(current.text().contains("上轮开题线索（未核实）\n" + summary));
-        assertFalse(current.text().contains("private unfinished work"));
-        current.confirm();
+        var current = authorizationText();
+        assertTrue(current.contains("上轮开题线索（未核实）\n" + summary));
+        assertFalse(current.contains("private unfinished work"));
+        clickStart();
         assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
         settle(Status.BLOCKED);
         assertEquals(1, calls.size());
@@ -331,16 +365,16 @@ final class StudioAutoStartTest {
         decision.accept().accept(decision.text().replaceFirst("选择=", "选择=A"));
         assertEquals(Action.DERIVE, saved().history().getLast().action());
         press("desk");
-        preview("note").accept().accept(current);
-        preview("note").accept().accept(STEER);
+        instruct(current);
+        instruct(STEER);
         assertEquals(List.of(previous, current, STEER),
                 saved().instructions().stream().map(ResearchRun.Instruction::text).toList());
 
-        var approval = preview("auto_start");
-        assertFalse(approval.text().contains(previous));
-        assertTrue(approval.text().contains(current + "\n" + STEER));
+        var approval = authorizationText();
+        assertFalse(approval.contains(previous));
+        assertTrue(approval.contains(current + "\n" + STEER));
         assertTrue(calls.isEmpty());
-        approval.confirm();
+        clickStart();
         assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
         // The synthetic answer has no independently archived derivative goal.
         settle(Status.COLLISION);
@@ -352,17 +386,19 @@ final class StudioAutoStartTest {
 
     @Test void paperModelPinIsPreviewedAndSentWithoutChangingOtherResearch() throws Exception {
         assertThrows(IllegalArgumentException.class, () -> press("paper_models"));
-        var old = preview("auto_start");
-        var form = preview("paper_models");
-        assertTrue(form.text().contains("1 开题=继承"));
-        form.accept().accept(form.text().replace("1 开题=继承", "1 开题=1 high"));
+        try (var old = channel()) {
+            assertTrue(old.valid());
+            var form = preview("paper_models");
+            assertTrue(form.text().contains("1 开题=继承"));
+            form.accept().accept(form.text().replace("1 开题=继承", "1 开题=1 high"));
+            assertFalse(old.valid());
+        }
         assertEquals("high", room.models.resolve(room, room.paper.id(), 1).effort(), () -> room.message);
         assertEquals("xhigh", room.models.resolve(room, room.paper.id(), 2).effort());
         assertEquals("xhigh", room.models.resolve(room, "", 0).effort());
-        old.confirm();
         assertFalse(room.automating());
         assertTrue(calls.isEmpty());
-        String approved = preview("auto_start").text();
+        String approved = authorizationText();
         assertTrue(approved.contains("第 1 步　gpt-6-astra · high"));
         assertTrue(approved.contains("第 2 至 7 步　gpt-6-astra · xhigh"));
         start();
@@ -371,25 +407,24 @@ final class StudioAutoStartTest {
         assertEquals("xhigh", room.advisor.effort());
     }
 
-    @Test void deskOffersTheSameConsentAndGoalWithoutDispatchingOnOpen() throws Exception {
-        press("desk");
-        assertThrows(IllegalArgumentException.class, () -> press("auto_start"));
+    @Test void deskStartsWithTheSameGoalWithoutDispatchingOnOpen() throws Exception {
         assertThrows(IllegalArgumentException.class, () -> press("target_rate"));
         assertEquals("70%", preview("target_rate").text());
         preview("target_rate").accept().accept("65%");
-        var consent = preview("auto_start");
-        assertTrue(consent.text().contains("目标 65%"));
+        var scope = authorizationText();
+        assertTrue(scope.contains("目标 65%"));
         assertTrue(calls.isEmpty());
-        press("research_record");
-        consent.confirm();
-        assertTrue(calls.isEmpty());
-        assertEquals(consent.text(), preview("auto_start").text());
         press("desk");
+        assertThrows(IllegalArgumentException.class, () -> press("auto_start"));
+        assertEquals(scope, authorizationText());
+        assertTrue(calls.isEmpty());
         start();
         assertFalse(shown("target_rate"));
-        assertTrue(shown("note"));
+        assertTrue(shown("desk_input"));
         assertEquals(Status.BLOCKED, settle(Status.BLOCKED).status());
         assertFalse(shown("auto_start"));
+        assertTrue(shown("desk_retry"));
+        press("research_record");
         assertTrue(shown("manual_review"));
     }
 
@@ -416,11 +451,8 @@ final class StudioAutoStartTest {
                 JSON.createObjectNode().put("text", "MCP_ONLY")));
         assertThrows(IllegalArgumentException.class, () -> room.execute("save_draft",
                 JSON.createObjectNode().put("title", "Trees").put("body", "MCP_ONLY")));
-        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", coordinates("note", true)));
         assertTrue(saved().instructions().isEmpty());
-        var note = preview("note");
-        assertTrue(note.title().contains("交给本篇研究"));
-        note.accept().accept(STEER);
+        instruct(STEER);
         assertEquals(STEER, saved().instructions().getFirst().text());
         press("research_record");
         var result = settle(Status.BLOCKED);

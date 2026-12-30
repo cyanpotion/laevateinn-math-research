@@ -560,6 +560,16 @@ public final class ResearchPilot implements AutoCloseable {
     public void capacity(int count) { scheduler.capacity(count); }
 
     public boolean active(String id) { return grants.containsKey(id); }
+
+    /** Acknowledged steers in this paper's active coordinator turn. Settled receipts belong to the journal. */
+    public Set<UUID> confirmedInstructions(String paperId) {
+        var grant = grants.get(paperId);
+        var current = grant == null ? null : grant.coordinator;
+        if (closed || current == null || current.confirmed.isEmpty()) return Set.of();
+        var snapshot = Set.copyOf(current.confirmed);
+        return !closed && grants.get(paperId) == grant && grant.coordinator == current ? snapshot : Set.of();
+    }
+
     public boolean busy() { return !grants.isEmpty(); }
     public int delegated() { return grants.size(); }
     public int running() { return Math.min(delegated(), scheduler.running()); }

@@ -47,7 +47,7 @@ final class StudioDeskProofProgressTest {
             assertEquals(label, StudioDesk.deskStatus(retry.dispatch("v2", "rules"), true));
             assertEquals("本轮进行中", StudioDesk.deskStatus(retry.dispatch("other", "rules"), true));
             assertEquals("已暂停", StudioDesk.deskStatus(pending.pause(), true));
-            assertEquals("等待回复", StudioDesk.deskStatus(pending, false));
+            assertEquals("原请求待核对", StudioDesk.deskStatus(pending, false));
             assertEquals("上轮反馈 1 条，尚未通过全文核验。\n提及位置  ·  L42", StudioDesk.proofProgress(retry));
         }
     }
@@ -87,9 +87,10 @@ final class StudioDeskProofProgressTest {
         assertEquals("已委托，等待派发", StudioDesk.deskStatus(ready, true));
         var sent = ready.dispatch("v1", "rules");
         assertEquals("本轮进行中", StudioDesk.deskStatus(sent, true));
-        assertEquals("等待回复", StudioDesk.deskStatus(sent, false));
+        assertEquals("原请求待核对", StudioDesk.deskStatus(sent, false));
         assertEquals("已暂停", StudioDesk.deskStatus(sent.pause(), true));
         assertEquals("等待核对", StudioDesk.deskStatus(sent.recover(), true));
+        assertEquals("原请求待核对", StudioDesk.deskStatus(sent.recover(), false));
         assertEquals("", StudioDesk.proofProgress(sent));
     }
 
@@ -171,7 +172,8 @@ final class StudioDeskProofProgressTest {
         } finally {
             canvas.g.dispose();
         }
-        assertNotNull(canvas.find("note"));
+        assertNotNull(canvas.find("manuscript_back"));
+        assertNull(canvas.find("note"));
         assertNotNull(canvas.find("pause"));
         var area = canvas.frame;
         assertTrue(java.util.Arrays.stream(area.getRGB(764, 640, 594, 78, null, 0, 594)).anyMatch(px -> px != 0));

@@ -58,7 +58,7 @@ final class StudioAdviceConsentTest {
             room.accounts.refresh.close();
             advisor.login(advisor.addAccount("合成账号"));
             assertTrue(advisor.followPriority());
-            for (String button : List.of("library", "book_0")) {
+            for (String button : List.of("library", "book_0", "paper_tools", "manuscript")) {
                 assertTrue(room.execute("press", JSON.createObjectNode().put("id", button)).path("ok").asBoolean());
             }
             var selection = new RuleSelection(home, profile);

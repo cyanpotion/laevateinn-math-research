@@ -63,6 +63,11 @@ class StudioArticleTest {
     }
 
     private void localClick(String id) {
+        if ((id.equals("edit") || id.equals("compile_article")) && !s.manuscriptTools) {
+            s.execute("press", JSON.createObjectNode().put("id", "paper_tools"));
+            s.execute("press", JSON.createObjectNode().put("id", "manuscript"));
+            assertTrue(s.manuscriptTools);
+        }
         var button = s.state().path("controls").valueStream()
                 .filter(c -> id.equals(c.path("id").asText())).findFirst().orElseThrow();
         assertTrue(button.path("nativeOnly").asBoolean());

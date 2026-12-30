@@ -117,6 +117,7 @@ class StudioQuotaCrashTest {
                     assertEquals(enabled, room.advisor.profiles().getLast().availableForNewTask());
                     click(room, "library");
                     click(room, "book_0");
+                    click(room, "paper_tools");
                     click(room, "research_record");
                     var run = room.run;
                     assertEquals(enabled ? Status.UNKNOWN : Status.PENDING, run.status());
@@ -176,9 +177,7 @@ class StudioQuotaCrashTest {
                 click(room, "pool");
                 room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", QUESTION));
                 click(room, "start");
-                click(room, "research_record");
-                click(room, "auto_start");
-                click(room, "approval_confirm");
+                assertFalse(room.approval.showing());
                 // The pilot releases its grant before the completion callback queues the desktop refresh.
                 while (room.researchInProgress() || room.run.status() == Status.READY
                         || room.run.status() == Status.PENDING) {
@@ -191,6 +190,8 @@ class StudioQuotaCrashTest {
                 var a = room.advisor.profiles().getFirst().id();
                 room.advisor.followPriority();
                 seed(room);
+                click(room, "paper_tools");
+                click(room, "research_record");
                 click(room, "transfer_open");
                 click(room, "transfer_cancel");
                 assertFalse(room.researchInProgress());

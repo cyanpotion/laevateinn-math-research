@@ -121,6 +121,7 @@ final class StudioDialoguePriorityTest {
                 .findFirst().orElseThrow(() -> new AssertionError(id + " " + room.chat.hint));
         assertTrue(control.path("nativeOnly").asBoolean());
         var point = JSON.createObjectNode().put("x", control.get("x").asInt()).put("y", control.get("y").asInt());
+        assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", id)));
         assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point));
         assertTrue(room.input("ui_click", point).path("ok").asBoolean(), id);
     }
@@ -138,15 +139,15 @@ final class StudioDialoguePriorityTest {
         assertEquals("半段预览", room.chat.partial.toString());
         assertEquals("待重试的问题", room.chat.input.text());
         int original = room.chatInputScope();
-        room.chat.press(room, "chat_close");
+        room.chatKey(GLFW_KEY_ESCAPE, 0);
 
-        // Approve one card but do not tick the queue, so no paper is opened or sent.
+        // Pin one card to the current login without ticking the queue or sending a paper.
         room.execute("press", JSON.createObjectNode().put("id", "pool"));
         room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "Count leaves."));
-        room.queue.act("queue_open");
-        room.queue.act("queue_add_all");
-        room.queue.act("queue_start");
-        click("approval_confirm");
+        room.execute("press", JSON.createObjectNode().put("id", "queue_open"));
+        room.execute("press", JSON.createObjectNode().put("id", "queue_add_all"));
+        click("queue_start");
+        assertFalse(room.approval.showing());
         assertTrue(room.queue.active(), () -> room.message);
         switch (change) {
             case DISABLE_OWNER -> room.advisor.enableAccount(owner, false);
@@ -165,8 +166,8 @@ final class StudioDialoguePriorityTest {
         assertFalse(room.state().path("controls").valueStream().anyMatch(c -> c.path("id").asText().equals("chat_send")));
         assertTrue(room.queue.active());
 
-        room.chat.press(room, "chat_close");
-        room.queue.act("queue_pause");
+        room.chatKey(GLFW_KEY_ESCAPE, 0);
+        room.execute("press", JSON.createObjectNode().put("id", "queue_pause"));
         await(() -> other.equals(room.advisor.selectedAccount().orElse(null)) && !room.advisor.listModels().isEmpty());
         room.chat.open(room);
         assertEquals(original, room.chatInputScope());

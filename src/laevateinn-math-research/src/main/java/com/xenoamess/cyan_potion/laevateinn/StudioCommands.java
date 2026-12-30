@@ -27,6 +27,20 @@ final class StudioCommands {
     private static final String EDITABLE = " Requires state.screen=DESK, state.kind=NOTES and "
             + "state.edition=state.versions (both zero before the first save) and state.autoResearch=false.";
     private static final String TEST_DATA = " Use synthetic text. Successful automation events retain arguments.";
+    private static final String DESK = "On a topic card, remote start only creates or opens a local paper. "
+            + "Desktop start begins research after sign-in. Desktop-only queue_start schedules the batch without a second confirmation. "
+            + "In DESK with state.deskConversation=true, desk_graph toggles the graph. "
+            + "desk_step_0..7 selects a node without changing state.step. state.deskStep is the selected node or -1 to follow progress. "
+            + "desk_latest returns to the newest entry. Use desk_toggle_<row> to expand or collapse an entry, "
+            + "desk_reply_<row> to locate its reply and desk_version_<edition> to open that PDF. "
+            + "Read exact ids from state.controls after each action. State omits conversation text. "
+            + "reader opens the paper PDF (READER, state.deskPdf=true), even before the first draft. "
+            + "reader_whole fits the page. older and newer switch readable editions. reader_close returns to the conversation. "
+            + "paper_tools opens version tools and research_record opens research history. "
+            + "From PAPER_TOOLS, manuscript opens manual tools (DESK, state.deskConversation=false). "
+            + "manuscript_back returns to the conversation. edit, compile_article, discuss and codex require desktop input. "
+            + "Desktop-only desk controls include desk_input, desk_uncite, desk_send, desk_cite, "
+            + "desk_resume, desk_retry, desk_receipt, desk_decide, auto_start and pause. ";
     private static final List<Spec> COMMANDS = List.of(
             new Spec("ui_click", "Click a logical position in the 1440×900 room. Use x and y from "
                     + "state.controls with nativeOnly=false. A click outside a control can have no effect.",
@@ -36,6 +50,8 @@ final class StudioCommands {
                     + "ENTER taps the focused spot, ESCAPE clears focus. TAB opens the pool. "
                     + "In CARD_SKINS arrows select, TAB or SPACE cycles samples, ENTER applies and ESCAPE cancels. "
                     + "On the research calendar LEFT/RIGHT change months and UP/DOWN page through the agenda. "
+                    + "In DESK with state.deskConversation=true, UP/DOWN scroll, PAGE_UP/PAGE_DOWN scroll farther "
+                    + "and END returns to the newest entry (state.deskStep=-1). "
                     + "In CHAT, ESCAPE closes the history panel first, then returns to the previous screen. UP and DOWN scroll the conversation. "
                     + "Chat text entry, clipboard access and sending are desktop-only. CTRL+V cannot open desktop editors remotely. "
                     + "Use add_topic or save_draft for local topics or drafts.",
@@ -45,6 +61,7 @@ final class StudioCommands {
                     + "From pool, browse the complete card list. From a card, deck_open returns to that list. deck_tab_all, deck_tab_pool, deck_tab_pending, deck_tab_f, deck_tab_trash select a section. "
                     + "Use deck_prev, deck_next, deck_row_0..5, card_detail and card_close. Use deck_draw, draw_pool_prev, draw_pool_next and draw_pool_back. Check drawPoolOpen, drawPool and drawSubjects. Draw requests require the desktop. filter_topics applies to this list while open, deck_clear clears it. "
                     + "Check deckOpen, deckPage (one-based), deckPages, deckCount, deckTab and deckFiltered. "
+                    + DESK
                     + "In CAREER, career_basics, career_research and career_results select achievement pages. "
                     + "In MORE, post opens POST, moment opens a bookmark in REPORT and calendar opens REPORT. "
                     + "Room settings and reminder edits are desktop-only. calendar_prev, calendar_next and calendar_today navigate. "
@@ -71,7 +88,7 @@ final class StudioCommands {
                     + "preprint_report, browser actions and receipts are private. While either conversation is open, "
                     + "screenshots are masked and only quit is available through automation. "
                     + "In SETTINGS press network to inspect connection modes. Only desktop users "
-                    + "may change network routes or run a plan check. Paper, batch, topic and account change approvals "
+                    + "may change network routes or run a plan check. Topic and account change approvals "
                     + "are private to the desktop. While pending only quit is available through automation. "
                     + "Check state.drawing, state.drawBackground and state.drawResultReady. The draw animation, draw_events timeline, draw_text answer, draw_latest and draw_transcript replay are desktop only. HOME, END, PAGE_UP and PAGE_DOWN scroll the desktop timeline. In POOL, press reveal_skip while state.revealing=true. "
                     + "The badge and filtered match count are hidden until the reveal ends. "
@@ -80,7 +97,7 @@ final class StudioCommands {
                     + "Only discard_rescue adds the current rejected idea to the pool, keeping its F warning. "
                     + "Press card_skins to preview. In CARD_SKINS "
                     + "use skin_pick_<key>, skin_view_<a|b|c|d|f|x|back>, skin_apply or skin_cancel. "
-                    + "Check state.cardSkin, skinPreview and skinView.", text("id", 40, ID)),
+                    + "Check state.cardSkin, skinPreview and skinView.", controlId()),
             new Spec("add_topic", "Add a handwritten question with state.screen=POOL, state.drawPoolOpen=false, state.discards=false, state.trash=false, "
                     + "state.poolQueueOpen=false and state.revealing=false. "
                     + "Length limits apply before trimming both fields." + TEST_DATA,
@@ -133,7 +150,7 @@ final class StudioCommands {
         }
     }
 
-    private record Field(String name, JsonNode schema, Predicate<JsonNode> accepts) { }
+    private record Field(String name, ObjectNode schema, Predicate<JsonNode> accepts) { }
 
     private static ObjectNode type(String type) {
         return JSON.createObjectNode().put("type", type);
@@ -143,6 +160,13 @@ final class StudioCommands {
         return new Field(name, type("integer").put("minimum", 0).put("maximum", max),
                 value -> value.isIntegralNumber() && value.canConvertToInt()
                         && value.intValue() >= 0 && value.intValue() <= max);
+    }
+
+    private static Field controlId() {
+        var field = text("id", 40, ID);
+        field.schema.put("description", "Exact id from the latest state.controls with nativeOnly=false. "
+                + "Row and edition suffixes depend on the current view.");
+        return field;
     }
 
     private static Field text(String name, int max, Pattern pattern) {

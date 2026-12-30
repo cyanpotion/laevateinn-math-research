@@ -113,9 +113,9 @@ class StudioReviewTest {
             assertFalse(view.contains("启用候选") || view.contains("「已解除」"));
         }
         assertEquals(verified.extend(), choose(verified, "续组"));
-        assertEquals(waiting.recover(), choose(waiting, "已解除"));
+        assertEquals(waiting.recover(), choose(waiting, "重试本轮"));
         assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(waiting,
-                form(waiting, "已解除").replace("启用候选", "条件满足")));
+                form(waiting, "重试本轮").replace("启用候选", "条件满足")));
         for (var stale : List.of(waiting.recover(), waiting.instruct("new", SENSITIVE),
                 verified.extend(), LegacySkip.skip(verified), blocked(4, 2, 0, CANDIDATE, CHECKLIST),
                 blocked(2, 2, 1, CANDIDATE), blocked(4, 2, 1, CANDIDATE + SENSITIVE))) {
@@ -182,9 +182,10 @@ class StudioReviewTest {
                 assertEquals(last ? Status.LIMIT : Status.BLOCKED, saved.status());
                 for (String text : both(saved)) {
                     assertTrue(text.contains("修订后须重新形式化核验") && text.contains("重新完成全文核定"));
-                    assertTrue(text.contains("完整 Lean 候选") && text.contains("打开目录") && text.contains("形式化准备"));
+                    assertTrue(text.contains("完整 Lean 候选") && text.contains("打开论文目录") && text.contains("形式化准备"));
                     assertFalse(text.contains("启用候选"));
-                    assertFalse(text.contains(last ? "「已解除」" : "「续组」"));
+                    assertFalse(text.contains("「已解除」") || text.contains("「处理研究」"));
+                    assertFalse(text.contains(last ? "「重试本轮」" : "「续组」"));
                 }
                 var stale = pending.finish(pending.pending().id(), "v3", report);
                 for (String text : both(stale)) assertFalse(text.contains("重新形式化核验") || text.contains("完整 Lean 候选"));
@@ -207,14 +208,15 @@ class StudioReviewTest {
         String pdf = "本版正式稿 PDF 或构建记录无法核实，请核对存档后使用「正式排版」或「编辑正式稿」重新编译。";
         for (String text : both(blocked(5, 2, 1, pdf, proof))) {
             assertTrue(text.contains("形式化准备") && text.contains("整理结论"));
-            assertTrue(text.contains("委托有效") && text.contains("可由自动研究补验"));
+            assertTrue(text.contains("材料和工具齐备") && text.contains("博士会继续补验"));
             assertTrue(text.contains("人工接管或文件冲突时") && text.contains("只查看请直接关闭"));
             assertFalse(text.contains("启用候选") || text.contains("全文核定"));
             assertFalse(text.contains("正式排版"));
         }
         for (var run : List.of(blocked(6, 2, 1, proof, pdf), blocked(5, 2, 1, "缺少本版正式编译记录，请先核对并重编。"))) {
             for (String text : both(run)) {
-                assertTrue(text.contains("快速笔记点「正式排版」") && text.contains("正式稿点「编辑正式稿」"));
+                assertTrue(text.contains("研究对话") && text.contains("请博士重新编译"));
+                assertFalse(text.contains("快速笔记") || text.contains("正式排版") || text.contains("编辑正式稿"));
                 assertFalse(text.contains("形式化准备") || text.contains("登记资料"));
             }
         }
@@ -328,7 +330,7 @@ class StudioReviewTest {
                 assertTrue(view.contains("本机预算暂停")); // Historical attempt only.
             }
         }
-        var ready = choose(restored, "已解除");
+        var ready = choose(restored, "重试本轮");
         assertEquals(1, ready.used());
         for (var run : List.of(ready, ready.dispatch("v", SENSITIVE))) {
             assertTrue(StudioResearch.notice(run).contains("上次请求的阻碍已解除"));
@@ -396,7 +398,7 @@ class StudioReviewTest {
             assertTrue(StudioReview.transportNotice(run).contains("本轮中断 · 本机预算暂停 · 保留 3 条先前记录"));
             for (var view : both(run)) assertTrue(view.contains("研究状态 → 研究预算"));
         }
-        assertEquals(Status.LIMIT, choose(restored, "已解除").status());
+        assertEquals(Status.LIMIT, choose(restored, "重试本轮").status());
         var old = ready.dispatch("v", SENSITIVE);
         var unrelated = third.interrupted(third.pending().id(), SENSITIVE);
         var another = unrelated.recover().extend(1).dispatch("v", SENSITIVE, ResearchRun.CallIds.random());
@@ -423,7 +425,7 @@ class StudioReviewTest {
                 assertTrue(view.contains("本机预算暂停"));
                 assertTrue(view.contains("至少剩 2 次请求") && view.contains("不代表订阅额度耗尽"));
             }
-            assertEquals(outcome.used(), choose(outcome, "已解除").used());
+            assertEquals(outcome.used(), choose(outcome, "重试本轮").used());
         }
         assertEquals(0, refused.used());
         assertEquals(1, interrupted.used());
@@ -433,7 +435,7 @@ class StudioReviewTest {
             for (String view : both(unsafe)) assertFalse(view.contains("研究预算") || view.contains("本机预算暂停"));
         }
         for (String view : both(pending.interrupted(pending.pending().id(), SENSITIVE))) {
-            assertTrue(view.contains("研究记录 → 研究历程") && view.contains("打开目录"));
+            assertTrue(view.contains("研究对话") && view.contains("版本与工具 → 打开论文目录"));
             assertFalse(view.contains("本机预算暂停"));
         }
     }
@@ -482,11 +484,12 @@ class StudioReviewTest {
             for (String view : both(run)) {
                 assertTrue(view.contains("研究设置 → 账号管理") && view.contains("若显示用量暂停"));
                 assertTrue(view.contains("管理用量") && view.contains("核对后恢复"));
-                assertTrue(view.contains("不会重发请求") && view.contains("新任务首选不会接手本篇"));
-                assertTrue(view.contains("研究记录 → 自动研究") && view.contains("改用其他账号须另行确认"));
+                assertTrue(view.contains("不会重发未决请求") && view.contains("新任务首选不会接手本篇"));
+                assertTrue(view.contains("登录失效时请重新登录"));
+                assertFalse(view.contains("重新授权") || view.contains("研究记录 → 自动研究"));
                 assertEquals(run == interrupted, view.contains("本轮已受理但结果不完整"));
             }
-            var recovered = choose(run, "已解除");
+            var recovered = choose(run, "重试本轮");
             assertEquals(Status.READY, recovered.status());
             assertEquals(run.used(), recovered.used());
             for (String view : both(recovered)) assertFalse(view.contains("核对后恢复"));
@@ -513,7 +516,7 @@ class StudioReviewTest {
                 }
             }
             assertThrows(IllegalArgumentException.class, () -> choose(failed, "续组"));
-            var recovered = choose(failed, "已解除");
+            var recovered = choose(failed, "重试本轮");
             assertEquals(failed.recover(), recovered);
             assertEquals(1, recovered.used());
             assertTrue(StudioReview.guidance(recovered).isEmpty());
@@ -605,7 +608,7 @@ class StudioReviewTest {
         var failed = pending.interrupted(pending.pending().id(), Issue.TOOL_FAILED.acceptedGap());
         for (String view : both(failed)) {
             assertTrue(view.contains("本机工具调用未取得结果，未发送后续请求"));
-            assertTrue(view.contains("已计次，不会自动重发") && view.contains("本轮工具授权"));
+            assertTrue(view.contains("已计次，不会自动重发") && view.contains("本轮工具权限"));
             assertFalse(view.contains("检索凭据") || view.contains("检索能力") || view.contains("服务状态"));
         }
         assertIgnoresForgedIssue(pending, Issue.TOOL_FAILED);
@@ -622,7 +625,7 @@ class StudioReviewTest {
                     && line.endsWith(" · " + issue.label())).count());
             assertFalse(view.contains("（记录 2）"));
         }
-        assertEquals(Status.LIMIT, choose(repeated, "已解除").status());
+        assertEquals(Status.LIMIT, choose(repeated, "重试本轮").status());
     }
 
     @Test void neitherAQuotedIssueNorAnInventedRecordNumberCanDiagnoseATransportFailure() {
@@ -639,7 +642,7 @@ class StudioReviewTest {
         var actual = next.interrupted(next.pending().id(), Issue.SEARCH_UNVERIFIED.acceptedGap(next.gaps()));
         for (String view : both(actual)) assertTrue(view.contains(reason));
         assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(actual,
-                form(actual, "已解除").replace(reason, Issue.NO_SOURCE.acceptedGap())));
+                form(actual, "重试本轮").replace(reason, Issue.NO_SOURCE.acceptedGap())));
     }
 
     @Test void reopeningAuditIsAnExplicitDecisionAndInvalidatesAFormerSkip() {
@@ -652,7 +655,8 @@ class StudioReviewTest {
         assertTrue(again.skipped().isEmpty());
         assertFalse(StudioStepChecklist.report(again).contains("人工跳过，未核实"));
         assertTrue(StudioTimeline.report(again).contains("人工返回第 6 步"));
-        assertTrue(StudioDecisions.decisionMessage(again).contains("重新授权"));
+        assertTrue(StudioDecisions.decisionMessage(again).contains("继续研究"));
+        assertFalse(StudioDecisions.decisionMessage(again).contains("重新授权"));
         var sent = ready.dispatch("v1", "rules");
         assertThrows(IllegalArgumentException.class, () -> choose(sent, "重核引用"));
         var exhausted = sent.finish(sent.pending().id(), StepReport.unverified("v1", "待核验"));
@@ -683,11 +687,11 @@ class StudioReviewTest {
         var second = first.finish(first.pending().id(), reply).dispatch("v1", hidden);
         var refused = second.reject(second.pending().id(), "本轮未受理，请核对账号、模型、订阅和可用额度。");
         var before = StudioReview.template(refused);
-        assertTrue(before.contains("解除后本组还剩 2 次"));
-        assertTrue(before.contains("第 2 次 · 未受理，不计次 · 请核对模型、方案授权及可用额度"));
-        assertFalse(before.contains("请核对授权问题"));
+        assertTrue(before.contains("本组还剩 2 次"));
+        assertTrue(before.contains("第 2 次 · 未受理，不计次 · 请核对模型、订阅及可用额度"));
+        assertFalse(before.contains("请核对原账号的登录状态和方案"));
 
-        var again = choose(refused, "已解除").dispatch("v1", hidden);
+        var again = choose(refused, "重试本轮").dispatch("v1", hidden);
         var stopped = again.interrupted(again.pending().id(), "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。");
         var last = stopped.recover().dispatch("v2", hidden);
         var limit = last.instruct("instruction", hidden).finish(last.pending().id(), StepReport.unverified("v2", hidden));
@@ -701,7 +705,8 @@ class StudioReviewTest {
         assertFalse(rows.get(3).contains("全文结论清单"));
         assertTrue(form.contains("第 2 组可用 3 次"));
         assertTrue(form.contains("恢复后仍须处理本组上限"));
-        assertTrue(form.contains("点「自动研究」重新授权"));
+        assertTrue(form.contains("点「继续研究」"));
+        assertFalse(form.contains("重新授权") || form.contains("「已解除」"));
         for (String secret : List.of("Private", "draft.tex", "example.test", "synthetic_token", "选择=跳过")) {
             assertFalse(form.contains(secret));
         }
@@ -746,8 +751,8 @@ class StudioReviewTest {
         String form = StudioReview.receiptTemplate(pending);
         assertTrue(form.contains("这是本组最后一个名额"));
         var lost = StudioReview.reconcile(pending, form.replaceFirst("选择=", "选择=确认结果丢失"));
-        assertTrue(StudioReview.template(lost).contains("解除后还须再次点「处理研究」"));
-        assertEquals(Status.LIMIT, choose(lost, "已解除").status());
+        assertTrue(StudioReview.template(lost).contains("点「调整轮次」选择是否续组"));
+        assertEquals(Status.LIMIT, choose(lost, "重试本轮").status());
         var unreadable = pending.finish(pending.pending().id(),
                 StepReport.unverified("v", "本轮答复或本机证据未能完整核对。"));
         String review = StudioReview.template(unreadable);
@@ -794,7 +799,7 @@ class StudioReviewTest {
             var pending = ResearchRun.start("paper", step, 1).dispatch("v1", "rules");
             String receipt = StudioReview.receiptTemplate(pending);
             var blocked = StudioReview.reconcile(pending, receipt.replaceFirst("选择=", "选择=确认结果丢失"));
-            var run = choose(blocked, "已解除");
+            var run = choose(blocked, "重试本轮");
             for (String text : List.of(receipt, StudioReview.template(blocked), StudioReview.template(run),
                     StudioResearch.limitMessage(run), StudioResearch.guidance(run, false, true),
                     StudioResearch.guidance(run.stop(), false, true), StudioTimeline.report(blocked),
@@ -849,10 +854,12 @@ class StudioReviewTest {
         var queued = ResearchRun.start("paper", 2, 1).dispatch("v1", "rules");
         var refused = queued.reject(queued.pending().id(), "授权问题");
         var accepted = queued.interrupted(queued.pending().id(), "中断");
-        assertTrue(StudioReview.template(refused).contains("授权问题"));
-        assertEquals(refused.recover(), choose(refused, "已解除"));
-        assertEquals(0, choose(refused, "已解除").used());
-        assertEquals(Status.LIMIT, choose(accepted, "已解除").status());
+        assertTrue(StudioReview.template(refused).contains("请核对原账号的登录状态和方案"));
+        assertFalse(StudioReview.template(refused).contains("已解除"));
+        assertEquals(refused.recover(), choose(refused, "重试本轮"));
+        assertEquals(choose(refused, "重试本轮"), choose(refused, "已解除"));
+        assertEquals(0, choose(refused, "重试本轮").used());
+        assertEquals(Status.LIMIT, choose(accepted, "重试本轮").status());
         assertEquals(Status.BLOCKED, choose(choose(accepted, "停下"), "恢复").status());
         for (String invalid : List.of("跳过", "续组", "恢复")) {
             assertThrows(IllegalArgumentException.class, () -> choose(accepted, invalid));
@@ -869,7 +876,7 @@ class StudioReviewTest {
         var collision = choose(paused, "恢复");
         assertEquals(Status.COLLISION, collision.status());
         assertTrue(StudioReview.template(collision).contains("定理 4"));
-        for (String invalid : List.of("B", "跳过", "续组", "停下", "已解除")) {
+        for (String invalid : List.of("B", "跳过", "续组", "停下", "已解除", "重试本轮")) {
             assertThrows(IllegalArgumentException.class, () -> choose(collision, invalid));
         }
         assertEquals(collision.derive(), choose(collision, "A"));
@@ -883,6 +890,7 @@ class StudioReviewTest {
         var uncertain = queued.uncertain(queued.pending().id());
         for (var run : List.of(ready, queued, uncertain)) {
             assertThrows(IllegalArgumentException.class, () -> choose(run, "已解除"));
+            assertThrows(IllegalArgumentException.class, () -> choose(run, "重试本轮"));
             assertThrows(IllegalArgumentException.class, () -> choose(run, "跳过"));
             var resumed = choose(choose(run, "暂停"), "恢复");
             assertEquals(run.pending(), resumed.pending());
@@ -898,6 +906,9 @@ class StudioReviewTest {
             String sheet = StudioReview.receiptTemplate(run);
             assertTrue(sheet.contains("其他窗口") && sheet.contains("不能证明未受理"));
             assertTrue(sheet.contains("不能凭编号续接回复") && sheet.contains("不会自动重发"));
+            assertTrue(sheet.contains("重发可能重复消耗用量"));
+            assertFalse(sheet.contains("「重试本轮」") || sheet.contains("处理研究"));
+            assertTrue(sheet.contains("原请求待核对") && StudioReview.template(run).contains("原请求待核对"));
             assertTrue(StudioReview.template(run).contains("不能凭编号续接回复"));
             assertFalse(sheet.contains("private"));
             assertEquals(unknown, StudioReview.reconcile(run, sheet.replace("选择=", "选择=保持未知")));
@@ -911,7 +922,8 @@ class StudioReviewTest {
             assertEquals(Status.READY, rejected.recover().status());
             String chosen = sheet.replace("选择=", "选择=确认未受理");
             for (var invalid : List.of(sheet, chosen + "选择=保持未知", chosen.replace("不计次", "计次"),
-                    form(run, "确认未受理"), sheet.replace("选择=", "选择=已解除"))) {
+                    form(run, "确认未受理"), sheet.replace("选择=", "选择=已解除"),
+                    sheet.replace("选择=", "选择=重试本轮"))) {
                 assertThrows(IllegalArgumentException.class, () -> StudioReview.reconcile(run, invalid));
             }
             var retry = rejected.recover().dispatch("private-version", "private-rules");
@@ -1076,7 +1088,7 @@ class StudioReviewTest {
         String gap = LessonsStage.STORAGE_GAP;
         for (int limit : List.of(1, 2)) {
             var run = blocked(7, limit, 1, SENSITIVE, gap);
-            String choice = limit == 1 ? "续组" : "已解除";
+            String choice = limit == 1 ? "续组" : "重试本轮";
             for (String view : both(run)) {
                 assertTrue(view.contains(gap) && view.contains("paper_lessons_learned"));
                 assertTrue(view.contains("README.md") && view.contains("paper_checklist.md"));

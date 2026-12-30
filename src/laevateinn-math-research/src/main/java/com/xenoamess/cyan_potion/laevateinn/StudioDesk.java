@@ -60,6 +60,10 @@ final class StudioDesk {
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
+        if (StudioConversationDesk.active(s)) {
+            s.conversation.paint(c, s);
+            return;
+        }
         boolean latest = s.edition == s.paper.versions().size();
         boolean hasRecord = StudioResearch.hasRecord(s);
         boolean editable = latest && s.kind == Notebook.Kind.NOTES && hasRecord;
@@ -134,64 +138,22 @@ final class StudioDesk {
             activeControls(c, run, s.edition, s.automationLine());
             return;
         }
-        if (!legacy && status == ResearchRun.Status.READY) {
-            c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
-        } else if (!legacy && (status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED)) {
-            c.button("resume", "恢复研究", 1220, 428, 138, 45, false, false);
-        }
         if (run.pending() == null && s.progress.isEmpty()) {
             c.button("edit", s.formalArticle ? "编辑正式稿" : "快速笔记", 764, 578, 170, 52, true, true);
             if (!s.formalArticle) c.button("compile_article", "正式排版", 945, 578, 151, 52, false, true);
         }
-        if (legacy) {
-            c.lines(StudioExecution.LEGACY_CHANNEL_NOTICE, 764, 663, 594, 17, 2, INK);
-            if (run.pending() != null) c.text("原请求尚未结算，请在「研究记录」核对。", 764, 713, 17, MUTED);
-            else if (s.edition > 0) c.text("可从「工具」导出已保存的稿件。", 764, 713, 17, MUTED);
-            return;
+        if (!legacy && status == ResearchRun.Status.READY && s.progress.isEmpty()) {
+            c.button("target_rate", "优化目标", 1108, 578, 120, 52, false, true);
+            manualButtons(c, s.activePaperMode, 1179);
         }
-        if (status != ResearchRun.Status.FAILED) {
-            c.button("note", "留下指令", s.formalArticle ? 945 : 1108, 578, 120, 52, false, true);
-        }
-        boolean transfer = s.handoff.available(s);
-        if (transfer && status == ResearchRun.Status.BLOCKED) {
-            c.button("transfer_open", "交接研究", 1179, 643, 179, 45, true, true);
-            c.lines("研究已停下。核对用量后可预览交接。", 764, 671, 398, 17, 2, INK);
-            c.button("manual_review", "处理研究", 1236, 578, 122, 52, true, true);
-            return;
-        }
-        if (status == ResearchRun.Status.READY && s.progress.isEmpty()) {
-            manualButtons(c, s.activePaperMode, transfer ? 1044 : 1179);
-            if (transfer) c.button("transfer_open", "交接讨论", 1235, 643, 123, 45, true, true);
-            if (StudioResearch.canStart(s, false)) {
-                c.button("auto_start", "自动研究", 764, 643, transfer ? 128 : 170, 45, true, true);
-                c.button("target_rate", "优化目标", transfer ? 904 : 945, 643, transfer ? 128 : 151, 45, false, true);
-                c.text(transfer ? "可交接上次讨论、另开论文讨论，或单独委托自动研究。"
-                        : s.handoff.needsUsageCheck(s) ? "先核对用量。确认用量不足时，可禁用原账号后交接讨论。"
-                        : s.formalArticle ? "自动研究需授权。正式稿改动会重新编译。论文讨论只读。"
-                        : "自动研究需授权。快速笔记只作预览。论文讨论只读。", 764, 720, 17, MUTED);
-                return;
-            }
-        } else if (s.progress.isEmpty()) {
-            switch (status) {
-                case LIMIT, BLOCKED, COLLISION -> c.button("manual_review", "处理研究", 1236, 578, 122, 52, true, true);
-                default -> { }
-            }
-            String hint = status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED
-                    ? "进度和计数已保留。点「恢复研究」回到暂停前的状态。"
-                    : StudioResearch.guidance(run, false, true);
-            if (status == ResearchRun.Status.LIMIT) c.lines(hint, 764, 652, 594, 15, 4, INK);
-            else c.lines(hint, 764, 669, 594, 17, 2, INK);
-            return;
-        }
-        c.text(s.formalArticle ? "正式稿每次改动都会重新编译并保存。" : "快速笔记只预览文字，正式排版会编译 TeX。", 764, 672, 17, MUTED);
-        c.text(s.activePaperMode == StudioExecution.Mode.CODEX ? "Codex 只读讨论可插话，不检索、不改稿。"
-                : "论文讨论只读，不检索、不改稿。", 764, 703, 17, MUTED);
+        c.button("manuscript_back", "研究对话", 764, 643, 154, 45, true, false);
+        c.text("本机编辑不启动研究。讨论答复只供参考。", 764, 716, 17, MUTED);
     }
 
     static void activeControls(StudioCanvas c, ResearchRun run, int edition, String activity) {
         if (run.status() == ResearchRun.Status.READY || run.status() == ResearchRun.Status.PENDING)
             c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
-        c.button("note", "插入指令", 764, 578, 180, 52, true, true);
+        c.button("manuscript_back", "返回对话", 764, 578, 180, 52, true, false);
         String previous;
         if (run.step() == 5 || run.step() == 6) {
             activity = reviewActivity(run, activity);
@@ -231,6 +193,7 @@ final class StudioDesk {
             if (run.status() == ResearchRun.Status.PENDING) return run.step() == 4 ? proofStatus(run) : "本轮审稿中";
             if (run.status() == ResearchRun.Status.READY) return "已委托，等待派发";
         }
+        if (!active && StudioReview.awaitingReceipt(run)) return "原请求待核对";
         return label(run.status());
     }
 

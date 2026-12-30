@@ -19,9 +19,12 @@ class StudioResearchRecoveryTest {
 
     @Test void aReadyCheckpointDoesNotPromiseDispatchAfterRestart() throws Exception {
         var ready = ResearchRun.start(PRIVATE, 3).pause();
-        assertTrue(StudioResearch.guidance(ready, false, true).contains("重新授权"));
+        var hint = StudioResearch.guidance(ready, false, true);
+        assertTrue(hint.contains("只恢复本机进度") && hint.contains("不会发送请求"));
+        assertTrue(hint.contains("继续研究") && !hint.contains("授权"));
         var timeline = StudioTimeline.report(reopen(ready.resume()));
-        assertTrue(timeline.contains("重启") && timeline.contains("自动研究") && timeline.contains("重新授权"));
+        assertTrue(timeline.contains("本步已就绪") && timeline.contains("继续研究"));
+        assertFalse(timeline.contains("授权"));
         assertFalse(timeline.contains("等待派发"));
         assertFalse(StudioTimeline.report(ResearchRun.start(PRIVATE, 0)).contains("自动研究"));
     }
@@ -30,6 +33,7 @@ class StudioResearchRecoveryTest {
         var sent = ResearchRun.start(PRIVATE, 1).dispatch("v", PRIVATE);
         for (var run : List.of(sent, sent.stop(), sent.pause().resume())) {
             var timeline = StudioTimeline.report(reopen(run));
+            assertTrue(timeline.contains("原请求待核对"));
             assertTrue(timeline.contains("另预留 1 轮") && timeline.contains("已用 0 轮，轮次不限"));
             assertTrue(timeline.contains("研究记录 → 核对请求") && timeline.contains("不自动重发"));
             assertFalse(timeline.contains("正在等待回执") || timeline.contains(PRIVATE));

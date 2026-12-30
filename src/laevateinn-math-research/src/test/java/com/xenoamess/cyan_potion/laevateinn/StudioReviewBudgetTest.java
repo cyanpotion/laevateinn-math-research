@@ -66,7 +66,7 @@ final class StudioReviewBudgetTest {
         var mapper = new ObjectMapper();
         var paused = mapper.readValue(mapper.writeValueAsBytes(blocked.pause()), ResearchRun.class);
         String advice = String.join(" ", StudioReview.guidance(paused));
-        assertTrue(advice.contains("恢复研究") && advice.indexOf("恢复研究") < advice.indexOf("已解除"));
+        assertTrue(advice.contains("恢复研究") && advice.indexOf("恢复研究") < advice.indexOf("重试本轮"));
         var restored = choose(paused, "恢复");
         assertTrue(ResearchPilot.rateLimited(restored));
         assertFalse(StudioReview.budgetPause(restored));
@@ -75,10 +75,11 @@ final class StudioReviewBudgetTest {
         assertEquals(List.of("independent", "coordinator"), receipts.stream().map(r -> r.request().role()).toList());
         for (String view : List.of(StudioReview.template(restored), StudioTimeline.report(restored))) {
             assertTrue(view.contains("服务限流") && view.contains("管理用量"), view);
-            assertTrue(view.contains("已解除") && view.contains("续组") && view.contains("自动研究"), view);
+            assertTrue(view.contains("重试本轮") && view.contains("续组") && view.contains("调整轮次"), view);
+            assertFalse(view.contains("「已解除」") || view.contains("重新授权") || view.contains("处理研究"), view);
             assertFalse(view.contains("交接研究") || view.contains(calls.coordinator().toString()), view);
         }
-        var limited = choose(restored, "已解除");
+        var limited = choose(restored, "重试本轮");
         assertEquals(ResearchRun.Status.LIMIT, limited.status());
         var ready = choose(limited, "续组");
         assertEquals(ResearchRun.Status.READY, ready.status());
@@ -88,15 +89,17 @@ final class StudioReviewBudgetTest {
         assertTrue(StudioReview.guidance(ready).isEmpty());
     }
 
-    @Test void onlyTheCurrentTransportLimitQualifiesAndAccountSuspensionKeepsItsSeparateAdvice() {
-        var sent = dispatch(ResearchRun.start("one", 6, 2));
+    @ParameterizedTest @ValueSource(ints = {1, 2, 3, 4, 5, 6, 7})
+    void onlyTheCurrentTransportLimitQualifiesAndAccountSuspensionKeepsItsSeparateAdvice(int step) {
+        var ready = ResearchRun.start("one", step, 2);
+        var sent = StudioReview.mayHaveTwoRequests(ready) ? dispatch(ready) : ready.dispatch("v1", "rules");
         var id = sent.pending().id();
         var refused = sent.reject(id, ResearchPilot.RATE_LIMIT_GAP);
         var guidance = String.join(" ", StudioReview.guidance(refused.instruct("note", "private")));
         assertTrue(guidance.contains("服务限流") && guidance.contains("管理用量"));
         assertFalse(guidance.contains("续组") || guidance.contains("private"));
-        assertEquals(0, choose(refused, "已解除").used());
-        var next = dispatch(refused.recover());
+        assertEquals(0, choose(refused, "重试本轮").used());
+        var next = refused.recover().dispatch("v1", "rules");
         var account = next.interrupted(next.pending().id(), Unavailable.Issue.UNKNOWN.acceptedGap(next.gaps()));
         var recovery = String.join(" ", StudioReview.guidance(account));
         assertTrue(recovery.contains("核对后恢复") && recovery.contains("原账号"));

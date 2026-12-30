@@ -137,7 +137,7 @@ final class StudioResources {
     static String runtime(boolean present) {
         String version = CodexAppServer.REQUIRED_VERSION;
         // A regular file in the expected location is not proof of its version or integrity.
-        if (present) return "需 Codex " + version + "。已找到文件，点「检查 Codex」。授权主笔以当前用户权限运行联网 Shell";
+        if (present) return "需 Codex " + version + "。已找到文件，点「检查 Codex」。主笔以当前用户权限运行联网 Shell";
         return "缺少 Codex " + version + "。发行包见 README.txt，源码版见 docs/getting-started.md";
     }
 
@@ -206,9 +206,10 @@ final class StudioResources {
             return;
         }
         c.button("research_record", "研究记录", 682, 560, 147, 43, false, false);
-        row(c, 630, "当前阶段", "第 " + s.run.step() + " 步    ·    " + status(s.run));
+        boolean live = s.automating() && !StudioResearch.currentActivity(s.run, s.automationLine()).isEmpty();
+        row(c, 630, "当前阶段", "第 " + s.run.step() + " 步    ·    " + status(s.run, live));
         row(c, 662, "研究轮次", attempts(s.run));
-        if (s.run.pending() != null) row(c, 694, "预留名额", reservation(s.run));
+        if (s.run.pending() != null) row(c, 694, "预留名额", reservation(s.run, live));
     }
 
     private static void metric(StudioCanvas c, int x, String label, String value) {
@@ -226,19 +227,34 @@ final class StudioResources {
                 + "    ·    累计 " + run.total() + " 轮";
     }
 
-    static String reservation(ResearchRun run) {
+    static String reservation(ResearchRun run, boolean live) {
         // Pausing dispatch does not settle a request that was already sent.
         if (run.pending() == null) return "";
-        String action = run.phase() == ResearchRun.Status.UNKNOWN ? "受理情况待核对，请勿重复发送" : "等待回复";
+        String action = run.phase() == ResearchRun.Status.UNKNOWN ? "受理情况待核对，请勿重复发送"
+                : requestStatus(run, live);
         return "本组第 " + run.pending().number() + " 轮尚未计入    ·    " + action;
     }
 
-    static String status(ResearchRun run) {
+    private static String requestStatus(ResearchRun run, boolean live) {
+        return live && run.phase() == ResearchRun.Status.PENDING ? "等待回复" : "原请求待核对";
+    }
+
+    private static String blockedStatus(ResearchRun run) {
+        if (StudioReview.budgetPause(run)) return "本机预算暂停";
+        int index = StudioReview.lastResult(run);
+        if (index < 0) return "遇到阻碍";
+        return switch (run.history().get(index).action()) {
+            case INTERRUPT -> "本轮中断";
+            case REJECT -> "本轮未受理";
+            default -> "遇到阻碍";
+        };
+    }
+
+    static String status(ResearchRun run, boolean live) {
         return switch (run.status()) {
             case READY -> "就绪";
-            case PENDING -> "等待回复";
-            case UNKNOWN -> "受理情况待核对";
-            case BLOCKED -> "等待处理";
+            case PENDING, UNKNOWN -> requestStatus(run, live);
+            case BLOCKED -> blockedStatus(run);
             case PAUSED -> "已暂停";
             case STOPPED -> "已停止";
             case LIMIT -> "本组已达上限，等待决定";

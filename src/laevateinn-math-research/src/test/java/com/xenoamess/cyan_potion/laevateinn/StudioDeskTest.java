@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -49,7 +50,7 @@ final class StudioDeskTest {
             assertEquals(Notebook.Kind.IMPORTED, s.kind);
             assertEquals(0, s.state().path("page").asInt(-1));
             assertEquals(0, s.pages);
-            assertFalse(java.util.Arrays.equals(complete, pixels(canvas, 764, 394, 594, 3)));
+            assertFalse(Arrays.equals(complete, pixels(canvas, 764, 394, 594, 3)));
             for (String id : List.of("reader", "reader_page", "previous", "next", "edit")) {
                 assertNull(canvas.find(id), id);
             }
@@ -71,8 +72,19 @@ final class StudioDeskTest {
             s.run = ResearchRun.start("p", 3);
             for (int edition : List.of(1, 2)) {
                 s.edition = edition;
+                s.manuscriptTools = false;
                 s.paper = new Paper("p", "Paths", home, versions);
                 s.question = "Any shared edges?";
+                canvas.paint(s);
+                int[] title = pixels(canvas, 64, 106, 660, 51);
+                int[] question = pixels(canvas, 88, 260, 800, 100);
+                int[] tabs = pixels(canvas, 730, 102, 650, 61);
+                int[] status = pixels(canvas, 65, 167, 850, 47);
+                int[] graph = pixels(canvas, 920, 180, 465, 680);
+                int[] composer = pixels(canvas, 64, 710, 850, 150);
+                assertNotNull(canvas.find("desk_step_3"));
+                assertNotNull(canvas.find("desk_input"));
+                s.manuscriptTools = true;
                 canvas.paint(s);
                 var controls = List.copyOf(canvas.controls);
                 int[] toolbar = pixels(canvas, 730, 115, 670, 55);
@@ -83,9 +95,20 @@ final class StudioDeskTest {
                 for (String part : List.of("𝔽⌈x⌉♟🌿", "x" + "\u0301".repeat(24))) {
                     String longText = part.repeat(200);
                     s.paper = new Paper("p", longText, home, versions);
-                    s.question = longText;
+                    s.question = longText + "\n验证上界和下界。".repeat(8);
+                    s.manuscriptTools = false;
                     canvas.paint(s);
-                    assertFalse(java.util.Arrays.equals(heading, pixels(canvas, 762, 171, 596, 35)));
+                    assertFalse(Arrays.equals(title, pixels(canvas, 64, 106, 660, 51)));
+                    assertFalse(Arrays.equals(question, pixels(canvas, 88, 260, 800, 100)));
+                    assertArrayEquals(tabs, pixels(canvas, 730, 102, 650, 61));
+                    assertArrayEquals(status, pixels(canvas, 65, 167, 850, 47));
+                    assertArrayEquals(graph, pixels(canvas, 920, 180, 465, 680));
+                    assertArrayEquals(composer, pixels(canvas, 64, 710, 850, 150));
+                    assertNotNull(canvas.find("desk_toggle_0"));
+
+                    s.manuscriptTools = true;
+                    canvas.paint(s);
+                    assertFalse(Arrays.equals(heading, pixels(canvas, 762, 171, 596, 35)));
                     assertArrayEquals(toolbar, pixels(canvas, 730, 115, 670, 55));
                     assertArrayEquals(progress, pixels(canvas, 730, 421, 670, 125));
                     assertArrayEquals(margin, pixels(canvas, 1358, 170, 82, 250));
@@ -111,17 +134,17 @@ final class StudioDeskTest {
             var limit = sent.finish(sent.pending().id(), StepReport.unverified("v1", "未核验"));
             s.run = limit.extend();
             canvas.paint(s);
-            var counter = pixels(canvas, 764, 516, 594, 30);
+            var counter = pixels(canvas, 350, 175, 437, 33);
             s.run = limit.extend(3);
             canvas.paint(s);
-            assertFalse(java.util.Arrays.equals(counter, pixels(canvas, 764, 516, 594, 30)));
+            assertFalse(Arrays.equals(counter, pixels(canvas, 350, 175, 437, 33)));
             s.run = limit.extend(1);
             canvas.paint(s);
-            assertArrayEquals(counter, pixels(canvas, 764, 516, 594, 30));
+            assertArrayEquals(counter, pixels(canvas, 350, 175, 437, 33));
         }
     }
 
-    @Test void theDeskShowsTheReviewSplitBetweenTheCounterAndActionButtons() throws IOException {
+    @Test void theReviewNodeShowsTheSplitAndInterruptionWithoutCoveringNeighbouringSteps() throws IOException {
         var canvas = new StudioCanvas();
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.screen = ResearchSession.Screen.DESK;
@@ -133,23 +156,35 @@ final class StudioDeskTest {
             s.run = sent.finish(sent.pending().id(), new StepReport("v1", "private",
                     StepReport.Meaning.BLOCKED, "", notes, List.of()));
             canvas.paint(s);
-            var original = pixels(canvas, 764, 544, 594, 31);
-            var buttons = pixels(canvas, 764, 577, 594, 54);
+            var review = canvas.find("desk_step_5");
+            var next = canvas.find("desk_step_6");
+            int detail = review.y() + review.h() + 1;
+            int height = next.y() - detail;
+            var original = pixels(canvas, 1000, detail, 350, height);
+            var buttons = pixels(canvas, next.x(), next.y(), next.w(), next.h());
+            var primary = pixels(canvas, 1205, 105, 175, 57);
+            assertNotNull(canvas.find("desk_decide"));
             s.run = sent.finish(sent.pending().id(), new StepReport("v1", "private",
                     StepReport.Meaning.BLOCKED, "", notes, List.of(), 1));
             canvas.paint(s);
             assertTrue(StudioReview.reviewNotice(s.run).contains("答复列出 1 条"));
-            assertFalse(java.util.Arrays.equals(original, pixels(canvas, 764, 544, 594, 31)));
-            assertArrayEquals(buttons, pixels(canvas, 764, 577, 594, 54));
+            assertFalse(Arrays.equals(original, pixels(canvas, 1000, detail, 350, height)));
+            assertArrayEquals(buttons, pixels(canvas, next.x(), next.y(), next.w(), next.h()));
+            assertArrayEquals(primary, pixels(canvas, 1205, 105, 175, 57));
 
             var retry = sent.reject(sent.pending().id(), "private").recover().dispatch("v1", "rules");
+            s.run = retry.interrupted(retry.pending().id(), "private");
+            canvas.paint(s);
+            var retryButton = pixels(canvas, 1205, 105, 175, 57);
+            assertNotNull(canvas.find("desk_retry"));
             s.run = retry.interrupted(retry.pending().id(), Issue.INVALID_TOOL_CALL.acceptedGap());
             canvas.paint(s);
             String notice = StudioReview.stepNotice(s.run);
             assertTrue(notice.contains("工具调用记录异常") && !notice.contains("private"));
-            assertTrue(canvas.width(notice, 17) <= 588);
-            assertFalse(java.util.Arrays.equals(original, pixels(canvas, 764, 544, 594, 31)));
-            assertArrayEquals(buttons, pixels(canvas, 764, 577, 594, 54));
+            assertTrue(canvas.width(notice, 16) <= 2 * (318 - 6));
+            assertFalse(Arrays.equals(original, pixels(canvas, 1000, detail, 350, height)));
+            assertArrayEquals(buttons, pixels(canvas, next.x(), next.y(), next.w(), next.h()));
+            assertArrayEquals(retryButton, pixels(canvas, 1205, 105, 175, 57));
         }
     }
 
@@ -161,8 +196,15 @@ final class StudioDeskTest {
         try (var s = new ResearchSession(home, profile, false)) {
             press(s, "library");
             press(s, "book_0");
+            press(s, "desk_step_0");
+            assertEquals(0, s.conversation.current(s).selected);
+            press(s, "desk_step_1");
+            assertEquals(1, s.conversation.current(s).selected);
+            press(s, "paper_tools");
+            press(s, "manuscript");
             assertTrue(report(s, "step_rules").contains("第 1 步"));
             assertEquals(ResearchRun.Status.READY, s.run.status());
+            assertTrue(s.run.history().isEmpty());
         }
         var sent = notebook.run(paper.id()).orElseThrow().dispatch("v1", "rules");
         var blocked = sent.reject(sent.pending().id(), "private reason");
@@ -170,9 +212,14 @@ final class StudioDeskTest {
         try (var s = new ResearchSession(home, profile, false)) {
             press(s, "library");
             press(s, "book_0");
+            assertTrue(s.state().path("controls").valueStream().anyMatch(c ->
+                    c.path("id").asText().equals("desk_retry") && c.path("nativeOnly").asBoolean()));
+            assertThrows(IllegalArgumentException.class, () -> press(s, "desk_retry"));
+            press(s, "paper_tools");
             String timeline = report(s, "timeline");
             assertTrue(timeline.contains("未受理 1 次"));
             assertFalse(timeline.contains("private reason"));
+            press(s, "research_record");
             assertTrue(s.state().path("controls").valueStream().anyMatch(c ->
                     c.path("id").asText().equals("manual_review") && c.path("nativeOnly").asBoolean()));
             assertThrows(IllegalArgumentException.class, () -> press(s, "manual_review"));
@@ -180,7 +227,7 @@ final class StudioDeskTest {
         }
     }
 
-    @Test void decisionRequiresCurrentIdleNotesAndActionableCheckpoint() throws IOException {
+    @Test void decisionsRequireIdleNotesAndHistoricalManuscriptsRemainReadOnly() throws IOException {
         var canvas = new StudioCanvas();
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.screen = ResearchSession.Screen.DESK;
@@ -197,33 +244,65 @@ final class StudioDeskTest {
             for (var run : List.of(limit, collision)) {
                 s.run = run;
                 canvas.paint(s);
-                assertEquals("manual_review", canvas.hit(1240, 604));
+                assertEquals("desk_decide", canvas.hit(1240, 132));
+                assertTrue(canvas.find("desk_decide").nativeOnly());
+                assertNull(canvas.find("manual_review"));
                 assertNull(canvas.find("discuss"));
                 assertNull(canvas.find("codex"));
+                s.screen = ResearchSession.Screen.RESEARCH;
+                canvas.paint(s);
+                assertTrue(canvas.find("manual_review").nativeOnly());
                 s.edition = 1;
                 canvas.paint(s);
                 assertNull(canvas.find("manual_review"));
+                s.screen = ResearchSession.Screen.PAPER_TOOLS;
+                canvas.paint(s);
+                assertNotNull(canvas.find("timeline"));
+                assertNotNull(canvas.find("newer"));
+                assertNull(canvas.find("diff"));
+                assertNull(canvas.find("preflight"));
+                s.screen = ResearchSession.Screen.DESK;
+                s.manuscriptTools = true;
+                canvas.paint(s);
                 assertNull(canvas.find("edit"));
+                assertNull(canvas.find("desk_decide"));
+                s.manuscriptTools = false;
                 s.edition = 2;
                 s.progress = "busy";
                 canvas.paint(s);
-                assertNull(canvas.find("manual_review"));
+                assertNull(canvas.find("desk_decide"));
+                assertNotNull(canvas.find("desk_input"));
+                s.input("ui_click", JSON.createObjectNode().put("x", 1240).put("y", 132));
+                assertEquals(ResearchSession.Screen.DESK, s.screen);
+                assertSame(run, s.run);
+                s.screen = ResearchSession.Screen.PAPER_TOOLS;
+                canvas.paint(s);
                 assertNull(canvas.find("timeline"));
+                assertNotNull(canvas.find("diff"));
+                s.screen = ResearchSession.Screen.DESK;
                 s.progress = "";
             }
             for (var run : List.of(sent, sent.uncertain(id), limit.pause(), limit.stop(), limit.skip())) {
                 s.run = run;
                 if (run.status() == ResearchRun.Status.SHELVED) s.kind = Notebook.Kind.COMPLETED;
                 canvas.paint(s);
+                assertNull(canvas.find("desk_decide"));
+                assertNotNull(canvas.find("research_record"));
+                assertNull(canvas.find("discuss"));
+                assertEquals(s.kind == Notebook.Kind.NOTES, canvas.find("desk_input") != null);
+                s.screen = ResearchSession.Screen.RESEARCH;
+                canvas.paint(s);
                 assertNull(canvas.find("manual_review"));
                 assertNotNull(canvas.find("timeline"));
-                assertNull(canvas.find("discuss"));
+                s.screen = ResearchSession.Screen.DESK;
             }
+            canvas.paint(s);
             assertNull(canvas.find("edit"));
         }
     }
 
     private static String report(ResearchSession session, String id) throws InterruptedException {
+        var origin = session.screen;
         press(session, id);
         long start = System.nanoTime();
         while (!session.progress.isEmpty() && System.nanoTime() - start < Duration.ofSeconds(10).toNanos()) {
@@ -233,7 +312,7 @@ final class StudioDeskTest {
         assertEquals(ResearchSession.Screen.REPORT, session.screen, session.message);
         String report = session.report;
         press(session, "report_close");
-        assertEquals(ResearchSession.Screen.DESK, session.screen);
+        assertEquals(origin, session.screen);
         return report;
     }
 

@@ -129,17 +129,16 @@ final class StudioReaderTest {
         assertEquals("整页可见", StudioReader.position(limit, 0));
     }
 
-    @Test void readingModeCanLocateThePaperAndReviewThePreviousEditionWithoutExposingTheFolderToMcp()
+    @Test void legacyReaderCanLocateThePaperAndReviewThePreviousEditionWithoutExposingTheFolderToMcp()
             throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
-            press(session, "pool");
-            session.execute("add_topic", JSON.createObjectNode().put("title", "路径上的边数与顶点数".repeat(4))
-                    .put("question", "How many edges does a path have?"));
-            press(session, "start");
+            var store = session.notebook.store();
+            store.create("paths", "路径上的边数与顶点数".repeat(4));
             for (String body : new String[]{"Count the vertices.", "Count consecutive pairs."}) {
-                session.execute("save_draft", JSON.createObjectNode().put("title", "Paths").put("body", body));
+                store.saveDraft("paths", body, PaperPdf.draft("Paths", body));
             }
-            press(session, "reader_page");
+            for (String action : new String[]{"library", "book_0", "reader"}) press(session, action);
+            assertFalse(StudioResearch.hasRecord(session));
             assertEquals("READER", session.state().path("screen").asText());
             press(session, "reader_fit");
             var canvas = new StudioCanvas();
@@ -236,7 +235,7 @@ final class StudioReaderTest {
         session.execute("press", JSON.createObjectNode().put("id", id));
     }
 
-    private static Set<String> paint(StudioCanvas canvas, ResearchSession session) {
+    static Set<String> paint(StudioCanvas canvas, ResearchSession session) {
         canvas.controls.clear();
         canvas.g = canvas.frame.createGraphics();
         try {
@@ -244,12 +243,14 @@ final class StudioReaderTest {
         } finally {
             canvas.g.dispose();
         }
+        boolean desk = StudioDeskPdf.active(session);
         for (var button : canvas.controls) {
-            assertEquals(Set.of("folder", "reader_jump", "reader_find", "reader_mark", "reading_open")
+            assertEquals(Set.of("folder", "reader_jump", "reader_find", "reader_mark", "reading_open",
+                            "desk_cite", "chat", "cancel")
                     .contains(button.id()), button.nativeOnly());
             var bounds = new Rectangle(button.x(), button.y(), button.w(), button.h());
-            assertTrue(new Rectangle(48, 100, 1344, 638).contains(bounds));
-            assertFalse(new Rectangle(180, 109, 1080, 620).intersects(bounds));
+            assertTrue(new Rectangle(48, 100, 1344, desk ? 770 : 638).contains(bounds));
+            assertFalse(bounds.intersects(180, desk ? 170 : 109, 1080, 620));
             assertTrue(canvas.controls.stream().noneMatch(other -> other != button
                     && bounds.intersects(other.x(), other.y(), other.w(), other.h())), button.id());
             assertEquals(button.id(), canvas.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));

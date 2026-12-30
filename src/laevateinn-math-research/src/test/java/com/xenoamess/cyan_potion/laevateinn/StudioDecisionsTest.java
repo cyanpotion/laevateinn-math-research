@@ -82,9 +82,11 @@ final class StudioDecisionsTest {
         try (var s = open()) {
             var dialog = new Dialog();
             StudioDecisions.handle(s, profile, "manual_review", dialog);
-            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=已解除"));
+            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=重试本轮"));
             assertEquals(ResearchRun.Status.LIMIT, s.run.status());
-            assertTrue(s.message.contains("已用完 10 次") && s.message.contains("处理研究"), s.message);
+            assertTrue(s.message.contains("已用完 10 次") && s.message.contains("调整轮次"), s.message);
+            StudioDecisions.handle(s, profile, "manual_review", dialog);
+            assertTrue(dialog.title.startsWith("调整轮次"));
             assertTrue(feedback(s.run, "续组").contains("第 2 组，可用 10 次"));
             assertTrue(feedback(s.run, "停下").contains("仍需处理本组上限"));
             assertTrue(feedback(s.run, "跳过").contains("缺口仍未核验。已进入第 2 步"));
@@ -140,12 +142,17 @@ final class StudioDecisionsTest {
         try (var s = open()) {
             var dialog = new Dialog();
             StudioDecisions.handle(s, profile, "manual_review", dialog);
+            assertTrue(dialog.title.startsWith("查看阻碍"));
+            assertTrue(dialog.text.contains("「重试本轮」") && dialog.text.contains("仅在本机准备重试"));
+            assertFalse(dialog.text.contains("「已解除」") || dialog.text.contains("重新授权"));
             dialog.accept.accept(dialog.text);
             assertEquals(blocked, notebook.run(paper).orElseThrow());
-            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=已解除"));
+            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=重试本轮"));
             assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
             assertEquals(ResearchRun.Status.READY, s.run.status());
             assertTrue(s.message.contains("还可用 10 次") && s.message.contains("未自动发送"));
+            assertTrue(s.message.contains("继续研究"));
+            assertFalse(s.state().path("busy").asBoolean());
         }
     }
 
@@ -200,13 +207,15 @@ final class StudioDecisionsTest {
             }
             var before = BudgetLog.load(profile);
             var dialog = budgetDialog(s);
+            assertTrue(dialog.title.startsWith("查看用量"));
             assertTrue(dialog.title.contains("本机请求预算") && dialog.title.contains("暂停时的用量可能不同"));
             assertTrue(dialog.title.contains("本篇同时 0/不限 · 累计 1/3 次"));
             assertTrue(dialog.title.contains("全室同时 0/不限 · 累计 2/2 次"));
             assertFalse(dialog.title.contains("private-model") || dialog.title.contains(owner.toString()));
             assertTrue(dialog.text.startsWith("选择=\n") && dialog.text.contains("已用 0/10 轮"));
-            assertTrue(dialog.text.contains("至少剩 2 次请求") && dialog.text.contains("重新授权"));
-            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=已解除").replace("0/10 轮", "3/10 轮"));
+            assertTrue(dialog.text.contains("至少剩 2 次请求") && dialog.text.contains("预算可用后再重试"));
+            assertFalse(dialog.text.contains("重新授权") || dialog.text.contains("「已解除」"));
+            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=重试本轮").replace("0/10 轮", "3/10 轮"));
             assertTrue(dialog.title.contains("已恢复说明") && dialog.title.contains("累计 2/2 次"));
             assertEquals(blocked, notebook.run(paper).orElseThrow());
             assertEquals(before, BudgetLog.load(profile));
@@ -217,7 +226,7 @@ final class StudioDecisionsTest {
             assertTrue(fresh.title.contains("累计 2/4 次"));
             assertFalse(fresh.title.contains("已达上限"));
             assertEquals(dialog.text, fresh.text);
-            fresh.accept.accept(fresh.text.replaceFirst("选择=", "选择=已解除"));
+            fresh.accept.accept(fresh.text.replaceFirst("选择=", "选择=重试本轮"));
             assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
             assertTrue(s.message.contains("未自动发送"));
             assertEquals(adjusted, BudgetLog.load(profile));
@@ -272,6 +281,37 @@ final class StudioDecisionsTest {
         }
     }
 
+    @Test void aRetryCannotSettleANewerReservationEvenAfterRestart() throws IOException {
+        var first = notebook.run(paper).orElseThrow().dispatch("v1", "rules");
+        var blocked = notebook.saveRun(paper, first.reject(first.pending().id(), "待核对"));
+        var pending = blocked.recover().dispatch("v1", "rules");
+        try (var s = open()) {
+            var stale = new Dialog();
+            StudioDecisions.handle(s, profile, "manual_review", stale);
+            notebook.saveRun(paper, pending);
+            stale.accept.accept(stale.text.replaceFirst("选择=", "选择=重试本轮"));
+            assertTrue(s.message.contains("重新打开"));
+            assertEquals(pending, notebook.run(paper).orElseThrow());
+        }
+        for (var reserved : List.of(pending, pending.uncertain(pending.pending().id()))) {
+            notebook.saveRun(paper, reserved);
+            try (var s = open()) {
+                var dialog = new Dialog();
+                StudioDecisions.handle(s, profile, "manual_review", dialog);
+                assertNull(dialog.accept);
+                assertTrue(s.message.contains("原请求待核对"));
+                for (String choice : List.of("重试本轮", "已解除")) {
+                    StudioDecisions.handle(s, profile, "reconcile", dialog);
+                    assertTrue(dialog.text.contains("重发可能重复消耗用量"));
+                    dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=" + choice));
+                    assertEquals(reserved, s.run);
+                    assertEquals(reserved, notebook.run(paper).orElseThrow());
+                    assertFalse(s.state().path("busy").asBoolean());
+                }
+            }
+        }
+    }
+
     @Test void aLateConfirmationCannotSettleAnotherWindowsRequestOrAnActiveTask() throws IOException {
         var pending = notebook.run(paper).orElseThrow().dispatch("v1", "rules");
         notebook.saveRun(paper, pending);
@@ -311,7 +351,7 @@ final class StudioDecisionsTest {
             var dialog = new Dialog();
             StudioDecisions.handle(s, profile, "manual_review", dialog);
             notebook.saveRun(paper, blocked.stop());
-            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=已解除"));
+            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=重试本轮"));
             assertEquals(blocked.stop(), notebook.run(paper).orElseThrow());
             assertTrue(s.message.contains("重新打开"));
         }
@@ -325,9 +365,10 @@ final class StudioDecisionsTest {
             var dialog = new Dialog();
             StudioDecisions.handle(s, profile, "manual_review", dialog);
             var original = dialog.text;
-            var typo = original.replaceFirst("选择=", "选择=解除");
+            var typo = original.replaceFirst("选择=", "选择=重试");
             dialog.accept.accept(typo);
-            assertTrue(dialog.title.contains("已解除"));
+            assertTrue(dialog.title.contains("重试本轮"));
+            assertFalse(dialog.title.contains("已解除"));
             assertEquals(typo, dialog.text);
             // Closing the editor does not invoke its confirmation callback.
             assertEquals(blocked, notebook.run(paper).orElseThrow());
@@ -341,7 +382,7 @@ final class StudioDecisionsTest {
                 assertEquals(blocked, notebook.run(paper).orElseThrow());
             }
             dialog.accept.accept(typo);
-            dialog.accept.accept(dialog.text.replace("选择=解除", "选择=已解除"));
+            dialog.accept.accept(dialog.text.replace("选择=重试", "选择=重试本轮"));
             assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
             dialog.accept.accept(original.replaceFirst("选择=", "选择=停下"));
             assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
@@ -357,6 +398,7 @@ final class StudioDecisionsTest {
         try (var s = open()) {
             var dialog = new Dialog();
             StudioDecisions.handle(s, profile, "manual_review", dialog);
+            assertTrue(dialog.title.startsWith("处理撞题"));
             dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=B"));
             assertTrue(dialog.title.contains("A 或 C"));
             assertEquals(collision, notebook.run(paper).orElseThrow());

@@ -39,6 +39,9 @@ final class StudioArticleRevisionTest {
                 assertEquals("On finite paths\nFirst.\nLast.", initial);
                 if (prompts.size() == 2) confirm.accept(initial.replace("Last.", "Revised."));
             };
+            click(room, "paper_tools");
+            click(room, "manuscript");
+            assertTrue(room.manuscriptTools);
             click(room, "compile_article");
             assertTrue(prompts.getFirst().contains("单行标题"));
             click(room, "edit");

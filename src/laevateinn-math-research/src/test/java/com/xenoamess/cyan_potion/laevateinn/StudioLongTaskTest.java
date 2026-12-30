@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
@@ -28,6 +29,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
+import static com.xenoamess.cyan_potion.laevateinn.SinglePaperSteeringJourneyTest.click;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -117,20 +119,19 @@ class StudioLongTaskTest {
         room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         press("pool");
         room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "How many edges?"));
-        press("start");
-        room.execute("save_draft", JSON.createObjectNode().put("title", "Trees").put("body", "A path is a tree."));
+        String paper = Notebook.paperId(room.cards.get(room.selected));
+        var settings = room.budget.template(paper);
+        assertTrue(settings.contains(StudioBudget.DIRECT_RECONNECT));
         if (budget != null) {
-            press("more");
-            press("resources");
-            var settings = preview("budget_settings");
-            settings.approve().accept(settings.form().replace("本篇累计请求=不限", "本篇累计请求=" + budget));
+            room.budget.save(paper, settings.replace("本篇累计请求=不限", "本篇累计请求=" + budget));
+            assertTrue(room.budget.summary(paper).contains("累计 0/" + budget));
         }
-        press("research_record");
-        var proposal = preview("auto_start");
-        assertTrue(proposal.form().contains(StudioBudget.DIRECT_RECONNECT));
-        if (budget != null) assertTrue(proposal.form().contains("累计 0/" + budget));
         assertTrue(posts.isEmpty());
-        proposal.approve().accept(proposal.form());
+        click(room, "start");
+        assertEquals(paper, room.paper.id());
+        assertTrue(StudioConversationDesk.active(room));
+        assertNull(prompt);
+        assertFalse(room.approval.showing());
         assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
         room.tick();
         assertTrue(room.researchInProgress());
@@ -240,7 +241,7 @@ class StudioLongTaskTest {
         login();
         press("library");
         press("book_0");
-        press("research_record");
+        assertTrue(StudioConversationDesk.active(room));
         assertEquals(paper, room.paper.id());
         for (int i = 0; i < 5; i++) room.tick();
         assertFalse(room.researchInProgress());
@@ -254,7 +255,7 @@ class StudioLongTaskTest {
 
     private void keepUnknown(BudgetLog original) throws Exception {
         assertEquals(attempt, room.run.pending());
-        var review = preview("reconcile");
+        var review = preview("desk_receipt");
         review.approve().accept(review.form().replaceFirst("选择=", "选择=保持未知"));
         room.tick();
         var saved = room.notebook.run(room.paper.id()).orElseThrow();
@@ -271,12 +272,12 @@ class StudioLongTaskTest {
         keepUnknown(restart(Outcome.UNKNOWN, 0));
     }
 
-    @Test void aPausedConnectionLossSurvivesReauthorizationAndResumeWithoutReplay() throws Exception {
+    @Test void aPausedConnectionLossSurvivesRestartAndResumeWithoutReplay() throws Exception {
         start(Ending.DISCONNECT);
         var sent = posts.getFirst();
         assertEquals("coordinator", sent.reserved().receipts().getFirst().request().role());
         // The server is still waiting on release. Persist the hold before the connection drops.
-        press("pause");
+        click(room, "pause");
         var held = room.notebook.run(room.paper.id()).orElseThrow();
         assertEquals(Status.PAUSED, held.status());
         assertEquals(Status.PENDING, held.phase());
@@ -295,8 +296,8 @@ class StudioLongTaskTest {
 
         var original = restart(Outcome.UNKNOWN, 0);
         assertEquals(settled, room.run);
-        assertNull(control("reconcile"));
-        press("resume");
+        assertNull(control("desk_receipt"));
+        click(room, "desk_resume");
         assertEquals(Status.UNKNOWN, room.run.status());
         assertEquals(Action.RESUME, room.run.history().getLast().action());
         assertFalse(room.researchInProgress());

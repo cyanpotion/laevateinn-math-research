@@ -29,6 +29,7 @@ import java.util.stream.Collectors;
 /** A local decision form. The caller owns checkpoint persistence and any later dispatch. */
 final class StudioReview {
     private static final String FIELD = "选择=";
+    private static final String RETRY = "重试本轮";
     private static final Pattern CUSTOM_ROUNDS = Pattern.compile("续组\\h+([0-9０-９]+)");
     private static final String BUDGET = ResearchPilot.budgetGap(List.of());
     private static final String REFUSAL = "本轮未受理，请核对账号、模型、订阅和可用额度。";
@@ -36,10 +37,10 @@ final class StudioReview {
     static final String REQUEST_ID_HINT = "原请求编号仅供核对，不能凭编号续接回复。";
     static final String LOCAL_REPROOF = "本机发现稿件版本已变，返回第 4 步补验。返回时未发请求，不计轮次";
     private static final String CHECK_CONNECTION = "请核对网络连接和服务状态。" + REQUEST_ID_HINT;
-    private static final String CHECK_ACCOUNT = "到「研究设置 → 账号管理」核对原账号。若显示用量暂停，请先查「管理用量」，"
-            + "确认可用后选原账号点「核对后恢复」。";
-    private static final String REAUTHORIZE = "恢复账号不会重发请求。新任务首选不会接手本篇。"
-            + "待本篇就绪后请到「研究记录 → 自动研究」重新授权，改用其他账号须另行确认。";
+    private static final String CHECK_ACCOUNT = "到「研究设置 → 账号管理」核对原账号。登录失效时请重新登录。"
+            + "若显示用量暂停，请先查「管理用量」，确认可用后选原账号点「核对后恢复」。";
+    private static final String ACCOUNT_BINDING = "恢复账号不会重发未决请求。新任务首选不会接手本篇。";
+    private static final String CHECK_FILES = "请在研究对话中核对本轮记录，点「版本与工具 → 打开论文目录」查看最新稿件。";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern LOCATOR = Pattern.compile(
             "(?:(?:定理|引理|命题|公式|推论|Theorem|Lemma|Proposition|Equation|Corollary|Thm\\.) ?"
@@ -67,41 +68,37 @@ final class StudioReview {
             if (run.step() > 0) text.append("# 只改下一组可填「续组 3」给 3 轮，轮数须为正整数。"
                     + "每轮可能用多次请求，不改变研究预算。\n");
         } else if (run.status() == ResearchRun.Status.BLOCKED) {
-            text.append("# 先核实阻碍已消除，再填「已解除」。");
+            text.append("# ");
             if (run.unlimited()) {
-                text.append("本组轮数不限，解除后仍按研究预算执行。\n");
+                text.append("本组轮数不限，重试时仍按研究预算执行。\n");
             } else if (run.used() == run.groupLimit()) {
-                text.append("本组次数已用完，解除后还须再次点「处理研究」。\n");
+                text.append("本组次数已用完。准备重试后请点「调整轮次」选择是否续组。\n");
             } else {
-                text.append("解除后本组还剩 ").append(run.groupLimit() - run.used()).append(unit).append("。\n");
+                text.append("本组还剩 ").append(run.groupLimit() - run.used()).append(unit).append("。\n");
             }
         }
         if ((run.phase() == ResearchRun.Status.LIMIT || run.phase() == ResearchRun.Status.BLOCKED)
                 && !run.skipBlock().isEmpty()) {
             text.append("# ").append(run.skipBlock()).append('\n');
         }
-        var hints = guidance(run);
-        for (String hint : hints) text.append("# ").append(hint).append('\n');
+        for (String hint : guidance(run)) text.append("# ").append(hint).append('\n');
         for (var choice : choices) {
             text.append("# 「").append(choice.key).append("」 ").append(choice.detail).append('\n');
         }
-        if (run.step() > 0 && !hints.contains(REAUTHORIZE)
-                && (run.status() == ResearchRun.Status.LIMIT || run.status() == ResearchRun.Status.BLOCKED
+        if (run.step() > 0 && (run.status() == ResearchRun.Status.LIMIT || run.status() == ResearchRun.Status.BLOCKED
                 || run.status() == ResearchRun.Status.COLLISION)) {
-            text.append("# 如需继续，待本篇就绪后回到「研究记录」，点「自动研究」重新授权。\n");
+            text.append("# 本篇就绪后，点「继续研究」从当前步骤接着写。\n");
         }
         if (choices.isEmpty()) text.append("# 本次研究已结束，没有可执行的操作。\n");
         var skippedSteps = run.skipped();
         String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
         text.append("# 本目标已跳过").append(skipped.isEmpty() ? "  无" : "第 " + skipped + " 步，保留未核验标记。")
                 .append('\n');
-        if (awaitingReceipt(run) && mayHaveTwoRequests(run)) {
-            text.append("# 本轮待核对，保留本组第 ").append(run.pending().number()).append(" 个名额，不会重发。\n")
-                    .append(requestOrder(run));
-        } else if (run.pending() != null) {
-            text.append("# 第 ").append(run.pending().number()).append(" 次请求待核对，保留本次名额，不会重发。\n");
+        if (run.pending() != null) {
+            text.append("# 原请求待核对，保留本组第 ").append(run.pending().number()).append(" 个名额，不会重发。\n");
+            if (mayHaveTwoRequests(run)) text.append(requestOrder(run));
+            if (run.step() > 0) text.append("# ").append(REQUEST_ID_HINT).append('\n');
         }
-        if (run.step() > 0 && run.pending() != null) text.append("# ").append(REQUEST_ID_HINT).append('\n');
         var latest = recentReview(run);
         String supplement = supplementaryReview(run, latest);
         if (skippedSteps.contains(run.step())) {
@@ -126,7 +123,7 @@ final class StudioReview {
                 case STOP -> "停下";
                 case PAUSE -> "暂停";
                 case RESUME -> "恢复";
-                case RECOVER -> "解除阻碍";
+                case RECOVER -> "准备重试";
                 case REPROVE -> LOCAL_REPROOF;
                 case REAUDIT -> "重核引用";
                 case DERIVE -> "A · 寻找衍生问题";
@@ -236,21 +233,21 @@ final class StudioReview {
         String reason = transportGap(history, index);
         if (reason.equals(BUDGET)) return " · 本机预算暂停";
         var issue = acceptedIssue(history, index, reason);
-        if (issue == Issue.UNKNOWN) return " · 缺完整答复或检索凭据，请核对授权和检索能力";
+        if (issue == Issue.UNKNOWN) return " · 缺完整答复或检索凭据，请核对账号和检索能力";
         if (issue != null) return " · " + issue.label();
         return switch (reason) {
             case "暂停前尚未发出请求", "停机前尚未发出请求" -> " · 尚未发出请求";
-            case "授权问题" -> " · 请核对授权问题";
-            case REFUSAL -> " · 请核对模型、方案授权及可用额度";
+            case "授权问题" -> " · 请核对原账号的登录状态和方案";
+            case REFUSAL -> " · 请核对模型、订阅及可用额度";
             // Historical saves may contain either of the two former interpreter diagnostics.
             case ReviewStage.PREPARATION_FAILED,
                     "审稿规范已变或评分工具不可用，请核对第 5 步所选规范、内置量表和 Python 环境。",
                     "审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。" ->
                     " · 请核对第 5 步所选规范和内置量表后恢复研究";
             case "缺少能交给复核人的匿名稿件。" -> " · 请备好同版匿名稿件再独立复核";
-            case "本轮规范或核准范围已变化，请重新核对后继续。" -> " · 规范或核准范围已变化，请重新核对并授权";
+            case "本轮规范或核准范围已变化，请重新核对后继续。" -> " · 规范或核准范围已变化，请核对本步规范和研究范围";
             case "本轮授权资料或规范已变化，请重新核对", "无法重新核对本轮授权或规范" ->
-                    " · 请重新核对本轮授权资料和规范";
+                    " · 请核对本轮研究资料和规范";
             case "本地准备未完成，请核对本步要求及稿件。" -> " · 请核对本步要求和本机稿件";
             case "人工已核实请求未受理" -> " · 已人工核实";
             case "人工已核实请求已受理但结果无法恢复" -> " · 已人工核实结果无法恢复";
@@ -311,8 +308,8 @@ final class StudioReview {
                     "无法核实回复事件的顺序。" + CHECK_CONNECTION;
             case INVALID_COMPLETION -> "无法确认本轮已正常完成。" + CHECK_CONNECTION;
             case INVALID_TOOL_CALL -> "请核对服务状态，并确认当前通道支持所需工具。" + REQUEST_ID_HINT;
-            case TOOL_FAILED -> "请核对本轮工具授权、工作副本和最新稿件，再决定是否恢复研究。";
-            default -> "请核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
+            case TOOL_FAILED -> "请核对本轮工具权限、工作副本和最新稿件，再决定是否重试。";
+            default -> CHECK_FILES;
         };
     }
 
@@ -329,7 +326,7 @@ final class StudioReview {
         return null;
     }
 
-    private static int lastResult(ResearchRun run) {
+    static int lastResult(ResearchRun run) {
         var history = run.history();
         boolean instructed = false;
         for (int i = history.size() - 1; i >= 0; i--) {
@@ -414,7 +411,7 @@ final class StudioReview {
 
     static List<String> guidance(ResearchRun run) {
         String rateLimit = StudioReviewBudget.rateLimit(run);
-        if (!rateLimit.isEmpty()) return List.of(rateLimit, CHECK_ACCOUNT, REAUTHORIZE);
+        if (!rateLimit.isEmpty()) return List.of(rateLimit, CHECK_ACCOUNT, ACCOUNT_BINDING);
         String citation = citationNotice(run);
         if (!citation.isEmpty()) {
             return List.of(citation + "。继续研究时，博士会重新核对逐字引文和精确页码。"
@@ -448,7 +445,7 @@ final class StudioReview {
                         hints.add("本机预算暂停不代表订阅额度耗尽。一轮研究可能用多次请求。");
                         if (run.step() == 5 || run.step() == 6) hints.add(StudioBudget.REVIEW_MINIMUM);
                         hints.add("到「更多功能 → 研究状态 → 研究预算」核对或调整全室和本篇上限。");
-                        hints.add("在「研究状态 → 用量记录」查明细。等并发请求结束或解决预算问题后，再选「已解除」。");
+                        hints.add("在「研究状态 → 用量记录」查明细。等并发请求结束或预算可用后再重试。");
                         return List.copyOf(hints);
                     }
                     if (event.action() == ResearchRun.Action.INTERRUPT) {
@@ -458,12 +455,12 @@ final class StudioReview {
                                     : "先前记录仍保留，请按本轮提示处理当前阻碍。";
                             return List.of(issue.acceptedGap(), "本轮已计次，不会自动重发。" + acceptedCheck(issue) + prior);
                         }
-                        String review = "本轮已受理但结果不完整。先核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
+                        String review = "本轮已受理但结果不完整。" + CHECK_FILES;
                         return run.step() > 0 && issue == Issue.UNKNOWN
-                                ? List.of(review, CHECK_ACCOUNT, REAUTHORIZE) : List.of(review);
+                                ? List.of(review, CHECK_ACCOUNT, ACCOUNT_BINDING) : List.of(review);
                     }
                     if (run.step() > 0 && (reason.equals(REFUSAL) || reason.equals("授权问题"))) {
-                        return List.of(CHECK_ACCOUNT, REAUTHORIZE);
+                        return List.of(CHECK_ACCOUNT, ACCOUNT_BINDING);
                     }
                     return List.of();
                 }
@@ -547,10 +544,10 @@ final class StudioReview {
                 && event.action() == ResearchRun.Action.BLOCK && event.report().meaning() == StepReport.Meaning.BLOCKED
                 && event.attempt() != null && event.attempt().revision().equals(event.report().revision())
                 && event.report().receipts().isEmpty() && event.report().localGaps().equals(List.of(gap))) {
-            String choice = run.phase() == ResearchRun.Status.LIMIT ? "续组" : "已解除";
+            String choice = run.phase() == ResearchRun.Status.LIMIT ? "续组" : RETRY;
             return LessonsStage.STORAGE_GAP + "请关闭占用文件的程序，核对游戏目录 paper_lessons_learned 下的本篇经验、"
                     + "README.md 和 paper_checklist.md。若已有记录损坏，先从备份恢复。"
-                    + "排除故障后，在「处理研究」选择「" + choice + "」。再次委托时会重新整理经验。";
+                    + "排除故障后选择「" + choice + "」。继续研究时会重新整理经验。";
         }
         if (step < 4 || step > 6) return "";
         if (step == 4 && PROOF_CONFLICT.equals(gap)) return PROOF_CONFLICT;
@@ -579,14 +576,14 @@ final class StudioReview {
             if (ReviewStage.revisionNotice(gap)) return gap;
             switch (gap) {
                 case REVISED + "已解除」并继续自动研究。", REVISED + "续组」并继续自动研究。" -> {
-                    return "修订后须重新形式化核验。人工接管时，" + CLAIMS + "重新完成全文核定，保存后再回「处理研究」。";
+                    return "修订后须重新形式化核验。人工接管时，" + CLAIMS + "重新完成全文核定，保存后继续研究。";
                 }
                 case "未取得与新稿和当前规范一致的完整 Lean 候选，请先核对本篇证明文件。" -> {
-                    return "新版缺少符合当前规范的完整 Lean 候选。点「打开目录」核对本篇 lean 下的声明和证明，再看「研究记录 → 形式化准备」。";
+                    return "新版缺少符合当前规范的完整 Lean 候选。点「打开论文目录」核对本篇 lean 下的声明和证明，再看「研究记录 → 形式化准备」。";
                 }
                 case "缺少本版正式编译记录，请先核对并重编。",
                         "本版正式稿 PDF 或构建记录无法核实，请核对存档后使用「正式排版」或「编辑正式稿」重新编译。" -> {
-                    return "正式稿 PDF 或构建记录待核实。核对存档后回研究桌，快速笔记点「正式排版」，正式稿点「编辑正式稿」重新编译。";
+                    return "正式稿 PDF 或构建记录待核实。请核对存档，在研究对话中请博士重新编译。";
                 }
             }
         }
@@ -611,11 +608,11 @@ final class StudioReview {
                             + "确认采用后把「启用候选」改为是。另行确认「全文核定」，保存后仍需本机重放。";
             case "无法新增或回读本版 Lean 候选。请检查本篇 Git 和已有候选，在「整理结论」核对后继续。",
                     EXISTING_PROOF + CHECKLIST, EXISTING_PROOF + CHECKLIST_WITH_SUPPLEMENTS ->
-                    CLAIMS + "检查已有候选与核定记录。点「打开目录」核对本篇 Lean 文件，保留原件。";
+                    CLAIMS + "检查已有候选与核定记录。点「打开论文目录」核对本篇 Lean 文件，保留原件。";
             case CHECKLIST_WITH_SUPPLEMENTS, "发现未登记的候选结论。请在「整理结论」逐项核对补项并重新全文核定。" ->
                     "人工接管时，" + CLAIMS + "逐条核对前提、证据位置和声明名，处理全部补项后将「全文核定」改为是并保存。";
             case "Solution 中有定理只写了 by，请为每条声明补齐证明策略。" ->
-                    "点「打开目录」检查 Solution.lean。每个定理的 by 后都要有证明策略，续行须缩进。";
+                    "点「打开论文目录」检查 Solution.lean。每个定理的 by 后都要有证明策略，续行须缩进。";
             case "原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。" ->
                     "本机比较未通过。核对本版导出、目标和公理清单，重新运行并保留完整报告。";
             case CHECKLIST, "本轮发现清单外的候选行，请对照原文复核漏项后重新核定。",
@@ -624,7 +621,7 @@ final class StudioReview {
                     "人工接管时，" + CLAIMS + "逐条核对前提、证据位置和声明名，确认无漏项后将「全文核定」改为是并保存。";
             case MISSING_CHALLENGE -> event.report().localGaps().stream().anyMatch(
                     value -> CHECKLIST.equals(value) || CHECKLIST_WITH_SUPPLEMENTS.equals(value))
-                    ? "人工接管时，点「打开目录」，先在本篇 lean 目录准备 Challenge.lean 独立声明和 Solution.lean 证明。"
+                    ? "人工接管时，点「打开论文目录」，先在本篇 lean 目录准备 Challenge.lean 独立声明和 Solution.lean 证明。"
                             + "重新打开「整理结论」，读取声明后才会显示「全文核定」。"
                     : "本版尚缺声明。可由自动研究准备 Challenge.lean 独立声明和 Solution.lean 证明，无需手改文件。";
             case "请在研究记录中固定本篇 Lean 版本。", "无法确认版本锁，请在研究记录中固定本篇 Lean 版本并重新核对。" ->
@@ -661,7 +658,7 @@ final class StudioReview {
                     "本版缺少有效的本机形式化补验。请先核对「形式化准备」和「数学结论 → 整理结论」。",
                     "本版需补验受影响的 Lean 和本机 Comparator 证明。" ->
                     "本版仍缺证明核验。先到「研究记录 → 形式化准备」检查工具链和材料。"
-                            + "委托有效、条件齐备时，可由自动研究补验。" + MANUAL_PROOF;
+                            + "材料和工具齐备后，博士会继续补验。" + MANUAL_PROOF;
             default -> "";
         };
     }
@@ -1064,17 +1061,15 @@ final class StudioReview {
                 + (interruption.isEmpty() ? "" : "# " + interruption + "\n")
                 + (mayHaveTwoRequests(run) ? requestOrder(run) : "")
                 + status.summary()
-                + "# 核对原请求的受理记录。断线、超时或没收到回复都不能证明未受理。\n"
+                + "# 原请求待核对。断线、超时或没收到回复都不能证明未受理。重发可能重复消耗用量。\n"
                 + "# " + REQUEST_ID_HINT + "\n"
                 + "# 只在首行填一项，保留其余说明。本次只更新本机记录，不会自动重发。\n"
                 + receiptChoices(run, status)
                 + (!run.unlimited() && run.pending().number() == run.groupLimit()
-                        ? "# 这是本组最后一个名额。若确认结果丢失，解除阻碍后还须决定" + limitOptions(run)
+                        ? "# 这是本组最后一个名额。若确认结果丢失，重试前还须决定" + limitOptions(run)
                                 + "。" + run.skipBlock() + "\n"
                         : "")
-                + (status.releaseBlock().isEmpty()
-                        ? "# 后两项都会进入等待处理状态。核实阻碍消除后，另点「处理研究」。\n"
-                        : "# 确认结果丢失后进入等待处理状态。核实阻碍消除后，另点「处理研究」。\n")
+                + "# 无法判断时请保留原请求。核实受理情况并结算后，才可回研究对话重试。\n"
                 + "# 记录 " + run.history().size() + " · 绑定 " + binding(run) + "\n";
     }
 
@@ -1100,6 +1095,8 @@ final class StudioReview {
         var choices = choices(run);
         if (choices.isEmpty()) throw new IllegalStateException("本次研究已经结束。");
         String selection = selection(form, template(run));
+        // Legacy local editors used this spelling. It never settles a pending receipt.
+        if (run.status() == ResearchRun.Status.BLOCKED && "已解除".equals(selection)) selection = RETRY;
         if ("跳过".equals(selection) && !run.skipBlock().isEmpty()) {
             throw new IllegalArgumentException(run.skipBlock());
         }
@@ -1134,8 +1131,7 @@ final class StudioReview {
 
     private static List<Choice> choices(ResearchRun run) {
         if (!run.canReaudit()) return standardChoices(run);
-        var again = new Choice("重核引用", "返回第 6 步，按现行规范从初核开始。保留原记录，旧结论不沿用。"
-                + "再次授权自动研究后才会发出请求。", ResearchRun::reaudit);
+        var again = new Choice("重核引用", "返回第 6 步，按现行规范从初核开始。保留原记录，旧结论不沿用。", ResearchRun::reaudit);
         if (run.status() == ResearchRun.Status.READY) return List.of(again);
         var choices = new java.util.ArrayList<>(standardChoices(run));
         choices.add(again);
@@ -1164,7 +1160,7 @@ final class StudioReview {
                     default -> "保留未核实项，进入第 " + (run.step() + 1) + " 步。";
                 }, ResearchRun::skip));
             }
-            case BLOCKED -> List.of(new Choice("已解除", "只清除阻碍，已用次数不变。",
+            case BLOCKED -> List.of(new Choice(RETRY, "仅在本机准备重试，保留已用次数，不发送请求。",
                     ResearchRun::recover), STOP);
             case COLLISION -> List.of(
                     new Choice("A", "撞题后保留原稿，从第 1 步另找衍生问题，重新查重。", ResearchRun::derive),

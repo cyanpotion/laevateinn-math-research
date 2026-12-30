@@ -164,7 +164,13 @@ final class StudioResearchTest {
                     StepReport.Check.OVERLAP, "revision", "review", "Section 2"))));
             var limit = sent.finish(id, StepReport.unverified("revision", "待补充"));
             var blocked = sent.reject(id, "无法完成");
+            assertEquals("处理撞题", StudioResearch.decisionLabel(collision));
+            assertEquals("调整轮次", StudioResearch.decisionLabel(limit));
+            assertEquals("查看阻碍", StudioResearch.decisionLabel(blocked));
             for (var run : List.of(collision, limit, blocked)) {
+                var hint = StudioResearch.guidance(run, false, true);
+                assertTrue(hint.contains(StudioResearch.decisionLabel(run)), hint);
+                assertFalse(hint.contains("处理研究") || hint.contains("已解除") || hint.contains("重新授权"));
                 s.run = run;
                 s.edition = 2;
                 s.kind = Notebook.Kind.NOTES;
@@ -255,6 +261,45 @@ final class StudioResearchTest {
         }
     }
 
+    @Test void onlyALiveActivityFromThisTurnShowsWaitingForAReply() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.paper = paper();
+            s.kind = Notebook.Kind.NOTES;
+            s.edition = 2;
+            var pending = ResearchRun.start("p", 1).dispatch("v2", "rules");
+            s.run = pending;
+            String line = "第 1 步 · 第 1 组 · 第 1 轮 · 检索文献";
+            assertProgressStatus(s, true, line, "等待回复", false);
+            assertProgressStatus(s, false, line, "原请求待核对", true);
+            for (String stale : List.of("", "等待调度", line.replace("1 步", "2 步"), line.replace("1 组", "2 组"),
+                    line.replace("1 轮", "2 轮"), line.replace("检索文献", " "))) {
+                assertProgressStatus(s, true, stale, "原请求待核对", false);
+            }
+            s.progress = "正在讨论";
+            assertProgressStatus(s, false, "", "原请求待核对", false);
+            s.progress = "";
+            s.edition = 1;
+            assertProgressStatus(s, false, "", "原请求待核对", false);
+            s.edition = 2;
+            s.run = pending.uncertain(pending.pending().id());
+            assertProgressStatus(s, true, line, "原请求待核对", false);
+            assertEquals(pending.pending(), s.run.pending());
+            assertEquals(0, s.run.used());
+        }
+    }
+
+    private static void assertProgressStatus(ResearchSession s, boolean active, String line, String label,
+                                             boolean reconcile) throws IOException {
+        var actual = new StudioCanvas();
+        var actions = paint(actual, () -> StudioResearch.paint(actual, s, active, line));
+        assertEquals(reconcile, actions.contains("reconcile"));
+        assertFalse(actions.contains("auto_start"));
+        var expected = new StudioCanvas();
+        paint(expected, () -> expected.lines("第 1 步  ·  " + label, 83, 293, 318, 18, 1, new Color(0x143e37)));
+        assertArrayEquals(expected.frame.getRGB(83, 278, 318, 27, null, 0, 318),
+                actual.frame.getRGB(83, 278, 318, 27, null, 0, 318));
+    }
+
     @Test void activeAutomationCannotRestartAndKeepsPauseAndDecisionControlsReachable() throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();
@@ -263,7 +308,7 @@ final class StudioResearchTest {
             s.edition = 2;
             var ready = ResearchRun.start("p", 4);
             var sent = ready.dispatch("version", "rules");
-            String progress = "正在核对草稿。".repeat(200);
+            String progress = "第 4 步 · 第 1 组 · 第 1 轮 · " + "正在核对草稿。".repeat(200);
             for (var run : List.of(ready, sent, sent.uncertain(sent.pending().id()), sent.pause(),
                     sent.reject(sent.pending().id(), "本机依赖待核实"))) {
                 s.run = run;
@@ -306,7 +351,7 @@ final class StudioResearchTest {
             s.edition = 2;
             s.run = pending;
             assertProofProgress(s, caption, "第 4 步 · 第 1 组 · 第 2 轮 · 独立复核全文、证明和本机执行结果");
-            assertProofProgress(s, caption, "第 4 步 · 第 18 组 · 第 3 轮 · 沿用第 2 版核验记录，正在独立复核全文和证明");
+            assertProofProgress(s, caption, "第 4 步 · 第 1 组 · 第 2 轮 · 沿用第 2 版核验记录，正在独立复核全文和证明");
             s.run = pending.finish(pending.pending().id(), checkedProof(second)).dispatch(second, "rules");
             assertProofProgress(s, "第 2 版已通过第 4 步，第 5 步同版审稿。", "第 5 步 · 第 1 组 · 第 2 轮 · 独立只读复核与公开检索");
         }
@@ -447,7 +492,7 @@ final class StudioResearchTest {
             var sent = group.dispatch("v1", "rules");
             var blocked = sent.interrupted(sent.pending().id(), "断线");
             assertEquals(used == 3, StudioResearch.guidance(blocked, false, true).contains("已达上限"));
-            assertEquals(used == 3, StudioTimeline.report(blocked).contains("解除后还须决定"));
+            assertEquals(used == 3, StudioTimeline.report(blocked).contains("继续前还须决定"));
             group = blocked.recover();
         }
         assertEquals("第2组　已计 3/3 轮", StudioResearch.attempts(group));
@@ -477,7 +522,7 @@ final class StudioResearchTest {
         var sent = ResearchRun.start("p", 4, 1).dispatch("version", "rules");
         var blocked = sent.interrupted(sent.pending().id(), "断线");
         assertTrue(StudioResearch.guidance(blocked, false, true).contains("已达上限"));
-        var limit = StudioReview.apply(blocked, StudioReview.template(blocked).replaceFirst("选择=", "选择=已解除"));
+        var limit = StudioReview.apply(blocked, StudioReview.template(blocked).replaceFirst("选择=", "选择=重试本轮"));
         assertEquals(ResearchRun.Status.LIMIT, limit.status());
         var ready = StudioReview.apply(limit, StudioReview.template(limit).replaceFirst("选择=", "选择=续组"));
         assertTrue(StudioResearch.guidance(ready, false, true).contains("未发送"));
@@ -607,7 +652,7 @@ final class StudioResearchTest {
                 var control = s.state().path("controls").valueStream()
                         .filter(c -> button.equals(c.path("id").asText())).findFirst().orElseThrow();
                 assertTrue(control.path("nativeOnly").asBoolean());
-                String choice = button.equals("reconcile") ? "确认结果丢失" : "已解除";
+                String choice = button.equals("reconcile") ? "确认结果丢失" : "重试本轮";
                 s.editor = (title, initial, accept) -> accept.accept(initial.replaceFirst("选择=", "选择=" + choice));
                 assertTrue(s.input("ui_click", JSON.createObjectNode().put("x", control.path("x").asInt())
                         .put("y", control.path("y").asInt())).path("ok").asBoolean());
@@ -673,8 +718,9 @@ final class StudioResearchTest {
                 harness == Notebook.Harness.CODEX ? StudioExecution.Mode.DIRECT : StudioExecution.Mode.CODEX);
 
         try (var s = new ResearchSession(home, profile, false)) {
-            for (String idButton : List.of("library", "book_0", "research_record")) {
+            for (String idButton : List.of("library", "book_0", "paper_tools", "research_record")) {
                 assertTrue(s.execute("press", JSON.createObjectNode().put("id", idButton)).path("ok").asBoolean());
+                if (idButton.equals("book_0")) assertEquals(ResearchSession.Screen.READER, s.screen);
             }
             assertEquals(ResearchSession.Screen.RESEARCH, s.screen);
             assertEquals(Notebook.Kind.COMPLETED, s.kind);

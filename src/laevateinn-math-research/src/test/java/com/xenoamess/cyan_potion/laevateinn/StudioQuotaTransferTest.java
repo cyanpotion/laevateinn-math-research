@@ -24,7 +24,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -77,10 +76,7 @@ class StudioQuotaTransferTest {
         roster.login(backup);
         roster.select(original);
         consent = new StudioConsent(profile);
-        var dialogs = new ArrayDeque<ResearchSession.Edit>();
-        consent.request(roster::profiles, (title, text, accept) -> dialogs.add(accept), reason -> fail(reason),
-                paper, "自动研究", draft, approved -> { });
-        dialogs.remove().accept(draft);
+        consent.bind(paper, StudioConsent.previewAccount(roster.profiles()), roster::profiles, () -> {});
         var pending = ResearchRun.start(paper, step, limit)
                 .dispatch(Stage.revisionOf(book, paper), "initial-rules");
         String id = pending.pending().id();
@@ -104,7 +100,7 @@ class StudioQuotaTransferTest {
         // Let the real scheduler start, but stop at the paper budget before any inference.
         room.budget.save(paper, room.budget.template(paper).replace("本篇累计请求=不限", "本篇累计请求=0"));
         budget = BudgetLog.load(profile);
-        for (String action : List.of("library", "book_0", "research_record")) {
+        for (String action : List.of("library", "book_0", "paper_tools", "research_record")) {
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", action)).path("ok").asBoolean());
         }
         assertUnchanged();
@@ -289,12 +285,19 @@ class StudioQuotaTransferTest {
         assertUnchanged();
     }
 
-    @Test void aDoubleClickOnTheDeskOnlyPreviewsAndAnInstructionKeepsTheInterruptedReceipt() throws Exception {
+    @Test void aDoubleClickOnlyPreviewsAndAnInstructionKeepsTheInterruptedReceipt() throws Exception {
         open(Action.INTERRUPT);
         room.execute("press", JSON.createObjectNode().put("id", "library"));
         room.execute("press", JSON.createObjectNode().put("id", "book_0"));
-        checkpoint = checkpoint.instruct("author", "Check the base case first.");
-        room.checkpoint(checkpoint);
+        String instruction = "Check the base case first.";
+        click("desk_input");
+        room.chatText(instruction);
+        click("desk_send");
+        checkpoint = checkpoint.instruct(room.run.instructions().getLast().id(), instruction);
+        assertUnchanged();
+        for (String id : List.of("paper_tools", "research_record")) {
+            assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean());
+        }
         var at = nativeControl("transfer_open");
         room.input("ui_click", at);
         assertNotNull(control("transfer_confirm"));

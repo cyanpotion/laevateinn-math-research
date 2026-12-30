@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioApprovalJourneyTest {
     private static final String QUESTION = "How many edges does a tree have?";
     private static final String DRAFT = "A singleton tree has no edges.";
+    private static final String DISCUSSION = QUESTION + "\n" + DRAFT + "\n" + "Check the opening conditions.\n".repeat(20);
     private static final String FIRST = "Private lab A", SECOND = "Private lab B";
     private static final String RISK = "风险　主笔命令以当前用户权限读写文件，可向外站发送资料。换号后可见本篇已有文件。";
 
@@ -39,6 +40,7 @@ final class StudioApprovalJourneyTest {
     private UUID owner, other;
     private ResearchRun initial;
     private byte[] mask;
+    private final ArrayDeque<String> accepted = new ArrayDeque<>();
 
     @BeforeEach void openPaper() throws Exception {
         var profile = home.resolve("profile");
@@ -141,10 +143,20 @@ final class StudioApprovalJourneyTest {
         assertTrue(BudgetLog.load(room.profile).receipts().isEmpty());
     }
 
+    // Individual transmissions still have a paged preview and a separate rebind confirmation.
+    // Starting automatic research bypasses these panels and cannot rebind an existing paper.
+    private void previewTransmission() throws IOException {
+        room.accountUpdate(() -> assertDoesNotThrow(() -> room.consent.request(room,
+                room.review("核对本次发送", false), initial.id(), "论文讨论", DISCUSSION, accepted::add)));
+        room.tick();
+        privatePreview();
+        assertTrue(accepted.isEmpty());
+    }
+
     @Test void deskPreviewLocksAutomationWhileLocalArrowsPageAndEscapeCancels() throws Exception {
         press("desk");
-        click("auto_start");
-        privatePreview();
+        nativePoint("auto_start");
+        previewTransmission();
         for (String key : List.of("ENTER", "SPACE", "RIGHT", "ESCAPE")) {
             assertThrows(IllegalArgumentException.class,
                     () -> room.execute("ui_key", JSON.createObjectNode().put("key", key)));
@@ -170,14 +182,19 @@ final class StudioApprovalJourneyTest {
         assertNull(control("approval_back"));
         key("ESCAPE");
         assertEquals(ResearchSession.Screen.DESK, room.screen);
+        assertTrue(accepted.isEmpty());
         unchanged(null);
     }
 
     @Test void changedPriorityCannotInheritAnOpenApproval() throws Exception {
-        click("auto_start");
-        privatePreview();
-        switchAccount();
+        try (var channel = new StudioChannel(room, initial.id(), room.profile, 70, 1)) {
+            assertTrue(channel.valid());
+            previewTransmission();
+            switchAccount();
+            assertFalse(channel.valid());
+        }
         click("approval_confirm");
+        assertTrue(accepted.isEmpty());
         unchanged(null);
     }
 
@@ -265,7 +282,10 @@ final class StudioApprovalJourneyTest {
                 String text = room.authorizationText(run, 70, channel);
                 assertTrue(text.contains("第 1 组最多 2 轮，已用 0 轮。新组默认 2 轮。"));
                 assertTrue(text.contains("预算不足、权限变化、撞题、遇到无法继续的阻碍或你暂停时会停下"));
-                assertTrue(text.contains("暂停后恢复或重启游戏须再次授权"));
+                assertTrue(text.contains("暂停时保留进度。重启后遇到未结请求会先核对回执。"));
+                assertTrue(text.contains("回到本篇研究对话插话"));
+                assertFalse(text.contains("暂停后恢复或重启游戏须再次授权"));
+                assertFalse(text.contains("原样确认即开始"));
                 assertEquals(step == 4, text.contains("即使不附带原账号的证明草稿"));
                 assertFalse(text.contains("次数用尽会停下"));
                 assertEquals(step == 7, text.contains("第 7 步达到本组轮次上限会停下"));
@@ -337,8 +357,7 @@ final class StudioApprovalJourneyTest {
     }
 
     private void openSecondConfirmation() throws IOException {
-        click("auto_start");
-        privatePreview();
+        previewTransmission();
         var first = nativePoint("approval_confirm");
         assertTrue(room.input("ui_click", first).path("ok").asBoolean());
         privatePreview();
@@ -353,16 +372,24 @@ final class StudioApprovalJourneyTest {
         openSecondConfirmation();
         room.advisor.login(other);
         click("approval_confirm");
+        assertTrue(accepted.isEmpty());
         unchanged(owner);
     }
 
-    @Test void onlyASeparateLocalConfirmationCanRebindAndStartTheScheduler() throws Exception {
+    @Test void startingCannotRebindAndConfirmingAnAccountChangeCannotStartResearch() throws Exception {
         prepareAccountChange();
+        click("auto_start");
+        assertTrue(room.message.contains("已关联其他账号"), () -> room.message);
+        unchanged(owner);
         openSecondConfirmation();
         click("approval_cancel");
+        assertTrue(accepted.isEmpty());
         unchanged(owner);
         openSecondConfirmation();
         click("approval_confirm");
+        assertEquals(List.of(DISCUSSION), List.copyOf(accepted));
+        unchanged(other);
+        click("auto_start");
         assertFalse(room.approval.showing());
         assertEquals(other, room.consent.binding(initial.id()));
         while (room.researchInProgress()) {

@@ -421,15 +421,16 @@ class StudioAccountsTest {
     }
 
     @Test
-    void pausedApprovalsShowTheRightNextButtonInTheSingleDialogueLine() {
+    void usagePauseShowsTheRightNextButtonInTheSingleDialogueLine() {
         var single = StudioAccounts.usagePauseHint(false);
         var batch = StudioAccounts.usagePauseHint(true);
         for (String hint : List.of(single, batch)) {
             assertTrue(hint.contains("用量暂停") && hint.contains("研究设置 → 账号管理") && hint.contains("核对后恢复"));
+            assertFalse(hint.contains("授权"));
             assertTrue(hint.length() * 21 <= 794 - 6);
         }
-        assertTrue(single.contains("自动研究") && single.contains("本篇") && !single.contains("批量授权"));
-        assertTrue(batch.contains("批量授权") && !batch.contains("自动研究"));
+        assertTrue(single.contains("本篇") && single.contains("继续研究"));
+        assertTrue(batch.contains("队列") && batch.contains("「开始研究」"));
     }
 
     @Test

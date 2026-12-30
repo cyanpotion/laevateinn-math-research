@@ -22,11 +22,12 @@ import static com.xenoamess.cyan_potion.laevateinn.SinglePaperSteeringJourneyTes
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
 import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 
 final class StudioResearchInstructionTest {
     @ParameterizedTest @ValueSource(booleans = {false, true}) @Timeout(45)
-    void aRoundEndingWhileTypingRequiresFreshConfirmationWithoutLosingTheNote(
+    void aRoundEndingWhileTypingKeepsTheDraftAndOneEnterRecordsItLocally(
             boolean processUpdates, @TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
         new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
@@ -54,34 +55,38 @@ final class StudioResearchInstructionTest {
             click(room, "library");
             click(room, "book_0");
             click(room, "auto_start");
-            click(room, "approval_confirm");
+            assertFalse(room.approval.showing());
             String note = "请先核对单顶点的情形。";
             try (var pending = requests.poll(15, TimeUnit.SECONDS)) {
                 assertNotNull(pending);
                 pending.getRequestBody().readAllBytes();
-                click(room, "note");
-                room.chatText("C:\\synthetic\\private.txt");
-                click(room, "form_confirm");
-                assertTrue(room.formOpen(), () -> room.message);
+                click(room, "desk_input");
+                String privatePath = "C:\\synthetic\\private.txt";
+                room.chatText(privatePath);
+                room.chatKey(GLFW_KEY_ENTER, 0);
+                assertEquals(privatePath, room.conversation.current(room).composer.text());
+                assertFalse(room.state().toString().contains("private.txt"));
                 assertTrue(book.run(id).orElseThrow().instructions().isEmpty());
                 room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
                 room.chatText(note);
+                assertEquals(note, room.conversation.current(room).composer.text());
                 pending.sendResponseHeaders(400, -1);
             }
             while (room.automating()) {
                 if (processUpdates) room.tick();
                 Thread.sleep(5);
             }
-            // A native click can precede the next frame, even after the grant has closed.
+            // Enter can precede the next frame, even after the worker has closed the turn.
             if (processUpdates) room.tick();
-            click(room, "form_confirm");
-            assertTrue(room.formOpen(), () -> room.message);
+            assertEquals(note, room.conversation.current(room).composer.text());
             assertTrue(book.run(id).orElseThrow().instructions().isEmpty());
-            click(room, "form_confirm");
-            assertFalse(room.formOpen(), () -> room.message);
+            room.chatKey(GLFW_KEY_ENTER, 0);
+            assertFalse(room.conversation.current(room).composer.hasContent());
             room.tick();
             var reopened = new Notebook(home, profile).run(id).orElseThrow();
             assertEquals(List.of(note), reopened.instructions().stream().map(ResearchRun.Instruction::text).toList());
+            assertTrue(room.deskTimes.containsKey(reopened.instructions().getFirst().id()));
+            assertEquals(reopened, room.run);
             assertTrue(StudioTimeline.report(reopened).contains("仅本地记录"));
             assertTrue(requests.isEmpty());
         } finally {

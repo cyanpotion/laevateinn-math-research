@@ -73,7 +73,7 @@ final class StudioDiscussionTransferTest {
         assertThrows(IOException.class, room.codex::verified);
         assertTrue(advisor.followPriority());
         assertEquals(original, advisor.selectedAccount().orElseThrow());
-        for (String id : List.of("library", "book_0")) press(id);
+        for (String id : List.of("library", "book_0", "paper_tools", "manuscript")) press(id);
         room.editor = (title, initial, submit) -> {
             assertTrue(initial.contains(DRAFT));
             assertTrue(initial.contains("未授权的旧指令"));
@@ -145,30 +145,31 @@ final class StudioDiscussionTransferTest {
         assertTrue(room.advisor.profiles().getFirst().usageLimited());
     }
 
-    @Test void cancellingDiscussionTransferKeepsResearchAndTransferReachableOnBothPages() throws Exception {
+    @Test void cancellingDiscussionTransferPreventsAnImplicitOwnerChangeFromEitherPage() throws Exception {
         stopped(STEERING, PARTIAL, true);
         click("transfer_open");
         click("transfer_cancel");
         press("back");
-        room.editor = room.approval;
         for (var page : List.of(ResearchSession.Screen.DESK, ResearchSession.Screen.RESEARCH)) {
-            if (page == ResearchSession.Screen.RESEARCH) press("research_record");
+            if (page == ResearchSession.Screen.RESEARCH) {
+                press("paper_tools");
+                press("research_record");
+                assertNotNull(control("target_rate"));
+            }
             assertEquals(page, room.screen);
-            assertNotNull(control("target_rate"));
             click("auto_start");
-            click("approval_confirm");
-            assertTrue(room.approval.showing(), "Switching accounts requires separate approval");
-            click("approval_cancel");
+            assertFalse(room.approval.showing());
             assertIdle(original);
-            click("transfer_open");
-            assertTrue(room.handoff.showing());
-            click("transfer_cancel");
         }
+        click("transfer_open");
+        assertTrue(room.handoff.showing());
+        click("transfer_cancel");
+        assertIdle(original);
         assertTrue(ledger.pending(backup, paper).isEmpty());
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
-    void previewAndCancelThenConfirmFromTheDesk(boolean accepted) throws Exception {
+    void previewAndCancelThenConfirmFromTheResearchRecord(boolean accepted) throws Exception {
         var interrupted = stopped(accepted ? STEERING : "", accepted ? PARTIAL : "", accepted);
         String material = interrupted.material();
         assertTrue(material.contains(QUESTION));
@@ -197,7 +198,10 @@ final class StudioDiscussionTransferTest {
 
         press("back");
         assertEquals(ResearchSession.Screen.DESK, room.screen);
+        press("paper_tools");
+        press("manuscript");
         assertNotNull(control("codex"), "Keep the receipt check and a fresh discussion reachable");
+        press("research_record");
         click("transfer_open");
         click("transfer_confirm");
         assertEquals(ResearchSession.Screen.REPLY, room.screen);

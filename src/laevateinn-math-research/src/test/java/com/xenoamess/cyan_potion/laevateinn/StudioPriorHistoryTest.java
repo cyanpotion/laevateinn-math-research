@@ -109,7 +109,12 @@ final class StudioPriorHistoryTest {
         var profile = home.resolve("player");
         var advisor = SyntheticAdvisor.open(home, profile, (owner, browser) -> fail("Unexpected login"));
         try (var room = new ResearchSession(home, profile, false, advisor)) {
-            for (var action : List.of("library", "book_0", "research_record", "timeline")) press(room, action);
+            var origin = nextStep == 2 ? ResearchSession.Screen.RESEARCH : ResearchSession.Screen.PAPER_TOOLS;
+            for (var action : List.of("library", "book_0", nextStep == 2 ? "research_record" : "paper_tools")) {
+                press(room, action);
+            }
+            assertEquals(origin, room.screen);
+            press(room, "timeline");
             while (!room.progress.isEmpty()) {
                 room.tick();
                 Thread.sleep(5);
@@ -124,7 +129,7 @@ final class StudioPriorHistoryTest {
             }
             assertTrue((room.reportPage + 1) * StudioOpeningPages.ROWS >= report.lines().count());
             press(room, "report_close");
-            assertEquals(ResearchSession.Screen.RESEARCH, room.screen);
+            assertEquals(origin, room.screen);
             assertEquals(before, book.run(id).orElseThrow());
             return report;
         }

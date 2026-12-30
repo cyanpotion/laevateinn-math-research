@@ -33,9 +33,18 @@ class StudioDecisionCommandsTest {
                 : StudioReview.apply(stored, form)).status());
         try (var room = new ResearchSession(home, profile, false)) {
             room.editor = (title, text, accept) -> fail("Remote input reached a desktop decision dialog");
-            for (String action : List.of("library", "book_0", "research_record")) {
+            for (String action : List.of("library", "book_0")) {
                 room.execute("press", JSON.createObjectNode().put("id", action));
             }
+            String shortcut = receipt ? "desk_receipt" : "desk_decide";
+            var primary = room.state().path("controls").valueStream()
+                    .filter(c -> shortcut.equals(c.path("id").asText())).findFirst().orElseThrow();
+            assertTrue(primary.path("nativeOnly").asBoolean());
+            assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", shortcut)));
+            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", JSON.createObjectNode()
+                    .put("x", primary.path("x").asInt()).put("y", primary.path("y").asInt())));
+            assertEquals(stored, notebook.run(id).orElseThrow());
+            room.execute("press", JSON.createObjectNode().put("id", "research_record"));
             var control = room.state().path("controls").valueStream()
                     .filter(c -> button.equals(c.path("id").asText())).findFirst().orElseThrow();
             assertTrue(control.path("nativeOnly").asBoolean());

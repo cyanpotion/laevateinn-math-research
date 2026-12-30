@@ -191,7 +191,7 @@ final class StudioStepChecklist {
             }
         }
         return reason + "\n  " + (run.hold() == ResearchRun.Hold.NONE ? "在" : "恢复后再到")
-                + "「研究记录 → 处理研究」选「A」从第 1 步另找衍生问题并重新查重，或选「C」结束本篇，记为失败，不上架。"
+                + "「研究记录 → 处理撞题」选「A」从第 1 步另找衍生问题并重新查重，或选「C」结束本篇，记为失败，不上架。"
                 + "两种选择都保留原稿和证据。";
     }
 
@@ -204,7 +204,7 @@ final class StudioStepChecklist {
         return hold + switch (run.phase()) {
             case READY -> run.gaps().isEmpty() || !StudioReview.transportNotice(run).isEmpty()
                     ? "当前步骤，等待派发" : "当前步骤，待补核";
-            case PENDING -> "已预留请求，等待回执";
+            case PENDING -> "已预留请求，尚无回执";
             case UNKNOWN -> "送达情况未知，先核对记录";
             case BLOCKED -> "有阻碍待处理";
             case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步"

@@ -24,7 +24,7 @@ final class StudioApproval implements ResearchSession.Prompt {
                 独立审稿和盲核无 Shell，本机正式验收仍在离线隔离环境中进行。
                 """ + rounds + """
                 预算不足、权限变化、撞题、遇到无法继续的阻碍或你暂停时会停下。
-                暂停后恢复或重启游戏须再次授权。""";
+                暂停时保留进度。重启后遇到未结请求会先核对回执。""";
     }
 
     private final Consumer<Runnable> onGameThread;

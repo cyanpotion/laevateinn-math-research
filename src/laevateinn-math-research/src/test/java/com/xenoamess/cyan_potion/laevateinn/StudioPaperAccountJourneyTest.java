@@ -20,29 +20,23 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** The real queue, paper checkpoint and per-paper confirmation on two synthetic loopback registrations. */
+/** The real queue, paper checkpoint and explicit account transfers on two synthetic loopback registrations. */
 @Timeout(180)
 class StudioPaperAccountJourneyTest {
     private static final String FIRST = "How many leaves can a binary tree of height seven have?";
     private static final String SECOND = "Which polygons tile the plane by translations?";
-    private record Prompt(String title, String text, Consumer<String> submit) {
-        void approve() { submit.accept(text); }
-    }
     private record Call(String authorization, JsonNode body) {}
-    private final ArrayDeque<Prompt> prompts = new ArrayDeque<>();
     private final List<Call> calls = new CopyOnWriteArrayList<>();
     private final CompletableFuture<Void> rejectOpening = new CompletableFuture<>();
     private final CompletableFuture<Void> finishRetry = new CompletableFuture<>();
@@ -91,7 +85,18 @@ class StudioPaperAccountJourneyTest {
         var control = room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").textValue()))
                 .findFirst().orElseThrow(() -> new AssertionError(id + " on " + room.screen + " " + room.message));
         var point = JSON.createObjectNode().put("x", control.path("x").intValue()).put("y", control.path("y").intValue());
+        if (id.equals("queue_start") || id.equals("auto_start") || id.equals("desk_retry") || id.equals("transfer_confirm")) {
+            assertTrue(control.path("nativeOnly").asBoolean(), id);
+            assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", id)));
+            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point));
+        }
         assertTrue(room.input("ui_click", point).path("ok").asBoolean(), id);
+    }
+
+    private static void openRecord(ResearchSession room, int index) {
+        click(room, "queue_paper_" + index);
+        click(room, "paper_tools");
+        click(room, "research_record");
     }
 
     private static void saveAccountChange(ResearchSession room, String id) throws InterruptedException {
@@ -105,7 +110,10 @@ class StudioPaperAccountJourneyTest {
             throws IOException, InterruptedException {
         advisor.login(advisor.addAccount("甲"));
         advisor.login(advisor.addAccount("乙"));
-        return new ResearchSession(home, profile, true, advisor);
+        var room = new ResearchSession(home, profile, true, advisor);
+        room.editor = (title, text, submit) -> fail("Unexpected prompt: " + title);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
+        return room;
     }
 
     private static void await(ResearchSession room, BooleanSupplier done) throws InterruptedException {
@@ -142,9 +150,7 @@ class StudioPaperAccountJourneyTest {
         return server;
     }
 
-    private void approveQueue(ResearchSession room, UUID owner) throws Exception {
-        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
-        room.editor = (title, text, submit) -> prompts.add(new Prompt(title, text, submit));
+    private void startQueue(ResearchSession room, UUID owner) throws Exception {
         settle(room, owner);
         click(room, "pool");
         room.execute("add_topic", JSON.createObjectNode().put("title", "Tree leaves").put("question", FIRST));
@@ -153,11 +159,64 @@ class StudioPaperAccountJourneyTest {
         click(room, "queue_open");
         click(room, "queue_add_all");
         click(room, "queue_start");
-        var batch = prompts.remove();
-        assertTrue(batch.title().contains("甲"));
-        assertTrue(batch.text().contains(FIRST) && batch.text().contains(SECOND));
+        assertFalse(room.approval.showing());
+        assertTrue(room.queue.active(), () -> room.message);
         assertTrue(calls.isEmpty());
-        batch.approve();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void oneDesktopClickStartsTheCardOrContinuesALocalPaperExactlyOnce(boolean alreadyCreated, @TempDir Path home)
+            throws Exception {
+        var profile = home.resolve("profile");
+        var server = startServer(home, profile, 1);
+        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+             var room = openWithLogins(home, profile, advisor)) {
+            var owner = advisor.profiles().getFirst().id();
+            var backup = advisor.profiles().getLast().id();
+            settle(room, owner);
+            click(room, "pool");
+            room.execute("add_topic", JSON.createObjectNode().put("title", "Tree leaves").put("question", FIRST));
+            if (alreadyCreated) {
+                room.execute("press", JSON.createObjectNode().put("id", "start"));
+                assertEquals(Status.READY, room.run.status());
+                assertNull(room.consent.binding(room.paper.id()));
+                assertFalse(room.researchInProgress());
+                assertTrue(calls.isEmpty());
+                click(room, "auto_start");
+            } else {
+                click(room, "start");
+            }
+            assertFalse(room.approval.showing());
+            String paper = room.paper.id();
+            assertEquals(owner, room.consent.binding(paper));
+            await(room, () -> !calls.isEmpty());
+            assertIsolated(calls.getFirst(), owner, FIRST, SECOND);
+
+            // Reopening the card during its first turn must reuse the existing request.
+            click(room, "pool");
+            click(room, "deck_row_0");
+            click(room, "start");
+            assertEquals(paper, room.paper.id());
+            assertEquals(1, room.delegatedPapers());
+            rejectOpening.complete(null);
+            settle(room, backup);
+            assertEquals(1, calls.size());
+            assertEquals(1, room.notebook.store().list().size());
+            var blocked = room.notebook.run(paper).orElseThrow();
+            assertEquals(Status.BLOCKED, blocked.status());
+            // An ordinary retry cannot give the backup access or discard the option to transfer.
+            click(room, "desk_retry");
+            assertFalse(room.researchInProgress());
+            assertFalse(room.approval.showing());
+            assertEquals(blocked, room.notebook.run(paper).orElseThrow());
+            assertEquals(owner, room.consent.binding(paper));
+            assertEquals(1, calls.size());
+            assertEquals(1, BudgetLog.load(profile).receipts().size());
+        } finally {
+            rejectOpening.complete(null);
+            finishRetry.complete(null);
+            server.stop(0);
+        }
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
@@ -169,7 +228,7 @@ class StudioPaperAccountJourneyTest {
              var room = openWithLogins(home, profile, advisor)) {
             var a = advisor.profiles().getFirst().id();
             var b = advisor.profiles().getLast().id();
-            approveQueue(room, a);
+            startQueue(room, a);
             var associations = profile.resolve("send-accounts.json");
             byte[] original = Files.readAllBytes(associations);
             var approved = JSON.readValue(original, ObjectNode.class);
@@ -181,7 +240,7 @@ class StudioPaperAccountJourneyTest {
             assertTrue(calls.getFirst().body().at("/input/0/content").asText().contains(FIRST));
             assertFalse(calls.getFirst().body().toString().contains(SECOND));
 
-            // One paper is in flight and the other still waits for a slot under the same approval.
+            // One paper is in flight and the other still waits for a slot with the same owner.
             click(room, "settings");
             click(room, "accounts");
             saveAccountChange(room, "account_up_1");
@@ -212,35 +271,25 @@ class StudioPaperAccountJourneyTest {
             click(room, "pool");
             click(room, "queue_open");
             click(room, "queue_start");
-            assertTrue(room.message.contains("逐篇复核") && room.message.contains("写论文"), room.message);
-            assertTrue(prompts.isEmpty());
-            click(room, "queue_paper_0");
-            click(room, "research_record");
-            click(room, "manual_review");
-            var decision = prompts.remove();
-            decision.submit().accept(decision.text().replaceFirst("选择=", "选择=已解除"));
-            assertEquals(Status.READY, room.run.status());
-            assertEquals(1, calls.size());
-            click(room, "auto_start");
-            var preview = prompts.remove();
-            assertTrue(preview.title().contains("乙"));
-            assertTrue(preview.text().contains(FIRST));
-            assertFalse(preview.text().contains(SECOND));
-            preview.approve();
-            var cancelled = prompts.remove();
-            assertTrue(cancelled.title().contains("新账号"));
-            cancelled.submit().accept(cancelled.text() + "取消");
+            assertTrue(room.message.contains("逐篇复核"), room.message);
+            assertFalse(room.queue.active());
+            assertFalse(room.approval.showing());
+            openRecord(room, 0);
+            assertEquals(blocked, room.run);
+            click(room, "transfer_open");
+            assertTrue(room.handoff.showing());
+            click(room, "transfer_cancel");
+            assertFalse(room.handoff.showing());
             settle(room, b);
+            assertEquals(blocked, room.notebook.run(paper).orElseThrow());
             assertArrayEquals(original, Files.readAllBytes(associations));
             assertEquals(1, calls.size());
 
-            click(room, "auto_start");
-            prompts.remove().approve();
-            var confirmation = prompts.remove();
-            assertTrue(confirmation.text().contains("乙"));
+            click(room, "transfer_open");
+            assertTrue(room.handoff.showing());
             assertEquals(1, calls.size());
             assertArrayEquals(original, Files.readAllBytes(associations));
-            confirmation.approve();
+            click(room, "transfer_confirm");
             await(room, () -> calls.size() >= 2);
             assertTrue(advisor.profiles().getLast().usageLimited());
             if (restoreFirst) {
@@ -282,7 +331,7 @@ class StudioPaperAccountJourneyTest {
         }
     }
 
-    @Test void twoRejectedPapersNeedIndependentApprovalEvenWithOneBackup(@TempDir Path home) throws Exception {
+    @Test void twoRejectedPapersNeedIndependentTransfersEvenWithOneBackup(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
         var server = startServer(home, profile, 2);
         finishRetry.complete(null);
@@ -290,7 +339,7 @@ class StudioPaperAccountJourneyTest {
              var room = openWithLogins(home, profile, advisor)) {
             var a = advisor.profiles().getFirst().id();
             var b = advisor.profiles().getLast().id();
-            approveQueue(room, a);
+            startQueue(room, a);
             await(room, () -> calls.size() >= 2);
             assertEquals(2, calls.size());
             assertTrue(calls.stream().allMatch(c -> ("Bearer synthetic-" + a).equals(c.authorization())));
@@ -300,8 +349,7 @@ class StudioPaperAccountJourneyTest {
             assertTrue(advisor.profiles().getFirst().usageLimited());
             assertEquals(2, room.notebook.store().list().size());
             click(room, "queue_refresh");
-            click(room, "queue_paper_0");
-            click(room, "research_record");
+            openRecord(room, 0);
             var first = room.run.id();
             assertEquals(Status.BLOCKED, room.run.status());
             var second = room.notebook.store().list().stream().map(p -> p.id()).filter(id -> !first.equals(id))
@@ -325,8 +373,7 @@ class StudioPaperAccountJourneyTest {
 
             click(room, "pool");
             click(room, "queue_open");
-            click(room, "queue_paper_1");
-            click(room, "research_record");
+            openRecord(room, 1);
             assertEquals(previous, room.run);
             click(room, "transfer_open");
             // A second window disables the recipient between preview and confirmation.
@@ -351,8 +398,7 @@ class StudioPaperAccountJourneyTest {
             assertEquals(ledger, BudgetLog.load(profile));
             click(room, "pool");
             click(room, "queue_open");
-            click(room, "queue_paper_1");
-            click(room, "research_record");
+            openRecord(room, 1);
             click(room, "transfer_open");
             assertEquals(3, calls.size());
             assertEquals(a, room.consent.binding(second));

@@ -57,6 +57,13 @@ final class StudioArticleRecoveryTest {
         click("library");
         click("book_0");
         assertEquals(formal, room.formalArticle);
+        manuscript();
+    }
+
+    private void manuscript() {
+        click("paper_tools");
+        click("manuscript");
+        assertTrue(room.manuscriptTools);
     }
 
     private ObjectNode point(String id) {
@@ -127,6 +134,7 @@ final class StudioArticleRecoveryTest {
         assertEquals(new Draft(CANDIDATE.title(), CANDIDATE.body() + " Corrected."),
                 room.notebook.draft(id, 2).orElseThrow());
         assertEquals(run, room.notebook.run(id).orElseThrow());
+        manuscript();
         click("edit");
         assertFalse(room.picker.showing());
         assertTrue(initial.endsWith(" Corrected."));

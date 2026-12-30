@@ -62,7 +62,7 @@ final class StudioInterventionTest {
         var sent = openPaper(ResearchRun.UNLIMITED).dispatch("v1", "rules");
         var run = sent.reject(sent.pending().id(), "需要核对授权");
         assertEquals(ResearchRun.Status.BLOCKED, run.status());
-        verifyDecision(run, "已解除", run.recover());
+        verifyDecision(run, "重试本轮", run.recover());
     }
 
     private void verifyDecision(ResearchRun before, String selection, ResearchRun expected) throws IOException {
@@ -79,18 +79,30 @@ final class StudioInterventionTest {
             assertEquals(before, notebook().run(before.id()).orElseThrow());
             if (session.state().path("versions").intValue() > 1) {
                 press(session, "desk");
+                press(session, "reader");
                 press(session, "older");
+                assertEquals(ResearchSession.Screen.READER, session.screen);
+                press(session, "paper_tools");
                 press(session, "research_record");
                 assertEquals(1, session.state().path("edition").intValue());
                 assertTrue(manualReview(session.state()).isEmpty());
+                assertEquals(before, notebook().run(before.id()).orElseThrow());
             }
         }
 
-        // Exercise the local form parser directly, without opening Swing or writing to session fields.
-        var desk = notebook();
-        var saved = desk.run(before.id()).orElseThrow();
-        String form = StudioReview.template(saved).replaceFirst("选择=", "选择=" + selection);
-        desk.saveRun(saved.id(), StudioReview.apply(saved, form));
+        try (var local = new ResearchSession(home, home.resolve("profile"), false)) {
+            openRecord(local, before);
+            var control = manualReview(local.state()).orElseThrow();
+            local.editor = (title, form, confirm) -> {
+                assertTrue(title.contains(StudioResearch.decisionLabel(before)));
+                assertEquals(StudioReview.template(before), form);
+                confirm.accept(form.replaceFirst("选择=", "选择=" + selection));
+            };
+            assertTrue(local.input("ui_click", JSON.createObjectNode().put("x", control.path("x").asInt())
+                    .put("y", control.path("y").asInt())).path("ok").asBoolean());
+            assertEquals(expected, local.run);
+            assertFalse(local.researchInProgress());
+        }
         assertEquals(expected, notebook().run(before.id()).orElseThrow());
         try (var reopened = new ResearchSession(home, home.resolve("profile"), false)) {
             openRecord(reopened, expected);

@@ -261,7 +261,7 @@ final class StudioDeskReviewProgressTest {
         var sent = ready.dispatch(EDITION, "rules");
         assertEquals("已委托，等待派发", StudioDesk.deskStatus(ready, true));
         assertEquals("本轮审稿中", StudioDesk.deskStatus(sent, true));
-        assertEquals("等待回复", StudioDesk.deskStatus(sent, false));
+        assertEquals("原请求待核对", StudioDesk.deskStatus(sent, false));
         assertEquals("已暂停", StudioDesk.deskStatus(sent.pause(), true));
         String independent = TURN + "独立只读复核与公开检索";
         assertEquals(TURN + "独审进行中 · 只读复核与公开检索", StudioDesk.reviewActivity(sent, independent));
@@ -323,7 +323,8 @@ final class StudioDeskReviewProgressTest {
                     desk.frame.getRGB(764, 640, 594, 80, null, 0, 594));
             assertTrue(Arrays.stream(desk.frame.getRGB(964, 578, 394, 52, null, 0, 394)).anyMatch(px -> px != 0));
             assertTrue(Arrays.stream(desk.frame.getRGB(1360, 570, 80, 150, null, 0, 80)).allMatch(px -> px == 0));
-            assertNotNull(desk.find("note"));
+            assertNotNull(desk.find("manuscript_back"));
+            assertNull(desk.find("note"));
             assertNotNull(desk.find("pause"));
         } finally {
             desk.g.dispose();

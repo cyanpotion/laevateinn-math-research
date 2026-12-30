@@ -7,9 +7,9 @@ import java.awt.RenderingHints;
 import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 
-/** The rendered page fits the reader at 100%. All scroll offsets are in displayed pixels. */
+/** The page fits the reader's width at 100%. All scroll offsets are in displayed pixels. */
 final class StudioReader {
-    private static final int WIDTH = 1080, HEIGHT = 620, TOP = 109;
+    private static final int WIDTH = 1080, HEIGHT = 620, TOP = 109, DESK_TOP = 170;
     private static final int FIT = 100, ZOOM_STEP = 10;
     static final int STRIDE = 40;
     private static final Color INK = new Color(0x143E37);
@@ -39,9 +39,24 @@ final class StudioReader {
         return Math.clamp(page.row(baseline) - HEIGHT / 2, 0, page.limit());
     }
 
+    private static int wholeZoom(BufferedImage pdf) {
+        // A tall page may need less than one manual zoom step to fit.
+        long height = (long) pdf.getHeight() * Math.min(WIDTH, pdf.getWidth());
+        int zoom = Math.clamp((long) HEIGHT * FIT * pdf.getWidth() / height, 1, FIT);
+        // The displayed height rounds to a whole pixel, as in Page.scaled.
+        return zoom < FIT && Page.scaled(pdf, zoom + 1).limit() == 0 ? zoom + 1 : zoom;
+    }
+
+    static void whole(ResearchSession s) {
+        if (s.pdf == null || s.reading != null) return;
+        s.readZoom = wholeZoom(s.pdf);
+        s.readOffset = 0;
+    }
+
     static void zoom(ResearchSession s, int direction) {
         if (s.pdf == null || s.reading != null) return;
-        int zoom = direction == 0 ? FIT : Math.clamp(s.readZoom + Integer.signum(direction) * ZOOM_STEP, ZOOM_STEP, FIT);
+        int min = StudioDeskPdf.active(s) ? Math.min(wholeZoom(s.pdf), ZOOM_STEP) : ZOOM_STEP;
+        int zoom = direction == 0 ? FIT : Math.clamp(s.readZoom + Integer.signum(direction) * ZOOM_STEP, min, FIT);
         var before = Page.scaled(s.pdf, s.readZoom);
         var after = Page.scaled(s.pdf, zoom);
         // When the whole page is visible, its centre is also the centre of the viewport.
@@ -62,17 +77,20 @@ final class StudioReader {
             s.reading.paint(c, s);
             return;
         }
-        c.button("reader_close", "关闭阅读", 1276, 113, 104, 40, true, false);
-        c.title("论文阅读", 64, 135, 22, INK);
-        if (s.pdf == null || s.page < 0 || s.page >= s.pages) {
-            c.text("当前没有可阅读的书页。", 610, 426, 20, INK);
-            return;
+        boolean desk = StudioDeskPdf.active(s);
+        boolean visible = s.pdf != null && s.page >= 0 && s.page < s.pages;
+        if (desk) StudioDeskPdf.paint(c, s, visible);
+        else {
+            c.button("reader_close", "关闭阅读", 1276, 113, 104, 40, true, false);
+            c.title("论文阅读", 64, 135, 22, INK);
+            if (!visible) c.text("当前没有可阅读的书页。", 610, 426, 20, INK);
         }
+        if (!visible) return;
 
         var page = Page.scaled(s.pdf, s.readZoom);
         int limit = page.limit();
         int offset = Math.clamp(s.readOffset, 0, limit);
-        drawPage(c.g, s.pdf, page, offset, s.readTools.baseline(s.page));
+        drawPage(c.g, s.pdf, page, offset, s.readTools.baseline(s.page), desk ? DESK_TOP : TOP);
         c.text("第 " + s.edition + " 版", 64, 217, 16, INK);
         c.g.setColor(RULE);
         for (int y : new int[]{193, 259, 495, 654}) c.g.drawLine(61, y, 163, y);
@@ -84,19 +102,23 @@ final class StudioReader {
         if (s.page + 1 < s.pages) c.button("next", "下一页", 1276, 354, 104, 38, false, false);
         if (offset > 0) c.button("scroll_up", "上移", 1276, 400, 48, 38, false, false);
         if (offset < limit) c.button("scroll_down", "下移", 1332, 400, 48, 38, false, false);
-        zoomTools(c, s.readZoom);
-        editionTools(c, s);
+        zoomTools(c, s.readZoom, desk ? wholeZoom(s.pdf) : 0);
+        if (!desk) editionTools(c, s);
         s.readTools.paint(c, s);
     }
 
-    private static void zoomTools(StudioCanvas c, int zoom) {
+    private static void zoomTools(StudioCanvas c, int zoom, int whole) {
         String label = "缩放 " + zoom + "%";
         c.text(label, 1328 - c.width(label, 17) / 2, 467, 17, INK);
-        if (zoom > ZOOM_STEP) c.button("reader_zoom_out", "−", 1276, 474, 48, 36, false, false);
+        int min = whole > 0 ? Math.min(whole, ZOOM_STEP) : ZOOM_STEP;
+        if (zoom > min) c.button("reader_zoom_out", "−", 1276, 474, 48, 36, false, false);
         else c.disabledButton("−", 1276, 474, 48, 36);
         if (zoom < FIT) c.button("reader_zoom_in", "+", 1332, 474, 48, 36, false, false);
         else c.disabledButton("+", 1332, 474, 48, 36);
-        c.button("reader_fit", "适宽 100%", 1276, 518, 104, 36, zoom == FIT, false);
+        if (whole > 0) {
+            c.button("reader_fit", "适宽", 1276, 518, 48, 36, zoom == FIT, false);
+            c.button("reader_whole", "整页", 1332, 518, 48, 36, zoom == whole && zoom != FIT, false);
+        } else c.button("reader_fit", "适宽 100%", 1276, 518, 104, 36, zoom == FIT, false);
         c.text("Ctrl+滚轮缩放", 62, 514, 15, INK);
     }
 
@@ -139,10 +161,10 @@ final class StudioReader {
         c.button("folder", imported ? "副本目录" : "论文目录", 1276, 676, 104, 40, false, true);
     }
 
-    private static void drawPage(Graphics2D canvas, BufferedImage pdf, Page page, int offset, float baseline) {
+    private static void drawPage(Graphics2D canvas, BufferedImage pdf, Page page, int offset, float baseline, int origin) {
         int w = page.width(), h = page.height(), visible = page.visible(), limit = page.limit();
         int x = (1440 - w) / 2;
-        int y = TOP + (HEIGHT - visible) / 2;
+        int y = origin + (HEIGHT - visible) / 2;
         Graphics2D g = (Graphics2D) canvas.create();
         try {
             g.setColor(new Color(38, 27, 15, 45));
@@ -157,9 +179,9 @@ final class StudioReader {
             }
             if (limit > 0) {
                 int thumb = Math.max(16, HEIGHT * HEIGHT / h);
-                int top = TOP + (int) Math.round((HEIGHT - thumb) * (double) offset / limit);
+                int top = origin + (int) Math.round((HEIGHT - thumb) * (double) offset / limit);
                 g.setColor(RULE);
-                g.fillRoundRect(1266, TOP, 4, HEIGHT, 4, 4);
+                g.fillRoundRect(1266, origin, 4, HEIGHT, 4, 4);
                 g.setColor(GOLD);
                 g.fillRoundRect(1266, top, 4, thumb, 4, 4);
             }

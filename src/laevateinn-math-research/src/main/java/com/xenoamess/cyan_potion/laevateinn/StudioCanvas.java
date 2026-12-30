@@ -244,7 +244,7 @@ final class StudioCanvas {
                 else if (s.drawPoolOpen()) StudioDrawBanner.paint(this, s);
                 else interior(s);
                 navigation(s);
-                dialogue(s);
+                if (s.switchingCollection() || !StudioConversationDesk.active(s) && !StudioDeskPdf.active(s)) dialogue(s);
                 if (s.screen == ResearchSession.Screen.ACCOUNTS) s.accounts.paintDrag(this);
             }
             if (reveal != null) reveal.paintOverView(this, frameTime, s.revision());
@@ -335,11 +335,12 @@ final class StudioCanvas {
             default -> 852;
         };
         g.setColor(new Color(18, 10, 6, 104));
-        g.fillRoundRect(39, 100, w, 652, 25, 25);
+        int height = StudioConversationDesk.active(s) || StudioDeskPdf.active(s) ? 789 : 652;
+        g.fillRoundRect(39, 100, w, height, 25, 25);
         g.setPaint(new GradientPaint(35, 90, new Color(0xfffbec), 585, 737, new Color(0xf4e5c8)));
-        g.fillRoundRect(35, 91, w, 652, 25, 25);
+        g.fillRoundRect(35, 91, w, height, 25, 25);
         g.setColor(new Color(0xc39a62));
-        g.drawRoundRect(42, 98, w - 14, 638, 20, 20);
+        g.drawRoundRect(42, 98, w - 14, height - 14, 20, 20);
         switch (s.screen) {
             case POOL -> StudioPool.paint(this, s);
             case LIBRARY -> StudioLibrary.paint(this, s);

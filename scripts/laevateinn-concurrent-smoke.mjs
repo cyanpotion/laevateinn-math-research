@@ -106,7 +106,12 @@ async function room({ name, directory }) {
       state = await client.state();
       expect({ shellEnabled: false, busy: false, ...fields });
     };
-    const press = (id, fields) => act('press', { id }, fields);
+    const press = (id, fields) => {
+      assert.equal(state.controls.find(c => c.id === id)?.nativeOnly, false, 'Unavailable ' + id + ' on ' + state.screen);
+      return act('press', { id }, fields);
+    };
+    const conversation = { screen: 'DESK', deskConversation: true, deskPdf: false, autoResearch: false };
+    const pdf = { screen: 'READER', deskConversation: false, deskPdf: true, autoResearch: false };
     const reject = async (command, args) => {
       await assert.rejects(client.command(command, args), /Research room action unavailable/);
       const { cards, papers, screen, edition, versions, status } = state;
@@ -146,11 +151,12 @@ async function room({ name, directory }) {
           await press('deck_row_0', expected);
           assert.ok(visible('trash'), 'Newest card already linked');
         }
-        await press('start', { screen: 'DESK', papers: i + 1, versions: 0, step: 1 });
+        await press('start', { ...conversation, papers: i + 1, versions: 0, step: 1 });
       }
       // The shelf orders directories by ID. Bind each slot to its original question, never by title.
       cards.push(...(await readJson(poolFile)).cards.sort((a, b) => a.paperId.localeCompare(b.paperId)));
       assert.equal(cards.length, count);
+      await press('paper_tools', { screen: 'PAPER_TOOLS' });
       assert.ok(state.controls.some(control => control.id === 'folder' && control.nativeOnly));
       await reject('press', { id: 'folder' });
     }
@@ -166,22 +172,34 @@ async function room({ name, directory }) {
         if (state.screen !== 'LIBRARY') await press('library');
         if (!visible('book_' + slot)) await press(slot < 6 ? 'previous' : 'next');
         const paused = n % 2 === 0;
-        await press('book_' + slot, { screen: 'DESK', versions: pass, edition: pass,
+        await press('book_' + slot, { ...conversation, versions: pass, edition: pass,
           status: restart && paused ? 'PAUSED' : 'READY' });
         if (pass === 0) await act('instruct', { text: note(n) });
         if (!restart) {
           await act('save_draft', { title, body: body(n, pass + 1) },
             { edition: pass + 1, versions: pass + 1, page: 1 });
           if (pass === 0) continue;
-          if (paused) await press('pause', { status: 'PAUSED' });
+          if (paused) {
+            await press('research_record', { screen: 'RESEARCH' });
+            await press('pause', { status: 'PAUSED' });
+            await press('desk', { ...conversation, status: 'PAUSED' });
+          }
         }
+        await press('reader', { ...pdf, edition: 2, page: 1 });
         await press('next', { page: 2, edition: 2 });
         await press('previous', { page: 1 });
-        await press('older', { edition: 1, pages: 1 });
+        await press('older', { ...pdf, edition: 1, pages: 1 });
+        await press('reader_close', { ...conversation, edition: 1 });
         await reject('save_draft', { title, body: 'Discard this stale edit' });
+        await press('reader', { ...pdf, edition: 1 });
         if (restart) {
-          await press('newer', { edition: 2 });
-          if (paused) await press('resume', { status: 'READY' });
+          await press('newer', { ...pdf, edition: 2 });
+          if (paused) {
+            await press('paper_tools', { screen: 'PAPER_TOOLS' });
+            await press('research_record', { screen: 'RESEARCH' });
+            await press('resume', { status: 'READY' });
+            await press('desk', { ...pdf, edition: 2, status: 'READY' });
+          }
         }
       }
     }
@@ -235,6 +253,8 @@ async function sharedCollection(directory) {
   async function verifyDesk(client, edition) {
     const state = await client.state();
     assert.equal(state.screen, 'DESK');
+    assert.equal(state.deskConversation, true);
+    assert.equal(state.autoResearch, false);
     assert.equal(state.kind, 'NOTES');
     assert.equal(state.papers, 1);
     assert.equal(state.edition, edition);

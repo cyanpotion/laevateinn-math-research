@@ -102,7 +102,7 @@ final class StudioReviewRenewalJourneyTest {
         }
     }
 
-    private ResearchRun authorize(int port, ResearchRun stopped, boolean writerOnline) throws Exception {
+    private ResearchRun start(int port, ResearchRun stopped, boolean writerOnline) throws Exception {
         try (var advisor = SyntheticAdvisor.remembered(home, profile, port, account -> {
             if (writerOnline || posts.isEmpty()) return SyntheticAccounts.Refresh.OK;
             rejectedRefreshes.add(account);
@@ -110,17 +110,18 @@ final class StudioReviewRenewalJourneyTest {
         }); var room = new ResearchSession(home, profile, false, advisor)) {
             room.accounts.refresh.close();
             assertTrue(advisor.followPriority());
-            assertEquals(owner, StudioConsent.previewAccount(advisor.profiles()).id());
+            var account = StudioConsent.previewAccount(advisor.profiles());
+            assertEquals(owner, account.id());
             advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("high"))));
             advisor.select("gpt-6-astra", "high");
             var book = room.notebook;
-            ResearchRun ready;
+            ResearchRun checkpoint;
             if (stopped == null) {
                 id = book.startReviewed(book.topics().add("Trees", "Count the edges of a singleton."),
                         "", 2, Notebook.Harness.DIRECT).id();
                 book.saveDraft(id, 0, "Trees", CLAIM + "\n" + PROOF);
                 revision = Stage.revisionOf(book, id);
-                ready = book.saveRun(id, ResearchRun.start(id, 5, 2).instruct("boundary", "核对单点树。"));
+                checkpoint = book.saveRun(id, ResearchRun.start(id, 5, 2).instruct("boundary", "核对单点树。"));
                 readerAnswer = review(book);
                 // Leave two requests after both refusals so a duplicate review could actually run.
                 // The successful writer leaves one, too few to start the next opinion.
@@ -128,19 +129,22 @@ final class StudioReviewRenewalJourneyTest {
             } else {
                 assertEquals(owner, room.consent.binding(id));
                 assertEquals(revision, Stage.revisionOf(book, id));
-                var reopened = book.run(id).orElseThrow();
-                assertEquals(stopped, reopened);
-                ready = book.saveRun(id, reopened.recover());
+                checkpoint = book.run(id).orElseThrow();
+                assertEquals(stopped, checkpoint);
             }
             try (var channel = new StudioChannel(room, id, profile, 70, 5);
                  var pilot = new ResearchPilot(book, home, profile, 1, Map.of(5, new ReviewStage()), ignored -> {})) {
                 assertEquals(StudioExecution.Mode.DIRECT, channel.mode());
                 var task = new AtomicReference<CompletionStage<ResearchRun>>();
-                var confirm = new AtomicReference<ResearchSession.Edit>();
-                room.consent.request(advisor::profiles, (title, text, submit) -> confirm.set(submit),
-                        error -> fail(error), id, "研究", CLAIM,
-                        approved -> task.set(pilot.start(ready, 70, revision, channel)));
-                confirm.get().accept(CLAIM);
+                channel.previewBudget();
+                room.consent.bind(id, account, advisor::profiles, () -> {
+                    assertTrue(channel.valid());
+                    assertEquals(owner, channel.ownerId());
+                    var ready = stopped == null ? checkpoint : book.saveRun(id, checkpoint.recover());
+                    task.set(pilot.start(ready, 70, revision, channel));
+                });
+                assertEquals(owner, room.consent.binding(id));
+                assertFalse(room.approval.showing());
                 return task.get().toCompletableFuture().get(60, TimeUnit.SECONDS);
             }
         }
@@ -167,7 +171,7 @@ final class StudioReviewRenewalJourneyTest {
         server.start();
         try {
             int port = server.getAddress().getPort();
-            var stopped = authorize(port, null, false);
+            var stopped = start(port, null, false);
             assertEquals(ResearchRun.Status.BLOCKED, stopped.status(), stopped.gaps()::toString);
             var interrupted = stopped.history().getLast();
             assertEquals(ResearchRun.Action.INTERRUPT, interrupted.action(), stopped.gaps()::toString);
@@ -180,7 +184,7 @@ final class StudioReviewRenewalJourneyTest {
             assertEquals(List.of(calls.independent().toString(), calls.coordinator().toString()),
                     paid.stream().map(row -> row.request().requestId()).toList());
             // A failed refresh after loading the sheet consumes no further research round.
-            var declined = authorize(port, stopped, false);
+            var declined = start(port, stopped, false);
             assertEquals(ResearchRun.Status.BLOCKED, declined.status());
             assertEquals(ResearchRun.Action.REJECT, declined.history().getLast().action());
             assertEquals(1, stopped.total());
@@ -188,7 +192,7 @@ final class StudioReviewRenewalJourneyTest {
             assertEquals(List.of(calls.independent()), posts);
             assertEquals(List.of(owner, owner), rejectedRefreshes);
 
-            var done = authorize(port, declined, true);
+            var done = start(port, declined, true);
             var receipts = BudgetLog.load(profile).receipts();
             assertEquals(List.of("independent", "coordinator", "coordinator", "coordinator"),
                     receipts.stream().map(r -> r.request().role()).toList());

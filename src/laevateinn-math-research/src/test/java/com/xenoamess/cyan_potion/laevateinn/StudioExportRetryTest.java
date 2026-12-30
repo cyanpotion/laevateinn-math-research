@@ -37,7 +37,7 @@ class StudioExportRetryTest {
     @BeforeEach void openHistoricalEdition() throws IOException {
         room = new ResearchSession(home, output.resolve("profile"), true);
         room.editor = (title, text, accept) -> prompts.add(new Prompt(text, accept));
-        for (String id : List.of("library", "book_0", "older", "paper_tools")) {
+        for (String id : List.of("library", "book_0", "reader", "older", "paper_tools")) {
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean());
         }
     }

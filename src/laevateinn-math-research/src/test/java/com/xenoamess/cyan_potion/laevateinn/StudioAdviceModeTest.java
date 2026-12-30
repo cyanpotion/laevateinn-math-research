@@ -101,7 +101,7 @@ final class StudioAdviceModeTest {
         assertTrue(advisor.followPriority());
         advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("chosen", "Test", List.of("high"))));
         advisor.select("chosen", "high");
-        for (String id : List.of("library", "book_0")) {
+        for (String id : List.of("library", "book_0", "paper_tools", "manuscript")) {
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean());
         }
         assertEquals(mode, room.activePaperMode);

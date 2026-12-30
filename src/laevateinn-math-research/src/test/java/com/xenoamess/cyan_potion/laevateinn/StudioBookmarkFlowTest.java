@@ -53,7 +53,7 @@ final class StudioBookmarkFlowTest {
             id = start(room, "Which page ends this note?");
             save(room, body);
             assertEquals(501, room.pages);
-            press(room, "reader_page");
+            press(room, "reader");
             room.showPage(500);
             assertNotNull(room.pdf);
             var snapshot = room.notebook.readingPdf(id, 1);
@@ -64,6 +64,7 @@ final class StudioBookmarkFlowTest {
         try (var room = new ResearchSession(root, profile, false)) {
             press(room, "library");
             press(room, "last_page");
+            assertEquals(ResearchSession.Screen.READER, room.screen);
             assertEquals(id, room.paper.id());
             assertEquals(501, room.state().path("page").asInt());
             assertNotNull(room.pdf);
@@ -97,6 +98,7 @@ final class StudioBookmarkFlowTest {
             save(room, "Only the revised statement remains.");
             assertEquals(2, room.edition);
             assertEquals(1, room.pages);
+            press(room, "reader");
             press(room, "older");
             BufferedImage first = room.pdf;
             press(room, "next");
@@ -132,7 +134,7 @@ final class StudioBookmarkFlowTest {
     private static void resume(ResearchSession room, String id, int pages, BufferedImage expected) {
         press(room, "library");
         press(room, "last_page");
-        assertEquals(ResearchSession.Screen.DESK, room.screen);
+        assertEquals(ResearchSession.Screen.READER, room.screen);
         assertEquals(id, room.paper.id());
         var state = room.state();
         assertEquals(2, state.path("versions").asInt());

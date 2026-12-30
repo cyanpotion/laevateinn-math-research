@@ -84,9 +84,9 @@ final class StudioDecisions {
         var decision = next.history().getLast();
         return switch (decision.action()) {
             case REJECT -> (twoPossible ? "已确认本轮全部请求均未受理" : "已确认未受理")
-                    + "，释放预留，不计次。未重发。请核对阻碍后点「处理研究」。";
+                    + "，释放预留，不计次。未重发。可回研究对话重试本轮。";
             case INTERRUPT -> (twoPossible ? "至少一次请求已受理，本轮中断计 1 次" : "已记录受理后中断")
-                    + "，本组已用 " + StudioResearch.roundUsage(next, "/", " 次") + "。未重发。请核对阻碍后点「处理研究」。";
+                    + "，本组已用 " + StudioResearch.roundUsage(next, "/", " 次") + "。未重发。重试可能重复消耗用量。";
             case EXTEND -> "第 " + decision.step() + " 步已续至第 " + (decision.group() + 1) + " 组，"
                     + (decision.nextLimit() != null ? "可用 " + decision.nextLimit() + " 轮。"
                     : next.limit() == ResearchRun.UNLIMITED ? "轮次不限。" : "可用 " + next.limitText() + " 次。")
@@ -97,19 +97,20 @@ final class StudioDecisions {
                     ? "研究已停下。恢复后仍需处理本组上限，未增加次数。"
                     : "研究已停下。恢复后仍需核对阻碍。";
             case RECOVER -> next.status() == ResearchRun.Status.LIMIT
-                    ? "已记录解除阻碍。本组已用完 " + next.groupLimitText() + " 次，请再次点「处理研究」决定下一步。"
-                    : next.unlimited() ? "已记录解除阻碍。本组轮次不限，已计 " + next.used() + " 轮。未自动发送请求。"
-                    : "已记录解除阻碍。本组还可用 " + (next.groupLimit() - next.used()) + " 次。未自动发送请求。";
+                    ? "本组已用完 " + next.groupLimitText() + " 次，未发送请求。请点「调整轮次」选择是否续组。"
+                    : (next.unlimited() ? "本组轮次不限，已计 " + next.used() + " 轮。"
+                            : "本组还可用 " + (next.groupLimit() - next.used()) + " 次。")
+                            + "未自动发送请求。点「继续研究」重试本轮。";
             case SKIP -> switch (next.status()) {
                 case SHELVED -> "已跳过第 7 步并上架。人工跳过的步骤仍列为未核验。";
                 case POOL -> "已保留本次收录的题卡，回到思维池。";
                 default -> "已跳过第 " + decision.step() + " 步，缺口仍未核验。已进入第 " + next.step()
                         + " 步，未自动发送请求。";
             };
-            case RECHECK -> "未上架。请在「处理研究」中选择「重核引用」，原记录和本组次数已保留。";
+            case RECHECK -> "未上架。请选择「重核引用」，原记录和本组次数已保留。";
             case REPROVE -> StudioReview.LOCAL_REPROOF + "。"
-                    + (next.phase() == ResearchRun.Status.LIMIT ? "第 4 步本组次数已用完，请点「处理研究」。" : "");
-            case REAUDIT -> "已回到第 6 步，从初核重新开始。原记录已保留。请重新授权自动研究。";
+                    + (next.phase() == ResearchRun.Status.LIMIT ? "第 4 步本组次数已用完，请点「调整轮次」。" : "");
+            case REAUDIT -> "已回到第 6 步，原记录已保留。点「继续研究」从初核重新开始。";
             case DERIVE -> "已选 A，保留原稿，回到第 1 步。衍生目标仍需另存并重新查重，未自动发送请求。";
             case ABANDON -> "已选 C，本次研究记为失败。保留原稿和证据，未上架。";
             default -> "已保存本次研究记录。";
@@ -162,6 +163,10 @@ final class StudioDecisions {
         }
 
         void review(Dialog dialog) {
+            if (run.pending() != null) {
+                s.message = "原请求待核对，未重发。请在后台停止处理本篇后核对请求。";
+                return;
+            }
             switch (run.status()) {
                 case LIMIT, BLOCKED, COLLISION -> { }
                 case READY -> {
@@ -176,7 +181,8 @@ final class StudioDecisions {
                 }
             }
             String template = StudioReview.template(run);
-            String title = "处理研究  ·  只填写首行，确认后记录决定";
+            String action = run.status() == ResearchRun.Status.READY ? "重核引用" : StudioResearch.decisionLabel(run);
+            String title = action + "  ·  只填写首行，仅更新本机记录";
             if (StudioReview.budgetPause(run)) {
                 if (!s.progress.isEmpty() || s.automating()) {
                     s.message = "请等当前任务结束后再核对本机预算。";
@@ -248,7 +254,7 @@ final class StudioDecisions {
                         case LIMIT -> !run.skipBlock().isEmpty() ? run.skipBlock() + "首行请填「续组」「暂停」或「停下」"
                                 : run.canReaudit() ? "请填「续组」「停下」「跳过」或「重核引用」"
                                 : "首行请填「续组」「停下」或「跳过」其中一项";
-                        case BLOCKED -> "阻碍消除后填「已解除」，也可填「停下」" + (run.canReaudit() ? "或「重核引用」" : "");
+                        case BLOCKED -> "首行请填「重试本轮」「停下」" + (run.canReaudit() ? "或「重核引用」" : "");
                         case COLLISION -> "首行只填 A 或 C，取消可保留待决定状态";
                         case PENDING, UNKNOWN -> status.releaseBlock().isEmpty()
                                 ? "首行请填「保持未知」「确认未受理」或「确认结果丢失」"

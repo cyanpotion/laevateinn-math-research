@@ -36,14 +36,14 @@ class StudioStepChecklistCollisionTest {
         String text = checklist(waiting);
         assertTrue(text.contains("前作覆盖核心问题"));
         assertTrue(text.contains("假设、结论和覆盖范围"));
-        assertTrue(text.contains("处理研究") && text.contains("选「A」") && text.contains("选「C」"));
+        assertTrue(text.contains("处理撞题") && text.contains("选「A」") && text.contains("选「C」"));
         assertFalse(text.contains("当前待核") || text.contains("初核表"));
         String stopped = checklist(waiting.stop());
         assertTrue(stopped.contains("已停止") && stopped.contains("恢复后"));
         assertEquals(text, checklist(waiting.stop().resume()));
         String ended = checklist(waiting.abandon());
         assertTrue(ended.contains("已终止，未上架"));
-        assertFalse(ended.contains("当前待核") || ended.contains("处理研究"));
+        assertFalse(ended.contains("当前待核") || ended.contains("处理撞题"));
     }
 
     @Test void aMissingDerivativeDoesNotInheritTheOriginalCoverage() {
@@ -54,7 +54,7 @@ class StudioStepChecklistCollisionTest {
         assertEquals(ResearchRun.Status.COLLISION, retry.phase());
         String text = checklist(retry);
         assertTrue(text.contains("缺少可核验的衍生目标"));
-        assertTrue(text.contains("处理研究") && text.contains("重新查重"));
+        assertTrue(text.contains("处理撞题") && text.contains("重新查重"));
         assertFalse(text.contains("前作覆盖核心问题") || text.contains("当前待核"));
         assertFalse(checklist(retry.abandon()).contains("当前待核"));
         var stale = new Receipt(Check.OVERLAP, "old", "private-session", "/private/path");
@@ -71,6 +71,6 @@ class StudioStepChecklistCollisionTest {
         assertEquals(ResearchRun.Status.READY, run.phase());
         String text = checklist(run);
         assertTrue(text.contains("回执重复") && text.contains("当前待核"));
-        assertFalse(text.contains("前作覆盖核心问题") || text.contains("处理研究"));
+        assertFalse(text.contains("前作覆盖核心问题") || text.contains("处理撞题"));
     }
 }

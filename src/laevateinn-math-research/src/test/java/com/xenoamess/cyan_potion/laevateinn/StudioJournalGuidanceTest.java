@@ -51,7 +51,8 @@ class StudioJournalGuidanceTest {
                 assertFalse(view.contains("private"));
                 assertFalse(view.contains("synthetic.invalid"));
             }
-            String decision = limit == 1 ? "续组" : "已解除";
+            String decision = limit == 1 ? "续组" : "重试本轮";
+            assertTrue(form.contains("「" + decision + "」"), form);
             var next = StudioReview.apply(run, form.replaceFirst("选择=", "选择=" + decision));
             assertEquals(limit == 1 ? run.extend() : run.recover(), next);
             assertEquals(run.gaps(), next.gaps());

@@ -53,7 +53,7 @@ class StudioSignatureEditionTest {
         cards.save("别名=乙\n英文署名=Later Example");
         try (var room = new ResearchSession(home, profile, true)) {
             room.editor = (title, text, accept) -> prompts.add(new Prompt(text, accept));
-            press(room, "library", "book_0", "older");
+            press(room, "library", "book_0", "reader", "older");
             checkPreviews(room, profile, 1, "Paths and trees", "Ada Example");
             press(room, "desk", "newer");
             checkPreviews(room, profile, 2, "Counting edges", "Later Example");
@@ -74,7 +74,7 @@ class StudioSignatureEditionTest {
         blind.accept.accept(blind.text + "!");
         assertFalse(Files.exists(target));
 
-        press(room, "desk", "research_record");
+        press(room, "research_record");
         StudioSignature.request(room, profile);
         if (edition == 2) next(room).accept.accept("作者=乙");
         Prompt signed = next(room);

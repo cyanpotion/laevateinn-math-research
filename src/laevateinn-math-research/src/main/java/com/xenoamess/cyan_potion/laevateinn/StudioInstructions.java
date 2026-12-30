@@ -6,7 +6,9 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Attempt;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.function.IntPredicate;
 
 /** Read only local coordinator receipts. Never display instruction text, reply text or identifiers. */
 final class StudioInstructions {
@@ -14,8 +16,23 @@ final class StudioInstructions {
 
     static void append(StringBuilder text, ResearchRun run, int count) {
         if (count == 0) return;
-        var notes = new ArrayList<Note>(count);
-        int included = 0, attempted = 0;
+        var notes = notes(run, index -> false);
+        text.append("\n\n插话回执  ·  按本地指令编号，仅核对协调请求");
+        for (int end = notes.size(); end > 0;) {
+            String status = notes.get(end - 1).status();
+            int first = end;
+            while (first > 1 && status.equals(notes.get(first - 2).status())) first--;
+            text.append("\n第 ").append(first);
+            if (first != end) text.append(" 至 ").append(end);
+            text.append(" 条  ·  ").append(status).append("  ·  尚无采纳依据");
+            end = first - 1;
+        }
+    }
+
+    /** One receipt per INSTRUCT, in journal order. A delivery and an answer can occur in different rounds. */
+    static List<Note> notes(ResearchRun run, IntPredicate hasReply) {
+        var notes = new ArrayList<Note>();
+        int included = 0, attempted = 0, answered = 0;
         Attempt active = null;
         boolean uncertain = false, held = false;
         for (int i = 0; i < run.history().size(); i++) {
@@ -24,7 +41,7 @@ final class StudioInstructions {
             if (event.action() == Action.DERIVE) {
                 // The coordinator receives only the notes since the last change of target.
                 markUnknown(notes, included, attempted);
-                included = attempted = notes.size();
+                included = attempted = answered = notes.size();
                 active = null;
             } else if (event.action() == Action.INSTRUCT) {
                 // The pilot only steers a pending request while it is not on hold.
@@ -47,6 +64,12 @@ final class StudioInstructions {
                         || active.calls().coordinator().equals(receipt.coordinator()))) {
                     if (receipt.answered()) {
                         while (included < reserved) notes.get(included++).later = active;
+                        // Acknowledging a steer doesn't establish that the reply addressed it. Wait for
+                        // a coordinator answer that started with these instructions and wasn't isolated.
+                        if (answered < reserved && event.action() != Action.QUARANTINE && event.report() != null
+                                && hasReply.test(i)) {
+                            while (answered < reserved) notes.get(answered++).replyIndex = i;
+                        }
                     }
                     Set<String> confirmed = new HashSet<>();
                     for (var id : receipt.sameTurn()) confirmed.add(id.toString());
@@ -67,29 +90,33 @@ final class StudioInstructions {
             }
         }
         markUnknown(notes, included, active == null ? attempted : active.instructionCount());
-
-        text.append("\n\n插话回执  ·  按本地指令编号，仅核对协调请求");
-        for (int end = notes.size(); end > 0;) {
-            String status = notes.get(end - 1).status();
-            int first = end;
-            while (first > 1 && status.equals(notes.get(first - 2).status())) first--;
-            text.append("\n第 ").append(first);
-            if (first != end) text.append(" 至 ").append(end);
-            text.append(" 条  ·  ").append(status).append("  ·  尚无采纳依据");
-            end = first - 1;
-        }
+        return notes;
     }
 
     private static void markUnknown(ArrayList<Note> notes, int start, int end) {
         for (int i = start; i < end; i++) notes.get(i).unknown = true;
     }
 
-    private static final class Note {
+    static final class Note {
         private String liveId;
         private Attempt later;
         private boolean sameTurn, unknown;
+        private int replyIndex = -1;
 
         Note(String liveId) { this.liveId = liveId; }
+
+        int replyIndex() { return replyIndex; }
+
+        String delivery(String waiting) {
+            return delivery(waiting, Set.of());
+        }
+
+        String delivery(String waiting, Set<String> confirmed) {
+            if (sameTurn || liveId != null && confirmed.contains(liveId)) return "本轮已送达";
+            if (later != null) return "后续轮已送达";
+            if (!waiting.isEmpty()) return "已记录 · " + waiting + "，下一轮送达";
+            return liveId != null || unknown ? "已记录 · 送达待核对" : "已记录";
+        }
 
         String status() {
             String live = sameTurn ? "同轮已送达" : liveId != null ? "同轮送达未知" : "";

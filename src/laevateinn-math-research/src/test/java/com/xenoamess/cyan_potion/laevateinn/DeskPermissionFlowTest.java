@@ -38,14 +38,38 @@ final class DeskPermissionFlowTest {
             var baseline = snapshot();
             var desk = target.state();
             assertEquals("DESK", desk.path("screen").asText());
-            for (String id : List.of("edit", "note", "chat", "codex", "discuss")) {
-                rejectButton(target, control(desk, id));
+            assertTrue(desk.path("deskConversation").asBoolean());
+            rejectButton(target, control(desk, "chat"));
+            var input = control(desk, "desk_input");
+            rejectButton(target, input);
+            // The send button is only enabled for a real desktop draft. Automation must neither
+            // disclose that draft in its state nor submit it through a forged button or pointer.
+            var point = JSON.createObjectNode().put("x", input.get("x").intValue()).put("y", input.get("y").intValue());
+            assertTrue(session.input("ui_click", point).path("ok").asBoolean());
+            session.nativeRelease(point.get("x").intValue(), point.get("y").intValue());
+            String draft = "Unsent private instruction.";
+            session.chatText(draft);
+            rejectButton(target, control(target.state(), "desk_send"));
+            assertTrue(session.run.instructions().isEmpty());
+            assertFalse(target.state().toString().contains(draft));
+            rejectForgedEdits(target);
+            press(target, "paper_tools");
+            press(target, "manuscript");
+            var tools = target.state();
+            assertEquals("DESK", tools.path("screen").asText());
+            assertFalse(tools.path("deskConversation").asBoolean());
+            for (String id : List.of("edit", "compile_article", "target_rate", "codex", "discuss")) {
+                rejectButton(target, control(tools, id));
             }
             rejectForgedEdits(target);
             assertThrows(IllegalArgumentException.class, () -> target.execute("ui_key",
                     JSON.createObjectNode().put("key", "CTRL+V")));
             assertIdle(session, "DESK");
 
+            press(target, "manuscript_back");
+            assertTrue(target.state().path("deskConversation").asBoolean());
+            assertFalse(target.state().toString().contains(draft));
+            assertTrue(session.run.instructions().isEmpty());
             press(target, "research_record");
             press(target, "assistants");
             var seen = new HashSet<String>();

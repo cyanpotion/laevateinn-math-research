@@ -49,14 +49,14 @@ class StudioAccountDispatchTest {
         Files.writeString(rules.resolve("opening.md"), "Check the synthetic question.");
     }
 
-    private static void approveOne(ResearchSession room, ArrayDeque<Prompt> forms) throws IOException {
+    private static void startOne(ResearchSession room, ArrayDeque<Prompt> forms) throws IOException {
         room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         press(room, "pool");
         room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "How many edges?"));
         press(room, "queue_open", "queue_add_all");
         click(room, "queue_start");
-        var preview = forms.remove();
-        preview.submit.accept(preview.text);
+        assertTrue(forms.isEmpty());
+        assertFalse(room.approval.showing());
         assertTrue(room.queue.active() && room.progress.isEmpty());
     }
 
@@ -210,7 +210,7 @@ class StudioAccountDispatchTest {
             assertThrows(IllegalArgumentException.class, () -> press(room, "pool"));
             room.chatKey(GLFW_KEY_ESCAPE, 0);
             assertFalse(room.accounts.alias.active());
-            approveOne(room, forms);
+            startOne(room, forms);
             settings(room, true);
             checkModelProtection(room, forms, "暂停递补");
             press(room, "accounts");
@@ -300,7 +300,7 @@ class StudioAccountDispatchTest {
             assertEquals("alternate", advisor.listModels().getLast().slug());
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
-            approveOne(room, forms);
+            startOne(room, forms);
             // Pause before ticking the save so the unopened card retains its original association.
             press(room, "queue_pause", "settings", "accounts");
             saveAccountChange(room, "account_toggle_0");
@@ -318,6 +318,13 @@ class StudioAccountDispatchTest {
             await(room, () -> advisor.selectedAccount().isEmpty());
             assertTrue(advisor.listModels().isEmpty());
             assertTrue(advisor.profiles().stream().allMatch(p -> p.identity().isPresent() && !p.enabled()));
+            press(room, "pool", "queue_open");
+            click(room, "queue_start");
+            assertFalse(room.queue.active());
+            assertTrue(room.notebook.store().list().isEmpty());
+            assertFalse(room.approval.showing());
+            assertTrue(forms.isEmpty());
+            press(room, "settings", "accounts");
             saveAccountChange(room, "account_toggle_1");
             awaitCatalog(room, other);
             saveAccountChange(room, "account_toggle_0");
@@ -326,8 +333,9 @@ class StudioAccountDispatchTest {
             assertFalse(room.researchInProgress());
             press(room, "pool", "queue_open");
             click(room, "queue_start");
-            assertEquals(1, forms.size());
-            assertFalse(room.queue.active(), "Returning to the owner still requires a fresh approval");
+            assertTrue(forms.isEmpty());
+            assertFalse(room.approval.showing());
+            assertTrue(room.queue.active(), () -> room.message);
         } finally {
             server.stop(0);
         }
@@ -357,7 +365,7 @@ class StudioAccountDispatchTest {
             click(room, "step_models");
             var initial = forms.remove();
             initial.submit.accept(initial.text.replace("=继承", "=1 xhigh"));
-            approveOne(room, forms);
+            startOne(room, forms);
             press(room, "settings");
             pickSecond(room, "model");
             pickSecond(room, "effort");
@@ -406,8 +414,12 @@ class StudioAccountDispatchTest {
                 room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
                 press(room, "pool");
                 room.execute("add_topic", JSON.createObjectNode().put("title", "Graphs").put("question", "How many vertices?"));
-                press(room, "start", "research_record");
+                // The non-desktop command creates a local paper without delegating research.
+                press(room, "start", "paper_tools", "research_record");
                 String id = room.paper.id();
+                assertFalse(room.researchInProgress());
+                assertNull(room.consent.binding(id));
+                assertTrue(forms.isEmpty());
 
                 // Control the lifecycle of the model guard separately from the real dispatch test.
                 var background = new CompletableFuture<Void>();
@@ -500,7 +512,7 @@ class StudioAccountDispatchTest {
             awaitCatalog(room, owner);
             assertEquals("alternate", advisor.listModels().getLast().slug());
             assertTrue(advisor.planEnabled());
-            approveOne(room, forms);
+            startOne(room, forms);
 
             // Simulate loss of this live grant outside the UI, before the first queue tick.
             assertTrue(advisor.logout(owner));
@@ -618,7 +630,7 @@ class StudioAccountDispatchTest {
 
     private static void click(ResearchSession room, String id) {
         var at = nativePoint(room, id);
-        if (id.startsWith("account_") || id.equals("cancel")) {
+        if (id.startsWith("account_") || id.equals("cancel") || id.equals("queue_start")) {
             assertThrows(IllegalArgumentException.class, () -> press(room, id));
             assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
         }

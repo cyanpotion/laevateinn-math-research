@@ -171,12 +171,18 @@ final class StudioProofBatchAdviceTest {
 
     private static String openReview(ResearchSession s) throws Exception {
         var forms = new ArrayList<String>();
-        StudioDecisions.handle(s, s.profile, "manual_review", (title, text, confirm) -> {
+        s.editor = (title, text, confirm) -> {
+            assertTrue(title.contains("调整轮次"), title);
             assertEquals(StudioReview.template(s.run), text);
             assertTrue(text.contains("本轮未交出完整的单项证明，续写起点未变。"));
             assertFalse((title + text).contains("Private") || (title + text).contains("暂存 7 项"));
             forms.add(title);
-        });
+        };
+        var button = s.state().path("controls").valueStream()
+                .filter(c -> "manual_review".equals(c.path("id").asText())).findFirst().orElseThrow();
+        assertTrue(button.path("nativeOnly").asBoolean());
+        assertTrue(s.input("ui_click", JSON.createObjectNode().put("x", button.path("x").asInt())
+                .put("y", button.path("y").asInt())).path("ok").asBoolean());
         while (!s.progress.isEmpty()) {
             s.tick();
             if (!s.progress.isEmpty()) Thread.sleep(5);

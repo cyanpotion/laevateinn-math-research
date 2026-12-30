@@ -88,8 +88,11 @@ final class StudioTransferRecoveryTest {
             assertNull(control(room, "auto_start"));
             assertNull(control(room, "transfer_confirm"));
             boolean accepted = outcome == Delivery.ACCEPTED;
-            assertEquals(accepted, control(room, "transfer_open") != null);
+            assertEquals(accepted, control(room, "desk_retry") != null);
+            assertEquals(!accepted, control(room, "desk_receipt") != null);
+            press(room, "paper_tools");
             press(room, "research_record");
+            assertEquals(accepted, control(room, "transfer_open") != null);
             if (accepted) {
                 assertNull(control(room, "reconcile"));
                 assertEquals(1, checkpoint.used());
@@ -183,8 +186,7 @@ final class StudioTransferRecoveryTest {
                     }
                 };
                 var tasks = new ArrayDeque<CompletionStage<ResearchRun>>();
-                room.editor = (title, initial, accept) -> accept.accept(initial);
-                room.consent.request(room, paper, "自动研究", DRAFT, approved ->
+                room.consent.bind(paper, StudioConsent.previewAccount(advisor.profiles()), advisor::profiles, () ->
                         tasks.add(pilot.start(room.run, 70, Stage.revisionOf(room.notebook, paper), offline)));
                 var stopped = tasks.remove().toCompletableFuture().get(25, TimeUnit.SECONDS);
                 assertEquals(outcome == Delivery.ACCEPTED ? Action.INTERRUPT : Action.UNKNOWN,
@@ -195,10 +197,13 @@ final class StudioTransferRecoveryTest {
                 seed(room);
                 press(room, "library");
                 press(room, "book_0");
-                room.editor = (title, initial, accept) -> accept.accept(NOTE);
-                click(room, "note");
+                click(room, "desk_input");
+                room.chatText(NOTE);
+                click(room, "desk_send");
                 assertEquals(NOTE, room.run.instructions().getLast().text());
                 if (outcome == Delivery.ACCEPTED) {
+                    press(room, "paper_tools");
+                    press(room, "research_record");
                     click(room, "transfer_open");
                     assertNotNull(control(room, "transfer_confirm"));
                 }

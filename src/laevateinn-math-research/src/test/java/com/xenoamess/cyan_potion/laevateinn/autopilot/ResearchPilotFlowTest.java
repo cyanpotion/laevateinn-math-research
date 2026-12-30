@@ -942,6 +942,45 @@ final class ResearchPilotFlowTest {
         }
     }
 
+    @Test void liveSteerReceiptsAreImmutableAndConfinedToTheCurrentPaperAndTurn() throws Exception {
+        try (var pilot = pilot(ignored -> { })) {
+            var acknowledgements = new ArrayList<Runnable>();
+            var channel = new LocalChannel() {
+                @Override public void steer(UUID request, String text, Runnable acknowledged) {
+                    assertTrue(requests.contains(request));
+                    acknowledgements.add(acknowledged);
+                }
+
+                @Override String answer(int step, Message message) throws IOException {
+                    assertTrue(pilot.confirmedInstructions(id).isEmpty());
+                    if (main.size() == 1) {
+                        var first = pilot.instruct(id, STEER).instructions().getLast();
+                        pilot.instruct(id, "再核对边数。");
+                        assertTrue(pilot.confirmedInstructions(id).isEmpty());
+                        acknowledgements.getFirst().run();
+                        var snapshot = pilot.confirmedInstructions(id);
+                        assertEquals(Set.of(UUID.fromString(first.id())), snapshot);
+                        assertThrows(UnsupportedOperationException.class, snapshot::clear);
+                        assertTrue(pilot.confirmedInstructions("another-paper").isEmpty());
+                        acknowledgements.getLast().run();
+                        assertEquals(1, snapshot.size());
+                        assertEquals(2, pilot.confirmedInstructions(id).size());
+                        return completed("{}");
+                    }
+                    acknowledgements.getFirst().run();
+                    assertTrue(pilot.confirmedInstructions(id).isEmpty());
+                    return BLOCKED;
+                }
+            };
+            var result = run(pilot, channel);
+            assertEquals(List.of(1, 1), channel.main);
+            assertTrue(pilot.confirmedInstructions(id).isEmpty());
+            var quarantine = result.history().stream().filter(event -> event.action() == Action.QUARANTINE)
+                    .findFirst().orElseThrow();
+            assertEquals(2, quarantine.instructionReceipt().sameTurn().size());
+        }
+    }
+
     @Test void aSameRevisionInstructionQuarantinesTheInFlightAnswerBeforeAnyStageEdit() throws Exception {
         try (var pilot = pilot(ignored -> { })) {
             var channel = new LocalChannel() {

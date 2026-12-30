@@ -63,13 +63,20 @@ class StudioUnknownCitationTest {
         var unknown = sent.uncertain(sent.pending().id(), issue);
         book.saveRun(id, unknown);
         try (var room = new ResearchSession(home, profile, false)) {
-            for (String control : List.of("library", "book_0", "research_record")) {
+            for (String control : List.of("library", "book_0")) {
                 assertTrue(room.execute("press", JSON.createObjectNode().put("id", control)).path("ok").asBoolean());
             }
             assertEquals(unknown, room.run);
             String notice = "本轮中断原因 · " + label + "。受理情况仍须核对。";
             var sheet = new StringBuilder();
-            StudioDecisions.handle(room, profile, "reconcile", (title, initial, confirm) -> sheet.append(initial));
+            room.editor = (title, initial, confirm) -> sheet.append(initial);
+            var button = room.state().path("controls").valueStream()
+                    .filter(c -> "desk_receipt".equals(c.path("id").asText())).findFirst().orElseThrow();
+            assertTrue(button.path("nativeOnly").asBoolean());
+            var point = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
+            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point));
+            assertTrue(room.input("ui_click", point).path("ok").asBoolean());
+            assertEquals(ResearchSession.Screen.RESEARCH, room.screen);
             assertTrue(sheet.toString().contains(notice));
             assertProgress(room, "", notice);
             String live = label + "，请求状态不明，本轮自动接续另计 2 次请求，请核对。";

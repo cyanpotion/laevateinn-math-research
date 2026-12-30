@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
 import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 
-/** A single registration can authorize an existing paper while a topic request is still in flight. */
+/** One registration can start an existing paper while a topic request is still in flight. */
 @Timeout(75)
 final class StudioDrawResearchOverlapTest {
     private static final String QUESTION = "How many edges does a tree have?";
@@ -159,11 +159,11 @@ final class StudioDrawResearchOverlapTest {
         click("library");
         click("book_0");
         assertEquals(paper, room.paper.id());
-        click("research_record");
-        click("auto_start");
-        assertTrue(room.approval.showing());
+        assertTrue(StudioConversationDesk.active(room));
         assertEquals(1, calls.size());
-        click("approval_confirm");
+        click("auto_start");
+        assertFalse(room.approval.showing());
+        assertEquals(owner, room.consent.binding(paper));
 
         // Both streams must be open before either response can finish.
         await(() -> calls.size() == 2 && room.run.status() == ResearchRun.Status.PENDING);
@@ -195,7 +195,7 @@ final class StudioDrawResearchOverlapTest {
             releaseDraw.complete(null);
         }
         await(() -> room.hasDrawResult() && !room.automating() && room.run.status() == ResearchRun.Status.BLOCKED);
-        assertEquals(ResearchSession.Screen.RESEARCH, room.screen);
+        assertTrue(StudioConversationDesk.active(room));
         assertEquals(paper, room.paper.id());
         assertEquals(1, room.run.used());
         assertEquals(1, room.run.step());

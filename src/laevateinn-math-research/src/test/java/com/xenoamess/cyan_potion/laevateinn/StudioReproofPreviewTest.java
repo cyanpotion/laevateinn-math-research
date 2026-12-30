@@ -14,11 +14,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioReproofPreviewTest {
@@ -29,14 +27,6 @@ final class StudioReproofPreviewTest {
         var report = new StepReport(revision, text, StepReport.Meaning.COMPLETE, text, List.of(), checks);
         if (opinion != null) report = report.withOpinion(4, opinion, "a".repeat(64));
         return sent.finish(sent.pending().id(), report);
-    }
-
-    private static void click(ResearchSession room, String id) {
-        var button = room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").asText()))
-                .findFirst().orElseThrow(() -> new AssertionError(id + " on " + room.screen + " " + room.message));
-        assertTrue(button.path("nativeOnly").asBoolean(), id);
-        var point = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
-        assertTrue(room.input("ui_click", point).path("ok").asBoolean(), () -> room.message);
     }
 
     @ParameterizedTest
@@ -81,15 +71,14 @@ final class StudioReproofPreviewTest {
             assertTrue(advisor.followPriority());
             advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
             room.openQueued(id);
+            assertTrue(StudioConversationDesk.active(room));
             assertEquals(saved, room.run);
-            var previews = new ArrayList<String>();
-            room.editor = (title, text, accept) -> {
-                previews.add(text);
-                room.approval.review("委托自动研究", title, text, false, accept);
-            };
-            click(room, "auto_start");
-            assertTrue(room.approval.showing(), room.message);
-            var preview = previews.getFirst();
+            String preview;
+            try (var channel = new StudioChannel(room, id, profile, 70, step)) {
+                assertEquals(owner, channel.ownerId());
+                assertEquals(StudioExecution.Mode.DIRECT, channel.mode());
+                preview = room.authorizationText(saved, 70, channel);
+            }
             assertEquals(changed, preview.contains("先回第 4 步核验新版全文，再回第 " + step + " 步继续"));
             assertEquals(changed, preview.contains("旧版证明只供参考"));
             assertEquals(changed, preview.contains(prior.challenge()));
@@ -97,9 +86,7 @@ final class StudioReproofPreviewTest {
             assertFalse(preview.contains("private opinion") || preview.contains("private diagnostics"));
             assertEquals(saved, room.run);
             assertEquals(saved, room.notebook.run(id).orElseThrow());
-            click(room, "approval_cancel");
             assertFalse(room.approval.showing() || room.researchInProgress());
-            assertEquals(saved, room.run);
             assertNull(room.consent.binding(id));
         }
         var reopened = new Notebook(home, profile);

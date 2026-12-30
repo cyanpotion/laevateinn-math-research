@@ -83,7 +83,7 @@ final class StudioEndingJourneyTest {
             current = room.paper.id();
             assertTrue(room.execute("save_draft", JSON.createObjectNode().put("title", "Cycles")
                     .put("body", "A triangle has three edges.")).path("ok").asBoolean());
-            press(room, "pause", "room");
+            press(room, "research_record", "pause", "room");
             paused = notebook.run(current).orElseThrow();
             assertEquals(ResearchRun.Status.PAUSED, paused.status());
             assertTrue(paused.unlimited());
@@ -112,10 +112,12 @@ final class StudioEndingJourneyTest {
             press(room, "story_chapter_9", "story_skip");
             assertEnding(room);
             press(room, "last_page");
+            assertEquals("READER", room.state().path("screen").asText());
+            press(room, "reader_close");
             assertEquals("DESK", room.state().path("screen").asText());
             assertEquals(current, room.paper.id());
             assertEquals(paused, room.run);
-            press(room, "resume");
+            press(room, "research_record", "resume", "desk");
             assertEquals(ResearchRun.Status.READY, notebook.run(current).orElseThrow().status());
             assertTrue(room.execute("save_draft", JSON.createObjectNode().put("title", "Cycles")
                     .put("body", "A cycle on n vertices has n edges.")).path("ok").asBoolean());
