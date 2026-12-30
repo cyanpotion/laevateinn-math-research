@@ -56,6 +56,7 @@ final class StudioSettingsRefreshTest {
         assertEquals("gpt-6-astra", before.model());
         var locks = List.of("models", "step_models", "model", "effort", "account_test", "identity");
         var points = locks.stream().map(this::point).toList();
+        var usage = point("usage");
         assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", points.getFirst()));
         click(points.getFirst());
         var pending = request();
@@ -63,6 +64,7 @@ final class StudioSettingsRefreshTest {
         assertNotEquals(before.model(), room.advisor.model());
         assertEquals(before, room.accounts.modelDisplay(room));
         assertEquals("正在刷新模型…", hint());
+        assertEquals(usage, point("usage"));
         assertTrue(room.state().path("controls").valueStream().noneMatch(c -> locks.contains(c.path("id").asText())));
         for (var point : points) click(point);
         assertNull(room.accounts.test);
@@ -76,6 +78,7 @@ final class StudioSettingsRefreshTest {
         assertFalse(room.accounts.refreshingModels());
         assertEquals("gpt-7-astra", room.accounts.modelDisplay(room).model());
         assertEquals(points, locks.stream().map(this::point).toList());
+        assertEquals(usage, point("usage"));
         assertTrue(requests.isEmpty());
     }
 

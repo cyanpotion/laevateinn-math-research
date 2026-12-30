@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import org.junit.jupiter.api.Test;
@@ -21,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioSettingsPageTest {
     private static final Rectangle PANEL = new Rectangle(58, 115, 807, 598);
-    private static final Set<String> NAVIGATION = Set.of("accounts", "network");
+    private static final Set<String> ALWAYS = Set.of("accounts", "network", "usage");
     private static final Set<String> OFFLINE = Set.of("identity", "collection", "copy_collection",
             "zenodo_settings", "proof_settings", "lean", "schedule", "verify_codex");
 
@@ -30,8 +31,9 @@ final class StudioSettingsPageTest {
             s.collection = home.resolve("草稿-𝛼-Lævateinn".repeat(12)).resolve("研究论文");
             s.lean = LeanToolchains.choose("v4.12345678.12345678-rc12345678");
             var actions = new HashSet<>(OFFLINE);
-            actions.addAll(NAVIGATION);
+            actions.addAll(ALWAYS);
             var open = paint(s, actions);
+            centeredVersion(open);
             assertNull(open.find("releases"));
             assertNull(open.find("legacy_preview"));
             assertNull(open.find("literature_watch"));
@@ -40,6 +42,7 @@ final class StudioSettingsPageTest {
             aligned(open, "collection", "schedule");
             aligned(open, "copy_collection", "proof_settings");
             aligned(open, "proof_settings", "verify_codex");
+            aligned(open, "proof_settings", "usage");
             neighbors(open, "collection", "copy_collection");
             // An update remains queued until tick(), so the research lock is deterministic.
             s.async("", () -> () -> { });
@@ -48,9 +51,9 @@ final class StudioSettingsPageTest {
             var background = paint(s, actions);
             for (String id : locked) disabled(background, open.find(id));
             s.progress = "正在核对资料";
-            var foreground = paint(s, NAVIGATION);
+            var foreground = paint(s, ALWAYS);
             for (String id : OFFLINE) disabled(foreground, open.find(id));
-            for (var id : NAVIGATION) {
+            for (var id : ALWAYS) {
                 assertEquals(open.find(id), background.find(id));
                 assertEquals(open.find(id), foreground.find(id));
             }
@@ -62,10 +65,11 @@ final class StudioSettingsPageTest {
         new StudioExecution(profile).saveAll(StudioExecution.Mode.CODEX);
         try (var s = new ResearchSession(home, profile, false)) {
             var actions = new HashSet<>(OFFLINE);
-            actions.addAll(NAVIGATION);
+            actions.addAll(ALWAYS);
             actions.add("execution_settings");
             actions.add("literature_watch");
             var open = paint(s, actions);
+            centeredVersion(open);
             aligned(open, "network", "execution_settings");
             s.async("", () -> () -> { });
             actions.removeAll(Set.of("proof_settings", "copy_collection", "execution_settings"));
@@ -91,7 +95,7 @@ final class StudioSettingsPageTest {
             s.advisor.login(id);
             s.advisor.selectAccount(id);
             var actions = new HashSet<>(OFFLINE);
-            actions.addAll(NAVIGATION);
+            actions.addAll(ALWAYS);
             actions.add("models");
             var empty = paint(s, actions);
 
@@ -105,23 +109,68 @@ final class StudioSettingsPageTest {
             s.advisor.select(slug, effort);
             actions.addAll(Set.of("step_models", "model", "effort", "account_test"));
             var available = paint(s, actions);
-            neighbors(available, "network", "models");
-            neighbors(available, "models", "step_models");
+            neighbors(available, "network", "step_models");
+            neighbors(available, "step_models", "usage");
             neighbors(available, "model", "effort");
-            aligned(available, "models", "account_test");
-            aligned(available, "step_models", "verify_codex");
+            neighbors(available, "effort", "models");
+            aligned(available, "lean", "model");
+            aligned(available, "step_models", "effort");
+            aligned(available, "effort", "account_test");
+            aligned(available, "usage", "models");
+            aligned(available, "models", "verify_codex");
             neighbors(available, "account_test", "verify_codex");
-            disabled(empty, available.find("account_test"));
+            assertEquals(empty.find("models"), available.find("models"));
+            for (String action : Set.of("step_models", "model", "effort", "account_test")) {
+                disabled(empty, available.find(action));
+            }
+            truncated(available, "model", "模型", slug);
+            truncated(available, "effort", "推理", effort);
             s.progress = "测试中";
-            var busy = paint(s, NAVIGATION);
-            for (String action : actions) if (!NAVIGATION.contains(action)) disabled(busy, available.find(action));
-            for (String button : NAVIGATION) {
+            var busy = paint(s, ALWAYS);
+            for (String action : actions) if (!ALWAYS.contains(action)) disabled(busy, available.find(action));
+            for (String button : ALWAYS) {
                 assertEquals(empty.find(button), available.find(button));
                 assertEquals(empty.find(button), busy.find(button));
             }
+            s.progress = "";
+            SyntheticAccounts.open(profile).markUsageLimited(id);
+            assertTrue(s.advisor.refreshUsagePause());
+            assertTrue(s.advisor.usageLimited());
+            actions.removeAll(Set.of("model", "effort", "models", "step_models", "account_test"));
+            var limited = paint(s, actions);
+            assertEquals(available.find("usage"), limited.find("usage"));
+            disabled(limited, available.find("models"));
         } finally {
             server.stop(0);
         }
+    }
+
+    private static void truncated(StudioCanvas c, String id, String label, String value) {
+        c.g = c.frame.createGraphics();
+        try {
+            var metrics = c.metrics(17);
+            int width = c.find(id).w();
+            var caption = StudioSettingsPage.preference(metrics, label, value, width);
+            assertTrue(caption.endsWith("…  ▾"), caption);
+            assertTrue(metrics.stringWidth(caption) <= width - 18, caption);
+            assertTrue(caption.codePoints().noneMatch(cp -> cp >= 0xd800 && cp <= 0xdfff));
+        } finally {
+            c.g.dispose();
+        }
+    }
+
+    private static void centeredVersion(StudioCanvas c) {
+        var row = c.find("verify_codex");
+        var column = c.find("accounts");
+        var ink = new Rectangle(-1, -1);
+        for (int y = row.y(); y < row.y() + row.h(); y++) {
+            for (int x = column.x(); x < c.find("network").x(); x++) {
+                if (c.frame.getRGB(x, y) >>> 24 != 0) ink.add(x, y);
+            }
+        }
+        assertTrue(ink.width > 0 && ink.x + ink.width <= column.x() + column.w());
+        assertTrue(ink.height < row.h() * 2 / 3, "Only the version line belongs here");
+        assertEquals(row.y() + row.h() / 2.0, ink.getCenterY(), 4);
     }
 
     private static void disabled(StudioCanvas busy, StudioCanvas.Control original) {
@@ -151,7 +200,7 @@ final class StudioSettingsPageTest {
         var a = c.find(left);
         var b = c.find(right);
         assertEquals(a.y(), b.y());
-        assertEquals(a.w(), b.w());
+        if (!left.equals("model")) assertEquals(a.w(), b.w());
         assertEquals(a.h(), b.h());
         int gap = b.x() - a.x() - a.w();
         assertTrue(gap > 0 && gap <= 16, () -> left + " / " + right + " gap " + gap);
@@ -170,7 +219,7 @@ final class StudioSettingsPageTest {
         for (var button : c.controls) {
             String id = button.id();
             assertTrue(controls.add(id), id);
-            assertEquals(!NAVIGATION.contains(id) && !id.equals("literature_watch"), button.nativeOnly(), id);
+            assertEquals(!Set.of("accounts", "network", "literature_watch").contains(id), button.nativeOnly(), id);
             var rect = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(PANEL.contains(rect), id);
             assertFalse(areas.stream().anyMatch(rect::intersects), id);

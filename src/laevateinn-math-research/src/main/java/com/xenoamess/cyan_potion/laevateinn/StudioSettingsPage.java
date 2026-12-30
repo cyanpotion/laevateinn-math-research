@@ -49,34 +49,33 @@ final class StudioSettingsPage {
                 LEFT, 639, FULL, 17, 1, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 654, LEFT + FULL, 654);
-        boolean debug = s.execution.debugEnabled();
-        c.text((debug ? "Codex " : "原版 Codex ") + CodexAppServer.REQUIRED_VERSION, LEFT, 681, 18, GOLD);
-        c.text(debug ? "Shell 仅限授权协调轮" : "仅在你授权的协调轮次中使用 Shell", LEFT, 705, 16, MUTED);
-        if (debug) action(c, 1, 666, "execution_settings", "推理通道", false, idle);
-        action(c, 2, 666, "account_test", "测试方案连接", false, idle && models.canTest());
-        action(c, 3, 666, "verify_codex", "检查 Codex", false, ready);
+        int footer = 666;
+        String codex = "使用 Codex " + CodexAppServer.REQUIRED_VERSION;
+        int size = c.width(codex, 18) <= WIDTH ? 18 : 16;
+        c.text(codex, LEFT, footer + HEIGHT / 2 + size * 3 / 8, size, GOLD);
+        if (s.execution.debugEnabled()) action(c, 1, footer, "execution_settings", "推理通道", false, idle);
+        action(c, 2, footer, "account_test", "测试方案连接", false, idle && models.canTest());
+        action(c, 3, footer, "verify_codex", "检查 Codex", false, ready);
     }
 
     private static void account(StudioCanvas c, ResearchSession s, StudioAccountActions.ModelDisplay models,
                                 boolean ready) {
-        var ai = s.advisor;
-        boolean enabled = ai.planEnabled();
-        navigation(c, 0, 457, "accounts", "账号管理", !enabled);
+        var profiles = s.advisor.profiles();
+        boolean enabled = s.advisor.planEnabled();
+        // Disabling new tasks does not withdraw the selected account's ongoing delegation.
+        boolean available = enabled && !s.advisor.usageLimited();
+        boolean selectable = ready && available && models.selectable();
+        navigation(c, 0, 457, "accounts", "账号管理", !available);
         navigation(c, 1, 457, "network", "网络代理", false);
-        if (enabled) {
-            action(c, 2, 457, "models", s.accounts.refreshingModels() ? "刷新中…" : "刷新模型", false, ready);
-            if (models.selectable()) action(c, 3, 457, "step_models", "分步模型", false, ready);
-        }
-        String status = StudioAccounts.settingsStatus(ai.profiles(), c.metrics(19));
+        action(c, 2, 457, "step_models", "分步模型", false, selectable);
+        action(c, 3, 457, "usage", "管理用量", false, true);
+        String status = StudioAccounts.settingsStatus(profiles, c.metrics(19));
         c.lines(status, LEFT, enabled ? 526 : 538, FULL, 19, 1, INK);
         if (enabled) c.lines(usageHint(s, Instant.now()), LEFT, 551, FULL, 17, 1, MUTED);
-        if (models.selectable()) {
-            preference(c, 0, "model", "模型", models.model(), true, ready);
-            preference(c, 2, "effort", "推理", models.effort(), false, ready);
-        } else {
-            c.lines("模型偏好    " + models.model(), LEFT, 593, HALF, 19, 1, INK);
-            c.lines("推理强度    " + models.effort(), LEFT + HALF + GAP, 593, HALF, 19, 1, INK);
-        }
+        var metrics = c.metrics(17);
+        wideAction(c, 564, "model", preference(metrics, "模型", models.model(), HALF), true, selectable);
+        action(c, 2, 564, "effort", preference(metrics, "推理", models.effort(), WIDTH), false, selectable);
+        action(c, 3, 564, "models", s.accounts.refreshingModels() ? "刷新中…" : "刷新", false, ready && available);
     }
 
     static String usageHint(ResearchSession s, Instant now) {
@@ -90,14 +89,9 @@ final class StudioSettingsPage {
         return owner.windows().isEmpty() ? status : status + " · " + StudioAccounts.state(owner, now);
     }
 
-    private static void preference(StudioCanvas c, int column, String id, String label, String value,
-                                   boolean gold, boolean ready) {
-        var metrics = c.metrics(17);
-        String name = fit(metrics, value, HALF - 18 - metrics.stringWidth(label + "      ▾"), false);
-        String caption = label + "   " + name + "   ▾";
-        int x = LEFT + column * (WIDTH + GAP);
-        if (ready) c.button(id, caption, x, 564, HALF, HEIGHT, gold, true);
-        else c.disabledButton(caption, x, 564, HALF, HEIGHT);
+    static String preference(FontMetrics metrics, String label, String value, int width) {
+        String name = fit(metrics, value, width - 18 - metrics.stringWidth(label + "    ▾"), false);
+        return label + "  " + name + "  ▾";
     }
 
     // Keep the directory name at the end of a long path and the leading part of a model choice.

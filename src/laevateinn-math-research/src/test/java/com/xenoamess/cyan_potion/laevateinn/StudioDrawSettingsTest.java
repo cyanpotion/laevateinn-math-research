@@ -72,7 +72,7 @@ final class StudioDrawSettingsTest {
         for (var position : oldLocations) click(position);
         assertFalse(room.picker.showing() || room.formOpen() || room.accounts.test != null);
         assertNull(control("rule_library"));
-        for (String id : List.of("identity", "accounts", "network", "lean", "zenodo_settings")) {
+        for (String id : List.of("identity", "accounts", "network", "usage", "lean", "zenodo_settings")) {
             assertNotNull(control(id), id);
         }
 
@@ -113,7 +113,8 @@ final class StudioDrawSettingsTest {
         }
         assertFalse(room.accounts.pointerMove(120, 360));
         assertEquals(before, room.advisor.profiles());
-        for (String id : List.of("account_usage", "account_limits", "account_add", "account_rename_0",
+        assertNull(control("account_usage"));
+        for (String id : List.of("account_limits", "account_add", "account_rename_0",
                 "account_toggle_1", "account_logout_1")) assertNotNull(control(id), id);
         assertTrue(room.accounts.saveAlias(room, before.getFirst().id(), "图论"));
         assertEquals(before.getFirst().id(), room.advisor.selectedAccount().orElseThrow());

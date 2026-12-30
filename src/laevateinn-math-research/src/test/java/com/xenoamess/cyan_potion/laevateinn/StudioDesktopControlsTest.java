@@ -55,10 +55,11 @@ final class StudioDesktopControlsTest {
 
     private static void header(StudioCanvas canvas, ResearchSession room, boolean desk) {
         canvas.paint(room);
-        var usage = room.screen == ResearchSession.Screen.ACCOUNTS ? "account_usage" : "usage";
-        var ids = List.of("room", "pool", "library", "settings", "desk", usage, "more");
-        int[] xs = {36, 190, 344, 498, 652, 1098, 1256};
-        assertEquals(1, canvas.controls.stream().filter(c -> c.id().equals("usage") || c.id().equals("account_usage")).count());
+        var ids = List.of("room", "pool", "library", "settings", "desk", "more");
+        int[] xs = {36, 190, 344, 498, 652, 1256};
+        assertEquals("", canvas.hit(1170, 51), "The old usage shortcut must not launch a browser");
+        assertNull(canvas.find("account_usage"));
+        assertEquals(room.screen == ResearchSession.Screen.SETTINGS, canvas.find("usage") != null);
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
             if (!desk && id.equals("desk")) {
@@ -66,7 +67,7 @@ final class StudioDesktopControlsTest {
                 continue;
             }
             assertEquals(1, canvas.controls.stream().filter(c -> id.equals(c.id())).count(), id);
-            assertEquals(new StudioCanvas.Control(id, xs[i], 28, 144, 46, id.equals(usage)), canvas.find(id));
+            assertEquals(new StudioCanvas.Control(id, xs[i], 28, 144, 46, false), canvas.find(id));
             assertEquals(id, canvas.hit(xs[i] + 72, 51));
             int red = canvas.frame.getRGB(xs[i] + 9, 51) >> 16 & 255;
             assertEquals(id.equalsIgnoreCase(room.screen.name()), red > 200, id);
@@ -84,12 +85,15 @@ final class StudioDesktopControlsTest {
         try (var room = new ResearchSession(home, profile, false)) {
             var canvas = new StudioCanvas();
             header(canvas, room, false);
-            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", button(room, "usage")));
             for (String id : List.of("pool", "library", "settings", "accounts", "more", "guide", "more",
                     "room", "career", "room", "library")) {
                 room.execute("ui_click", button(room, id));
                 assertEquals(id, room.screen.name().toLowerCase(Locale.ROOT));
                 header(canvas, room, false);
+                if (id.equals("settings")) {
+                    assertTrue(canvas.find("usage").nativeOnly());
+                    assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", button(room, "usage")));
+                }
             }
             click(room, "book_0");
             assertEquals(ResearchSession.Screen.DESK, room.screen);

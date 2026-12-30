@@ -322,8 +322,6 @@ final class StudioCanvas {
             button("desk", "研究桌", 652, 28, 144, 46, s.screen == ResearchSession.Screen.DESK, false);
         if (!s.reply.isEmpty() && s.screen != ResearchSession.Screen.REPLY)
             button("reply", "回信", 809, 28, 93, 46, false, false);
-        button(s.screen == ResearchSession.Screen.ACCOUNTS ? "account_usage" : "usage",
-                "管理用量", 1098, 28, 144, 46, false, true);
         button("more", "更多功能", 1256, 28, 144, 46, s.screen == ResearchSession.Screen.MORE, false);
     }
 
