@@ -293,6 +293,23 @@ final class ResearchPilotFormatTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"准备独立复核材料", "保存复核记录", "核对独立意见", "整理回执"})
+    void onlyTheLocalDiagnosisCanIdentifyAStageAfterVerification(String phase) {
+        var pending = ResearchRun.start(id, 4).dispatch(revision, "rules");
+        String request = pending.pending().id();
+        for (String suffix : List.of("时读写失败，本轮未完成。", "时未能完成检查。")) {
+            String notice = "本机" + phase + suffix;
+            var event = pending.finish(request, StepReport.localRetry(revision, notice)).history().getLast();
+            assertEquals(notice, ResearchPilot.localFailure(event));
+            assertTrue(ResearchPilot.afterLocalVerification(event));
+            assertTrue(event.report().receipts().isEmpty());
+            var imitation = pending.finish(request, StepReport.unverified(revision, notice)).history().getLast();
+            assertFalse(ResearchPilot.afterLocalVerification(imitation));
+        }
+        assertFalse(ResearchPilot.afterLocalVerification(pending.history().getLast()));
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void acceptedReplyWithALocalFailureRecordsThePhaseAndRetriesWithoutExceptionText(boolean filesystem)
             throws Exception {
@@ -324,6 +341,7 @@ final class ResearchPilotFormatTest {
         var failed = persisted.history().stream().filter(e -> e.action() == Action.RETRY).findFirst().orElseThrow();
         assertEquals(filesystem ? "本机核验稿件与证据时读写失败，本轮未完成。" : "本机核验稿件与证据时未能完成检查。",
                 ResearchPilot.localFailure(failed));
+        assertFalse(ResearchPilot.afterLocalVerification(failed));
         assertEquals("", ResearchPilot.localFailure(persisted.history().getLast()));
         assertTrue(failed.report().receipts().isEmpty());
         assertEquals(2, calls.size());

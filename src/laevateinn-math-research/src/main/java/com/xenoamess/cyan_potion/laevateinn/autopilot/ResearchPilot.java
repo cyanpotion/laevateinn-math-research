@@ -959,7 +959,8 @@ public final class ResearchPilot implements AutoCloseable {
     // Only locally generated notices enter the workflow. Exceptions can contain paths,
     // correspondence or model text and must not become research instructions.
     private enum LocalCheck {
-        REPLY("处理答复"), EVIDENCE("核验稿件与证据"), OPINION("核对独立意见"), REPORT("整理回执");
+        REPLY("处理答复"), EVIDENCE("核验稿件与证据"), MATERIAL("准备独立复核材料"),
+        HISTORY("保存复核记录"), OPINION("核对独立意见"), REPORT("整理回执");
 
         private final String readWrite;
         private final String incomplete;
@@ -975,14 +976,27 @@ public final class ResearchPilot implements AutoCloseable {
     }
 
     public static String localFailure(ResearchRun.Event event) {
+        return localCheck(event) == null ? "" : event.report().reply();
+    }
+
+    // A diagnosis can identify a recovery point. It can never substitute for the two verified receipts.
+    static boolean afterLocalVerification(ResearchRun.Event event) {
+        return switch (localCheck(event)) {
+            case MATERIAL, HISTORY, OPINION, REPORT -> true;
+            case REPLY, EVIDENCE -> false;
+            case null -> false;
+        };
+    }
+
+    private static LocalCheck localCheck(ResearchRun.Event event) {
         if (event.action() != ResearchRun.Action.RETRY || event.attempt() == null || event.report() == null
                 || !event.attempt().revision().equals(event.report().revision())
-                || !event.report().localRetryOnly()) return "";
+                || !event.report().localRetryOnly()) return null;
         String notice = event.report().reply();
         for (var check : LocalCheck.values()) {
-            if (check.readWrite.equals(notice) || check.incomplete.equals(notice)) return notice;
+            if (check.readWrite.equals(notice) || check.incomplete.equals(notice)) return check;
         }
-        return "";
+        return null;
     }
 
     private Result execute(ResearchRun run, Round round, Stage stage, Grant grant, Policies policies,
@@ -1386,6 +1400,7 @@ public final class ResearchPilot implements AutoCloseable {
                         && evidence.receipts().stream().map(StepReport.Receipt::check).toList()
                                 .containsAll(StepReport.required(step))) {
                     boolean proof = step == 4;
+                    localCheck = LocalCheck.MATERIAL;
                     var frozen = ReviewPacket.freeze(ctx, evidence.receipts());
                     var material = proof && raw.sources() != null
                             ? new ReviewPacket(frozen.context(), ProofVerdict.withExperiments(
@@ -1401,6 +1416,7 @@ public final class ResearchPilot implements AutoCloseable {
                     if (reused) update(ctx, "沿用第 " + ctx.edition() + " 版核验记录，正在独立复核全文和证明");
                     else update(ctx, proof ? "独立复核全文、证明和本机执行结果" : "独立复核全文引用、盲核与修正结果");
                     check(ctx, round, grant, policies);
+                    localCheck = LocalCheck.HISTORY;
                     grant.channel.remember(step, request, ctx.revision(), raw.text(), diagnostics + "\n" + material.evidence());
                     UUID opinionRequest = UUID.randomUUID();
                     sending = true;
@@ -1443,7 +1459,9 @@ public final class ResearchPilot implements AutoCloseable {
                                 ? "未能确认模型已核对本版全文和两份执行证据，请继续复核。"
                                 : "未能确认模型已核对本版全文引用、初核、盲核和裁决证据，请继续复核。");
                     }
+                    localCheck = LocalCheck.HISTORY;
                     grant.channel.remember(step, opinionRequest, ctx.revision(), opinion.text(), decision.summary());
+                    localCheck = LocalCheck.REPORT;
                     if (decision.passed()) {
                         // Saving the opinion can overlap an edit to the proof without changing the manuscript.
                         if (proof && ProofStage.matchingReplay(ctx, evidence.receipts()).isEmpty())
