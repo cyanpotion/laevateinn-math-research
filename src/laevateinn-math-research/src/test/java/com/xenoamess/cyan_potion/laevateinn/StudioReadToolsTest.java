@@ -84,6 +84,7 @@ final class StudioReadToolsTest {
     @Test void onlyTheDesktopCanEditOrWriteAndTheReaderKeepsOneBasedPageNumbers() throws Exception {
         try (var s = session()) {
             start(s, 1);
+            press(s, "reader_zoom_in");
             for (String id : List.of("reader_jump", "reader_find", "reader_mark")) {
                 ObjectNode at = local(s, id);
                 assertThrows(IllegalArgumentException.class, () -> press(s, id));
@@ -96,9 +97,10 @@ final class StudioReadToolsTest {
             }
             desktop(s, "reader_jump", " ４ ");
             assertEquals(4, s.state().path("page").asInt());
+            assertEquals(90, s.readZoom);
             assertEquals(3, StudioLibraryMark.load(s.profile, s.collection).orElseThrow().page());
             press(s, "scroll_down");
-            assertTrue(s.readOffset > 0);
+            assertEquals(40, s.readOffset);
             desktop(s, "reader_jump", "4");
             assertEquals(0, s.readOffset);
         }
@@ -122,6 +124,8 @@ final class StudioReadToolsTest {
             press(s, "reader_hit_next");
             assertEquals(4, s.state().path("page").asInt());
             desktop(s, "reader_mark", "");
+            assertControlsSeparate(s);
+            press(s, "reader_fit");
             assertControlsSeparate(s);
             desktop(s, "reader_find", "nothing here");
             finish(s);
@@ -152,8 +156,10 @@ final class StudioReadToolsTest {
             desktop(s, "reader_jump", "3");
             desktop(s, "reader_mark", "");
             assertEquals(2, s.state().path("bookmarkCount").asInt());
+            press(s, "reader_zoom_out");
             press(s, "reader_mark_next");
             assertEquals(1, s.state().path("page").asInt());
+            assertEquals(70, s.readZoom);
             press(s, "reader_mark_next");
             assertEquals(3, s.state().path("page").asInt());
             press(s, "older");

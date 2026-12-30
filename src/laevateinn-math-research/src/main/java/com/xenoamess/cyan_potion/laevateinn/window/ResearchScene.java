@@ -39,6 +39,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
     private final ConcurrentLinkedQueue<Runnable> inputs = new ConcurrentLinkedQueue<>();
     private final ExitWarning warning = new ExitWarning(inputs::add);
     private final ResearchSession session;
+    private final ZoomWheel zoomWheel;
     private final DesktopReopen reopen;
     private final AutomationBridge bridge;
     private final RoomTray tray;
@@ -92,8 +93,13 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             return null;
         });
         session.nativeAccountInput(window);
+        // GLFW scroll callbacks have no modifier mask. Sample this window, never a cached key-down flag.
+        zoomWheel = new ZoomWheel(() -> session.readerZoomAvailable()
+                && roomFocused(warning.showing(), glfwGetWindowAttrib(window.getWindow(), GLFW_FOCUSED))
+                && (glfwGetKey(window.getWindow(), GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS
+                || glfwGetKey(window.getWindow(), GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS));
         var local = new LocalInput(session::textOpen, session::textScope, this::key, this::textInput,
-                session::chatKey, session::chatText, session::chatWheel);
+                session::chatKey, session::chatText, session::chatWheel, zoomWheel);
         registerOnMouseButtonRightDownCallback(event -> {
             local.key(GLFW_KEY_ESCAPE, GLFW_PRESS, 0);
             return null;
@@ -204,9 +210,40 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         }
     }
 
+    /** High-resolution wheels report fractions of a notch. Keep the remainder only within one gesture. */
+    static final class ZoomWheel {
+        private final BooleanSupplier active;
+        private double remainder;
+
+        ZoomWheel(BooleanSupplier active) { this.active = active; }
+
+        void reset() { remainder = 0; }
+
+        String key(double offset) {
+            if (!active.getAsBoolean()) {
+                reset();
+                return wheelKey(offset);
+            }
+            if (Math.signum(remainder) != Math.signum(offset)) reset();
+            remainder += offset;
+            // Round away floating-point noise at a whole notch, e.g. ten 0.1 deltas.
+            double notches = Math.floor(Math.abs(remainder) + 1e-9);
+            if (notches == 0) return null;
+            // As with arrow scrolling, send one command per event, even for accelerated wheels.
+            remainder -= Math.copySign(notches, offset);
+            return offset > 0 ? "ZOOM_IN" : "ZOOM_OUT";
+        }
+    }
+
     record LocalInput(BooleanSupplier textOpen, IntSupplier textScope, Consumer<String> roomKey,
                       Consumer<Runnable> enqueue, BiConsumer<Integer, Integer> edit, Consumer<String> insert,
-                      DoubleConsumer scroll) {
+                      DoubleConsumer scroll, ZoomWheel zoom) {
+        LocalInput(BooleanSupplier textOpen, IntSupplier textScope, Consumer<String> roomKey,
+                   Consumer<Runnable> enqueue, BiConsumer<Integer, Integer> edit, Consumer<String> insert,
+                   DoubleConsumer scroll) {
+            this(textOpen, textScope, roomKey, enqueue, edit, insert, scroll, new ZoomWheel(() -> false));
+        }
+
         void attach(AbstractGameWindowComponent component) {
             component.registerProcessor(KeyboardEvent.class, event -> {
                 key(event.getKey(), event.getAction(), event.getMods());
@@ -224,6 +261,9 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         }
 
         void key(int key, int action, int mods) {
+            if (action == GLFW_RELEASE && (key == GLFW_KEY_LEFT_CONTROL || key == GLFW_KEY_RIGHT_CONTROL)) {
+                zoom.reset();
+            }
             if (!textOpen.getAsBoolean()) {
                 String name = action == GLFW_PRESS ? shortcut(key, mods) : null;
                 if (name != null) roomKey.accept(name);
@@ -278,10 +318,14 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         }
 
         void wheel(double offset) {
-            String name = wheelKey(offset);
-            if (name == null) return;
-            if (textOpen.getAsBoolean()) queue(false, () -> scroll.accept(offset));
-            else roomKey.accept(name);
+            if (!Double.isFinite(offset) || offset == 0) return;
+            if (textOpen.getAsBoolean()) {
+                zoom.reset();
+                queue(false, () -> scroll.accept(offset));
+            } else {
+                String name = zoom.key(offset);
+                if (name != null) roomKey.accept(name);
+            }
         }
     }
 
@@ -381,6 +425,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         tray.update();
         boolean drawable = window.isFramebufferDrawable();
         boolean active = drawable && roomFocused(warning.showing(), glfwGetWindowAttrib(window.getWindow(), GLFW_FOCUSED));
+        if (!active || !session.readerZoomAvailable()) zoomWheel.reset();
         if (!active) session.cancelChatDrag();
         if (drawable) {
             if (!warning.showing()) session.hover((int) window.getMousePosX(), (int) window.getMousePosY());

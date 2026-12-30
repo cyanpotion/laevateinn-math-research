@@ -56,8 +56,20 @@ final class StudioReaderSearchEditTest {
             press(session, "reader_hit_next");
             assertEquals(1, session.page);
             assertMarked(session, 740);
+            press(session, "reader_zoom_out");
+            assertEquals(70, session.readZoom);
+            assertMarked(session, 740);
+            for (int i = 0; i < 3; i++) press(session, "reader_zoom_out");
+            assertEquals(0, session.readOffset);
+            assertMarked(session, 740);
             press(session, "reader_hit_prev");
             assertEquals(0, session.page);
+            assertEquals(40, session.readZoom);
+            assertMarked(session, 1280);
+            press(session, "reader_fit");
+            press(session, "reader_hit_next");
+            press(session, "reader_hit_prev");
+            assertEquals(100, session.readZoom);
             assertMarked(session, 1280);
             int position = session.readOffset;
             find(session, "absent");
@@ -69,13 +81,26 @@ final class StudioReaderSearchEditTest {
     }
 
     private static void assertMarked(ResearchSession session, int baseline) throws Exception {
-        int row = baseline - session.readOffset;
-        assertTrue(row >= 0 && row < 620, "Hit outside the reader at row " + row);
+        int width = 1080 * session.readZoom / 100;
+        int height = 1400 * session.readZoom / 100;
+        int row = baseline * session.readZoom / 100 - session.readOffset;
+        assertTrue(row >= 0 && row < Math.min(height, 620), "Hit outside the reader at row " + row);
         var canvas = new StudioCanvas();
         canvas.paint(session);
-        assertEquals(0xA76E27, canvas.frame.getRGB(170, 109 + row) & 0xffffff);
-        assertArrayEquals(session.pdf.getRGB(0, session.readOffset, 1080, 620, null, 0, 1080),
-                canvas.frame.getRGB(180, 109, 1080, 620, null, 0, 1080));
+        int x = (1440 - width) / 2;
+        int y = 109 + Math.max(0, 620 - height) / 2 + row;
+        assertEquals(0xA76E27, canvas.frame.getRGB(x - 10, y) & 0xffffff);
+        assertEquals(0xffffff, canvas.frame.getRGB(x, y) & 0xffffff);
+        if (height > 620) {
+            int thumb = Math.max(16, 620 * 620 / height);
+            int top = 109 + (int) Math.round((620 - thumb) * (double) session.readOffset / (height - 620));
+            assertEquals(0xA76E27, canvas.frame.getRGB(1268, top + thumb / 2) & 0xffffff);
+            assertEquals(0xD0BD95, canvas.frame.getRGB(1268, top > 120 ? 114 : 720) & 0xffffff);
+        }
+        if (session.readZoom == 100) {
+            assertArrayEquals(session.pdf.getRGB(0, session.readOffset, 1080, 620, null, 0, 1080),
+                    canvas.frame.getRGB(180, 109, 1080, 620, null, 0, 1080));
+        }
     }
 
     @Test void submittingInvalidTextDiscardsPreviousHitsButCancellingKeepsThem() throws Exception {

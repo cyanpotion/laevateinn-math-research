@@ -22,7 +22,7 @@ final class StudioCommands {
             + "[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f]+" + END);
     private static final List<String> KEYS = java.util.stream.Stream.concat(
             java.util.stream.Stream.of("TAB", "ESCAPE", "SPACE", "ENTER", "UP", "DOWN", "LEFT", "RIGHT", "CTRL+V",
-                    "HOME", "END", "PAGE_UP", "PAGE_DOWN"),
+                    "HOME", "END", "PAGE_UP", "PAGE_DOWN", "ZOOM_IN", "ZOOM_OUT"),
             StudioKeymap.choices().stream()).toList();
     private static final String EDITABLE = " Requires state.screen=DESK, state.kind=NOTES and "
             + "state.edition=state.versions (both zero before the first save) and state.autoResearch=false.";
@@ -56,7 +56,9 @@ final class StudioCommands {
                     + "Desktop-only chat_search toggles state.chatAutoSearch per conversation. "
                     + "state.chatSearching reports an active search. Source links require desktop input. No message text is exposed. Model and effort pickers, private chat history, editable forms, login, sending, copying "
                     + "and deletion require desktop input. "
-                    + "In STORY, state.story reports unlocked reading progress. In READER use reader_hit_next, "
+                    + "In STORY, state.story reports unlocked reading progress. In READER ZOOM_IN/ZOOM_OUT or reader_zoom_in/reader_zoom_out change state.readZoom "
+                    + "as a percentage of page width. reader_fit resets to 100%. UP/DOWN scroll 40 display pixels. "
+                    + "Use reader_hit_next, "
                     + "reader_hit_prev or reader_mark_next when visible. Check state.page, bookmarkCount, bookmarked "
                     + "and matchingPages. Chinese companion reading (reading_open and all reading_* actions) is desktop-only. "
                     + "While opening or using it, screenshots are masked and only quit is available through automation. "

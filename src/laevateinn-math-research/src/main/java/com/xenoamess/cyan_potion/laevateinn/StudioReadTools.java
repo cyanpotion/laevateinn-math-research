@@ -84,8 +84,8 @@ final class StudioReadTools {
 
     void paint(StudioCanvas c, ResearchSession s) {
         if (!reading(s)) return;
-        c.button("reader_jump", "跳至页码", 60, 414, 104, 38, false, true);
-        if (s.progress.isEmpty()) c.button("reading_open", "中文伴读", 60, 478, 104, 38, false, true);
+        c.button("reader_jump", "跳至页码", 60, 400, 104, 38, false, true);
+        if (s.progress.isEmpty()) c.button("reading_open", "中文伴读", 60, 446, 104, 38, false, true);
         if (s.progress.isEmpty()) c.button("reader_find", "本篇查找", RIGHT, 172, 104, 38, false, true);
         else c.text("请稍候", RIGHT + 3, 197, 16, GOLD);
         if (result == null) {
@@ -103,11 +103,11 @@ final class StudioReadTools {
                 c.button("reader_hit_next", "下一匹配", RIGHT, 304, 104, 36, false, false);
             }
         }
-        c.text(marksReady ? "书签 " + markCount() + " 枚" : "书签未载入", RIGHT + 3, 539, 16, GOLD);
+        c.text(marksReady ? "书签 " + markCount() + " 枚" : "书签未载入", RIGHT + 3, 582, 16, GOLD);
         boolean selected = marked(s.page);
         c.button("reader_mark", !marksReady ? "重读书签" : selected ? "移除书签" : "加入书签",
-                RIGHT, 554, 104, 38, selected, true);
-        if (!marks.isEmpty()) c.button("reader_mark_next", "下一书签", RIGHT, 602, 104, 38, false, false);
+                RIGHT, 590, 104, 34, selected, true);
+        if (!marks.isEmpty()) c.button("reader_mark_next", "下一书签", RIGHT, 632, 104, 34, false, false);
     }
 
     void press(ResearchSession s, String id) throws IOException {
@@ -214,7 +214,7 @@ final class StudioReadTools {
     private void showHit(ResearchSession s, int page) throws IOException {
         if (page != s.page) s.showPage(page);
         float y = baseline(page);
-        if (y >= 0) s.readOffset = StudioReader.matchOffset(s.pdf, y);
+        if (y >= 0) s.readOffset = StudioReader.matchOffset(s.pdf, s.readZoom, y);
     }
 
     private static void show(ResearchSession s, int page) throws IOException {

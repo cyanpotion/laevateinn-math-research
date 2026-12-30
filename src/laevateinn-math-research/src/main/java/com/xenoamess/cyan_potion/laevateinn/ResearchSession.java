@@ -340,6 +340,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     Notebook.Kind kind;
     BufferedImage pdf;
     int page, pages, edition, readOffset;
+    int readZoom = 80;
     String question = "";
 
     /** Construct a local room without starting a network session. */
@@ -1047,6 +1048,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
+    /** Ctrl + wheel is reserved for the PDF viewport, never for overlays or text entry. */
+    public boolean readerZoomAvailable() {
+        return screen == Screen.READER && pdf != null && reading == null && !modal() && !textOpen();
+    }
+
     /** Scroll the conversation without moving the text caret or the underlying desk. */
     public void chatWheel(double offset) {
         if (!Double.isFinite(offset) || offset == 0) return;
@@ -1086,7 +1092,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 .put("poolQueueOpen", queue.showing())
                 .put("poolTotal", poolTotal).put("poolFiltered", topicFilter.active())
                 .put("cards", cards.size()).put("papers", papers.size()).put("selected", selected)
-                .put("readOffset", readOffset).put("edition", edition).put("pages", pages).put("page", pages == 0 ? 0 : page + 1)
+                .put("readZoom", readZoom).put("readOffset", readOffset).put("edition", edition).put("pages", pages).put("page", pages == 0 ? 0 : page + 1)
                 .put("step", run == null ? 0 : run.step()).put("status", run == null ? "NONE" : run.status().name())
                 .put("formalArticle", formalArticle).put("autoResearch", automating())
                 .put("busy", worker != null || drawVisible()).put("drawing", drawing())
@@ -1375,6 +1381,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "ESCAPE" -> screen == Screen.READER ? "reader_close" : screen == Screen.REPLY ? "back" : screen == Screen.DESK ? "library" : "room";
             case "LEFT" -> "previous";
             case "RIGHT" -> "next";
+            case "ZOOM_IN" -> readerZoomAvailable() ? "reader_zoom_in" : "";
+            case "ZOOM_OUT" -> readerZoomAvailable() ? "reader_zoom_out" : "";
             case "UP" -> screen == Screen.READER ? "scroll_up" : "previous";
             case "DOWN" -> screen == Screen.READER ? "scroll_down" : "next";
             case "ENTER", "SPACE" -> screen == Screen.ROOM ? "pool" : screen == Screen.POOL ? (discards ? "card_detail" : "start") : "next";
@@ -1648,7 +1656,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "books" -> navigate(Screen.LIBRARY);
             case "desk", "reader_close" -> navigate(Screen.DESK);
             case "reader_page", "reader" -> navigate(Screen.READER);
-            case "scroll_down" -> readOffset = Math.min(StudioReader.maxOffset(pdf), readOffset + StudioReader.STRIDE);
+            case "reader_zoom_in" -> StudioReader.zoom(this, 1);
+            case "reader_zoom_out" -> StudioReader.zoom(this, -1);
+            case "reader_fit" -> StudioReader.zoom(this, 0);
+            case "scroll_down" -> readOffset = Math.min(StudioReader.maxOffset(pdf, readZoom), readOffset + StudioReader.STRIDE);
             case "scroll_up" -> readOffset = Math.max(0, readOffset - StudioReader.STRIDE);
             case "reply" -> navigate(Screen.REPLY);
             case "back" -> navigate(returnTo);

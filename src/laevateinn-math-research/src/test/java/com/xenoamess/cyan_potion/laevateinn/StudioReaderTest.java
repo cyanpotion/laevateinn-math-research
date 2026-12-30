@@ -31,8 +31,9 @@ final class StudioReaderTest {
             session.pdf = PaperPdf.render(draft, 0, 1080);
             session.edition = 1;
             session.pages = 1;
-            int last = StudioReader.maxOffset(session.pdf);
-            assertTrue(StudioReader.STRIDE > 0 && StudioReader.STRIDE < 620);
+            session.readZoom = 100;
+            int last = StudioReader.maxOffset(session.pdf, session.readZoom);
+            assertEquals(40, StudioReader.STRIDE);
             assertEquals(session.pdf.getHeight() - 620, last);
             var canvas = new StudioCanvas();
             for (int offset = 0; ; offset = Math.min(last, offset + StudioReader.STRIDE)) {
@@ -57,16 +58,20 @@ final class StudioReaderTest {
             session.pdf.setRGB(1079, 1499, Color.BLUE.getRGB());
             session.pages = 3;
             session.edition = 2;
+            session.readZoom = 100;
             session.readOffset = -1;
-            assertEquals(Set.of("reader_close", "scroll_down", "next"), paint(canvas, session));
+            assertEquals(Set.of("reader_close", "scroll_down", "next", "reader_zoom_out", "reader_fit"),
+                    paint(canvas, session));
             assertEquals(Color.RED.getRGB(), canvas.frame.getRGB(180, 109));
             session.page = 1;
             session.readOffset = StudioReader.STRIDE;
-            assertEquals(Set.of("reader_close", "scroll_up", "scroll_down", "previous", "next"),
+            assertEquals(Set.of("reader_close", "scroll_up", "scroll_down", "previous", "next",
+                            "reader_zoom_out", "reader_fit"),
                     paint(canvas, session));
             session.page = 2;
             session.readOffset = Integer.MAX_VALUE;
-            assertEquals(Set.of("reader_close", "scroll_up", "previous"), paint(canvas, session));
+            assertEquals(Set.of("reader_close", "scroll_up", "previous", "reader_zoom_out", "reader_fit"),
+                    paint(canvas, session));
             assertEquals(Color.BLUE.getRGB(), canvas.frame.getRGB(1259, 728));
         }
     }
@@ -74,14 +79,15 @@ final class StudioReaderTest {
     @Test void shortAndWidePagesAreCenteredWithoutUnnecessaryScrollControls() throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();
-            assertEquals(0, StudioReader.maxOffset(null));
+            assertEquals(0, StudioReader.maxOffset(null, session.readZoom));
             assertEquals(Set.of("reader_close"), paint(canvas, session));
             session.edition = 1;
             session.pages = 1;
+            session.readZoom = 100;
             for (int width : new int[]{540, 2160}) {
                 session.pdf = new BufferedImage(width, width / 2, BufferedImage.TYPE_INT_RGB);
-                assertEquals(0, StudioReader.maxOffset(session.pdf));
-                assertEquals(Set.of("reader_close"), paint(canvas, session));
+                assertEquals(0, StudioReader.maxOffset(session.pdf, session.readZoom));
+                assertEquals(Set.of("reader_close", "reader_zoom_out", "reader_fit"), paint(canvas, session));
                 int halfWidth = Math.min(width, 1080) / 2;
                 int halfHeight = halfWidth / 2;
                 assertEquals(Color.BLACK.getRGB(), canvas.frame.getRGB(720 - halfWidth, 419 - halfHeight));
@@ -101,18 +107,20 @@ final class StudioReaderTest {
             session.pages = 3;
             session.page = 1;
             session.edition = 1;
+            session.readZoom = 100;
             paint(canvas, session);
             // Java2D's bilinear sampler can round a white border down by a few levels.
             assertTrue((canvas.frame.getRGB(180, 109) & 255) >= 250);
-            session.readOffset = StudioReader.maxOffset(session.pdf);
-            assertEquals(Set.of("reader_close", "scroll_up", "previous", "next"), paint(canvas, session));
+            session.readOffset = StudioReader.maxOffset(session.pdf, session.readZoom);
+            assertEquals(Set.of("reader_close", "scroll_up", "previous", "next", "reader_zoom_out", "reader_fit"),
+                    paint(canvas, session));
             assertTrue((canvas.frame.getRGB(1259, 728) & 255) >= 250);
         }
     }
 
     @Test void progressTracksTheDisplayedPageAndOnlyShowsTheEndAtTheLastRow() {
         var tall = new BufferedImage(5, 100_000, BufferedImage.TYPE_BYTE_GRAY);
-        int limit = StudioReader.maxOffset(tall);
+        int limit = StudioReader.maxOffset(tall, 100);
         assertEquals(99_380, limit);
         assertEquals("页首", StudioReader.position(-1, limit));
         assertEquals("本页 50%", StudioReader.position(limit / 2, limit));
@@ -133,11 +141,12 @@ final class StudioReaderTest {
             }
             press(session, "reader_page");
             assertEquals("READER", session.state().path("screen").asText());
+            press(session, "reader_fit");
             var canvas = new StudioCanvas();
             var latest = paint(canvas, session);
             assertTrue(latest.containsAll(Set.of("folder", "older", "diff")));
             assertFalse(latest.contains("newer"));
-            assertArrayEquals(session.pdf.getRGB(0, 0, 1080, 620, null, 0, 1080),
+            assertArrayEquals(session.pdf.getRGB(0, session.readOffset, 1080, 620, null, 0, 1080),
                     canvas.frame.getRGB(180, 109, 1080, 620, null, 0, 1080));
             var folder = canvas.find("folder");
             assertThrows(IllegalArgumentException.class, () -> press(session, "folder"));
@@ -181,13 +190,13 @@ final class StudioReaderTest {
             for (String action : new String[]{"library", "book_0", "reader"}) press(session, action);
             var canvas = new StudioCanvas();
             assertEquals(Set.of("reader_close", "folder", "next", "reader_jump", "reader_find", "reader_mark",
-                    "reading_open"), paint(canvas, session));
+                    "reading_open", "reader_zoom_out", "reader_zoom_in", "reader_fit"), paint(canvas, session));
             assertEquals(Color.RED.getRGB(), canvas.frame.getRGB(720, 419));
             press(session, "next");
             assertEquals(2, session.state().path("page").asInt());
             assertEquals(2, session.state().path("pages").asInt());
             assertEquals(Set.of("reader_close", "folder", "previous", "reader_jump", "reader_find", "reader_mark",
-                    "reading_open"), paint(canvas, session));
+                    "reading_open", "reader_zoom_out", "reader_zoom_in", "reader_fit"), paint(canvas, session));
             assertEquals(Color.BLUE.getRGB(), canvas.frame.getRGB(720, 419));
             assertThrows(IllegalArgumentException.class, () -> press(session, "next"));
             assertEquals(2, session.state().path("page").asInt());
@@ -202,9 +211,10 @@ final class StudioReaderTest {
             store.saveDraft("synthetic", "second source", PaperPdf.draft("Paths", "Count the edges."));
             store.saveDraft("synthetic", "third source", null);
             for (String action : new String[]{"library", "book_0", "older", "reader"}) press(session, action);
+            press(session, "reader_fit");
             var canvas = new StudioCanvas();
             assertTrue(paint(canvas, session).containsAll(Set.of("older", "newer")));
-            assertArrayEquals(session.pdf.getRGB(0, 0, 1080, 620, null, 0, 1080),
+            assertArrayEquals(session.pdf.getRGB(0, session.readOffset, 1080, 620, null, 0, 1080),
                     canvas.frame.getRGB(180, 109, 1080, 620, null, 0, 1080));
             for (String direction : new String[]{"older", "newer"}) {
                 press(session, direction);

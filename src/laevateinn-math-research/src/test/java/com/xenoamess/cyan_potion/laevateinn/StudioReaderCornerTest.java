@@ -27,6 +27,8 @@ final class StudioReaderCornerTest {
             var chat = point(room, "chat");
             var next = point(room, "next");
             var up = point(room, "scroll_up");
+            var zoom = point(room, "reader_zoom_in");
+            var fit = point(room, "reader_fit");
             var paper = room.render().getRGB(0, 0, 1440, 753, null, 0, 1440);
             long revision = room.revision();
             room.readerWindowWidth(1081);
@@ -40,6 +42,8 @@ final class StudioReaderCornerTest {
             assertNotEquals(chat, avatar);
             assertEquals(next, point(room, "next"));
             assertEquals(up, point(room, "scroll_up"));
+            assertEquals(zoom, point(room, "reader_zoom_in"));
+            assertEquals(fit, point(room, "reader_fit"));
             assertArrayEquals(paper, room.render().getRGB(0, 0, 1440, 753, null, 0, 1440));
             room.hover(avatar.path("x").asInt(), avatar.path("y").asInt());
             assertEquals("chat", room.hovered);
@@ -80,6 +84,8 @@ final class StudioReaderCornerTest {
             room.readerWindowWidth(960);
             for (var id : new String[]{"library", "book_0", "reader", "next", "scroll_down"})
                 room.execute("press", JSON.createObjectNode().put("id", id));
+            click(room, point(room, "reader_zoom_in"));
+            assertEquals(90, room.readZoom);
             int offset = room.readOffset;
             assertTrue(offset > 0);
             var avatar = point(room, "chat");
@@ -124,6 +130,7 @@ final class StudioReaderCornerTest {
             assertNotEquals(avatar, point(room, "chat"));
             assertEquals(1, room.page);
             assertEquals(offset, room.readOffset);
+            assertEquals(90, room.readZoom);
         }
     }
 

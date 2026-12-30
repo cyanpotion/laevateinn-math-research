@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -49,6 +50,69 @@ final class ResearchSceneTest {
         }
     }
 
+    @Test void readerZoomAccumulatesFractionalNotchesWithoutScrollingThePage() {
+        var active = new AtomicBoolean(true);
+        var keys = new ArrayList<String>();
+        var local = new ResearchScene.LocalInput(() -> false, () -> 0, keys::add, Runnable::run,
+                (key, mods) -> fail(), text -> fail(), offset -> fail(), new ResearchScene.ZoomWheel(active::get));
+        for (int i = 0; i < 9; i++) local.wheel(0.1);
+        for (double offset : new double[]{0, Double.NaN, Double.POSITIVE_INFINITY}) local.wheel(offset);
+        assertTrue(keys.isEmpty());
+        local.wheel(0.1);
+        local.wheel(1.25);
+        local.wheel(0.75);
+        assertEquals(List.of("ZOOM_IN", "ZOOM_IN", "ZOOM_IN"), keys);
+        keys.clear();
+        local.wheel(0.75);
+        local.wheel(-0.25);
+        assertTrue(keys.isEmpty());
+        local.wheel(-0.75);
+        local.wheel(-3);
+        assertEquals(List.of("ZOOM_OUT", "ZOOM_OUT"), keys);
+        keys.clear();
+        active.set(false);
+        local.wheel(0.1);
+        local.wheel(-0.1);
+        assertEquals(List.of("UP", "DOWN"), keys);
+    }
+
+    @Test void readerZoomRemainderCannotCrossControlReleaseFocusLossOrTextEntry() {
+        var open = new AtomicBoolean();
+        var keys = new ArrayList<String>();
+        var wheel = new ArrayList<Double>();
+        var zoom = new ResearchScene.ZoomWheel(() -> true);
+        var local = new ResearchScene.LocalInput(open::get, () -> 1, keys::add, Runnable::run,
+                (key, mods) -> fail(), text -> fail(), wheel::add, zoom);
+        throughEngine(local, game -> {
+            var scroll = game.getCallbackManager().getScrollCallback();
+            var keyboard = game.getCallbackManager().getKeyCallback();
+            for (int key : List.of(GLFW_KEY_LEFT_CONTROL, GLFW_KEY_RIGHT_CONTROL)) {
+                scroll.invoke(0, 0, 0.75);
+                keyboard.invoke(0, key, 0, GLFW_RELEASE, 0);
+                keyboard.invoke(0, key, 0, GLFW_PRESS, GLFW_MOD_CONTROL);
+                scroll.invoke(0, 0, 0.25);
+                game.solveEvents();
+                assertTrue(keys.isEmpty());
+                zoom.reset(); // The room lost focus between polls.
+            }
+            scroll.invoke(0, 0, 0.75);
+            game.solveEvents();
+            open.set(true);
+            scroll.invoke(0, 0, -0.125);
+            scroll.invoke(0, 0, 2);
+            game.solveEvents();
+            assertEquals(List.of(-0.125, 2.0), wheel);
+            open.set(false);
+            scroll.invoke(0, 0, 0.25);
+            game.solveEvents();
+            assertTrue(keys.isEmpty());
+            scroll.invoke(0, 0, 0.75);
+            scroll.invoke(0, 0, -1);
+            game.solveEvents();
+            assertEquals(List.of("ZOOM_IN", "ZOOM_OUT"), keys);
+        });
+    }
+
     @Test void aCommittedChinesePhraseAndSupplementaryCharactersReachChatOnceInKeyOrder() {
         var pending = new ArrayList<Runnable>();
         String phrase = "你好 博士𠀀🙂";
@@ -71,8 +135,31 @@ final class ResearchSceneTest {
                 }, offset -> {
                     assertEquals(-0.25, offset);
                     assertEquals(phrase + "\n粘贴", draft.toString());
-                });
-        // Run the engine's actual callback-to-TextEvent dispatch without creating a native window.
+                }, new ResearchScene.ZoomWheel(() -> fail("Text input must bypass reader zoom")));
+        throughEngine(local, game -> {
+            var key = game.getCallbackManager().getKeyCallback();
+            var character = game.getCallbackManager().getCharCallback();
+            var scroll = game.getCallbackManager().getScrollCallback();
+            key.invoke(0, GLFW_KEY_N, 0, GLFW_PRESS, 0);
+            key.invoke(0, GLFW_KEY_SPACE, 0, GLFW_PRESS, 0);
+            phrase.codePoints().forEach(point -> character.invoke(0, point));
+            key.invoke(0, GLFW_KEY_ENTER, 0, GLFW_PRESS, GLFW_MOD_SHIFT);
+            key.invoke(0, GLFW_KEY_ENTER, 0, GLFW_REPEAT, GLFW_MOD_SHIFT);
+            key.invoke(0, GLFW_KEY_V, 0, GLFW_PRESS, GLFW_MOD_CONTROL);
+            key.invoke(0, GLFW_KEY_V, 0, GLFW_REPEAT, GLFW_MOD_CONTROL);
+            scroll.invoke(0, 0, -0.25);
+            game.eventListAdd(new TextEvent(0, "\r\n\u000b\u0016\ud800A\u0301\udcff"));
+            game.solveEvents();
+        });
+        assertEquals(5, pending.size());
+        assertTrue(draft.isEmpty());
+        pending.forEach(Runnable::run);
+        assertEquals(phrase + "\n粘贴A\u0301", draft.toString());
+        assertEquals(List.of(phrase, "A\u0301"), commits);
+    }
+
+    // Dispatch the engine's real callbacks without creating a native window.
+    private static void throughEngine(ResearchScene.LocalInput local, Consumer<GameManager> scenario) {
         try (var game = new GameManager() {
             final GameWindow window = new GameWindow(this) {
                 @Override public void pollEvents() {}
@@ -93,22 +180,8 @@ final class ResearchSceneTest {
             assertSame(key, callbacks.getKeyCallback());
             assertSame(character, callbacks.getCharCallback());
             assertSame(scroll, callbacks.getScrollCallback());
-            key.invoke(0, GLFW_KEY_N, 0, GLFW_PRESS, 0);
-            key.invoke(0, GLFW_KEY_SPACE, 0, GLFW_PRESS, 0);
-            phrase.codePoints().forEach(point -> character.invoke(0, point));
-            key.invoke(0, GLFW_KEY_ENTER, 0, GLFW_PRESS, GLFW_MOD_SHIFT);
-            key.invoke(0, GLFW_KEY_ENTER, 0, GLFW_REPEAT, GLFW_MOD_SHIFT);
-            key.invoke(0, GLFW_KEY_V, 0, GLFW_PRESS, GLFW_MOD_CONTROL);
-            key.invoke(0, GLFW_KEY_V, 0, GLFW_REPEAT, GLFW_MOD_CONTROL);
-            scroll.invoke(0, 0, -0.25);
-            game.eventListAdd(new TextEvent(0, "\r\n\u000b\u0016\ud800A\u0301\udcff"));
-            game.solveEvents();
+            scenario.accept(game);
         }
-        assertEquals(5, pending.size());
-        assertTrue(draft.isEmpty());
-        pending.forEach(Runnable::run);
-        assertEquals(phrase + "\n粘贴A\u0301", draft.toString());
-        assertEquals(List.of(phrase, "A\u0301"), commits);
     }
 
     @Test void accountValidatorReceivesTheWholeCommitIncludingInvalidSeparators() {

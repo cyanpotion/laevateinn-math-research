@@ -7,28 +7,47 @@ import java.awt.RenderingHints;
 import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 
-/** Full-width view of the already rendered PDF page. Offsets are in displayed pixels. */
+/** The rendered page fits the reader at 100%. All scroll offsets are in displayed pixels. */
 final class StudioReader {
     private static final int WIDTH = 1080, HEIGHT = 620, TOP = 109;
-    // Keep an overlap so a line of mathematics split at the bottom reappears in context.
-    static final int STRIDE = HEIGHT - 100;
+    private static final int FIT = 100, ZOOM_STEP = 10;
+    static final int STRIDE = 40;
     private static final Color INK = new Color(0x143E37);
     private static final Color GOLD = new Color(0xA76E27);
     private static final Color RULE = new Color(0xD0BD95);
 
     private StudioReader() { }
 
-    private static int height(BufferedImage pdf) {
-        if (pdf.getWidth() <= WIDTH) return pdf.getHeight();
-        return Math.max(1, (int) Math.round(pdf.getHeight() * (double) WIDTH / pdf.getWidth()));
+    private record Page(int width, int height) {
+        static Page scaled(BufferedImage pdf, int zoom) {
+            double width = Math.min(WIDTH, pdf.getWidth()) * zoom / 100.0;
+            return new Page(Math.max(1, (int) Math.round(width)),
+                    Math.max(1, (int) Math.round(pdf.getHeight() * width / pdf.getWidth())));
+        }
+
+        int limit() { return Math.max(0, height - HEIGHT); }
+        int visible() { return Math.min(height, HEIGHT); }
+        int row(float baseline) { return Math.min(height - 1, Math.round(baseline * height)); }
     }
 
-    static int maxOffset(BufferedImage pdf) {
-        return pdf == null ? 0 : Math.max(0, height(pdf) - HEIGHT);
+    static int maxOffset(BufferedImage pdf, int zoom) {
+        return pdf == null ? 0 : Page.scaled(pdf, zoom).limit();
     }
 
-    static int matchOffset(BufferedImage pdf, float baseline) {
-        return Math.clamp(Math.round(baseline * height(pdf)) - HEIGHT / 2, 0, maxOffset(pdf));
+    static int matchOffset(BufferedImage pdf, int zoom, float baseline) {
+        var page = Page.scaled(pdf, zoom);
+        return Math.clamp(page.row(baseline) - HEIGHT / 2, 0, page.limit());
+    }
+
+    static void zoom(ResearchSession s, int direction) {
+        if (s.pdf == null || s.reading != null) return;
+        int zoom = direction == 0 ? FIT : Math.clamp(s.readZoom + Integer.signum(direction) * ZOOM_STEP, ZOOM_STEP, FIT);
+        var before = Page.scaled(s.pdf, s.readZoom);
+        var after = Page.scaled(s.pdf, zoom);
+        // When the whole page is visible, its centre is also the centre of the viewport.
+        double center = (Math.clamp(s.readOffset, 0, before.limit()) + before.visible() / 2.0) / before.height();
+        s.readOffset = Math.clamp(Math.round(center * after.height() - after.visible() / 2.0), 0, after.limit());
+        s.readZoom = zoom;
     }
 
     static String position(int offset, int limit) {
@@ -50,22 +69,35 @@ final class StudioReader {
             return;
         }
 
-        int limit = maxOffset(s.pdf);
+        var page = Page.scaled(s.pdf, s.readZoom);
+        int limit = page.limit();
         int offset = Math.clamp(s.readOffset, 0, limit);
-        drawPage(c.g, s.pdf, offset, limit, s.readTools.baseline(s.page));
+        drawPage(c.g, s.pdf, page, offset, s.readTools.baseline(s.page));
         c.text("第 " + s.edition + " 版", 64, 217, 16, INK);
         c.g.setColor(RULE);
-        for (int y : new int[]{193, 259, 469, 654}) c.g.drawLine(61, y, 163, y);
-        for (int y : new int[]{351, 515, 654}) c.g.drawLine(1277, y, 1379, y);
+        for (int y : new int[]{193, 259, 495, 654}) c.g.drawLine(61, y, 163, y);
+        for (int y : new int[]{348, 447, 563}) c.g.drawLine(1277, y, 1379, y);
         c.title("第 " + (s.page + 1) + " 页", 64, 286, 20, INK);
         c.text("共 " + s.pages + " 页", 64, 310, 16, GOLD);
         c.text(position(offset, limit), 64, 336, 16, INK);
-        if (s.page > 0) c.button("previous", "上一页", 60, 361, 104, 41, false, false);
-        if (s.page + 1 < s.pages) c.button("next", "下一页", 1276, 361, 104, 41, false, false);
-        if (offset > 0) c.button("scroll_up", "向上滚动", 1276, 414, 104, 38, false, false);
-        if (offset < limit) c.button("scroll_down", "向下滚动", 1276, 462, 104, 38, false, false);
+        if (s.page > 0) c.button("previous", "上一页", 60, 354, 104, 38, false, false);
+        if (s.page + 1 < s.pages) c.button("next", "下一页", 1276, 354, 104, 38, false, false);
+        if (offset > 0) c.button("scroll_up", "上移", 1276, 400, 48, 38, false, false);
+        if (offset < limit) c.button("scroll_down", "下移", 1332, 400, 48, 38, false, false);
+        zoomTools(c, s.readZoom);
         editionTools(c, s);
         s.readTools.paint(c, s);
+    }
+
+    private static void zoomTools(StudioCanvas c, int zoom) {
+        String label = "缩放 " + zoom + "%";
+        c.text(label, 1328 - c.width(label, 17) / 2, 467, 17, INK);
+        if (zoom > ZOOM_STEP) c.button("reader_zoom_out", "−", 1276, 474, 48, 36, false, false);
+        else c.disabledButton("−", 1276, 474, 48, 36);
+        if (zoom < FIT) c.button("reader_zoom_in", "+", 1332, 474, 48, 36, false, false);
+        else c.disabledButton("+", 1332, 474, 48, 36);
+        c.button("reader_fit", "适宽 100%", 1276, 518, 104, 36, zoom == FIT, false);
+        c.text("Ctrl+滚轮缩放", 62, 514, 15, INK);
     }
 
     private static void editionTools(StudioCanvas c, ResearchSession s) {
@@ -104,13 +136,11 @@ final class StudioReader {
             c.text("本版文件", 62, 676, 16, GOLD);
             c.lines(relative.toString().replace('\\', '/'), 62, 697, 104, 13, 2, INK);
         });
-        c.button("folder", imported ? "副本目录" : "论文目录", 1276, 669, 104, 43, false, true);
+        c.button("folder", imported ? "副本目录" : "论文目录", 1276, 676, 104, 40, false, true);
     }
 
-    private static void drawPage(Graphics2D canvas, BufferedImage pdf, int offset, int limit, float baseline) {
-        int w = Math.min(WIDTH, pdf.getWidth());
-        int h = height(pdf);
-        int visible = Math.min(h, HEIGHT);
+    private static void drawPage(Graphics2D canvas, BufferedImage pdf, Page page, int offset, float baseline) {
+        int w = page.width(), h = page.height(), visible = page.visible(), limit = page.limit();
         int x = (1440 - w) / 2;
         int y = TOP + (HEIGHT - visible) / 2;
         Graphics2D g = (Graphics2D) canvas.create();
@@ -119,7 +149,7 @@ final class StudioReader {
             g.fillRect(x + 3, y + 4, w, visible);
             g.setColor(RULE);
             g.drawRect(x - 1, y - 1, w + 1, visible + 1);
-            int row = Math.min(h - 1, Math.round(baseline * h)) - offset;
+            int row = page.row(baseline) - offset;
             if (baseline >= 0 && row >= 0 && row < visible) {
                 // Keep the marker in the margin, outside both the original pixels and the controls.
                 g.setColor(GOLD);
@@ -128,12 +158,13 @@ final class StudioReader {
             if (limit > 0) {
                 int thumb = Math.max(16, HEIGHT * HEIGHT / h);
                 int top = TOP + (int) Math.round((HEIGHT - thumb) * (double) offset / limit);
+                g.setColor(RULE);
                 g.fillRoundRect(1266, TOP, 4, HEIGHT, 4, 4);
                 g.setColor(GOLD);
                 g.fillRoundRect(1266, top, 4, thumb, 4, 4);
             }
             g.clipRect(x, y, w, visible);
-            if (w == pdf.getWidth() || h == 1) {
+            if (w == pdf.getWidth() || w == 1 || h == 1) {
                 g.drawImage(pdf, x, y - offset, w, h, null);
             } else {
                 // Map the outer pixel centers exactly. Standard edge-to-edge scaling can
