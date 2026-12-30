@@ -47,10 +47,13 @@ class StudioClockworkTest {
             s.execute("save_draft", JSON.createObjectNode().put("title", "Paths").put("body", "A path has two ends."));
             String paper = s.paper.id();
             var draft = s.notebook.draft(paper, 1).orElseThrow();
-            for (String id : List.of("pause", "room", "more", "moment", "report_close", "room", "desk")) {
+            for (String id : List.of("paper_tools", "research_record", "pause",
+                    "room", "more", "moment", "report_close", "room", "desk")) {
                 s.execute("press", JSON.createObjectNode().put("id", id));
             }
             assertEquals("PAUSED", s.state().path("status").asText());
+            s.execute("press", JSON.createObjectNode().put("id", "paper_tools"));
+            s.execute("press", JSON.createObjectNode().put("id", "research_record"));
             s.execute("press", JSON.createObjectNode().put("id", "resume"));
             assertEquals("READY", s.state().path("status").asText());
             assertEquals(draft, s.notebook.draft(paper, 1).orElseThrow());

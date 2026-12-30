@@ -37,6 +37,8 @@ final class StudioGoalSessionTest {
             room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "Count leaves"));
             press(room, "start");
             id = room.paper.id();
+            press(room, "paper_tools");
+            press(room, "manuscript");
             assertEquals("70%", edit(room, "　８３\u202f％\u00a0"));
             press(room, "research_record");
             for (String invalid : List.of("", " \t　", "１０１％", "-1%", "8 3％")) {
@@ -48,6 +50,8 @@ final class StudioGoalSessionTest {
             press(reopened, "library");
             press(reopened, "book_0");
             assertEquals(id, reopened.paper.id());
+            press(reopened, "paper_tools");
+            press(reopened, "manuscript");
             assertEquals("83%", edit(reopened, null));
             press(reopened, "research_record");
             assertEquals("83%", edit(reopened, null));
