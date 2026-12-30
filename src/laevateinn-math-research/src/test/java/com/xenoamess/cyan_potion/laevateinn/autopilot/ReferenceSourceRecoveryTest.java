@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprintFailureTest;
 import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprintTest;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
@@ -14,6 +15,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -36,9 +38,20 @@ final class ReferenceSourceRecoveryTest {
     private static final String RETRY = "R1 未能取得可核对的公开原文，继续查证。";
     private static final String PRIVATE = "PrivateDownloadDetail";
 
-    private static void assertReminder(String text) {
+    @ParameterizedTest @EnumSource(PublicPreprint.Failure.class)
+    void onlyThePublicCategoryBecomesAStudyHint(PublicPreprint.Failure failure) {
+        var issue = ReferenceStageSources.Missing.from(PublicPreprintFailureTest.failure(failure));
+        assertEquals(failure.name(), issue.name());
+        String hint = "R1、R3 " + issue.detail;
+        assertTrue(ReferenceStageSources.automatic(hint));
+        assertTrue(ReferenceStageSources.guidance(hint));
+        assertFalse(ReferenceStageSources.automatic(hint + PRIVATE));
+        assertFalse(ReferenceStageSources.automatic(PRIVATE + " " + issue.detail));
+    }
+
+    private static void assertReminder(String text, String expected) {
         assertTrue(text.contains("本版上轮未完成点（本机核对）"));
-        assertTrue(text.contains(RETRY));
+        assertTrue(text.contains(expected));
         assertTrue(text.contains("请重新核对"));
         assertFalse(text.contains(PRIVATE));
     }
@@ -46,6 +59,16 @@ final class ReferenceSourceRecoveryTest {
     @ParameterizedTest @EnumSource(value = Meaning.class, names = {"INCOMPLETE", "BLOCKED"})
     void failedPublicLookupCanResumeOnlyWithAnUnfinishedInitialAudit(Meaning first, @TempDir Path home)
             throws Exception {
+        checkRecovery(first, home, new IOException(PRIVATE), RETRY);
+    }
+
+    @Test
+    void remoteTimeoutSurvivesReopenForTheSameEdition(@TempDir Path home) throws Exception {
+        var failure = PublicPreprintFailureTest.failure(PublicPreprint.Failure.TIMEOUT);
+        checkRecovery(Meaning.INCOMPLETE, home, failure, "R1 获取公开原文超时，请重试同一版本。");
+    }
+
+    private void checkRecovery(Meaning first, Path home, IOException failure, String expected) throws Exception {
         assumeTrue(TexCompiler.available());
         AuditJourneyTest.copyRules(home, 6);
         Path profile = home.resolve("profile");
@@ -73,7 +96,7 @@ final class ReferenceSourceRecoveryTest {
                     assertTrue(active.getAsBoolean());
                     assertEquals(PREPRINT, origin);
                     calls.add("fetch");
-                    if (++downloads == 1) throw new IOException(PRIVATE);
+                    if (++downloads == 1) throw failure;
                     return Optional.of(PublicPreprint.verify(origin,
                             PublicPreprintTest.stamped("2401.12345v2", AuditJourneyTest.QUOTE + ".")));
                 });
@@ -90,9 +113,9 @@ final class ReferenceSourceRecoveryTest {
                 int turn = pending.pending().number();
                 calls.add("main" + turn);
                 if (turn == 2) {
-                    assertReminder(message.input());
+                    assertReminder(message.input(), expected);
                     var context = new Stage.Context(reopened, home, profile, pending, 1, 70, revision);
-                    assertReminder(new ReferenceStage().context(context));
+                    assertReminder(new ReferenceStage().context(context), expected);
                     assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(reopened, id, 1, profile, PREPRINT));
                 }
                 String summary = blocked ? "初核受阻，需要玩家补充原件。" : "本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。";
@@ -126,7 +149,7 @@ final class ReferenceSourceRecoveryTest {
         assertFalse(packet.toString().contains(PRIVATE));
         assertFalse(packet.path("sealed").asBoolean());
         assertEquals(blocked, gaps.stream().anyMatch(gap -> gap.contains("登记资料")));
-        assertEquals(!blocked, gaps.contains(RETRY));
+        assertEquals(!blocked, gaps.contains(expected));
         if (blocked) {
             assertEquals(List.of("main1", "fetch"), calls);
             assertEquals(Status.BLOCKED, result.status());

@@ -9,8 +9,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.Map;
 import java.util.List;
+import java.util.Map;
 import java.util.StringJoiner;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -30,10 +30,27 @@ final class ReferenceStageSources {
 
     enum Missing {
         FETCH("未能取得可核对的公开原文，继续查证。"),
+        TIMEOUT("获取公开原文超时，请重试同一版本。"),
+        CONNECTION("获取公开原文时连接失败，请重试同一版本。"),
+        HTTP_STATUS("原文站点未返回成功状态，请重新核对公开出处。"),
+        RESPONSE_FORMAT("原文站点返回的文件或响应格式不符，请核对公开出处。"),
+        DOCUMENT("原文未通过文件或版本核验，请核对引用版本及原文。"),
         OTHER_SITE("本机不能直接下载该站的原文，继续查证公开版本。");
 
         final String detail;
         Missing(String detail) { this.detail = detail; }
+
+        static Missing from(IOException error) {
+            // A client exception may carry a URL or proxy details. Only the typed cause is public.
+            if (!(error instanceof PublicPreprint.FetchException failure)) return FETCH;
+            return switch (failure.failure()) {
+                case TIMEOUT -> TIMEOUT;
+                case CONNECTION -> CONNECTION;
+                case HTTP_STATUS -> HTTP_STATUS;
+                case RESPONSE_FORMAT -> RESPONSE_FORMAT;
+                case DOCUMENT -> DOCUMENT;
+            };
+        }
     }
 
     // Only the compiled bibliography chooses destinations. Ignore every URL in the model response.
@@ -74,8 +91,9 @@ final class ReferenceStageSources {
                     // outside this catch so they still stop the entire acquisition.
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                     if (!current.getAsBoolean()) return Map.of();
-                    absent.put(id, Missing.FETCH);
-                    progress.accept("未能取得 " + id + " 的公开原文，继续核对其他文献");
+                    Missing reason = Missing.from(unavailable);
+                    absent.put(id, reason);
+                    progress.accept(id + " " + reason.detail);
                     continue;
                 }
                 c.ensureCurrent();

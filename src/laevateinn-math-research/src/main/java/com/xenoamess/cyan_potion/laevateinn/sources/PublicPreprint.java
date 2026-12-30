@@ -19,21 +19,27 @@ import javax.swing.text.MutableAttributeSet;
 import javax.swing.text.html.HTML;
 import javax.swing.text.html.HTMLEditorKit;
 import javax.swing.text.html.parser.ParserDelegator;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.io.Serial;
 import java.io.StringReader;
 import java.io.Writer;
+import java.net.ProtocolException;
 import java.net.ProxySelector;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -42,6 +48,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
@@ -54,6 +61,26 @@ public final class PublicPreprint {
     private static final String UNAVAILABLE = "未能取得可核对的公开原件。";
     private static final String INVALID = "无法确认 arXiv 原文及其确切版本。";
     private static final String CANCELLED = "已取消获取公开原文。";
+
+    public enum Failure { TIMEOUT, CONNECTION, HTTP_STATUS, RESPONSE_FORMAT, DOCUMENT }
+
+    /** Only a fixed classification and local message cross the download boundary. */
+    public static final class FetchException extends IOException {
+        @Serial private static final long serialVersionUID = 1L;
+        private final Failure failure;
+
+        FetchException(Failure failure) {
+            this(failure, failure == Failure.DOCUMENT ? INVALID : UNAVAILABLE);
+        }
+
+        private FetchException(Failure failure, String message) {
+            super(message, null);
+            this.failure = failure;
+        }
+
+        public Failure failure() { return failure; }
+    }
+
     // https://info.arxiv.org/help/arxiv_identifier.html and https://info.arxiv.org/help/doi.html
     private static final Pattern ORIGIN = Pattern.compile(
             "(?:(?i:https://arxiv\\.org)/(?<path>abs|pdf)/|(?i:arxiv:) ?"
@@ -179,7 +206,8 @@ public final class PublicPreprint {
                 client.shutdownNow();
             }
         } catch (GeneralSecurityException | RuntimeException failure) {
-            throw new IOException(UNAVAILABLE);
+            check(active);
+            throw new FetchException(transportFailure(failure, Failure.CONNECTION));
         } finally {
             ACCESS.unlock();
         }
@@ -195,6 +223,21 @@ public final class PublicPreprint {
         if (Thread.currentThread().isInterrupted() || !active.getAsBoolean()) throw new InterruptedException(CANCELLED);
     }
 
+    @FunctionalInterface
+    private interface DocumentCheck<T> {
+        T verify() throws IOException;
+    }
+
+    private static <T> T document(String message, DocumentCheck<T> check) throws IOException {
+        try {
+            return check.verify();
+        } catch (InterruptedIOException cancelled) {
+            throw new InterruptedIOException(CANCELLED);
+        } catch (IOException | RuntimeException invalid) {
+            throw new FetchException(Failure.DOCUMENT, message);
+        }
+    }
+
     static Optional<PublicPreprint> fetch(String origin, BooleanSupplier active, Sender sender, Duration timeout)
             throws IOException, InterruptedException {
         var journal = DmtcsArticle.parse(origin);
@@ -202,9 +245,10 @@ public final class PublicPreprint {
             var article = journal.get();
             try {
                 var record = get(article.metadataUri(), Media.JSON, active, sender, timeout);
-                var info = article.read(record.body());
+                var info = document("无法确认 DMTCS 文章、发表状态及其 HAL 版本。", () -> article.read(record.body()));
                 var response = get(article.pdfUri(), Media.PDF, active, sender, timeout);
-                int pages = DmtcsPdf.verify(info.title(), response.body());
+                int pages = document("无法确认 DMTCS 原件的首页题名及正文。",
+                        () -> DmtcsPdf.verify(info.title(), response.body()));
                 var receipt = new Receipt(info.version(), info.title(), SourceDesk.hash(response.body()),
                         SourceDesk.hash(record.body()));
                 return Optional.of(new PublicPreprint(new Inspection(info.version(), response.body().clone(),
@@ -219,10 +263,10 @@ public final class PublicPreprint {
         var response = get(expected.uri(), Media.PDF, active, sender, timeout);
         try {
             boolean pinned = pinnedResponse(expected, response.headers());
-            var checked = inspect(expected, response.body(), pinned);
+            var checked = document(INVALID, () -> inspect(expected, response.body(), pinned));
             if (checked.heading == null) return Optional.of(new PublicPreprint(checked, null));
             var summary = get(expected.summary(), Media.HTML, active, sender, timeout);
-            String title = AbstractPage.confirm(expected, checked.heading, summary.body());
+            String title = document(INVALID, () -> AbstractPage.confirm(expected, checked.heading, summary.body()));
             var receipt = new Receipt(expected.version(), title,
                     SourceDesk.hash(checked.pdf), SourceDesk.hash(summary.body()));
             return Optional.of(new PublicPreprint(checked, receipt));
@@ -249,6 +293,17 @@ public final class PublicPreprint {
         }
     }
 
+    private static Failure transportFailure(Throwable failure, Failure stage) {
+        if (stage == Failure.HTTP_STATUS) return stage;
+        var seen = new IdentityHashMap<Throwable, Boolean>();
+        for (var cause = failure; cause != null && seen.put(cause, true) == null; cause = cause.getCause()) {
+            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException
+                    || cause instanceof TimeoutException) return Failure.TIMEOUT;
+            if (cause instanceof EOFException || cause instanceof ProtocolException) stage = Failure.RESPONSE_FORMAT;
+        }
+        return stage;
+    }
+
     private static HttpResponse<byte[]> get(URI uri, Media media, BooleanSupplier active,
                                             Sender sender, Duration timeout) throws IOException, InterruptedException {
         var builder = HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", media.accept)
@@ -259,9 +314,14 @@ public final class PublicPreprint {
         var limited = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), limit);
         check(active);
         HttpResponse<byte[]> response;
+        // A body handler may fail on a different thread before sendAsync yields any response.
+        // Once headers arrive, a failed or truncated body belongs to the response stage.
+        var stage = new AtomicReference<>(Failure.CONNECTION);
         try {
             var future = sender.send(request, info -> {
-                if (!accept(info.statusCode(), info.headers(), media)) throw new IllegalArgumentException();
+                int status = info.statusCode();
+                stage.set(status == 200 ? Failure.RESPONSE_FORMAT : Failure.HTTP_STATUS);
+                if (!accept(status, info.headers(), media)) throw new IllegalArgumentException();
                 return limited.apply(info);
             });
             try {
@@ -269,7 +329,7 @@ public final class PublicPreprint {
                 while (true) {
                     check(active);
                     long left = deadline - System.nanoTime();
-                    if (left <= 0) throw new IOException(UNAVAILABLE);
+                    if (left <= 0) throw new FetchException(Failure.TIMEOUT);
                     try {
                         response = future.get(Math.min(left, TimeUnit.MILLISECONDS.toNanos(200)), TimeUnit.NANOSECONDS);
                         break;
@@ -281,14 +341,18 @@ public final class PublicPreprint {
                 if (!future.isDone()) future.cancel(true);
             }
             check(active);
+            stage.set(Failure.RESPONSE_FORMAT);
+            if (response.statusCode() != 200) throw new FetchException(Failure.HTTP_STATUS);
             if (!uri.equals(response.uri()) || response.previousResponse().isPresent()
                     || !accept(response.statusCode(), response.headers(), media)
                     || response.body().length > limit
                     || response.headers().firstValueAsLong("Content-Length").orElse(response.body().length)
-                    != response.body().length) throw new IOException(UNAVAILABLE);
+                    != response.body().length) throw new FetchException(Failure.RESPONSE_FORMAT);
+        } catch (InterruptedException cancelled) {
+            throw new InterruptedException(CANCELLED);
         } catch (ExecutionException | RuntimeException failure) {
             check(active);
-            throw new IOException(UNAVAILABLE);
+            throw new FetchException(transportFailure(failure, stage.get()));
         }
         return response;
     }
