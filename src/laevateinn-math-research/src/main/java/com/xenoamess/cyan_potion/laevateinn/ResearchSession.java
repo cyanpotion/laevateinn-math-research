@@ -45,7 +45,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** The only UI and automation owner of the active notebook. */
 public final class ResearchSession implements AutomationTarget, AutoCloseable {
-    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, RULE_LIBRARY, LITERATURE_WATCH, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, STORY }
+    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, RULE_LIBRARY, LITERATURE_WATCH, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, POST, STORY }
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
     private final StudioBells bells = new StudioBells();
@@ -150,6 +150,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private boolean canSteer, steering;
     final CodexRuntime codex;
     final StudioAccountActions accounts = new StudioAccountActions();
+    boolean inviteIdentity;
     final StudioPrologue prologue = new StudioPrologue();
     StudioReveal reveal;
     private StudioKeymap keymap = StudioKeymap.defaults();
@@ -368,6 +369,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         this.home = home.toAbsolutePath().normalize();
         this.profile = Files.createDirectories(profile).toAbsolutePath().normalize();
         chat.dialogue.attach(this.profile);
+        try {
+            inviteIdentity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(this.profile)
+                    .aliases().isEmpty();
+        } catch (IOException unavailable) {
+            // Never offer to create a replacement if an existing card cannot be read.
+            inviteIdentity = false;
+        }
         this.nativeMode = nativeMode;
         codex = new CodexRuntime(this.home);
         execution = new StudioExecution(this.profile);
@@ -432,7 +440,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private static final String ROOM_OPTIONS_DAMAGED =
-            "日常设置无法读取，已暂时静音。请在「窗边日常 → 日常设置」核对。";
+            "日常设置无法读取，已暂时静音。请在「更多功能 → 日常设置」核对。";
 
     private StudioRoomOptions.Snapshot reloadRoomOptions() {
         var loaded = StudioRoomOptions.read(profile);
@@ -445,7 +453,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             revision++;
         }
-        if (loaded.damaged() && (screen == Screen.ROOM || screen == Screen.DAILY)) {
+        if (loaded.damaged() && (screen == Screen.ROOM || screen == Screen.MORE)) {
             message = ROOM_OPTIONS_DAMAGED;
             revision++;
         } else if (!loaded.damaged() && ROOM_OPTIONS_DAMAGED.equals(message)) {
@@ -498,7 +506,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     .atZone(java.time.ZoneId.systemDefault()).toLocalDate();
             if (calendarOpen() ? calendar.clock(this, today) : story.refreshBirthday(today)) revision++;
         }
-        if (screen == Screen.ROOM || screen == Screen.DAILY || screen == Screen.ACCOUNTS
+        if (screen == Screen.ROOM || screen == Screen.MORE || screen == Screen.ACCOUNTS
                 || screen == Screen.RESOURCES || screen == Screen.SETTINGS) revision++;
     }
 
@@ -846,7 +854,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     : "这里可以查看本机资源和研究进度。";
             case PROLOGUE, STORY, CHAT, CARD_SKINS -> "";
             case ROOM -> welcome();
-            case DAILY -> "今天要不要从桌角的一封信开始？";
             case POST -> "这些话，等你有空的时候再看就好。";
             case POOL -> discards ? "待核题可以继续核查前作。捞回 F 废牌前，请先读一读落选原因。" : trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
             case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请保留原件并核对论文目录。"
@@ -1522,8 +1529,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
         }
         if (key.equals("ESCAPE")) {
-            if (screen == Screen.POST || screen == Screen.DAILY) {
-                navigate(screen == Screen.DAILY ? Screen.ROOM : Screen.DAILY);
+            if (screen == Screen.POST || screen == Screen.MORE) {
+                navigate(screen == Screen.MORE ? Screen.ROOM : Screen.MORE);
                 return;
             }
             if (screen == Screen.ASSISTANTS) {
@@ -1604,7 +1611,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "guide" -> navigate(Screen.GUIDE);
             case "resources" -> navigate(Screen.RESOURCES);
             case "career" -> { updateCareer(); navigate(Screen.CAREER); }
-            case "daily" -> navigate(Screen.DAILY);
             default -> { return false; }
         }
         return true;
@@ -1770,7 +1776,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "watch_back" -> navigate(watchOrigin);
             case "network_back", "rule_back" -> navigate(Screen.SETTINGS);
-            case "prologue" -> { prologue.restart(); navigate(Screen.PROLOGUE); }
             case "prologue_next" -> prologue.next();
             case "prologue_explain" -> prologue.explain();
             case "prologue_pool" -> openDeck();
@@ -2441,6 +2446,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 var identity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(profile);
                 var fields = new StudioIdentityFields(identity);
                 form.identity(fields, () -> {
+                    inviteIdentity = fields.aliases().isEmpty();
                     zenodoSettingsVisit = null;
                     message = "本机身份卡已更新，论文署名不变。";
                 }, (image, result) -> {
@@ -2448,6 +2454,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         result.accept("请在游戏窗口中导出身份卡图片。");
                     } else StudioIdentityExport.choose(image, note -> accountUpdate(() -> result.accept(note)));
                 });
+                if (screen == Screen.PROLOGUE && inviteIdentity) form.focusNickname();
             }
             case "lean" -> edit("新论文的 Lean 版本  ·  stable 跟随最新正式版，也可填写具体版本",
                     lean.version(), value -> {

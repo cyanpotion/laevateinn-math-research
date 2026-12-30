@@ -36,25 +36,27 @@ final class StudioShortcutTest {
             assertEquals("pool", s.state().path("shortcuts").path("F2").asText());
             s.editor = (title, initial, accept) -> accept.accept(initial.replace("思维池=F2、Alt+2", "思维池=Alt+2")
                     .replace("操作手册=无", "操作手册=F2").replace("研究状态=无", "研究状态=Alt+9")
-                    .replace("窗边日常=无", "窗边日常=F12"));
+                    .replace("更多功能=无", "更多功能=F12"));
             assertTrue(s.input("ui_click", click).get("ok").asBoolean());
             assertEquals("guide", s.state().path("shortcuts").path("F2").asText());
             key(s, "ALT+2", "POOL");
             key(s, "F2", "GUIDE");
             key(s, "ALT+9", "RESOURCES");
-            key(s, "F12", "DAILY");
+            key(s, "F12", "MORE");
         }
         try (var s = new ResearchSession(home, profile, false)) {
             key(s, "F2", "GUIDE");
             key(s, "F1", "ROOM");
-            press(s, "more");
-            press(s, "prologue");
-            assertTrue(s.state().path("shortcuts").isEmpty());
-            key(s, "F2", "PROLOGUE");
+            key(s, "F12", "MORE");
             key(s, "ESCAPE", "ROOM");
             press(s, "story");
             assertTrue(s.state().path("shortcuts").isEmpty());
             key(s, "ALT+9", "STORY");
+        }
+        try (var s = StudioPrologue.openDesktop(home.resolve("new-room"), home.resolve("new-player"))) {
+            assertTrue(s.state().path("shortcuts").isEmpty());
+            key(s, "F2", "PROLOGUE");
+            key(s, "ESCAPE", "ROOM");
         }
     }
 }

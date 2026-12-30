@@ -91,12 +91,11 @@ class StudioUsageTest {
                 assertTrue(advisor.selectedAccount().isEmpty());
                 assertEquals(i, requests.get());
                 for (var origin : List.of(Screen.ACCOUNTS, Screen.RESOURCES)) {
-                    press(room, "more", origin == Screen.ACCOUNTS ? "accounts" : "resources");
                     if (origin == Screen.RESOURCES) {
-                        press(room, "resource_refresh");
+                        press(room, "more", "resources", "resource_refresh");
                         assertTrue(room.message.contains("本机"));
                         assertEquals(i, requests.get());
-                    }
+                    } else press(room, "settings", "accounts");
                     openLocally(room, origin);
                     String[] entries = room.report.split("实验室2", 2);
                     assertEquals(i, entries.length);

@@ -7,7 +7,7 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
-/** The window desk shares the room's navigation and the doctor's dialogue strip. */
+/** Time-sensitive cards in the room's More menu. */
 final class StudioClockwork {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x92591C);
     private static final Color EDGE = new Color(0xC6A971), PAPER = new Color(0xFFFAEB);
@@ -21,9 +21,8 @@ final class StudioClockwork {
 
     static void paint(StudioCanvas c, ResearchSession s, LocalDateTime now) {
         LocalDate today = now.toLocalDate();
-        c.title("窗边日常", 78, 159, 36, INK);
         String quiet = quietStatus(s.options, now.toLocalTime());
-        int end = quiet.isEmpty() ? 831 : 831 - c.width(quiet, 18) - 24;
+        int end = quiet.isEmpty() ? 669 : 669 - c.width(quiet, 18) - 24;
         c.g.setColor(EDGE);
         c.g.drawLine(250, 147, end, 147);
         c.g.fillPolygon(new int[]{end - 7, end, end + 7, end}, new int[]{147, 140, 147, 154}, 4);
@@ -31,20 +30,20 @@ final class StudioClockwork {
 
         panel(c, 81, 197, "桌角的信", "只收研究室里的来信。");
         envelope(c);
-        c.button("post", "私人信箱", 102, 329, 320, 51, true, false);
+        c.button("post", "私人信箱", 102, 289, 320, 50, true, false);
 
         panel(c, 478, 197, DATE.format(today), "查阅月历和返修日程。");
         calendar(c, today);
-        c.button("calendar", "研究日历", 499, 329, 152, 51, false, false);
-        c.button("calendar_edit", "今天加提醒", 667, 329, 152, 51, false, true);
+        c.button("calendar", "研究日历", 499, 289, 152, 50, false, false);
+        c.button("calendar_edit", "今天加提醒", 667, 289, 152, 50, false, true);
 
-        panel(c, 81, 453, "书页之间", "读一段夹在书里的故事。");
+        panel(c, 81, 371, "书页之间", "读一段夹在书里的故事。");
         bookmark(c);
-        c.button("moment", "翻一张书签", 102, 585, 320, 51, false, false);
+        c.button("moment", "翻一张书签", 102, 463, 320, 50, false, false);
 
-        panel(c, 478, 453, "研究室偏好", "调整问候、音乐和窗景。");
+        panel(c, 478, 371, "研究室偏好", "调整问候、音乐和窗景。");
         sliders(c);
-        c.button("room_options", "日常设置", 499, 585, 320, 51, false, true);
+        c.button("room_options", "日常设置", 499, 463, 320, 50, false, true);
     }
 
     static String quietStatus(StudioRoomOptions options, LocalTime now) {
@@ -68,31 +67,31 @@ final class StudioClockwork {
         return day + " " + options.quietUntil();
     }
 
-    private static void panel(StudioCanvas c, int x, int y, String title, String hint) {
+    static void panel(StudioCanvas c, int x, int y, String title, String hint) {
         c.g.setColor(PAPER);
-        c.g.fillRoundRect(x, y, 362, 211, 20, 20);
+        c.g.fillRoundRect(x, y, 362, 156, 20, 20);
         c.g.setColor(EDGE);
-        c.g.drawRoundRect(x, y, 362, 211, 20, 20);
-        c.title(title, x + 108, y + 52, 22, GOLD);
-        c.text(hint, x + 108, y + 87, 18, INK);
+        c.g.drawRoundRect(x, y, 362, 156, 20, 20);
+        c.title(title, x + 108, y + 39, 22, GOLD);
+        c.text(hint, x + 108, y + 69, 18, INK);
     }
 
     private static void bookmark(StudioCanvas c) {
         var g = c.g;
         g.setColor(INK);
-        g.fillRoundRect(113, 475, 53, 68, 8, 8);
+        g.fillRoundRect(113, 382, 53, 64, 8, 8);
         g.setColor(EDGE);
-        g.drawLine(123, 476, 123, 537);
-        g.drawRoundRect(130, 492, 27, 15, 3, 3);
+        g.drawLine(123, 383, 123, 440);
+        g.drawRoundRect(130, 399, 27, 15, 3, 3);
         g.setColor(PAPER);
-        g.fillRoundRect(117, 532, 50, 7, 4, 4);
+        g.fillRoundRect(117, 435, 50, 7, 4, 4);
         g.setColor(new Color(0x9B3727));
-        g.fillPolygon(new int[]{137, 150, 150, 144, 137}, new int[]{531, 531, 552, 546, 552}, 5);
+        g.fillPolygon(new int[]{137, 150, 150, 144, 137}, new int[]{434, 434, 455, 449, 455}, 5);
     }
 
     private static void sliders(StudioCanvas c) {
         var g = c.g;
-        int y = 487;
+        int y = 396;
         for (int x : new int[]{520, 546, 530}) {
             g.setColor(INK);
             g.fillRoundRect(504, y - 2, 60, 4, 4, 4);

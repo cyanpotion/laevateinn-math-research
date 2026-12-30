@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
-/** Local, replayable scene. Only the parent session can leave the room or open the topic pool. */
+/** Local first-visit scene. Only the parent session can leave the room or open the topic pool. */
 public final class StudioPrologue {
     private record Line(String speaker, String text) {}
     private record Question(String title, String question) {}
@@ -115,7 +115,11 @@ public final class StudioPrologue {
     }
 
     void paint(StudioCanvas c) {
-        // Advance the light with the first two captions, so no timer is needed for replay.
+        paint(c, false);
+    }
+
+    void paint(StudioCanvas c, boolean invite) {
+        // Advance the light with the first two captions.
         if (!explaining && page < 2) {
             c.g.setColor(new Color(4, 22, 26, page == 0 ? 132 : 58));
             c.g.fillRect(0, 0, 1440, 900);
@@ -125,6 +129,11 @@ public final class StudioPrologue {
         // Keep even the right edge clear of the room's season dial on a second click.
         c.button("prologue_skip", explaining || last() ? "回研究室  Esc" : "跳过序章  Esc", 1213, 152, 146, 48, false, false);
         chapter(c);
+        if (invite && !explaining && page == 0) {
+            c.title("我该怎么称呼你？", 85, 355, 30, GOLD);
+            c.text("可以先在「称呼偏好」填个昵称，其他资料以后再补。", 86, 397, 22, PAPER);
+            c.button("identity", "填写身份卡", 86, 427, 222, 54, true, true);
+        }
         dialogue(c);
     }
 
@@ -152,7 +161,6 @@ public final class StudioPrologue {
             g.setFont(new Font("Serif", Font.ITALIC, 26));
             g.setColor(GOLD);
             g.drawString("Mathematical Days with Dr. Lævateinn", 85, 267);
-            if (page == 0) c.text("本地播放  ·  退出后可从「更多功能」重读序章", 86, 322, 19, PAPER);
         }
     }
 

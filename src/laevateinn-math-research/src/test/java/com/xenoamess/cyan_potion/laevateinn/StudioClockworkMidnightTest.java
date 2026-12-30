@@ -21,11 +21,11 @@ class StudioClockworkMidnightTest {
         try (var s = new ResearchSession(home, home.resolve("profile"), true)) {
             var forms = new ArrayList<String>();
             s.editor = (title, content, accept) -> forms.add(title);
-            s.execute("press", JSON.createObjectNode().put("id", "daily"));
+            s.execute("press", JSON.createObjectNode().put("id", "more"));
             for (var page : List.of("calendar", "moment", "post")) {
                 s.execute("press", JSON.createObjectNode().put("id", page));
-                click(s, page.equals("post") ? "daily" : "report_close", 2);
-                assertEquals(ResearchSession.Screen.DAILY, s.screen);
+                click(s, page.equals("post") ? "more" : "report_close", 2);
+                assertEquals(ResearchSession.Screen.MORE, s.screen);
                 assertTrue(forms.isEmpty(), page);
             }
             click(s, "room_options", 1);
@@ -75,7 +75,7 @@ class StudioClockworkMidnightTest {
             c.g.clearRect(0, 0, c.frame.getWidth(), c.frame.getHeight());
             StudioClockwork.paint(c, s, now);
             var notice = StudioClockwork.quietStatus(s.options, now.toLocalTime());
-            assertTrue(434 + c.width(notice, 18) <= 840);
+            assertTrue(250 + 24 + c.width(notice, 18) <= 669);
             return c.frame.getRGB(551, 214, 28, 26, null, 0, 28);
         } finally {
             c.g.dispose();

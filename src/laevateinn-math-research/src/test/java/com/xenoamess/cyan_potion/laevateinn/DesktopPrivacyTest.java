@@ -241,7 +241,7 @@ final class DesktopPrivacyTest {
     }
 
     private static void accounts(ResearchSession session) {
-        session.execute("press", id("more"));
+        session.execute("press", id("settings"));
         session.execute("press", id("accounts"));
         assertEquals("ACCOUNTS", session.state().path("screen").asText());
     }

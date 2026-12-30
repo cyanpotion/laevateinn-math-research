@@ -236,7 +236,7 @@ final class StudioCanvas {
             } else if (s.screen == ResearchSession.Screen.CARD_SKINS) {
                 s.gallery.paint(this, s.cardSkin, hover);
             } else if (s.screen == ResearchSession.Screen.PROLOGUE) {
-                s.prologue.paint(this);
+                s.prologue.paint(this, s.inviteIdentity);
             } else if (s.screen == ResearchSession.Screen.STORY) {
                 s.story.paint(this, s.paper != null);
             } else {
@@ -279,7 +279,8 @@ final class StudioCanvas {
         g.drawLine(89, 384, 535, 384);
         g.fillPolygon(new int[]{548, 554, 560, 554}, new int[]{384, 378, 384, 390}, 4);
         button("last_page", "接着上次读", 86, 420, 466, 50, true, false);
-        button("daily", "窗边日常", 86, 484, 224, 50, false, false);
+        if (s.inviteIdentity) button("identity", "填写身份卡", 86, 484, 224, 50, true, true);
+        else button("post", "私人信箱", 86, 484, 224, 50, false, false);
         button("career", "研究成就", 328, 484, 224, 50, false, false);
         button("story", "博士的笔记", 86, 548, 224, 50, false, false);
         button("exit_game", "退出游戏", 328, 548, 224, 50, false, true);
@@ -345,10 +346,9 @@ final class StudioCanvas {
             case DESK -> StudioDesk.paint(this, s);
             case READER -> StudioReader.paint(this, s);
             case MORE -> StudioMenu.paint(this, s);
-            case DAILY -> StudioClockwork.paint(this, s);
             case POST -> {
                 StudioLetterReader.paint(this, s.letters, s.postPage);
-                button("daily", "窗边日常", 674, 117, 164, 42, false, false);
+                text("Esc  更多功能", 689, 148, 18, GOLD);
             }
             case GUIDE -> StudioMenu.guide(this);
             case RESOURCES -> StudioResources.paint(this, s);

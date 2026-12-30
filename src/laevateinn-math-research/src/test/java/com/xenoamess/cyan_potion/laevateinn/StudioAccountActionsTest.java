@@ -189,7 +189,7 @@ final class StudioAccountActionsTest {
         try (var advisor = SyntheticAdvisor.open(root, profile, (id, browser) -> { });
              var s = new ResearchSession(root, profile, false, advisor)) {
             advisor.login(owner);
-            click(s, point(s, "more"));
+            click(s, point(s, "settings"));
             click(s, point(s, "accounts"));
             click(s, point(s, "account_toggle_0"));
             await(s, () -> !s.accounts.saving());
@@ -222,7 +222,7 @@ final class StudioAccountActionsTest {
             s.accounts.refresh.close();
             advisor.login(advisor.addAccount("甲"));
             advisor.login(advisor.addAccount("乙"));
-            click(s, point(s, "more"));
+            click(s, point(s, "settings"));
             click(s, point(s, "accounts"));
             click(s, point(s, "account_logout_0"));
             s.chatText("退出");
@@ -344,7 +344,7 @@ final class StudioAccountActionsTest {
         try {
             var advisor = SyntheticAdvisor.open(root, profile, server.getAddress().getPort());
             try (var s = new ResearchSession(root, profile, false, advisor)) {
-                click(s, point(s, "more"));
+                click(s, point(s, "settings"));
                 click(s, point(s, "accounts"));
                 click(s, point(s, "account_login_0"));
                 click(s, point(s, "account_login_default"));
@@ -459,7 +459,7 @@ final class StudioAccountActionsTest {
             s.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE"));
             assertEquals("ROOM", s.state().get("screen").asText());
             release(s, top);
-            s.execute("press", JSON.createObjectNode().put("id", "more"));
+            s.execute("press", JSON.createObjectNode().put("id", "settings"));
             s.execute("press", JSON.createObjectNode().put("id", "accounts"));
             release(s, top);
             assertFalse(s.accounts.saving());
@@ -567,7 +567,7 @@ final class StudioAccountActionsTest {
 
     private static void accountsPage(ResearchSession s) throws IOException {
         for (int i = 0; i < 5; i++) s.advisor.addAccount("A" + i);
-        click(s, point(s, "more"));
+        click(s, point(s, "settings"));
         click(s, point(s, "accounts"));
         assertEquals("ACCOUNTS", s.state().get("screen").asText());
     }

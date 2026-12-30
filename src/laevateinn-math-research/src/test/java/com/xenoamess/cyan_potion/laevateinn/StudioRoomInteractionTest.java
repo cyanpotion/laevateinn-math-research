@@ -37,7 +37,7 @@ final class StudioRoomInteractionTest {
                 assertTrue(session.execute("ui_click", point).path("ok").asBoolean());
                 assertEquals(StudioTouch.line(id, 0, 0), session.message);
             }
-            go(session, "daily", "DAILY");
+            go(session, "more", "MORE");
             assertTrue(control(session, "room_options").path("nativeOnly").asBoolean());
             assertThrows(IllegalArgumentException.class, () -> press(session, "room_options"));
             assertFalse(Files.exists(profile.resolve("studio/room.txt")));
@@ -68,7 +68,7 @@ final class StudioRoomInteractionTest {
             Path inbox = home.relativize(profile.resolve("studio/post.json"));
             assertFalse(expected.containsKey(inbox));
             go(session, "room", "ROOM");
-            go(session, "daily", "DAILY");
+            go(session, "more", "MORE");
             go(session, "post", "POST");
             var delivered = List.copyOf(session.letters);
             assertFalse(delivered.isEmpty());
@@ -77,15 +77,15 @@ final class StudioRoomInteractionTest {
             assertNotNull(firstVisit.get(inbox));
             expected.put(inbox, firstVisit.get(inbox));
             assertEquals(expected, firstVisit);
-            go(session, "daily", "DAILY");
+            go(session, "more", "MORE");
             go(session, "post", "POST");
             assertEquals(delivered, session.letters);
             assertEquals(expected, snapshot(), "Reopening the inbox must not duplicate or rewrite letters");
-            go(session, "daily", "DAILY");
+            go(session, "more", "MORE");
             for (String id : List.of("calendar", "moment")) {
                 go(session, id, "REPORT");
                 assertFalse(session.report.isBlank());
-                go(session, "report_close", "DAILY");
+                go(session, "report_close", "MORE");
             }
             go(session, "room", "ROOM");
             assertArrayEquals(unlit, windowLight(canvas, session));

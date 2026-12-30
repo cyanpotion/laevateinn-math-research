@@ -18,7 +18,7 @@ final class StudioRoomRestoreTest {
 
     private static Form settings(ResearchSession room) {
         if (room.screen == ResearchSession.Screen.ROOM) {
-            assertTrue(room.execute("press", JSON.createObjectNode().put("id", "daily")).path("ok").asBoolean());
+            assertTrue(room.execute("press", JSON.createObjectNode().put("id", "more")).path("ok").asBoolean());
         }
         ArrayDeque<Form> forms = new ArrayDeque<>();
         room.editor = (title, text, done) -> forms.add(new Form(text, done));

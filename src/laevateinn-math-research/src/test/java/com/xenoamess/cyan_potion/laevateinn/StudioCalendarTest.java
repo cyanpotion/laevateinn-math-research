@@ -165,7 +165,7 @@ class StudioCalendarTest {
         revision(new SubmissionLedger(profile), "sample", null);
         Path damaged = Files.writeString(profile.resolve("calendar.txt"), "broken");
         try (var session = new ResearchSession(profile.resolve("home"), profile, false)) {
-            for (String id : List.of("daily", "calendar")) {
+            for (String id : List.of("more", "calendar")) {
                 assertTrue(session.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean());
             }
             assertEquals("研究日历", session.reportTitle);

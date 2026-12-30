@@ -41,7 +41,9 @@ final class StudioDesktopControlsTest {
             assertFalse(room.quitting(), "A deferred or declined native exit must keep the room open");
             var canvas = new StudioCanvas();
             canvas.paint(room);
-            var first = canvas.find("daily");
+            assertNull(canvas.find("daily"));
+            var first = canvas.find("identity");
+            assertTrue(first.nativeOnly());
             for (String id : List.of("career", "story", "exit_game")) {
                 var other = canvas.find(id);
                 assertEquals(first.w(), other.w());

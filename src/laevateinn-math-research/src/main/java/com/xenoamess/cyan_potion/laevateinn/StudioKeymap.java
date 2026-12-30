@@ -22,12 +22,14 @@ final class StudioKeymap {
             "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
             "ALT+1", "ALT+2", "ALT+3", "ALT+4", "ALT+5", "ALT+6", "ALT+7", "ALT+8", "ALT+9");
     private record Page(String id, String label) {}
-    private static final List<Page> PAGES = List.of(
+    // Keep the v1 file layout readable by older clients. The editor presents just one More page.
+    private static final List<Page> STORED_PAGES = List.of(
             new Page("room", "研究室"), new Page("pool", "思维池"),
             new Page("library", "论文书架"), new Page("settings", "研究设置"),
             new Page("more", "更多功能"), new Page("daily", "窗边日常"),
             new Page("career", "研究成就"), new Page("resources", "研究状态"),
             new Page("guide", "操作手册"));
+    private static final List<Page> PAGES = STORED_PAGES.stream().filter(page -> !page.id.equals("daily")).toList();
     private static final Map<String, String> DEFAULTS = Map.of(
             "F1", "room", "ALT+1", "room", "F2", "pool", "ALT+2", "pool",
             "F3", "library", "ALT+3", "library", "F4", "settings", "ALT+4", "settings");
@@ -72,7 +74,7 @@ final class StudioKeymap {
 
     private static String rows(Map<String, String> bindings, boolean stored) {
         var text = new StringBuilder();
-        for (var page : PAGES) {
+        for (var page : stored ? STORED_PAGES : PAGES) {
             text.append(stored ? page.id : page.label).append('=').append(labels(bindings, page.id)).append('\n');
         }
         return text.toString();
@@ -91,6 +93,7 @@ final class StudioKeymap {
             String body = text.substring(split + 1);
             var bindings = parse(body, true);
             if (!rows(bindings, true).equals(body)) throw new IOException();
+            bindings.replaceAll((key, page) -> page.equals("daily") ? "more" : page);
             return new StudioKeymap(profile, bindings, bytes.get());
         } catch (IOException | IllegalArgumentException | SecurityException failure) {
             throw new IOException("无法读取快捷键，请检查本机偏好档案。");
@@ -119,6 +122,7 @@ final class StudioKeymap {
     }
 
     private static Map<String, String> parse(String form, boolean stored) throws IOException {
+        var pages = stored ? STORED_PAGES : PAGES;
         var seen = new HashSet<Page>();
         var bindings = new HashMap<String, String>();
         for (var row : form.lines().map(String::strip).toList()) {
@@ -126,7 +130,7 @@ final class StudioKeymap {
             int split = row.indexOf('=');
             if (split < 1) throw new IOException("请保留每行的页面名和等号。");
             String name = row.substring(0, split).strip();
-            var page = PAGES.stream().filter(p -> name.equals(stored ? p.id : p.label)).findFirst()
+            var page = pages.stream().filter(p -> name.equals(stored ? p.id : p.label)).findFirst()
                     .orElseThrow(() -> new IOException("请保留表单中的页面名称。"));
             if (!seen.add(page)) throw new IOException("「" + page.label + "」只能填写一行。");
             String value = row.substring(split + 1).strip();
@@ -136,13 +140,13 @@ final class StudioKeymap {
                 if (!KEYS.contains(key)) throw new IOException("「" + page.label + "」只支持 F1 到 F12 或 Alt+1 到 Alt+9。");
                 String previous = bindings.putIfAbsent(key, page.id);
                 if (previous != null) {
-                    String label = PAGES.stream().filter(p -> p.id.equals(previous)).findFirst().orElseThrow().label;
+                    String label = pages.stream().filter(p -> p.id.equals(previous)).findFirst().orElseThrow().label;
                     if (page.id.equals(previous)) throw new IOException("「" + label + "」重复填写了 " + key + "。");
                     throw new IOException(key + " 同时分配给「" + label + "」和「" + page.label + "」，请只保留一处。");
                 }
             }
         }
-        if (seen.size() != PAGES.size()) throw new IOException("请填齐每个页面，解除绑定请填「无」。");
+        if (seen.size() != pages.size()) throw new IOException("请填齐每个页面，解除绑定请填「无」。");
         return bindings;
     }
 }

@@ -25,7 +25,12 @@ final class StudioMenuTest {
                 } finally {
                     canvas.g.dispose();
                 }
-                assertControls(canvas, "prologue", "daily", "resources", "accounts", "guide");
+                assertControls(canvas, "post", "calendar", "calendar_edit", "moment", "room_options", "resources", "guide");
+                var left = canvas.find("resources");
+                var right = canvas.find("guide");
+                assertEquals(left.y(), right.y());
+                assertEquals(canvas.find("post").x(), left.x());
+                assertEquals(canvas.find("calendar").x(), right.x());
             }
         }
     }
@@ -38,7 +43,7 @@ final class StudioMenuTest {
         } finally {
             canvas.g.dispose();
         }
-        assertControls(canvas, "keymap", "daily");
+        assertControls(canvas, "keymap");
         // Draw on a transparent frame so a misplaced row or a lost line gap is visible.
         int bands = 0;
         boolean previous = false;
@@ -77,12 +82,12 @@ final class StudioMenuTest {
             press(session, "more", "MORE");
             press(session, "guide", "GUIDE");
             key(session, "ESCAPE", "MORE");
-            press(session, "guide", "GUIDE");
-            press(session, "daily", "DAILY");
             press(session, "post", "POST");
-            key(session, "ESCAPE", "DAILY");
+            key(session, "ESCAPE", "MORE");
             press(session, "moment", "REPORT");
-            key(session, "ESCAPE", "DAILY");
+            key(session, "ESCAPE", "MORE");
+            press(session, "calendar", "REPORT");
+            key(session, "ESCAPE", "MORE");
             key(session, "ESCAPE", "ROOM");
             press(session, "more", "MORE");
             key(session, "ALT+2", "POOL");
@@ -112,7 +117,7 @@ final class StudioMenuTest {
         assertEquals(List.of(expected), canvas.controls.stream().map(StudioCanvas.Control::id).toList());
         var drawn = new ArrayList<Rectangle>();
         for (var control : canvas.controls) {
-            assertEquals(control.id().equals("keymap"), control.nativeOnly());
+            assertEquals(List.of("keymap", "room_options", "calendar_edit").contains(control.id()), control.nativeOnly());
             var rect = new Rectangle(control.x(), control.y(), control.w(), control.h());
             assertTrue(PANEL.contains(rect));
             assertFalse(drawn.stream().anyMatch(rect::intersects));

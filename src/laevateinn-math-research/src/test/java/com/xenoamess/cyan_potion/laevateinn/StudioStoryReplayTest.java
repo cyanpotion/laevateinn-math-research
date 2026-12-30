@@ -29,9 +29,7 @@ final class StudioStoryReplayTest {
     }
 
     @Test void skippingNearTheRightEdgeDoesNotTurnTheSeasonDial() throws IOException {
-        try (var room = new ResearchSession(profile.resolve("home"), profile, false)) {
-            press(room, "more");
-            press(room, "prologue");
+        try (var room = StudioPrologue.openDesktop(profile.resolve("home"), profile.resolve("player"))) {
             doubleClick(room, "prologue_skip", 60, 0);
             assertEquals("ROOM", room.state().path("screen").asText());
             assertFalse(room.state().path("seasonPreview").asBoolean());

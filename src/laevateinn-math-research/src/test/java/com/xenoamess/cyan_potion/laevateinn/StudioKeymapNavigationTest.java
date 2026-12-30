@@ -12,7 +12,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StudioKeymapNavigationTest {
-    @Test void savedHintAndAllNineDestinationsSurviveAConflictingEdit(@TempDir Path home) throws IOException {
+    @Test void savedHintAndAllEightDestinationsSurviveAConflictingEdit(@TempDir Path home) throws IOException {
         Path profile = home.resolve("profile");
         try (var room = new ResearchSession(home, profile, false)) {
             room.execute("press", JSON.createObjectNode().put("id", "more"));
@@ -25,8 +25,7 @@ class StudioKeymapNavigationTest {
                     思维池=alt+9，f12
                     论文书架=F2
                     研究设置=F3
-                    更多功能=F4
-                    窗边日常=F5
+                    更多功能=F4、F5
                     研究成就=F6
                     研究状态=F7
                     操作手册=F8
@@ -49,7 +48,7 @@ class StudioKeymapNavigationTest {
             assertEquals(saved.template(), StudioKeymap.load(profile).template());
 
             var keys = List.of("F12", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "ALT+1", "ALT+9");
-            var pages = List.of("pool", "library", "settings", "more", "daily", "career", "resources",
+            var pages = List.of("pool", "library", "settings", "more", "more", "career", "resources",
                     "guide", "room", "pool");
             for (int i = 0; i < keys.size(); i++) {
                 String key = keys.get(i);

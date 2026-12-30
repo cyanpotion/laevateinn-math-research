@@ -19,6 +19,21 @@ final class StudioPrologueTest {
     private static final Set<String> READING = Set.of("prologue_skip", "prologue_next");
     private static final Set<String> CHOICE = Set.of("prologue_skip", "prologue_pool", "prologue_explain");
 
+    @Test void onlyTheOpeningCaptionOffersAnOptionalLocalIdentityCard() throws IOException {
+        var c = new StudioCanvas();
+        var story = new StudioPrologue();
+        assertEquals(READING, paint(c, story, false));
+        assertEquals(Set.of("identity", "prologue_skip", "prologue_next"), paint(c, story, true));
+        var card = c.find("identity");
+        assertTrue(card.w() >= 150 && card.h() >= 44);
+        for (int i = 1; i < 12; i++) {
+            story.next();
+            assertFalse(paint(c, story, true).contains("identity"));
+        }
+        story.explain();
+        assertEquals(READING, paint(c, story, true));
+    }
+
     @Test void everyLineCanBeSkippedAndTheChoiceWaitsForInput() throws IOException {
         var c = new StudioCanvas();
         var story = new StudioPrologue();
@@ -74,9 +89,7 @@ final class StudioPrologueTest {
     }
 
     @Test void keyboardAdvancesToTheChoiceWithoutSelectingEitherOption(@TempDir Path root) throws IOException {
-        try (var room = new ResearchSession(root, root.resolve("profile"), false)) {
-            press(room, "more");
-            press(room, "prologue");
+        try (var room = StudioPrologue.openDesktop(root, root.resolve("profile"))) {
             for (int i = 0; i < 13; i++) {
                 room.execute("ui_key", JSON.createObjectNode().put("key", i % 2 == 0 ? "SPACE" : "ENTER"));
             }
@@ -110,16 +123,12 @@ final class StudioPrologueTest {
     }
 
     @Test void rapidClicksDoNotDismissTheAnswerOpenSettingsOrStartAPaper(@TempDir Path root) throws IOException {
-        try (var room = new ResearchSession(root, root.resolve("profile"), false)) {
-            press(room, "pool");
-            room.execute("add_topic", JSON.createObjectNode().put("title", "Example").put("question", "Paths"));
-            press(room, "more");
-            press(room, "prologue");
+        try (var room = StudioPrologue.openDesktop(root, root.resolve("profile"))) {
             clickTwice(room, "prologue_skip");
             assertEquals("ROOM", room.state().get("screen").asText());
-
-            press(room, "more");
-            press(room, "prologue");
+        }
+        try (var room = StudioPrologue.openDesktop(root.resolve("lesson"), root.resolve("student"))) {
+            room.notebook.topics().add("Example", "Paths");
             for (int i = 1; i < 12; i++) press(room, "prologue_next");
             clickTwice(room, "prologue_explain");
             for (int i = 1; i < 3; i++) press(room, "prologue_next");
@@ -133,22 +142,17 @@ final class StudioPrologueTest {
         }
     }
 
-    @Test void interruptedReplayAndDirectPoolChoicePreserveTheSavedEdition(@TempDir Path root) throws IOException {
+    @Test void directPoolChoicePreservesAnEditionSavedWhileThePrologueWasOpen(@TempDir Path root) throws IOException {
         Path profile = root.resolve("profile");
         StudioLibraryMark.Mark mark;
-        try (var room = new ResearchSession(root, profile, false)) {
-            press(room, "pool");
-            room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "Paths"));
-            press(room, "start");
-            room.execute("save_draft", JSON.createObjectNode().put("title", "Trees").put("body", "Count the edges."));
-            mark = StudioLibraryMark.load(profile).orElseThrow();
-            press(room, "more");
-            press(room, "prologue");
-            press(room, "prologue_next");
-        }
-        try (var room = new ResearchSession(root, profile, false)) {
-            press(room, "more");
-            press(room, "prologue");
+        try (var room = StudioPrologue.openDesktop(root, profile)) {
+            try (var other = new ResearchSession(root, profile, false)) {
+                press(other, "pool");
+                other.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "Paths"));
+                press(other, "start");
+                other.execute("save_draft", JSON.createObjectNode().put("title", "Trees").put("body", "Count the edges."));
+                mark = StudioLibraryMark.load(profile).orElseThrow();
+            }
             for (int i = 1; i < 12; i++) press(room, "prologue_next");
             clickTwice(room, "prologue_pool");
             assertEquals("POOL", room.state().get("screen").asText());
@@ -183,18 +187,22 @@ final class StudioPrologueTest {
     }
 
     private static Set<String> paint(StudioCanvas c, StudioPrologue story) {
+        return paint(c, story, false);
+    }
+
+    private static Set<String> paint(StudioCanvas c, StudioPrologue story, boolean invite) {
         c.controls.clear();
         c.g = c.frame.createGraphics();
         try {
             c.g.clearRect(0, 0, c.frame.getWidth(), c.frame.getHeight());
-            story.paint(c);
+            story.paint(c, invite);
         } finally {
             c.g.dispose();
         }
         var ids = new HashSet<String>();
         for (var control : c.controls) {
             assertTrue(ids.add(control.id()));
-            assertFalse(control.nativeOnly());
+            assertEquals(control.id().equals("identity"), control.nativeOnly());
             var bounds = new Rectangle(control.x(), control.y(), control.w(), control.h());
             assertTrue(c.frame.getRaster().getBounds().contains(bounds));
             assertEquals(control.id(), c.hit(control.x() + control.w() / 2, control.y() + control.h() / 2));

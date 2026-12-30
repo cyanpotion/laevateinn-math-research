@@ -150,6 +150,46 @@ final class StudioFormJourneyTest {
         assertEquals(List.of("本机甲"), book.aliases());
     }
 
+    @Test void firstVisitOpensAtNicknameAndLetsThePlayerContinueWithoutRepeatingTheInvitation(@TempDir Path fresh)
+            throws IOException {
+        room.close();
+        var home = Files.createDirectories(fresh.resolve("game"));
+        var profile = fresh.resolve("player");
+        room = StudioPrologue.openDesktop(home, profile);
+        room.nativeEditor();
+        assertEquals(ResearchSession.Screen.PROLOGUE, room.screen);
+        assertThrows(IllegalArgumentException.class, () -> room.execute("press",
+                JSON.createObjectNode().put("id", "identity")));
+        click("identity");
+        point("form_nickname");
+        room.chatText("小林");
+        assertFalse(room.state().toString().contains("小林"));
+        room.chatKey(GLFW_KEY_ENTER, GLFW_MOD_CONTROL);
+        assertFalse(room.formOpen());
+        assertEquals(ResearchSession.Screen.PROLOGUE, room.screen);
+        assertTrue(new IdentityBook(profile).template().contains("昵称=小林"));
+        assertFalse(room.inviteIdentity);
+        click("prologue_skip");
+        point("post");
+        room.close();
+        room = StudioPrologue.openDesktop(home, profile);
+        room.nativeEditor();
+        assertEquals(ResearchSession.Screen.ROOM, room.screen);
+        assertFalse(room.inviteIdentity);
+        click("settings");
+        openForm("identity");
+    }
+
+    @Test void skippingIdentityAllowsLocalPlayAndKeepsTheRoomShortcut() {
+        openForm("identity");
+        room.chatKey(GLFW_KEY_ESCAPE, 0);
+        assertFalse(room.formOpen());
+        click("pool");
+        click("room");
+        point("identity");
+        assertTrue(room.inviteIdentity);
+    }
+
     private void openForm(String id) {
         click(id);
         assertTrue(room.formOpen(), () -> id + " " + room.message);

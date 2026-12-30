@@ -47,7 +47,7 @@ class StudioClockworkTest {
             s.execute("save_draft", JSON.createObjectNode().put("title", "Paths").put("body", "A path has two ends."));
             String paper = s.paper.id();
             var draft = s.notebook.draft(paper, 1).orElseThrow();
-            for (String id : List.of("pause", "room", "daily", "moment", "report_close", "room", "desk")) {
+            for (String id : List.of("pause", "room", "more", "moment", "report_close", "room", "desk")) {
                 s.execute("press", JSON.createObjectNode().put("id", id));
             }
             assertEquals("PAUSED", s.state().path("status").asText());
@@ -74,7 +74,7 @@ class StudioClockworkTest {
             s.options = new StudioRoomOptions(false, true, true);
             var quiet = paint(c, s);
             assertTrue(quiet.stream().noneMatch(touches::contains));
-            assertTrue(quiet.containsAll(Set.of("daily", "last_page", "desk", "books", "notebook", "more")));
+            assertTrue(quiet.containsAll(Set.of("identity", "last_page", "desk", "books", "notebook", "more")));
             s.options = new StudioRoomOptions(true, true, true);
             assertTrue(paint(c, s).containsAll(touches));
         }
@@ -87,13 +87,11 @@ class StudioClockworkTest {
             s.paper = new Paper("p", "书页", home, List.of());
             s.reply = "回信";
             s.screen = ResearchSession.Screen.MORE;
-            assertTrue(paint(c, s).contains("daily"));
-            s.screen = ResearchSession.Screen.DAILY;
             assertTrue(paint(c, s).containsAll(Set.of("room", "calendar", "moment", "post")));
             s.screen = ResearchSession.Screen.POST;
             s.letters = List.of("第一封", "第二封", "第三封");
             s.postPage = 1;
-            assertTrue(paint(c, s).containsAll(Set.of("daily", "post_prev", "post_next")));
+            assertTrue(paint(c, s).containsAll(Set.of("more", "post_prev", "post_next")));
             s.screen = ResearchSession.Screen.REPORT;
             s.reportTitle = "窗边书签";
             s.report = StudioMoment.next(java.time.LocalDate.EPOCH, 0, 0);

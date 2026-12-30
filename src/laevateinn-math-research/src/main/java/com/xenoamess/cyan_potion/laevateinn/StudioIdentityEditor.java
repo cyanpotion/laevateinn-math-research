@@ -202,7 +202,7 @@ final class StudioIdentityEditor {
         }
     }
 
-    private void focusKey(String name) {
+    void focusKey(String name) {
         for (var f : FIELDS) if (f.key.equals(name)) focus(f);
     }
 
@@ -396,8 +396,8 @@ final class StudioIdentityEditor {
         }
         toggle(c, "form_include_qr", "附带资料二维码", 832, qr);
         toggle(c, "form_include_email", "卡面印上邮箱", 1118, email);
-        c.lines(qr ? "扫码可读全部已填资料，包括别名、邮箱和地址。分享前请核对。"
-                : "仅导出上方卡面。别名、通信地址与称呼偏好不会印在图片上。",
+        c.lines(qr ? "扫码可读全部已填资料，包括别名、邮箱和地址。"
+                : "仅导出上方卡面，隐藏别名、地址和称呼偏好。",
                 832, 631, 520, 18, 2, qr ? RED : MUTED);
         if (exporting || card == null) c.disabledButton(exporting ? "正在导出…" : "导出身份卡图片", 832, 678, 520, 52);
         else control(c, "form_export", "导出身份卡图片", 832, 678, 520, 52, false);

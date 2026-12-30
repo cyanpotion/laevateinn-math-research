@@ -98,8 +98,8 @@ final class AccountsUiTest {
         session.advisor.addAccount(FIRST);
         session.advisor.addAccount(SECOND);
         assertEquals("headless", session.state().path("runtime").asText());
-        click(session, "more");
-        assertEquals("MORE", session.state().path("screen").asText());
+        click(session, "settings");
+        assertEquals("SETTINGS", session.state().path("screen").asText());
         click(session, "accounts");
         assertEquals("ACCOUNTS", session.state().path("screen").asText());
     }

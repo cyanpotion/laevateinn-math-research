@@ -45,9 +45,8 @@ final class PrologueLaunchTest {
         try (var reopened = desktop.openSession()) {
             assertEquals("ROOM", screen(reopened));
             press(reopened, "more");
-            press(reopened, "prologue");
-            assertEquals("PROLOGUE", screen(reopened));
-            press(reopened, "prologue_skip");
+            assertThrows(IllegalArgumentException.class, () -> press(reopened, "prologue"));
+            key(reopened, "ESCAPE");
             assertEquals("ROOM", screen(reopened));
             blank(reopened);
         }
@@ -108,7 +107,7 @@ final class PrologueLaunchTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
-    void explicitAutomationStartsInRoomAndCanOptInToReplay(boolean headless) throws Exception {
+    void explicitAutomationStartsInRoomWithoutAnOpeningOrReplay(boolean headless) throws Exception {
         var args = new java.util.ArrayList<>(java.util.List.of("--home", home.toString(), "--profile",
                 profile.toString(), "--session", root.resolve("session.json").toString()));
         if (headless) args.add("--headless");
@@ -119,9 +118,8 @@ final class PrologueLaunchTest {
             assertEquals("ROOM", screen(room));
             assertEquals(headless ? "headless" : "native", room.state().path("runtime").asText());
             press(room, "more");
-            press(room, "prologue");
-            assertEquals("PROLOGUE", screen(room));
-            press(room, "prologue_skip");
+            assertThrows(IllegalArgumentException.class, () -> press(room, "prologue"));
+            key(room, "ESCAPE");
             assertEquals("ROOM", screen(room));
             assertFalse(Files.exists(opening));
             blank(room);

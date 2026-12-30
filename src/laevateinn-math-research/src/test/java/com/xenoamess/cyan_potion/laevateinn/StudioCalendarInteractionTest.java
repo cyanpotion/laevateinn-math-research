@@ -54,7 +54,7 @@ class StudioCalendarInteractionTest {
 
     @Test void sixMondayWeeksIncludeNextMonthAndKeepTheirCursorAfterTheSummary() throws Exception {
         try (var room = new ResearchSession(home, profile(), false)) {
-            press(room, "daily");
+            press(room, "more");
             press(room, "calendar");
             var state = room.state();
             assertEquals("REPORT", state.path("screen").asText());
@@ -83,7 +83,7 @@ class StudioCalendarInteractionTest {
             press(room, "calendar_today");
             assertEquals(today, room.calendar.selected());
             key(room, "ESCAPE");
-            assertEquals(ResearchSession.Screen.DAILY, room.screen);
+            assertEquals(ResearchSession.Screen.MORE, room.screen);
             press(room, "moment");
             assertFalse(room.state().has("calendarDate"));
         }
@@ -96,7 +96,7 @@ class StudioCalendarInteractionTest {
         assertTrue(StudioCalendar.save(profile(), december, form).startsWith("已保存"));
         try (var room = new ResearchSession(home, profile(), false)) {
             room.nativeEditor();
-            press(room, "daily");
+            press(room, "more");
             press(room, "calendar");
             press(room, "calendar_all");
             press(room, "calendar_jump_0");
@@ -122,7 +122,7 @@ class StudioCalendarInteractionTest {
             assertEquals(leap.plusMonths(1), room.calendar.selected());
         }
         try (var room = new ResearchSession(home, profile(), false)) {
-            press(room, "daily");
+            press(room, "more");
             press(room, "calendar");
             press(room, "calendar_all");
             press(room, "calendar_jump_1");
@@ -134,7 +134,7 @@ class StudioCalendarInteractionTest {
     @Test void desktopFormAndToggleAffectOnlyTheChosenReminderAndSurviveReopening() throws Exception {
         try (var room = new ResearchSession(home, profile(), false)) {
             room.nativeEditor();
-            press(room, "daily");
+            press(room, "more");
             press(room, "calendar");
             click(room, "calendar_cell_41", false);
             var day = room.calendar.selected();
@@ -176,7 +176,7 @@ class StudioCalendarInteractionTest {
         for (int i = 0; i < 12; i++) form.append(day).append(" | 待办 | 检查第 ").append(i).append(" 题\n");
         assertTrue(StudioCalendar.save(profile(), day, form.toString()).startsWith("已保存"));
         try (var room = new ResearchSession(home, profile(), false)) {
-            press(room, "daily");
+            press(room, "more");
             press(room, "calendar");
             press(room, "calendar_all");
             key(room, "DOWN");
@@ -205,7 +205,7 @@ class StudioCalendarInteractionTest {
         revision(ledger, "due", due);
         var damaged = Files.writeString(profile().resolve("calendar.txt"), "broken");
         try (var room = new ResearchSession(home, profile(), false)) {
-            press(room, "daily");
+            press(room, "more");
             press(room, "calendar");
             press(room, "calendar_all");
             assertFalse(room.calendar.editable());
@@ -242,7 +242,7 @@ class StudioCalendarInteractionTest {
                 }
                 submit.accept("这份修改已过时");
             };
-            press(room, "daily");
+            press(room, "more");
             click(room, "calendar_edit", true);
             assertTrue(room.message.startsWith("未保存"));
             assertTrue(room.report.contains("另一窗口"));
@@ -253,7 +253,7 @@ class StudioCalendarInteractionTest {
     @Test void midnightPreservesTheOpenDraftButRefusesItsStaleConfirmation() throws Exception {
         try (var room = new ResearchSession(home, profile(), false)) {
             room.nativeEditor();
-            press(room, "daily");
+            press(room, "more");
             click(room, "calendar_edit", true);
             room.chatText("核对原稿\n25:00");
             click(room, "form_confirm", true);

@@ -36,9 +36,9 @@ class StudioMomentTest {
         }
     }
 
-    @Test void dailyDeskTurnsPagesAndReturnsToTheWindow(@TempDir Path home) throws IOException {
+    @Test void bookmarkTurnsPagesAndReturnsToMore(@TempDir Path home) throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
-            press(session, "daily");
+            press(session, "more");
             for (int i = 0; i < 2; i++) {
                 var before = LocalDate.now();
                 press(session, "moment");
@@ -46,7 +46,7 @@ class StudioMomentTest {
                 assertTrue(List.of(StudioMoment.next(before, i, 0), StudioMoment.next(LocalDate.now(), i, 0))
                         .contains(session.report));
                 press(session, "report_close");
-                assertEquals(ResearchSession.Screen.DAILY, session.screen);
+                assertEquals(ResearchSession.Screen.MORE, session.screen);
             }
         }
     }
@@ -107,7 +107,7 @@ class StudioMomentTest {
         var profile = home.resolve("profile");
         StudioRoomOptions.save(profile, "触碰=关\n动态光照=关\n按时问候=关");
         try (var session = new ResearchSession(home, profile, false)) {
-            press(session, "daily");
+            press(session, "more");
             session.render();
             session.render();
             assertEquals(0, session.moment);

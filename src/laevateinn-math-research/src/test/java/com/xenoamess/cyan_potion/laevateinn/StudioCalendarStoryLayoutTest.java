@@ -80,7 +80,7 @@ final class StudioCalendarStoryLayoutTest {
         }
         assertTrue(StudioCalendar.save(profile, day, form.toString()).startsWith("已保存"));
         try (var room = new ResearchSession(home, profile, false)) {
-            press(room, "daily");
+            press(room, "more");
             press(room, "calendar");
             press(room, "calendar_summary");
             int visibleRows = 0;

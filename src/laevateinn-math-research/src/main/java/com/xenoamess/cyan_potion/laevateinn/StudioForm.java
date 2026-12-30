@@ -67,6 +67,10 @@ final class StudioForm implements ResearchSession.Prompt {
         if (!showing()) identity = new StudioIdentityEditor(fields, clipboard, changed, this::clear, this::nextScope, exporter);
     }
 
+    void focusNickname() {
+        if (identity != null) identity.focusKey("昵称");
+    }
+
     boolean showing() { return submit != null || identity != null; }
     int scope() { return showing() ? generation : 0; }
 

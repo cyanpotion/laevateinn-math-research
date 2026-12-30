@@ -1,6 +1,6 @@
 # 研究日历
 
-从「研究室 → 窗边日常 → 研究日历」打开月历。点「今天加提醒」可以直接记下今天的计划。
+点顶栏「更多功能 → 研究日历」打开月历。只想记下今天的计划时，点「更多功能 → 今天加提醒」。
 
 ## 查日程
 
@@ -15,9 +15,9 @@
 
 点日期看右页的「当日议程」。同一天可以有多项安排，用鼠标滚轮、上下键或页底按钮翻页。「全部日程」列出各月的个人提醒和进行中的返修，包含已完成的提醒。点日期跳到相应议程。暂时不知道截止时间的返修排在最前面，不会随意落到某一天。
 
-返修按本地时区标在月历上。打开「日程摘要」可核对期刊原始时刻、本地时刻、论文版本和返修轮次。左右键翻阅摘要，「返回月历」回到刚才的位置。「收起」或 Esc 返回窗边。
+返修按本地时区标在月历上。打开「日程摘要」可核对期刊原始时刻、本地时刻、论文版本和返修轮次。左右键翻阅摘要，「返回月历」回到刚才的位置。在月历点「收起」或按 Esc 返回「更多功能」。
 
-查看生日不会改变实际日期或代收信件。生日当天可到「私人信箱」读[生日卡](little-moments.md)。
+查看生日不会改变实际日期或代收信件。生日当天可到「更多功能 → 私人信箱」读[生日卡](little-moments.md)。
 
 ## 记一条提醒
 
@@ -30,7 +30,7 @@
 
 ## 自动化检查
 
-只使用合成档案。从 `DAILY` 执行 `press calendar` 后，页面仍为 `REPORT`。在 `state.controls` 查找可用控件，仅读取 `nativeOnly=false` 的操作。日期均为本地日期。
+只使用合成档案。执行 `press more` 进入 `MORE`，再执行 `press calendar` 打开 `REPORT`。在 `state.controls` 查找可用控件，仅读取 `nativeOnly=false` 的操作。日期均为本地日期。
 
 | 控件 | 结果 |
 | --- | --- |
@@ -38,6 +38,6 @@
 | `calendar_cell_0` 至 `calendar_cell_41` | 从 `state.calendarFirst` 指示的周一起逐日排列，选择后检查 `state.calendarDate` |
 | `calendar_day`、`calendar_all`、`calendar_summary` | `state.calendarView` 分别为 `day`、`all`、`summary` |
 | `calendar_up`、`calendar_down`、`calendar_jump_行号` | 翻阅议程或跳到指定项。行号从 0 起，`calendarPage` 和 `calendarPages` 从 1 起 |
-| `calendar_back`、`report_close` | 从摘要返回月历，或从日历返回窗边 |
+| `calendar_back`、`report_close` | 从摘要返回月历，或从日历返回「更多功能」页（`MORE`） |
 
 添加、编辑、完成和恢复均限桌面输入。状态字段不包含提醒正文。

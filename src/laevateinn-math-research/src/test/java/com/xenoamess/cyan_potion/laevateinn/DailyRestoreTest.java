@@ -47,7 +47,7 @@ final class DailyRestoreTest {
                 paused = session.notebook.run(session.paper.id()).orElseThrow();
                 assertEquals(ResearchRun.Status.PAUSED, paused.status());
                 press(session, "room");
-                press(session, "daily");
+                press(session, "more");
                 assertFalse(session.options.greetings());
                 var evening = calendar(session);
                 assertTrue(evening.contains("今天    " + day));
@@ -59,7 +59,7 @@ final class DailyRestoreTest {
             try (var reopened = new ResearchSession(home, profile, false)) {
                 assertFalse(reopened.options.greetings());
                 assertEquals("研究室已就绪。", reopened.message);
-                press(reopened, "daily");
+                press(reopened, "more");
                 var morning = calendar(reopened);
                 assertTrue(morning.contains("已过期    " + day));
                 assertTrue(morning.contains("今天    " + tomorrow));
@@ -87,7 +87,7 @@ final class DailyRestoreTest {
         assertFalse(result.contains("已结束的私人笔记"));
         assertTrue(result.contains("待办 2 项    已完成 1 项"));
         press(session, "report_close");
-        assertEquals(ResearchSession.Screen.DAILY, session.screen);
+        assertEquals(ResearchSession.Screen.MORE, session.screen);
         return result;
     }
 

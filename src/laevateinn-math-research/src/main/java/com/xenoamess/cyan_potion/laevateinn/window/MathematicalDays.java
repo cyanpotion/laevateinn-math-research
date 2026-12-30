@@ -87,7 +87,7 @@ public final class MathematicalDays {
 
     record Options(Path home, Path profile, Path session, boolean headless, String desktopSession) {
         ResearchSession openSession() throws IOException {
-            // Both windowed and headless automation start in the room and can request a replay explicitly.
+            // Both windowed and headless automation start in the room. New local players see the introduction.
             Path game = home.toAbsolutePath().normalize();
             Path player = profile.toAbsolutePath().normalize();
             return session == null ? StudioPrologue.openDesktop(game, player)

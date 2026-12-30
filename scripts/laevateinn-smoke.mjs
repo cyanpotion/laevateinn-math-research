@@ -157,13 +157,6 @@ async function exercise(client, state, tag) {
     expect({ screen: origin });
     passed(runtime + ' literature watch hidden on ' + origin);
   }
-  async function advancePrologueUntil(id) {
-    for (let page = 0; !visible(id); page++) {
-      assert.ok(page < 64, 'Prologue did not reach ' + id);
-      await click('prologue_next', { screen: 'PROLOGUE' });
-    }
-  }
-
   let previous;
   async function capture(name) {
     const file = name + '.png';
@@ -392,27 +385,19 @@ async function exercise(client, state, tag) {
   await rejectDesktopActions('budget_history', 'budget_settings', 'schedule');
   await capture('01c-resources');
   await click('room', { screen: 'ROOM' });
-  await click('more', { screen: 'MORE' });
+  await click('settings', { screen: 'SETTINGS' });
   await click('accounts', { screen: 'ACCOUNTS' });
   await capture('01d-accounts');
-  await rejectDesktopPressAndClick('account_add', 'account_usage');
+  await rejectDesktopPressAndClick('account_add');
   await click('room', { screen: 'ROOM' });
   passed(runtime + ' guide, resource refresh and desktop-only account controls');
 
   await click('more', { screen: 'MORE' });
-  await click('prologue', { screen: 'PROLOGUE' });
-  await capture('01e-prologue');
-  await advancePrologueUntil('prologue_explain');
-  await capture('01f-choice');
-  await click('prologue_explain', { screen: 'PROLOGUE' });
-  assert.ok(visible('prologue_next'), 'Expected the first lesson page');
-  await advancePrologueUntil('prologue_pool');
-  await capture('01g-lesson');
-  await click('prologue_skip', { screen: 'ROOM', cards: 0, papers: 0 });
-  passed(runtime + ' prologue, explanation and return without creating a paper');
-
-  const daily = { screen: 'DAILY', cards: 0, papers: 0, status: 'NONE' };
-  await click('daily', daily);
+  const daily = { screen: 'MORE', cards: 0, papers: 0, status: 'NONE' };
+  expect(daily);
+  for (const id of ['daily', 'prologue', 'accounts', 'usage']) {
+    assert.ok(!visible(id), 'Removed from MORE: ' + id);
+  }
   await capture('01h-daily');
   await rejectDesktopActions('room_options', 'calendar_edit');
   await click('post', { screen: 'POST' });

@@ -134,7 +134,7 @@ class StudioPostTest {
         var profile = home.resolve("profile");
         var stored = StudioPost.letters(profile, LocalDate.now(), 3);
         try (var session = new ResearchSession(home, profile, false)) {
-            for (String id : new String[]{"daily", "post", "post_next"}) {
+            for (String id : new String[]{"more", "post", "post_next"}) {
                 session.execute("press", JsonNodeFactory.instance.objectNode().put("id", id));
             }
             assertEquals("POST", session.state().path("screen").asText());

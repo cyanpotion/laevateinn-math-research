@@ -14,24 +14,21 @@ final class StudioMenu {
     static void paint(StudioCanvas c, ResearchSession s) {
         c.title("更多功能", 78, 159, 36, INK);
         c.text("Esc  回研究室", 706, 155, 18, GOLD);
+        StudioClockwork.paint(c, s);
 
-        section(c, "01", "窗边的故事", 207);
-        entry(c, "prologue", "重读序章", "回到初见的雨天，听莱雯婷问「今天，我们研究什么？」", 229, true);
-        entry(c, "daily", "窗边日常", "读信、翻书签、编辑日历提醒，或调整日常设置。", 296, false);
+        StudioClockwork.panel(c, 81, 545, "任务与用量",
+                s.progress.isEmpty() ? "查看研究进度和本机资源。" : "查看当前请求和本机资源。");
+        activity(c);
+        c.button("resources", "研究状态", 102, 637, 320, 50, false, false);
 
-        section(c, "02", "研究管理", 397);
-        entry(c, "resources", "研究状态", s.progress.isEmpty()
-                ? "查看研究任务和本机的资源用量。" : "查看正在进行的请求和本机的资源用量。", 419, false);
-        entry(c, "accounts", "账号管理", "启用或禁用账号，调整优先级，核对授权和用量。", 486, false);
-
-        section(c, "03", "使用帮助", 587);
-        entry(c, "guide", "操作手册", "查看开题、取稿、账号设置和常用快捷键。", 609, false);
+        StudioClockwork.panel(c, 478, 545, "使用帮助", "查开题步骤和常用快捷键。");
+        handbook(c);
+        c.button("guide", "操作手册", 499, 637, 320, 50, false, false);
     }
 
     static void guide(StudioCanvas c) {
         c.title("操作手册", 78, 159, 36, INK);
-        c.button("keymap", "修改快捷键", 352, 122, 151, 45, true, true);
-        c.button("daily", "窗边日常", 516, 122, 151, 45, false, false);
+        c.button("keymap", "修改快捷键", 516, 122, 151, 45, true, true);
         c.text("Esc  更多功能", 706, 155, 18, GOLD);
 
         section(c, "01", "常用研究路线", 196);
@@ -47,7 +44,7 @@ final class StudioMenu {
         row(c, "回车或空格", "思维池选卡后可开题。揭牌时按空格或 Esc 跳过。", 421);
         row(c, "方向键与滚轮", "左右翻页或翻信。放大阅读时按上下键或滚动滚轮。", 444);
         row(c, "Esc 或鼠标右键", "手册回菜单，研究助手回研究记录，研究桌回书架。", 467);
-        row(c, "窗边日常", "读信或翻书签时按 Esc 回日常，再按一次回研究室。", 490);
+        row(c, "更多功能", "读信、看日历或翻书签时按 Esc 回菜单，再按一次回研究室。", 490);
 
         section(c, "03", "本地存档与退出", 522);
         c.text("题卡和设置默认在主目录的 .laevateinn，论文默认在游戏目录的 researches。", 83, 550, 18, INK);
@@ -72,9 +69,29 @@ final class StudioMenu {
         c.g.fillPolygon(new int[]{829, 835, 841, 835}, new int[]{y - 8, y - 14, y - 8, y - 2}, 4);
     }
 
-    private static void entry(StudioCanvas c, String id, String label, String description, int y, boolean gold) {
-        c.button(id, label, 82, y, 184, 54, gold, false);
-        c.lines(description, 294, y + 35, 546, 18, 1, INK);
+    private static void activity(StudioCanvas c) {
+        c.g.setColor(INK);
+        c.g.fillRoundRect(107, 565, 64, 50, 9, 9);
+        c.g.setColor(FOIL);
+        c.g.fillRoundRect(117, 589, 9, 16, 3, 3);
+        c.g.fillRoundRect(134, 582, 9, 23, 3, 3);
+        c.g.fillRoundRect(151, 574, 9, 31, 3, 3);
+        c.g.setColor(GOLD);
+        c.g.fillRoundRect(121, 619, 36, 4, 4, 4);
+    }
+
+    private static void handbook(StudioCanvas c) {
+        c.g.setColor(INK);
+        c.g.fillRoundRect(501, 570, 70, 49, 7, 7);
+        c.g.setColor(FOIL);
+        for (int x : new int[]{505, 538}) {
+            c.g.fillRoundRect(x, 565, 29, 49, 5, 5);
+        }
+        c.g.setColor(GOLD);
+        for (int y = 578; y <= 598; y += 10) {
+            c.g.drawLine(511, y, 527, y);
+            c.g.drawLine(544, y, 560, y);
+        }
     }
 
     private static void row(StudioCanvas c, String label, String action, int y) {

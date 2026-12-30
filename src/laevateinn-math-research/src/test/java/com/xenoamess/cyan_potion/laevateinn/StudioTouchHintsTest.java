@@ -92,11 +92,11 @@ final class StudioTouchHintsTest {
         }
     }
 
-    @Test void dailyNavigationAndDisabledTouchReturnEnterToTheRoom(@TempDir Path home) throws IOException {
+    @Test void bookmarkNavigationAndDisabledTouchReturnEnterToTheRoom(@TempDir Path home) throws IOException {
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             key(room, "LEFT");
             assertEquals("bookmark", room.touches.focus());
-            press(room, "daily", "moment", "report_close", "room");
+            press(room, "more", "moment", "report_close", "room");
             assertEquals("", room.touches.focus());
             key(room, "ENTER");
             assertEquals(ResearchSession.Screen.POOL, room.screen);
@@ -151,7 +151,7 @@ final class StudioTouchHintsTest {
             long latestEnd = System.nanoTime() + 8_000_000_000L;
             assertTrue(session.message.contains("星星"));
 
-            press(session, "daily", "moment", "report_close", "room");
+            press(session, "more", "moment", "report_close", "room");
             assertRoomSpots(session, SPOTS.subList(1, 4));
             press(session, "story");
             assertEquals("INDEX", session.state().path("story").path("view").asText());

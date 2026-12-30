@@ -51,7 +51,7 @@ final class StudioDeadlineFlowTest {
         assertEquals("研究日历", room.reportTitle);
         String report = room.report;
         press(room, "report_close");
-        assertEquals(ResearchSession.Screen.DAILY, room.screen);
+        assertEquals(ResearchSession.Screen.MORE, room.screen);
         assertFalse(report.contains("sample-private"));
         assertFalse(report.contains("暂时无法读取"));
         return report;
@@ -67,7 +67,7 @@ final class StudioDeadlineFlowTest {
 
     @Test void reopeningCalendarTracksAnExtensionAndKeepsItUntilWithdrawalIsConfirmed() throws IOException {
         try (var room = new ResearchSession(home, profile(), false)) {
-            press(room, "daily");
+            press(room, "more");
             openRevision();
             checkDeadline(calendar(room), FIRST);
             register(form("延期").replace("\n截止=", "\n截止=" + EXTENDED));

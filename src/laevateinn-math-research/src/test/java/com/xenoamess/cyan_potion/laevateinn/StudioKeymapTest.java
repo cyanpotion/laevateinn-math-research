@@ -45,8 +45,8 @@ class StudioKeymapTest {
     @Test void editorReassignsKeysAcrossPagesAndCanClearOrRestoreAll() throws IOException {
         var initial = StudioKeymap.load(root);
         String form = initial.template().replace("研究室=F1、Alt+1", "研究室 = alt+1")
-                .replace("思维池=F2、Alt+2", "思维池=无").replace("更多功能=无", "更多功能=F1, f10，Alt+9")
-                .replace("窗边日常=无", "窗边日常=Alt+2").replace("研究成就=无", "研究成就=F12")
+                .replace("思维池=F2、Alt+2", "思维池=无").replace("更多功能=无", "更多功能=F1, f10，Alt+9、Alt+2")
+                .replace("研究成就=无", "研究成就=F12")
                 .replace("研究状态=无", "研究状态=F2").replace("操作手册=无", "操作手册=F11")
                 .replace("\n", "\r\n") + "# private-comment";
         var saved = initial.save(root, form);
@@ -54,8 +54,8 @@ class StudioKeymapTest {
         assertEquals(saved.template(), restored.template());
         assertEquals("more", restored.action("F1"));
         assertEquals("more", restored.action("ALT+9"));
-        assertEquals("F1、F10、Alt+9", restored.keys("more"));
-        assertEquals("daily", restored.action("ALT+2"));
+        assertEquals("F1、F10、Alt+2、Alt+9", restored.keys("more"));
+        assertEquals("more", restored.action("ALT+2"));
         assertEquals("career", restored.action("F12"));
         assertEquals("resources", restored.action("F2"));
         assertEquals("guide", restored.action("F11"));
@@ -67,6 +67,31 @@ class StudioKeymapTest {
         var reset = cleared.save(root, "恢复默认");
         assertEquals(initial.template(), reset.template());
         assertEquals(initial.template(), StudioKeymap.load(root).template());
+    }
+
+    @Test void savedDailyKeysJoinMoreWithoutEditingTheProfileUntilSave() throws IOException {
+        var old = """
+                v1 186adad4-ab98-4448-889c-3cc3be38e171
+                room=F1
+                pool=F2
+                library=F3
+                settings=F4
+                more=F5
+                daily=F8、Alt+6
+                career=无
+                resources=无
+                guide=无
+                """;
+        ProfileFiles.write(root, "studio", "keymap.txt", old.getBytes(UTF_8));
+        var loaded = StudioKeymap.load(root);
+        assertEquals("F5、F8、Alt+6", loaded.keys("more"));
+        assertEquals("more", loaded.action("ALT+6"));
+        assertFalse(loaded.template().contains("窗边日常"));
+        var file = root.resolve("studio/keymap.txt");
+        assertEquals(old, Files.readString(file));
+        loaded.save(root, loaded.template());
+        assertTrue(Files.readString(file).contains("more=F5、F8、Alt+6\ndaily=无\n"));
+        assertEquals(loaded.template(), StudioKeymap.load(root).template());
     }
 
     @Test void conflictsReservedKeysAndPastedCommandsCannotChangeAnyBinding() throws IOException {
