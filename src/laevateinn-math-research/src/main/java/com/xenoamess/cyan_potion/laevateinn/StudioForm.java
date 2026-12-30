@@ -24,6 +24,7 @@ final class StudioForm implements ResearchSession.Prompt {
     private Consumer<String> submit;
     private Consumer<PdfFilePicker.FilesReply> pdfPicker;
     private Runnable legacyImport;
+    private StudioPathPicker.Kind pathKind;
     private DeclarationChoice declaration;
     private int pendingPick, articleLine;
     private String heading, instructions, original, hint;
@@ -89,6 +90,11 @@ final class StudioForm implements ResearchSession.Prompt {
                 reply.complete(path == null ? List.of() : List.of(path), warning)), null);
     }
 
+    void pathPicker(StudioPathPicker.Kind kind, Consumer<PdfFilePicker.FilesReply> picker) {
+        pdfFiles(picker, null);
+        pathKind = kind;
+    }
+
     void pdfFiles(Consumer<PdfFilePicker.FilesReply> picker, Runnable legacyImport) {
         if (!showing()) return;
         pdfPicker = picker;
@@ -104,7 +110,7 @@ final class StudioForm implements ResearchSession.Prompt {
         focusLineNumber(false);
     }
 
-    private void choosePdf() {
+    private void choosePath() {
         if (pdfPicker == null || pendingPick != 0) return;
         String before = body.text();
         nextScope();
@@ -118,6 +124,18 @@ final class StudioForm implements ResearchSession.Prompt {
                 if (!before.equals(body.text())) return;
                 if (paths.isEmpty()) {
                     hint = warning;
+                    return;
+                }
+                if (pathKind != null) {
+                    try {
+                        String filled = StudioPathPicker.fill(pathKind, before, paths);
+                        focusLineNumber(false);
+                        body.select(0, before.length());
+                        type(filled);
+                        hint = warning;
+                    } catch (java.io.IOException | RuntimeException failed) {
+                        hint = "无法填入所选路径，请核对目录、文件名和原有内容。";
+                    }
                     return;
                 }
                 var lines = new StringJoiner("\n");
@@ -137,7 +155,8 @@ final class StudioForm implements ResearchSession.Prompt {
         } catch (RuntimeException unavailable) {
             if (pendingPick != ticket) return;
             pendingPick = 0;
-            hint = "无法打开文件选择器，请填写 PDF 的绝对路径。";
+            hint = pathKind == null ? "无法打开文件选择器，请填写 PDF 的绝对路径。"
+                    : "无法打开系统选择器，仍可手动填写路径。";
         }
     }
 
@@ -145,6 +164,7 @@ final class StudioForm implements ResearchSession.Prompt {
         submit = null;
         articleLine = 0;
         pdfPicker = null;
+        pathKind = null;
         legacyImport = null;
         declaration = null;
         pendingPick = 0;
@@ -279,7 +299,7 @@ final class StudioForm implements ResearchSession.Prompt {
                 dragging = focused();
                 dragging.clickInComposer(x, y);
             }
-            case "form_choose_pdf" -> choosePdf();
+            case "form_choose_pdf", "form_choose_directory", "form_choose_file" -> choosePath();
             case "legacy_import" -> {
                 if (legacyImport == null || !body.text().isEmpty() || pendingPick != 0) return;
                 var open = legacyImport;
@@ -346,7 +366,13 @@ final class StudioForm implements ResearchSession.Prompt {
             if (legacyImport != null && body.text().isEmpty() && pendingPick == 0 && pages() == 1) {
                 c.button("legacy_import", "导入旧稿", 557, top + 21, 134, 40, false, true);
             }
-            if (pendingPick == 0) c.button("form_choose_pdf", "选择文件", 710, top + 21, 134, 40, true, true);
+            String id = pathKind == null ? "form_choose_pdf" : switch (pathKind) {
+                case DIRECTORY, COPY_DIRECTORY, PACKAGE_DIRECTORY -> "form_choose_directory";
+                case SOURCE_PDF -> "form_choose_pdf";
+                default -> "form_choose_file";
+            };
+            String label = pathKind == null ? "选择文件" : StudioPathPicker.label(pathKind);
+            if (pendingPick == 0) c.button(id, label, 710, top + 21, 134, 40, true, true);
             else c.disabledButton("选择中…", 710, top + 21, 134, 40);
         } else if (declaration != null)
             checkbox(c, "form_declaration", "修改声明", 710, top + 21, 134, declaration.enabled);

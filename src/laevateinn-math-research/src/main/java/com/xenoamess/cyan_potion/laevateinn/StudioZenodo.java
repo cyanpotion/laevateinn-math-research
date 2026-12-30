@@ -39,6 +39,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -134,6 +135,25 @@ final class StudioZenodo {
         request(s, selection, null, null, refresh);
     }
 
+    static void editDataFiles(ResearchSession s, BooleanSupplier visible, Consumer<List<Path>> confirm) {
+        String hint = "# 将公开归档主稿、源码和同版可核对的证明材料。下一页逐项核对。\n"
+                + "# 可多选公开数据文件，或每行填一个文件的绝对路径。没有数据可直接确认。\n"
+                + "# 请勿填写账号、令牌、工作区或私人资料。确认发布前不会上传。\n";
+        s.editPath("发布预印本  ·  添加公开数据", hint, StudioPathPicker.Kind.DATA_FILES, value -> {
+            if (value == null || !visible.getAsBoolean()) return;
+            List<Path> files;
+            try {
+                files = value.lines().map(String::strip).filter(line -> !line.isEmpty() && !line.startsWith("#"))
+                        .map(Path::of).toList();
+                if (files.stream().anyMatch(path -> !path.isAbsolute())) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException invalid) {
+                s.message = "每行填写一个完整的本机文件路径，或留空。";
+                return;
+            }
+            confirm.accept(files);
+        });
+    }
+
     private static void request(ResearchSession s, Selection selection, Conversation previous, List<Path> data,
                                 Runnable refresh) {
         var paper = s.paper;
@@ -154,22 +174,7 @@ final class StudioZenodo {
             return () -> {
                 if (!visible.getAsBoolean()) return;
                 if (preview.fresh() && data == null) {
-                    String hint = "# 将公开归档主稿、源码和同版可核对的证明材料。下一页逐项核对。\n"
-                            + "# 需要附上数据时，每行填一个公开数据文件的绝对路径。没有数据可直接确认。\n"
-                            + "# 请勿填写账号、令牌、工作区或私人资料。确认发布前不会上传。\n";
-                    s.edit("发布预印本  ·  添加公开数据", hint, value -> {
-                        if (value == null || !visible.getAsBoolean()) return;
-                        List<Path> files;
-                        try {
-                            files = value.lines().map(String::strip).filter(line -> !line.isEmpty() && !line.startsWith("#"))
-                                    .map(Path::of).toList();
-                            if (files.stream().anyMatch(path -> !path.isAbsolute())) throw new IllegalArgumentException();
-                        } catch (IllegalArgumentException invalid) {
-                            s.message = "每行填写一个完整的本机文件路径，或留空。";
-                            return;
-                        }
-                        request(s, selection, conversation, files, refresh);
-                    });
+                    editDataFiles(s, visible, files -> request(s, selection, conversation, files, refresh));
                     return;
                 }
                 s.edit(preview.caption(), preview.form(), form -> {

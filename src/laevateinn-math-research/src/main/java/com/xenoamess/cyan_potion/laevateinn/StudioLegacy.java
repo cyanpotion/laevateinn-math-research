@@ -20,8 +20,8 @@ final class StudioLegacy {
     static void request(ResearchSession s, Refresh refresh) {
         var book = s.notebook;
         if (!available(s, book)) return;
-        s.edit("批量导入研究项目  ·  输入含 papers 的本机旧工作区绝对路径。先只读扫描，选定并确认后才复制。",
-                "", path -> {
+        s.editDirectory("批量导入研究项目  ·  选择含 papers 的旧工作区，或输入本机绝对路径。先只读扫描，选定并确认后才复制。",
+                "", false, path -> {
                     if (!available(s, book)) return;
                     Path source = Path.of(path.strip().replaceAll("^\"|\"$", ""));
                     if (!source.isAbsolute()) throw new IllegalArgumentException();

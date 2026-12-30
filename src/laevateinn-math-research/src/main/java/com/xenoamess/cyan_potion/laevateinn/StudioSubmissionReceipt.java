@@ -19,14 +19,12 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /** The native registration remains authoritative. The paper workspace receives only a receipt. */
-final class StudioSubmissionReceipt implements StudioDecisions.Dialog {
+final class StudioSubmissionReceipt extends StudioDecisions.SessionDialog {
     private static final Set<String> WITH_EDITION = Set.of("计划", "投稿", "修回", "准备投稿包");
     private static final Pattern UNSAFE = Pattern.compile("[/\\\\@=\\p{C}\\p{Zl}\\p{Zp}]");
-    private final ResearchSession session;
-    private boolean opened;
 
     private StudioSubmissionReceipt(ResearchSession session) {
-        this.session = session;
+        super(session);
     }
 
     static void open(ResearchSession s) throws IOException {
@@ -37,13 +35,11 @@ final class StudioSubmissionReceipt implements StudioDecisions.Dialog {
         StudioDecisions.handle(s, s.profile, "record_submission", new StudioSubmissionReceipt(s));
     }
 
-    @Override public void edit(String title, String initial, ResearchSession.Edit onConfirm) {
-        if (opened) {
-            // Attachment approval and package preparation must keep their own native prompts.
-            session.edit(title, initial, onConfirm);
+    @Override public void editPath(String title, String initial, StudioPathPicker.Kind kind, ResearchSession.Edit onConfirm) {
+        if (kind != StudioPathPicker.Kind.SUBMISSION_ATTACHMENTS) {
+            super.editPath(title, initial, kind, onConfirm);
             return;
         }
-        opened = true;
         int edition = session.edition;
         String form = initial.replace("\n事件=\n", "\n事件=投稿\n")
                 .replace("\n版本=\n", "\n版本=" + edition + "\n");
@@ -54,7 +50,7 @@ final class StudioSubmissionReceipt implements StudioDecisions.Dialog {
                 form = form.replace("\n期刊=\n", "\n期刊=" + suggested + "\n");
         }
         String hint = "# 按期刊回执修改事件。外审等沿用实际投出版次，保留预填版号即可。\n";
-        session.edit("登记回执  ·  仅在本机记录，不会向期刊发送", hint + form, input -> {
+        session.editPath("登记回执  ·  仅在本机记录，不会向期刊发送", hint + form, kind, input -> {
             if (input == null) return;
             try {
                 var fields = StudioSubmissions.parse(input);

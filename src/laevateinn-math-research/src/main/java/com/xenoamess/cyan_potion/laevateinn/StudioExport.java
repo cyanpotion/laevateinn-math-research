@@ -27,10 +27,15 @@ final class StudioExport {
     }
 
     static void request(ResearchSession s) throws IOException {
-        request(s, s::edit);
+        request(s, (title, initial, accept) ->
+                s.editPath(title, initial, StudioPathPicker.Kind.SNAPSHOT_ZIP, accept), s::edit);
     }
 
     static void request(ResearchSession s, Dialog dialog) throws IOException {
+        request(s, dialog, dialog);
+    }
+
+    private static void request(ResearchSession s, Dialog pathDialog, Dialog confirmation) throws IOException {
         var paper = s.paper;
         int edition = s.edition;
         if (paper == null || edition < 1 || edition > paper.versions().size()) {
@@ -53,10 +58,10 @@ final class StudioExport {
         var single = choose ? null : preview(s, available);
         if (!choose && single == null) return;
         s.message = "第 " + edition + " 稿尚未导出。核对清单并确认后才会保存到本机。";
-        String prompt = "导出原稿快照 · 首行填新 ZIP 绝对路径"
+        String prompt = "导出原稿快照 · 选择保存位置或在首行填新 ZIP 绝对路径"
                 + (choose ? " · 默认两份，第二行可填「仅 PDF」或「仅源码」"
                 : available.contains(Material.PDF) ? " · 仅 PDF" : " · 仅源码");
-        dialog.edit(prompt, "", value -> {
+        pathDialog.edit(prompt, "", value -> {
             if (!current.getAsBoolean()) {
                 s.message = "当前稿件已切换，请重新选择导出版本。";
                 return;
@@ -96,7 +101,7 @@ final class StudioExport {
             var bundle = choose ? preview(s, selected) : single;
             if (bundle == null) return;
             String summary = summary(bundle, selected, target);
-            dialog.edit("授权导出原稿及可能包含的署名 · 不同意请取消", summary, approved -> {
+            confirmation.edit("授权导出原稿及可能包含的署名 · 不同意请取消", summary, approved -> {
                 if (!current.getAsBoolean() || !summary.equals(approved)) {
                     s.message = "稿件或确认内容已变化，未导出。请重新核对。";
                     return;
@@ -123,7 +128,7 @@ final class StudioExport {
         int edition = s.edition;
         var origin = s.screen;
         s.message = "第 " + edition + " 版脱敏包尚未导出。核对正文并确认后才会重建。";
-        s.edit("脱敏复现包 · 填写论文集合外的新 ZIP 绝对路径", "", value -> {
+        s.editPath("脱敏复现包 · 在论文集合外选择保存位置或填写新 ZIP 绝对路径", "", StudioPathPicker.Kind.SAVE_ZIP, value -> {
             if (value == null || value.isBlank()) return;
             Path target;
             Object folder;
@@ -165,7 +170,7 @@ final class StudioExport {
     }
 
     static void verify(ResearchSession s, Path home) {
-        s.edit("核验脱敏复现包 · 填写已有 ZIP 绝对路径", "", value -> {
+        s.editPath("核验脱敏复现包 · 选择已有 ZIP 或填写绝对路径", "", StudioPathPicker.Kind.OPEN_ZIP, value -> {
             if (value == null || value.isBlank()) return;
             Path file;
             try {

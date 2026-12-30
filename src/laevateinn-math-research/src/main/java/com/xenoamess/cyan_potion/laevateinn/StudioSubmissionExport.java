@@ -120,7 +120,8 @@ final class StudioSubmissionExport {
                                 Current current, String stamp, String header, String initial,
                                 Preview source, String correction) {
         String id = s.paper.id();
-        dialog.edit(correction != null ? correction : "准备投稿包  ·  只保存在本机", initial, text -> {
+        dialog.editPath(correction != null ? correction : "准备投稿包  ·  只保存在本机", initial,
+                StudioPathPicker.Kind.PACKAGE_DIRECTORY, text -> {
             if (text == null || !current.check()) return;
             if (!text.startsWith(header) || !StudioSubmissions.current(profile, id, stamp)) {
                 s.message = "稿件、投稿历史或表头已变化，请重新打开表单。";

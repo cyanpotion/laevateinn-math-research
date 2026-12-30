@@ -56,8 +56,8 @@ final class StudioRuleLibrary {
         if (!ready(s)) return;
         var selection = new RuleSelection(home, s.profile);
         switch (id) {
-            case "rule_choose" -> s.edit("选择私人规范库  ·  填写本机目录的绝对路径。确认后替换来源并清除已有核准。",
-                    "", value -> local(s, "请选择可读取的独立本机目录，填写完整绝对路径。", () -> {
+            case "rule_choose" -> s.editDirectory("选择私人规范库  ·  选择本机目录或填写绝对路径。确认后替换来源并清除已有核准。",
+                    "", false, value -> local(s, "请选择可读取的独立本机目录，填写完整绝对路径。", () -> {
                         selection.choosePrivate(Path.of(value.strip()));
                         return () -> s.message = "已选择私人规范目录。请逐个文件预览并核准所需段落。";
                     }));

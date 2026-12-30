@@ -20,6 +20,8 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Inventory;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
 import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
+import com.xenoamess.cyan_potion.laevateinn.window.DirectoryPicker;
+import com.xenoamess.cyan_potion.laevateinn.window.LocalFilePicker;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.mcp.AutomationTarget;
 
@@ -35,6 +37,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.*;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -115,6 +118,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
     final StudioForm form = new StudioForm();
+    Consumer<PdfFilePicker.Reply> directoryChooser = DirectoryPicker::choose;
+    BiConsumer<LocalFilePicker.Kind, PdfFilePicker.FilesReply> fileChooser = LocalFilePicker::choose;
     Consumer<PdfFilePicker.Reply> pdfChooser = PdfFilePicker::choose;
     Consumer<PdfFilePicker.FilesReply> pdfImportChooser = PdfFilePicker::chooseFiles;
     final StudioChoiceMenu picker = new StudioChoiceMenu();
@@ -2032,6 +2037,29 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         editor.request(title, initial, checkedInput(edit));
     }
 
+    void editDirectory(String title, String initial, boolean copy, Edit edit) {
+        editPath(title, initial, copy ? StudioPathPicker.Kind.COPY_DIRECTORY : StudioPathPicker.Kind.DIRECTORY, edit);
+    }
+
+    void editPath(String title, String initial, StudioPathPicker.Kind kind, Edit edit) {
+        if (form.showing()) return;
+        edit(title, initial, edit);
+        if (editor != approval || !form.showing()) return;
+        form.pathPicker(kind, picked -> {
+            PdfFilePicker.FilesReply reply = (paths, warning) ->
+                    accountUpdate(() -> picked.complete(paths, warning));
+            PdfFilePicker.Reply single = (path, warning) ->
+                    reply.complete(path == null ? List.of() : List.of(path), warning);
+            switch (kind) {
+                case DIRECTORY, COPY_DIRECTORY, PACKAGE_DIRECTORY -> directoryChooser.accept(single);
+                case SOURCE_PDF -> pdfChooser.accept(single);
+                case OPEN_ZIP -> fileChooser.accept(LocalFilePicker.Kind.OPEN_ZIP, reply);
+                case SAVE_ZIP, SNAPSHOT_ZIP -> fileChooser.accept(LocalFilePicker.Kind.SAVE_ZIP, reply);
+                case DATA_FILES, SUBMISSION_ATTACHMENTS -> fileChooser.accept(LocalFilePicker.Kind.ATTACHMENTS, reply);
+            }
+        });
+    }
+
     void editKnowledge(Edit edit) {
         knowledge.filters.open(papers, picker, checkedInput(edit));
     }
@@ -2407,8 +2435,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 StudioProofSettings.open(this, profile);
             }
             case "copy_collection" -> StudioTransfer.request(this, home, profile);
-            case "collection" -> edit("切换论文目录 · 输入现有论文库的绝对路径。仅切换，不搬移文件。\n" + StudioTransfer.SWITCH_NOTE,
-                    collection.toString(), value -> beginCollectionSwitch(Path.of(value.strip()), null));
+            case "collection" -> editDirectory("切换论文目录 · 输入现有论文库的绝对路径。仅切换，不搬移文件。\n" + StudioTransfer.SWITCH_NOTE,
+                    collection.toString(), false, value -> beginCollectionSwitch(Path.of(value.strip()), null));
             case "identity" -> {
                 var identity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(profile);
                 edit("本地身份卡  ·  ORCID 仅核对格式  ·  不会自动署名或上传", identity.template(), value -> {
@@ -2659,7 +2687,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         };
                     });
                 };
-                edit(label, form, save);
+                if ("sources".equals(key)) editPath(label, form, StudioPathPicker.Kind.SOURCE_PDF, save);
+                else edit(label, form, save);
             };
         });
     }

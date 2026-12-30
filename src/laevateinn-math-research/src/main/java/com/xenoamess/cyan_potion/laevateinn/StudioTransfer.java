@@ -1,9 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.migration.CollectionMigration;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
 
 import java.io.IOException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -22,12 +24,40 @@ final class StudioTransfer {
         if (text.startsWith("\\\\") || text.startsWith("//")) return null;
         try {
             Path target = Path.of(text);
-            if (!target.isAbsolute() || target.getParent() == null || target.toString().startsWith("\\\\")
-                    || !target.normalize().equals(target)) return null;
-            return target;
+            return local(target) && target.getParent() != null ? target : null;
         } catch (InvalidPathException invalid) {
             return null;
         }
+    }
+
+    private static boolean local(Path path) {
+        return path.getFileSystem() == FileSystems.getDefault() && path.isAbsolute()
+                && !path.toString().startsWith("\\\\") && path.normalize().equals(path);
+    }
+
+    static Path suggest(Path parent) throws IOException {
+        return suggest(parent, "论文库副本");
+    }
+
+    /** A picker suggestion reserves nothing. Preview and copy both recheck the edited destination. */
+    static Path suggest(Path parent, String name) throws IOException {
+        try {
+            if (parent == null || !local(parent) || name == null || name.isBlank()) throw new IOException();
+            Path target = parent.resolve(name);
+            if (!parent.equals(target.getParent()) || !local(target) || !name.equals(target.getFileName().toString())) {
+                throw new IOException();
+            }
+            boolean directory = parent.getParent() == null ? Files.isDirectory(parent, NOFOLLOW_LINKS)
+                    : RecoveryFiles.attributes(parent).isDirectory();
+            if (!directory || !Files.isWritable(parent)) throw new IOException();
+            for (long n = 2; Files.exists(target, NOFOLLOW_LINKS); n++) {
+                target = parent.resolve(name + " " + n);
+            }
+            if (Files.notExists(target, NOFOLLOW_LINKS)) return target;
+        } catch (IOException | InvalidPathException | SecurityException unavailable) {
+            // A file-system exception can contain the private path.
+        }
+        throw new IOException("请选择已有且可写的本机父目录，或手填新目录的绝对路径。");
     }
 
     private static String targetIssue(Path home, Path profile, Path target) {
@@ -46,7 +76,8 @@ final class StudioTransfer {
     static void request(ResearchSession room, Path home, Path profile) {
         Path source = room.collection;
         if (!idle(room, source)) return;
-        room.edit("复制论文库 · 填入尚不存在的新目录绝对路径", "", input -> {
+        room.editDirectory("复制论文库 · 选择父目录后自动填入可修改的副本名，也可手填尚不存在的新目录绝对路径。",
+                "", true, input -> {
             if (!idle(room, source)) return;
             Path target = localTarget(input);
             if (target == null) {
