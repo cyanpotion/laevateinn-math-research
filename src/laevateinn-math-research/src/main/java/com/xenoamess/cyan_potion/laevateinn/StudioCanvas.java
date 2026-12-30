@@ -432,7 +432,15 @@ final class StudioCanvas {
         g.drawString("Dr. Lævateinn", 78, 842);
         g.drawLine(213, 793, 213, 847);
         boolean idle = s.progress.isEmpty();
-        lines(idle ? s.message : s.progress, 241, 827, s.canSteer() ? 794 : 860, 21, 1, PAPER);
+        int width = s.canSteer() ? 794 : 860;
+        if (idle && s.screen == ResearchSession.Screen.POOL) {
+            var rows = wrap(StudioPool.notice(s.message, metrics(21), width - 6), width, 21, 3);
+            int y = 827 - (rows.size() - 1) * 14;
+            for (String row : rows) {
+                text(row, 241, y, 21, PAPER);
+                y += 28;
+            }
+        } else lines(idle ? s.message : s.progress, 241, 827, width, 21, 1, PAPER);
         if (s.canSteer()) button("steer", "插话", 1068, 795, 118, 47, true, true);
         if (s.committingCollection()) disabledButton("保存中", 1207, 795, 144, 47);
         else if (!idle) button("cancel", "取消", 1207, 795, 144, 47, false, true);

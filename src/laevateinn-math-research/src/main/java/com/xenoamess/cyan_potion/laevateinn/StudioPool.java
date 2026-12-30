@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 
 import java.awt.Color;
 import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.font.TextLayout;
@@ -241,6 +242,22 @@ final class StudioPool {
                 c.lines(s.progress, 453, 242, 362, 17, 1, INK);
             }
         }
+    }
+
+    // Keep counts and their actions together when the notice fits on two complete lines.
+    static String notice(String message, FontMetrics metrics, int width) {
+        int total = metrics.stringWidth(message);
+        if (total <= width || total > width * 2 || message.contains("\n")) return message;
+        int cut = 0, best = total;
+        for (int i = message.indexOf('。'); i >= 0; i = message.indexOf('。', i + 1)) {
+            int left = metrics.stringWidth(message.substring(0, i + 1));
+            int right = metrics.stringWidth(message.substring(i + 1));
+            if (Math.max(left, right) <= width && Math.abs(left - right) < best) {
+                best = Math.abs(left - right);
+                cut = i + 1;
+            }
+        }
+        return cut == 0 ? message : message.substring(0, cut) + "\n" + message.substring(cut);
     }
 
     static String discardLabel(int total, int pending) {

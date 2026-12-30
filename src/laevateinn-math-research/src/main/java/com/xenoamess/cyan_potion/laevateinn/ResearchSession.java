@@ -2750,11 +2750,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var batch = result.batch();
         if (batch != null && !batch.faces().isEmpty()) showBatch(batch);
         message = result.message();
-        if (batch != null && !batch.discards().isEmpty()) {
+        if (batch == null || batch.cutoff().isBlank()) return;
+        boolean replay = canReadDrawTranscript();
+        if (!batch.discards().isEmpty()) {
+            if (!batch.cards().isEmpty() || !replay) message = "本批返回 " + batch.registered() + " 题。" + message;
             if (batch.pendingCount() > 0) message += "待核 " + batch.pendingCount() + " 张，点「待核」可继续核查。";
             if (batch.rejectedCount() > 0) message += "F 废牌 " + batch.rejectedCount() + " 张，可查看和捞回。";
+        } else if (replay && !batch.cards().isEmpty() && batch.registered() == batch.cards().size()) {
+            message += "本批题目已全部入池，点「回看实录」可核对。";
         }
-        if (batch != null && !batch.cutoff().isBlank() && batch.cards().isEmpty() && canReadDrawTranscript()) {
+        if (batch.cards().isEmpty() && replay) {
             message += batch.registered() == 0 ? "本次没有返回候选题。" :
                     "登记 " + batch.registered() + " 题，点「回看实录」查看未收录原因。";
         }
