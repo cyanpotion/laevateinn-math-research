@@ -12,6 +12,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
@@ -43,6 +45,7 @@ final class StudioBackgroundChatOverlapTest {
              "confidence":"中","decision":"未入选","reason":"需复核","condition":"核对推广",
              "points":[4,4,4,4,4,4,4,4]}]}
             """.formatted(TITLE, SOURCE);
+    private static final String DRAW_PREFIX = DRAW.substring(0, DRAW.indexOf("\"question\""));
     private static final String QUESTION = "五边形有几条边？";
     private static final String PREFIX = "五边形";
     private static final String ANSWER = PREFIX + "有五条边。";
@@ -78,7 +81,7 @@ final class StudioBackgroundChatOverlapTest {
             // Both requests offer web search. Only the draw carries the selected research topic.
             boolean draw = request.at("/input/0/content").asText().contains(FOCUS);
             String text = draw ? DRAW : ANSWER;
-            int split = draw ? DRAW.indexOf("\"question\"") : PREFIX.length();
+            int split = draw ? DRAW_PREFIX.length() : PREFIX.length();
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
             if (draw) startDraw.orTimeout(30, TimeUnit.SECONDS).join();
@@ -96,9 +99,14 @@ final class StudioBackgroundChatOverlapTest {
         }
     }
 
+    private JsonNode control(String id) {
+        return room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").asText()))
+                .findFirst().orElse(null);
+    }
+
     private void click(String id) {
-        var button = room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").asText()))
-                .findFirst().orElseThrow(() -> new AssertionError(id + " " + room.screen + " " + room.message));
+        var button = control(id);
+        assertNotNull(button, () -> id + " " + room.screen + " " + room.message);
         var point = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
         assertTrue(room.input("ui_click", point).path("ok").asBoolean(), () -> id + " " + room.message);
         room.tick();
@@ -114,9 +122,37 @@ final class StudioBackgroundChatOverlapTest {
         fail("Calls " + calls.size() + " " + room.drawStatus() + " " + room.chat.hint + " " + room.message);
     }
 
-    private int[] transcript() {
+    private static int[] transcript(BufferedImage frame) {
         // Only the first three lines, clear of the elapsed time and activity indicator.
-        return room.render().getRGB(98, 261, 708, 90, null, 0, 708);
+        return frame.getRGB(98, 261, 708, 90, null, 0, 708);
+    }
+
+    private int[] transcript() {
+        return transcript(room.render());
+    }
+
+    private int[] expectedBody() throws IOException {
+        // Replay just the known first delta, independent of the live stream and its service events.
+        var replay = new StudioDrawWait(1, System.nanoTime());
+        replay.press("draw_live");
+        replay.append(DRAW_PREFIX);
+        var canvas = new StudioCanvas();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            canvas.g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            canvas.g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            replay.paint(canvas, room, System.nanoTime());
+            return transcript(canvas.frame);
+        } finally {
+            canvas.g.dispose();
+        }
+    }
+
+    private int[] drawBody() {
+        click("draw_text");
+        var body = transcript();
+        click("draw_events");
+        return body;
     }
 
     private UUID openRoom(Path home) throws Exception {
@@ -161,13 +197,17 @@ final class StudioBackgroundChatOverlapTest {
         var waiting = room.drawWait;
         assertNotNull(waiting);
         await(() -> !calls.isEmpty());
-        var empty = transcript();
+        assertNull(control("draw_text"));
         startDraw.complete(null);
-        await(() -> !Arrays.equals(empty, transcript()));
+        // Service events can repaint the timeline before the first nonblank answer delta.
+        await(() -> control("draw_text") != null);
         assertEquals(1, calls.size());
         assertEquals("web_search", calls.getFirst().body().at("/tools/0/type").asText());
         assertTrue(calls.getFirst().body().at("/input/0/content").asText().contains(FOCUS));
+        var body = expectedBody();
+        assertArrayEquals(body, drawBody());
         var prefix = transcript();
+        assertFalse(Arrays.equals(body, prefix));
         click("draw_background");
         click("chat");
         assertTrue(room.state().required("chatAutoSearch").asBoolean());
@@ -187,6 +227,8 @@ final class StudioBackgroundChatOverlapTest {
         assertTrue(room.drawVisible());
         assertSame(waiting, room.drawWait);
         assertTrue(waiting.observing());
+        assertArrayEquals(prefix, transcript());
+        assertArrayEquals(body, drawBody());
         assertArrayEquals(prefix, transcript());
 
         var history = List.of(new Turn(QUESTION, ANSWER));
@@ -215,6 +257,7 @@ final class StudioBackgroundChatOverlapTest {
         assertEquals(TITLE, cards.getFirst().title());
         click("draw_transcript");
         assertTrue(room.report.contains(DRAW.strip()));
+        assertEquals(room.report.indexOf(DRAW_PREFIX), room.report.lastIndexOf(DRAW_PREFIX));
         assertFalse(room.report.contains(PREFIX));
         click("report_close");
         click("chat");
