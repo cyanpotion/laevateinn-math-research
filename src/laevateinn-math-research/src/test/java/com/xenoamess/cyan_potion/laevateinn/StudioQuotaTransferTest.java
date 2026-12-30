@@ -58,6 +58,7 @@ class StudioQuotaTransferTest {
 
     private void open(Action outcome, int limit, boolean ambiguous, int step) throws Exception {
         profile = home.resolve("profile");
+        ResponsesJourney.selectDirect(profile);
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"],"5":["review.md"]}}
