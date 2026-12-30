@@ -65,10 +65,20 @@ public final class ReviewDesk {
         var history = archive.entries().stream()
                 .filter(e -> e.edition() <= edition).toList();
         boolean latest = edition == notebook.store().open(paperId).versions().size();
+        boolean reviewed = !history.isEmpty() && history.getLast().edition() == edition
+                && history.getLast().result().input().revision().equals(revision);
+        String receipts = reviewed ? "" : ReviewRoundReceipts.summary(notebook, paperId, edition);
         var out = new StringBuilder("同行评审 · 第 ").append(edition).append(" 版");
-        if (!history.isEmpty()) out.append(" · 已登记 ").append(history.size()).append(" 轮");
+        if (receipts.isEmpty() && !history.isEmpty()) out.append(" · 已登记 ").append(history.size()).append(" 轮");
         out.append('\n');
         if (!latest) out.append("历史版本只读，仅显示截至该版的记录。\n");
+        if (!receipts.isEmpty()) {
+            out.append(receipts).append("\n本机没有本版的评分和意见明细。");
+            if (!history.isEmpty() && history.getLast().edition() < edition) {
+                out.append("可切回第 ").append(history.getLast().edition()).append(" 版查看上次登记的明细。");
+            }
+            return out.append("\n可在「研究记录 → 研究历程」回看审稿进度。").toString();
+        }
         if (history.isEmpty()) {
             out.append("截至此版还没有审稿记录。");
             if (latest) out.append("请先独立审阅最新保存稿，再登记原分、依据和意见。");
@@ -77,7 +87,6 @@ public final class ReviewDesk {
         var last = history.getLast();
         var result = last.result();
         var issues = ReviewIssues.evaluate(comments(history));
-        boolean reviewed = last.edition() == edition && result.input().revision().equals(revision);
         boolean currentWork = latest;
         if (latest) {
             try {
