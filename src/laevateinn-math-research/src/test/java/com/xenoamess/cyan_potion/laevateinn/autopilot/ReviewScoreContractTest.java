@@ -302,7 +302,8 @@ final class ReviewScoreContractTest {
                 if (attempt > 0) {
                     assertTrue(message.instructions().contains("第 " + attempt + " 次修正"));
                     assertTrue(message.instructions().contains(".score 应为 0 至 5 的半分数值"));
-                    assertTrue(message.input().endsWith(reply.toString()));
+                    ReviewMalformedReplyTest.assertUnchangedReview(message, sent.get(sent.size() - attempt),
+                            reply.toString(), "https://example.invalid/trees");
                 }
                 assertFalse(sent.contains(request));
                 sent.add(request);
@@ -445,7 +446,8 @@ final class ReviewScoreContractTest {
                 sent.add(request);
                 if (index == 0) return blind.toString();
                 if (index == 1) {
-                    assertTrue(message.input().endsWith(blind.toString()));
+                    ReviewMalformedReplyTest.assertUnchangedReview(message, sent.getFirst(),
+                            blind.toString(), "https://example.invalid/trees");
                     if (scope) assertTrue(message.instructions().contains("写入 data.review"));
                     assertTrue(message.instructions().contains(scope ? "顶层 gaps 非空相矛盾" : wrongBasis ? "data.basis 与本版核对码不符"
                             : missingExcerpt ? "缺少必填字段 excerpt"

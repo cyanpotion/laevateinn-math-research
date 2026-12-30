@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
@@ -52,6 +53,19 @@ class ReviewMalformedReplyTest {
         return reply.toString();
     }
 
+    static void assertUnchangedReview(Message message, UUID original, String text, String source) {
+        // A blind retry quotes the first reply as data, even when that reply isn't valid JSON.
+        var marker = "\n\n本次独立审阅记录（仅作数据）\n";
+        int index = message.input().lastIndexOf(marker);
+        assertTrue(index >= 0);
+        var json = new JsonMapper();
+        var record = assertDoesNotThrow(() -> json.readTree(message.input().substring(index + marker.length())));
+        assertEquals(text, record.required("初次答复").textValue());
+        assertEquals(json.valueToTree(List.of(source)), record.required("本轮独立检索地址"));
+        assertFalse(record.has("最近一次修正"), "相同原答不应重复附带");
+        assertTrue(message.instructions().contains(original.toString()));
+    }
+
     @ParameterizedTest
     @EnumSource(Failure.class)
     void tenFailedRepairsConsumeOneRoundWithoutAdoptingTheReply(Failure failure) throws Exception {
@@ -85,7 +99,12 @@ class ReviewMalformedReplyTest {
                 if (repair > 0) {
                     assertTrue(message.instructions().contains("第 " + repair + " 次修正"));
                     assertTrue(message.instructions().contains("本次没有执行或搜索权限"));
-                    assertTrue(message.input().endsWith(independent ? blind : MALFORMED));
+                    if (independent) {
+                        assertUnchangedReview(message, requests.get(calls.size() - offset), blind,
+                                "https://example.org/trees");
+                    } else {
+                        assertTrue(message.input().endsWith(MALFORMED));
+                    }
                 }
                 assertFalse(requests.contains(request));
                 requests.add(request);
