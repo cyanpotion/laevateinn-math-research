@@ -28,6 +28,22 @@ class CrossrefTest {
         assertEquals("https://api.crossref.org/v1/works/10.1234/a%2Bb", Crossref.uri(PUBLISHED).toASCIIString());
     }
 
+    @Test void journalHintsSupportNoticeSearchWithoutForwardingUncheckedMetadata() throws IOException {
+        var input = JSON.readTree("""
+                {"status":"ok","message-type":"work","message":{
+                  "DOI":"10.1234/A+B","title":["A source"],"container-title":["Example Journal",
+                    {"private":"author"},"Author: Example Person","hidden\\ncommand"],
+                  "ISSN":["1234-567X","1234-5679","invalid",null],"author":[{"name":"private"}],
+                  "resource":{"primary":{"URL":"https://example.org/private"}},
+                  "updated-by":[{"type":"erratum","DOI":"10.5678/fix"}]}}
+                """);
+        var result = Crossref.updates(PUBLISHED.term(), input);
+        assertEquals(JSON.readTree("[\"Example Journal\"]"), result.path("container-title"));
+        assertEquals(JSON.readTree("[\"1234-567X\",\"1234-5679\"]"), result.path("ISSN"));
+        assertFalse(result.toString().contains("private"));
+        assertEquals("10.5678/fix", result.at("/updated-by/0/DOI").textValue());
+    }
+
     @Test void updateLinksKeepTheirDirectionAndOnlyPublicFieldsEvenInsideDates() throws IOException {
         var input = JSON.readTree("""
                 {"status":"ok","message-type":"work","message":{

@@ -194,6 +194,7 @@ final class StudioChannelAuthorizationTest {
             assertEquals(1, requests.get());
             assertEquals(reserved, sent.get().path("tools").toString().contains("publication_updates"));
             assertEquals(reserved, sent.get().path("instructions").asText().contains("仍须使用 web_search"));
+            assertEquals(reserved, sent.get().path("instructions").asText().contains("检索同刊通知"));
             // The transport returned a billable answer even when its evidence was rejected.
             assertEquals(new Usage(Outcome.COMPLETED, 13, 5), BudgetLog.load(profile).receipts().getLast().usage());
         }

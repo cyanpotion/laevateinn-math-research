@@ -742,7 +742,10 @@ final class StudioChannel implements ResearchPilot.Channel {
                 查证更正和撤稿时，可用 research_tools.publication_updates 查询 Crossref。
                 只填从公开来源核实过的期刊 DOI。根据题名核对版本，按 updated-by 找通知，
                 再查通知 DOI 的 update-to 核实对应关系。结合原文判断影响，记录来源和查证范围。
-                查不到更新只表示该索引未列出。
+                查不到更新只表示该索引未列出。同刊另发的更正可能未关联原 DOI。请用公开题名、刊名或 ISSN
+                配合 correction、erratum、retraction 等检索同刊通知，核对公告所指的题名、版本和 DOI，排除相近题名。
+                出版方页面受限时，换查刊方公告、卷期目录、作者公开版本和其他登记记录。说明实际查到的范围、日期和局限。
+                未发现通知不能声称出版方保证有效。仍有疑点时，保留待核编号并说明下一步要找的具体证据。
                 这些记录不能代替引用原文或第 6 步的独立核验。
                 """ + (citation ? "本轮仍须使用 web_search 检索并打开相关公开来源。请在 basis 中说明证据和局限。"
                         : "返回的 url 可原样用于 sourceUrls。"), message.input());

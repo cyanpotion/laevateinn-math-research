@@ -73,6 +73,9 @@ final class Crossref {
             if (!record.get("title").isArray()) throw incomplete();
             for (var title : record.get("title")) titles.add(text(title));
         }
+        // An unlinked correction can have its own DOI. Provide journal identifiers for a
+        // second, independently sourced search, never a publisher-supplied URL or author list.
+        journal(record, result);
         for (String direction : List.of("updated-by", "update-to")) {
             var updates = result.putArray(direction);
             if (!record.has(direction)) continue;
@@ -87,6 +90,25 @@ final class Crossref {
         }
         if (record.has("update-policy")) result.put("update-policy", text(record.get("update-policy")));
         return result.put("note", "仅列 Crossref 本次返回的更新记录。缺少记录不能证明从未更正或撤稿。");
+    }
+
+    private static void journal(JsonNode record, ObjectNode result) {
+        for (String name : List.of("container-title", "ISSN")) {
+            var fields = record.path(name);
+            if (!fields.isArray()) continue;
+            var values = JsonNodeFactory.instance.arrayNode();
+            for (var field : fields) {
+                try {
+                    var value = text(field);
+                    if (name.equals("ISSN") && !value.matches("[0-9]{4}-[0-9]{3}[0-9X]")) continue;
+                    OutboundMaterial.check(value, true);
+                    values.add(value);
+                } catch (IOException ignored) {
+                    // Optional search hints must not hide a valid correction or retraction.
+                }
+            }
+            if (!values.isEmpty()) result.set(name, values);
+        }
     }
 
     // Project the nested date as well. No unrecognized object from the server reaches the caller.

@@ -174,6 +174,7 @@ class StudioBlindPublicationTest {
         assertEquals(role.citation() ? 2 : 1, posts.size());
         for (var body : posts) {
             assertIsolated(body.toString());
+            assertEquals(role.citation(), body.path("instructions").asText().contains("检索同刊通知"));
             assertEquals(role.search() ? 2 : 0, body.path("tools").size());
             if (role.search()) {
                 assertEquals("web_search", body.at("/tools/0/type").asText());
@@ -198,6 +199,7 @@ class StudioBlindPublicationTest {
         assertEquals(role.search(), thread.at("/params/experimentalRawEvents").asBoolean());
         assertIsolated(thread.toString());
         assertIsolated(codex.pipe.sent(1).toString());
+        assertEquals(role.citation(), (thread.toString() + codex.pipe.sent(1)).contains("检索同刊通知"));
         var tools = thread.at("/params/dynamicTools");
         assertEquals(role.search() ? 1 : 0, tools.size());
         if (role.search()) checkNamespace(tools.get(0), role, "inputSchema");
