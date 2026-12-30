@@ -22,6 +22,7 @@ final class ProofActivity {
         calls++;
         show(switch (tool) {
             case "run_shell", "exec_command" -> "运行本机命令";
+            case "run_experiment" -> "运行主笔实验（供独立复核）";
             case "write_stdin" -> "与本机进程交互";
             case "stop_command" -> "停止本机命令";
             case "apply_patch_and_check" -> "修改并试编";

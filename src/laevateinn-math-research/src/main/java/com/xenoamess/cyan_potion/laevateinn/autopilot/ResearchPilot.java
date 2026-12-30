@@ -1336,7 +1336,10 @@ public final class ResearchPilot implements AutoCloseable {
                         && evidence.receipts().stream().map(StepReport.Receipt::check).toList()
                                 .containsAll(StepReport.required(step))) {
                     boolean proof = step == 4;
-                    var material = ReviewPacket.freeze(ctx, evidence.receipts());
+                    var frozen = ReviewPacket.freeze(ctx, evidence.receipts());
+                    var material = proof && raw.sources() != null
+                            ? new ReviewPacket(frozen.context(), ProofVerdict.withExperiments(
+                                    frozen.evidence(), raw.sources().experiments())) : frozen;
                     var prompt = proof
                             ? ProofVerdict.prompt(currentInput + material.context(), raw.text(), material.evidence())
                             : ReferenceVerdict.prompt(currentInput, raw.text(), independentReply, material.evidence());
@@ -1363,7 +1366,8 @@ public final class ResearchPilot implements AutoCloseable {
                     }
                     sending = false;
                     check(ctx, round, grant, policies);
-                    if (!material.equals(ReviewPacket.freeze(ctx, evidence.receipts()))) throw new RulesChanged();
+                    // Workspace snapshots are immutable. Recheck the on-disk replay independently.
+                    if (!frozen.equals(ReviewPacket.freeze(ctx, evidence.receipts()))) throw new RulesChanged();
                     ProofVerdict.Verdict decision;
                     try {
                         var fixed = FormatRepair.readVerdict(confirm, opinion.text(), text -> {
@@ -1376,7 +1380,7 @@ public final class ResearchPilot implements AutoCloseable {
                                 return null;
                             }
                         }, corrector(ctx, round, grant, policies, true));
-                        if (fixed.corrections() > 0 && !material.equals(ReviewPacket.freeze(ctx, evidence.receipts())))
+                        if (fixed.corrections() > 0 && !frozen.equals(ReviewPacket.freeze(ctx, evidence.receipts())))
                             throw new RulesChanged();
                         decision = fixed.value();
                         opinion = repaired(opinion, fixed.text());

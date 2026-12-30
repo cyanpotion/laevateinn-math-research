@@ -41,6 +41,23 @@ final class ProofVerdict {
         @Override public String toString() { return "Verdict[passed=" + passed + "]"; }
     }
 
+    /** Attach only the live workspace's explicit experiments. Never accept a model-provided log as a host run. */
+    static String withExperiments(String execution, List<ProofExperiment> runs) throws IOException {
+        if (runs.isEmpty()) return execution;
+        if (!(JSON.readTree(execution) instanceof ObjectNode record) || record.has("experiments"))
+            throw new IOException("本轮核验材料格式有误。");
+        var experiments = record.putArray("experiments");
+        for (var run : runs) {
+            checkMaterial(run.command());
+            checkMaterial(run.result());
+            if (!run.sourcePath().isEmpty()) checkMaterial(run.sourcePath());
+            if (!run.source().isEmpty()) checkMaterial(run.source());
+            experiments.addObject().put("command", run.command()).put("sourcePath", run.sourcePath())
+                    .put("source", run.source()).put("result", run.result());
+        }
+        return JSON.writeValueAsString(record);
+    }
+
     static String prompt(String context, String originalReply, String execution) throws IOException {
         var data = JSON.createObjectNode().put("context", context).put("originalReply", originalReply)
                 .put("execution", execution);
@@ -67,7 +84,11 @@ final class ProofVerdict {
                 Challenge 的题面占位及仅针对它的 sorry 警告不能充当证明，也不能单凭该警告否定 Solution。
                 leanOutput 核对每次 Lean 运行的实际命令、完整输出、错误与警告，确认各目标由本版源码重放。
                 comparatorOutput 核对本机 Comparator 的完整输出和每项目标的声明匹配、依赖审计及接受结果。
-                exitCodes 核对每次运行的 exitCode、timedOut 和日志中逐条记录的退出码，必须全部正常退出且为 0。
+                exitCodes 核对正式 Lean 与 Comparator 每次运行的 exitCode、timedOut 和日志中逐条记录的退出码，必须全部正常退出且为 0。
+                若有 execution.experiments，它们按顺序记录本轮额外的实验命令、指定脚本及实际输出，result 首行是本机退出码。
+                对正文中的计算声明，检查指令、源码、输入范围、算法与实际输出的对应关系，核实是否确实独立计算。
+                不得仅凭退出 0、脚本名称或输出中的自评认定正确。非零退出为失败，须查后续修正是否实际解决。
+                区分独立复算和一般证明。实验不能代替 Lean 证明。若正文并无计算声明，不要求附加实验。
                 当 mode=native 时，两项工具共用一次执行的完整日志和逐项结果，原生模式可为 isolated=false。
                 runs[1] 的 outputRef=/runs/0/output 和 targetsRef=/runs/0/targets 分别指向本份 execution 内
                 runs[0] 的完整日志及目标数组。按命令边界和文件名核对两项工具，不能把题面警告算在解答中。

@@ -104,7 +104,13 @@ class RetryProofReuseTest {
                 assertEquals(revision, current);
                 assertTrue(requests.add(request));
                 milestones.add(Milestone.WRITTEN);
-                return new ResearchPilot.Response(REPLY, List.of(), sources(edit));
+                var files = sources(edit);
+                if (ready.group() > 1) {
+                    var run = new ProofExperiment("java Count.java", "Count.java", "class Count {}",
+                            "exit=0\nCOUNTS_SECOND_REVIEW");
+                    files = new ProofSources(files.challenge(), files.solution(), files.claims(), List.of(run));
+                }
+                return new ResearchPilot.Response(REPLY, List.of(), files);
             }
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
@@ -112,6 +118,7 @@ class RetryProofReuseTest {
                 assertEquals(4, step);
                 assertTrue(independent);
                 assertTrue(requests.add(request));
+                assertEquals(ready.group() > 1, message.input().contains("COUNTS_SECOND_REVIEW"));
                 readers.add(request.toString());
                 milestones.add(Milestone.READER);
                 return ready.group() == 1

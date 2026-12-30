@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofExperiment;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
@@ -37,6 +38,8 @@ public final class PaperWorkspace implements AutoCloseable {
     private static final int OUTPUT = 12 * 1024;
     private static final String WITHHELD = "输出可能包含私人信息，未回传。仅请求必要的匿名片段。";
     private static final String PATCH_AND_CHECK = "apply_patch_and_check";
+    private static final String EXPERIMENT = "run_experiment";
+    private static final Pattern EXPERIMENT_EXIT = Pattern.compile("exit=-?[0-9]+\\n");
     private static final String TRIAL_COMMAND = "lean lean/Solution.lean";
     private static final Set<String> READ_FIELDS = Set.of("path", "offset", "length");
     private static final Pattern DEVICE = Pattern.compile(
@@ -59,6 +62,17 @@ public final class PaperWorkspace implements AutoCloseable {
     private String commandArchive;
     private String commandTool;
     private final StringBuilder commandOutput = new StringBuilder();
+    private final List<ProofExperiment> experiments = new ArrayList<>();
+
+    /** Only explicit experiments captured during this live proof turn can reach the independent reviewer. */
+    public synchronized List<ProofExperiment> experiments() {
+        try {
+            check();
+            return List.copyOf(experiments);
+        } catch (IOException unavailable) {
+            return List.of();
+        }
+    }
 
     /** Only the persistent author opts in. Disposable reviewers never receive this directory. */
     public synchronized String commandHistory(int step, UUID request) throws IOException {
@@ -358,6 +372,12 @@ public final class PaperWorkspace implements AutoCloseable {
                     "session_id"));
         }
         if (proofInventory && proofTrial) {
+            definitions.add(define(EXPERIMENT, "Run a command with the same permissions as run_shell."
+                    + access + " Share the command, source file, output and exit status with the independent reviewer "
+                    + "for this proof turn. Use a relative UTF-8 source_path for the script you run, or an empty "
+                    + "string for inline code. Keep the source unchanged. Nonzero exits are recorded as failures. "
+                    + "Ordinary shell commands and command history are not collected for this review.",
+                    "command", "source_path"));
             String poll = commands == null ? "" : "If session_id is returned, the trial is still running. "
                     + "Use write_stdin with empty chars, end_input=false and yield_time_ms=30000 until exit, "
                     + "or stop_command to cancel. Do not reapply the patch. ";
@@ -407,9 +427,12 @@ public final class PaperWorkspace implements AutoCloseable {
             return "未执行 apply_patch。只接受字符串 patch。提交后会直接修改文件，不支持预演。";
         if (name.equals("run_shell") && !onlyTextFields(args, "command"))
             return "未执行 run_shell。只接受字符串 command。命令从本篇工作目录启动。";
+        if (name.equals(EXPERIMENT) && !onlyTextFields(args, "command", "source_path"))
+            return "未执行 run_experiment。请提供字符串 command 和 source_path，内联命令的 source_path 填空串。";
         if (activity != null) activity.begin(name);
         boolean trial = name.equals(PATCH_AND_CHECK);
         boolean patched = false;
+        ProofExperiment experiment = null;
         String result;
         try {
             if (trial && args.size() != 1) throw new IOException();
@@ -421,6 +444,10 @@ public final class PaperWorkspace implements AutoCloseable {
                 case "apply_patch", PATCH_AND_CHECK -> patch(field(args, "patch"));
                 case "write_file" -> writeProposal(field(args, "path"), field(args, "content"), "saved");
                 case "run_shell" -> command(field(args, "command"));
+                case EXPERIMENT -> {
+                    experiment = experiment(field(args, "command"), field(args, "source_path"));
+                    yield withLeanWarning(experiment.result());
+                }
                 case "exec_command", "write_stdin", "stop_command" -> {
                     if (!interactive) throw new IOException();
                     if (name.equals("exec_command") && !commands.active()) prepare();
@@ -448,7 +475,8 @@ public final class PaperWorkspace implements AutoCloseable {
             throw interrupted;
         } catch (IOException | InvalidPathException denied) {
             if (commands != null && (interactive || patched)) commands.close();
-            result = interactive || patched || name.equals("run_shell") ? "命令无法运行。请检查工作目录、命令和参数，不能视为编译成功。"
+            result = name.equals(EXPERIMENT) ? "实验未登记，未回传结果。请核对匿名要求、源码路径及变动、命令是否完成和输出是否完整。"
+                    : interactive || patched || name.equals("run_shell") ? "命令无法运行。请检查工作目录、命令和参数，不能视为编译成功。"
                     : trial ? "未应用补丁，未试编。请只提供 patch 参数，检查各文件的路径、补丁格式与唯一上下文。"
                     : name.equals("apply_patch") ? "未应用补丁。请检查各文件的路径、补丁格式与唯一上下文。"
                     : "无法访问该路径。请使用当前副本内的普通文件和相对路径。";
@@ -458,7 +486,45 @@ public final class PaperWorkspace implements AutoCloseable {
         if (commandArchive != null && (interactive || patched || name.equals("run_shell")))
             recordCommand(name, response);
         if (activity != null) activity.returned();
+        if (experiment != null) {
+            check();
+            if (Thread.interrupted()) throw new InterruptedException();
+            experiments.add(experiment);
+        }
         return patched ? "patched\n" + response : response;
+    }
+
+    private static void checkExperimentMaterial(String text) throws IOException {
+        if (text.isBlank() || text.indexOf('\0') >= 0 || !UTF_8.newEncoder().canEncode(text)) throw new IOException();
+        OutboundMaterial.check(text, true);
+    }
+
+    private ProofExperiment experiment(String command, String sourcePath) throws IOException, InterruptedException {
+        checkExperimentMaterial(command);
+        RecoveryFiles.Entry before = null;
+        String source = "";
+        if (!sourcePath.isEmpty()) {
+            checkExperimentMaterial(sourcePath);
+            Path file = file(sourcePath, false);
+            if (file.equals(root.resolve("request.txt")) || file.startsWith(root.resolve("history/commands")))
+                throw new IOException();
+            before = RecoveryFiles.inspect(file);
+            source = read(file, before);
+            checkExperimentMaterial(source);
+        }
+        String reply = command(command);
+        check();
+        if (Thread.interrupted()) throw new InterruptedException();
+        String result = reply.startsWith(LEAN_WARNING) ? reply.substring(LEAN_WARNING.length()) : reply;
+        // Timeout, truncation and live-session frames never qualify, regardless of what the child printed.
+        if (!EXPERIMENT_EXIT.matcher(result).lookingAt()) throw new IOException();
+        checkExperimentMaterial(result);
+        if (before != null) {
+            Path file = file(sourcePath, false);
+            var after = RecoveryFiles.inspect(file);
+            if (!unchanged(before, after) || !source.equals(read(file, after))) throw new IOException();
+        }
+        return new ProofExperiment(command, sourcePath, source, result);
     }
 
     private static boolean shareable(String result) {
@@ -903,6 +969,7 @@ public final class PaperWorkspace implements AutoCloseable {
     @Override public synchronized void close() throws IOException {
         if (!closed) {
             closed = true;
+            experiments.clear();
             try (Cleanup ignored = cleanup) {
                 if (commands != null) commands.close();
             }

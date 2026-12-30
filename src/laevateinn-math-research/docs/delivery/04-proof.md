@@ -91,9 +91,37 @@
 
 - 两份 UTF-8 文件按清单顺序写同名顶层 `theorem`。从 `theorem` 到命题结尾的声明头逐字一致，内部空格、分行位置和缩进都影响比对。仅在两份声明头互相比较时，CRLF 和 LF 视为同一次换行。题面声明摘要和两份完整文件摘要仍按各自原始字节计算。声明续行和证明策略要缩进。声明头里不要插入注释。
 - 证明里可以用 `--` 行注释和 `/- … -/` 普通块注释，支持跨行和嵌套。游戏识别证明结构时跳过这些注释，计算文件摘要、执行核验和交给模型复核时保留原文。看到退回提示时，先按文件名、条目和行号定位，旧版退回记录可能只有概括说明。
-- 如果稿件声称还做了独立计算，主笔应在证明注释或本轮 `summary` 中写明可复算的算法、输入和逐项结果，并区分实测结果与推算。独立复核模型看不到工作目录里另存的脚本或主笔命令历史。这些计算说明不能代替 Lean 证明或本机执行回执。
+- 如果稿件声称还做了独立计算，优先按下节登记本轮实验。也可在证明注释或本轮 `summary` 中写明可复算的算法、输入和逐项结果，区分实测与推算。复述通式的代入结果不能证明做过独立计算。
 - 题面用 `by sorry` 留出待证位置。解答在 `by` 后换行写完整策略，可使用局部 `have`、`calc` 和嵌套归纳。辅助引理留在证明内。需要导入时用 `import Init` 或 `import Std`。不得导入题面、自设公理、增加顶层命令或在解答里使用占位证明。
 - 同一账号、同一通道、同篇同版可从玩家档案暂存续写。恢复时只补入 `lean/` 中缺少的文件。重启、换步骤或换号都不会清空目录，请先核对实际内容。工作目录里的 `lean --version` 和 `lean lean/Solution.lean` 用来检查环境、修正错误。工具结果会发给模型。试编成功后仍须正式重放、逐项比对目标，并独立核对题面与全文。
+
+## 怎样把本轮计算交给独立复核
+
+第 4 步主笔在工作区同时启用源码清单和试编时，可选用 [`research_tools.run_experiment(command, source_path)`](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)。直连和原版 Codex 使用相同参数。它和 `run_shell` 一样以当前用户权限运行，也会为本轮复核登记实验。两个参数都要填字符串。以下两种写法任选一种，假设本机用 `python` 启动 Python 3。
+
+**运行脚本。** 例如要逐项核对长度为 1 到 5、没有相邻两个 1 的二进制串数，可先把下面一行保存到本篇主笔工作目录的 `checks/count.py`。
+
+```python
+print([sum('11' not in bin(k) for k in range(2**n)) for n in range(1, 6)])
+```
+
+用 `command` 写出实际运行的命令，`source_path` 填相对工作目录的脚本路径。工具不会自动把路径拼到命令里。
+
+```json
+{"command":"python checks/count.py","source_path":"checks/count.py"}
+```
+
+**直接写在命令里。** 同一计算也可内联，此时传空字符串。
+
+```json
+{"command":"python -c \"print([sum('11' not in bin(k) for k in range(2**n)) for n in range(1, 6)])\"","source_path":""}
+```
+
+这两种写法都枚举全部 `2**n` 个候选。省去前导零不会改变是否有相邻的 1，预期结果为 `[2, 3, 5, 8, 13]`。回报时以实际输出为准。有限枚举只核对这些长度，一般性结论仍须给出 Lean 证明。
+
+脚本须是工作目录内非空的 UTF-8 普通文件，不能用链接、`request.txt` 或 `history/commands/` 中的记录。执行前后要能核对同一文件、大小、修改时间和内容。命令、路径、源码和输出均须符合匿名要求。完整的非零退出记录会保留为失败。超时、输出截断、脚本变动、撤权或未取得完整退出结果时不能登记。若提示「实验未登记」，先检查实际文件和执行进度，命令可能已经运行。
+
+**共享范围。** 本轮交付达到独立复核条件时，游戏把本轮用该工具登记的实验附到核验材料，发送前先记入[本篇同账号、同通道的第 4 步研究历史](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/StageHistory.java)，供获准的后续轮次查阅。旧记录不会自动成为新一轮的实验。普通 `run_shell`、`exec_command` 的结果通过隐私检查后仍会发回主笔模型。游戏不会把整份命令历史、其他脚本或脚本读取的文件自动附给复核者。
 
 ## 改稿后怎样复用证明
 
@@ -175,13 +203,14 @@
 
 | 位置 | 内容 |
 | --- | --- |
+| `execution.experiments[]`（如有） | 本轮主笔按顺序登记的计算。每项含命令 `command`、相对路径 `sourcePath`、源码 `source` 和运行结果 `result`。内联时路径与源码为空，代码在命令中。`result` 首行形如 `exit=0`，下接实际输出。请核对命令是否运行了指定脚本、算法和输入是否与稿件相符、失败后是否确实修正。实验不计入下方两项正式核验。 |
 | `mode`、`claims[]` | `native` 或 `sandbox` 表示执行记录的类型。每项目标含 `id`、`target`、`statementSha256`、`exact`。是否隔离另看运行记录。 |
 | `runs[]` | 分别记录 `tool`、`inputs`、`toolVersion`、`lakeVersion`、`host`、`platform`、`local`、`isolated`、`cleanBuild`、`command`、`output`、`exitCode`、`timedOut`、`targets`。 |
 | `runs[].inputs` | `toolchain`、`manifestSha256`、`challengeModule`、`challengeSha256`、`solutionModule`、`solutionSha256`、`configSha256`。Lean 的比较配置摘要为空，Comparator 绑定实际配置。 |
 | `runs[].targets[]` | `id`、`target`、`statementSha256`、`accepted`、`replayedFromSource`、`statementMatches`、`dependenciesAudited`、`hasPlaceholders`、`missingDefinitions`、`axioms`。 |
 | 原生记录另带 `nativeAudit` | `reviewedDeclarations`、`toolSha256`、`commands`、`failure`。每条命令有 `name`、`elapsedMillis`、`exitCode`、`timedOut`、`oleanSha256`、`stderrSha256`、`diagnostics`。本机对照两份记录，要求完整日志和逐项目标结果完全一致。提交给模型时保留 `runs[0]` 的原文，`runs[1]` 用 `outputRef=/runs/0/output` 和 `targetsRef=/runs/0/targets` 引用同一份日志和结果。两项工具各自的命令、退出码及输入仍单列。沙箱模式分别传送两份输出。若比较器标为跳过构建或导出，须能在原生步骤和两份导出摘要中核实。 |
 
-复核者只交下列四字段对象。示例展示证据不足时的填写方式，摘要需换成该轮 `execution` 字符串按 UTF-8 计算的 SHA-256 小写十六进制值。
+复核者只交下列四字段对象。示例展示证据不足时的填写方式，摘要需换成该轮完整 `execution` 字符串按 UTF-8 计算的 SHA-256 小写十六进制值。有实验时，摘要也覆盖 `experiments` 数组。正式核验的 `exitCodes` 仍只检查 Lean 和 Comparator。
 
 ```json
 {
