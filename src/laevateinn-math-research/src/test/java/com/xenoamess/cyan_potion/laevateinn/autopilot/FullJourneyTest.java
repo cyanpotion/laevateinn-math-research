@@ -829,6 +829,13 @@ final class FullJourneyTest {
             for (String control : List.of("library", "book_0")) {
                 assertTrue(room.execute("press", JSON.createObjectNode().put("id", control)).path("ok").asBoolean());
             }
+            var reader = room.state();
+            assertEquals("READER", reader.path("screen").textValue());
+            assertEquals("COMPLETED", reader.path("kind").textValue());
+            assertEquals(2, reader.path("edition").intValue());
+            assertTrue(reader.path("pages").intValue() > 0);
+            assertEquals(1, reader.path("page").intValue());
+            assertTrue(room.execute("press", JSON.createObjectNode().put("id", "reader_close")).path("ok").asBoolean());
             var state = room.state();
             assertEquals("DESK", state.path("screen").textValue());
             assertEquals("COMPLETED", state.path("kind").textValue());
