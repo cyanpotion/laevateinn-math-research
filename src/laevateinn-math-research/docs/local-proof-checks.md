@@ -57,7 +57,7 @@
 
 ### 先引入假设再归纳
 
-可对显式的 `Nat`、`List Nat`、`List Bool` 或 `List (Option Bool)` 参数多次归纳，支持连续归纳和嵌套归纳。可以直接归纳，也可先用 `intro h` 引入假设，或用 `constructor` 拆开目标并完成前面的目标。按缩进划分各层分支。前面引入的假设在两支中都可用，表头、表尾和归纳假设只在后一个分支可用。单条证明没有独立的行数或字符上限。整份生成的 Solution.lean 仍须符合文件容量和总行数要求。
+可对显式的 `Nat`、`List Nat`、`List Bool` 或 `List (Option Bool)` 参数多次归纳，支持连续归纳和嵌套归纳。可以直接归纳，也可先用 `intro h` 引入假设，或用 `constructor` 拆开目标并完成前面的目标。按缩进划分各层分支。前面引入的假设在两支中都可用，表头、表尾和归纳假设只在后一个分支可用。在 `declarations` 兼容格式中，声明的词法单元数、括号层数、整数字面量位数和策略行数均无固定上限。变量名以小写英文字母开头，可继续用字母、数字或下划线，须避开关键字和保留名。游戏仍需有可用内存读入材料，证明确实能否完成由本机工具核验。
 
 [本机样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativePrefixedInductionTest.java)分别核对在两个词前加相同前缀、给不等式两边加相同自然数时能否保持大小关系。两条均通过 Lean 4.37.1 和 Comparator，错误地用原假设替代归纳推理时未通过。
 
@@ -75,17 +75,17 @@
 
 - 正向转换写作 `List.map Nat.succ (List.map Bool.toNat w)`。
 - 反向转换写作 `List.map (Nat.beq 2) a`，其中 `a : List Nat`。
-- 限定部件范围写作 `a ⊆ List.cons 1 (List.cons 2 List.nil)`。左侧可写变量或正向转换，两者都可以加括号。额外的括号计入 32 层上限，原文保留。
+- 限定部件范围写作 `a ⊆ List.cons 1 (List.cons 2 List.nil)`。左侧可写变量或正向转换，两者都可以加括号。括号须配对，重建时保留原有分组。
 
 两种转换各自接一个已绑定的变量，也可以相互嵌套一次，内层加括号。受限语法不接受任意映射函数或一般子集运算。[独立小稿](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeCompositionTest.java)用一条声明核对合法范围、双向还原和总步长，涵盖空词与任意长度。将双步权重误写为 3 时，本机核验会拒绝。
 
 ### 引用同一份清单里的引理
 
-按结论清单顺序先列引理，再列使用它的推论。给要复用的引理起一个以大写字母开头、含点的完整声明名，例如 `Marked.partition`。后面的证明可写 `rw [Marked.partition]`、`exact Marked.partition w` 或 `apply Marked.partition`。模型返回声明的先后顺序不会改变清单顺序。不能引用自身、后面的目标或其他稿件的声明。该语法只用于证明，不能把前项目标名写进题面代替数学前提。
+按结论清单顺序先列引理，再列使用它的推论。给要复用的引理起一个以大写字母开头、含点的完整声明名，例如 `Marked.partition`。后面的证明可写 `rw [Marked.partition]`、`exact Marked.partition w` 或 `apply Marked.partition`。重写时可以按引理签名提供参数，例如 `rw [Marked.partition a b c d]`。每个参数都要是已绑定的局部名称或非负整数。模型返回声明的先后顺序不会改变清单顺序。不能引用自身、后面的目标或其他稿件的声明。该语法只用于证明，不能把前项目标名写进题面代替数学前提。
 
 [三条相依结论的合成稿](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeDependentProofTest.java)先证明一个布尔列表及其逐位取反后的真值数之和等于列表长度，再求两种着色的标记权之和，最后证明两者同时反转时该总权不变。Windows 本机用 Lean 4.37.1 和 Comparator 逐项通过。在内存中只移除中间一条比对结果后，清单仍可核实，全文证明未通过。本次未隔离，未办理官方核验。
 
-候选声明未通过语法检查时，先按 `declarations` 项号查看目标、声明或证明提示。行号按展开后的证明计算，写在 `=>` 后的第一条策略单独占一行。命题检查会区分不支持的字符、超过 512 个词法单元、括号、参数名、前提及结论等情况。结论中出现映射、求和或步长枚举时，提示会指出应复查的模板，具体失败点仍须核对。续写只带入规定的提示，不回显未通过的命题或证明。通过这一步后仍须正式重放并独立复核全文。
+候选声明未通过语法检查时，先按 `declarations` 项号查看目标、声明或证明提示。行号按展开后的证明计算，写在 `=>` 后的第一条策略单独占一行。命题检查会区分不支持的字符、括号不配对、参数重名、未绑定变量和不支持的表达式。旧版按长度或层数拒收的记录仍可读取，继续研究时会提示保留完整声明重试。结论中出现映射、求和或步长枚举时，提示会指出应复查的模板，具体失败点仍须核对。续写只带入规定的提示，不回显未通过的命题或证明。通过这一步后仍须正式重放并独立复核全文。
 
 「研究记录 → 形式化准备」列出工具和配置。有可核实的同版结果时，页首显示稿次、Lean 和 Comparator 的覆盖数量、两项交集与实际隔离状态。切换下次运行的环境不会改写上次结果。盘点不执行论文代码，也不签发回执。即使在 `PATH` 中找到同名程序，运行时仍要核对所选工具链及实际版本。
 
@@ -109,7 +109,7 @@ py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py -
 
 同一套 Windows 原生工具链也通过了[四项归纳证明](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraftInductionTest.java)和[两项逆序清单](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStageInventoryOrderTest.java)的核验。表单顺序与题面相反时，程序仍按声明对应的结论编号记录结果。[回执回读测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeComparatorReportTest.java)使用合成日志，确认缺少公理审计或两列导出摘要不一致时不能判为通过。
 
-2026 年 12 月 28 日，Windows 本机 [Pascal 行和样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofPascalNativeTest.java)从第 0 行递推，证明任意自然数 `n` 的第 `n` 行二项式系数之和等于 `2^n`。候选声明使用固定的 Pascal 递推式，可把它放在有限和中。求和上限允许一层或两层 `Nat.succ`。自然数归纳可用 `induction n generalizing k with` 对另一个显式自然数参数泛化。原生输入重建成功，Lean 4.37.1 与本机 Comparator 均通过 15/15，前 13 项无公理依赖，最后两项仅用 `propext`。这是未隔离的独立合成稿，结果不会写回研究中的论文。
+2026 年 12 月 28 日，Windows 本机 [Pascal 行和样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofPascalNativeTest.java)从第 0 行递推，证明任意自然数 `n` 的第 `n` 行二项式系数之和等于 `2^n`。候选声明使用固定的 Pascal 递推式，可把它放在有限和中。求和上限允许嵌套使用 `Nat.succ`，索引仍须在当前作用域内。自然数归纳可用 `induction n generalizing k with` 对另一个显式自然数参数泛化。原生输入重建成功，Lean 4.37.1 与本机 Comparator 均通过 15/15，前 13 项无公理依赖，最后两项仅用 `propext`。这是未隔离的独立合成稿，结果不会写回研究中的论文。
 
 `119e5ccd1` 的单抽全流程用例在 Windows 无窗口模式下用同一张卡跑通第 0 至 7 步，全程无跳步。当时第 4 步先停在全文核定。模拟玩家确认第二版的两项声明后，工具链重新编译本版证明，`Counts.total` 与 `Counts.zero` 均通过 Lean 4.37.1 和本机 Comparator 核对。重开上架稿后，同版证明回执仍有效。本次原生核对未隔离。单抽使用本机回环服务，登录、检索、模型答复和稿件均为合成样例，未连接真实订阅或 Palomar 官方服务。
 

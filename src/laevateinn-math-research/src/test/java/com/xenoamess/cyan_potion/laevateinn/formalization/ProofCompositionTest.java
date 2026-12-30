@@ -60,20 +60,19 @@ class ProofCompositionTest {
         assertThrows(InvalidDeclaration.class, () -> draft(PREFIX + "a = a", "simp [Bool.toNat]"));
     }
 
-    @Test void eachSkippedParenthesisAndTokenStillCounts() throws IOException {
+    @Test void longCompositionsStillRequireCompleteArguments() throws IOException {
         var forward = "(" + encode("w") + ")";
         var back = "(" + decode("a") + ")";
         for (var term : List.of(encode("w"), decode("a"), parts("a"), decode(forward), encode(back), parts(forward))) {
-            int depth = term.equals(encode(back)) ? 3 : term.contains(forward) ? 2 : 1;
-            int remaining = 32 - depth;
-            draft(PREFIX + "(".repeat(remaining) + term + ")".repeat(remaining), "rfl");
-            invalid("(".repeat(remaining + 1) + term + ")".repeat(remaining + 1));
+            draft(PREFIX + "(".repeat(128) + term + ")".repeat(128), "rfl");
+            invalid("(".repeat(128) + term + ")".repeat(127));
             int start = term.contains("⊆") ? term.indexOf("⊆") + 1 : "List.map".length();
             for (int i = start; i < term.length(); i++) invalid(term.substring(0, i));
         }
         // 13 binder tokens, 10 for the mapped length, 486 for additions and 3 for the equality.
         var expanded = "List.length " + forward + " + 0".repeat(243);
         draft(PREFIX + expanded + " = List.length w", "simp");
-        invalid(expanded + " = 0 + 1");
+        draft(PREFIX + expanded + " = List.length w + 0", "simp");
+        invalid(expanded + " = List.length z + 0");
     }
 }

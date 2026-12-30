@@ -19,7 +19,7 @@ import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.J
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
- * Data-only, unverified proposal for human review. Never imports a project, writes files or executes Lean.
+ * Data-only, unverified proposal for local replay. Never imports a project, writes files or executes Lean.
  * The same generated header is used for both modules. Only the comparator question has a placeholder.
  */
 public final class ProofDraft {
@@ -36,11 +36,13 @@ public final class ProofDraft {
         SIZE("statement 限 4096 字。"),
         LEGACY_STATEMENT("statement 的参数或命题超出支持的语法。请核对变量名、类型和运算。"),
         WRAPPER("statement 含注释或赋值。只写显式参数与冒号结论，证明另填 proof。"),
-        TOKEN("statement 含不支持的字符或数字。请使用单行、普通空格和允许的记号，整数最多 18 位。"),
-        TOKEN_LIMIT("statement 超过 512 个词法单元。请精简重复表达，不能删去数学条件。"),
+        TOKEN("statement 含不支持的字符。请使用单行、普通空格和允许的记号。"),
+        LEGACY_TOKEN("statement 含不支持的字符或数字。请使用单行、普通空格和允许的记号，整数最多 18 位。"),
+        LEGACY_TOKEN_LIMIT("statement 超过 512 个词法单元。请精简重复表达，不能删去数学条件。"),
         PARENS("statement 的圆括号不配对。请核对参数和内层表达式。"),
-        DEPTH("statement 的圆括号超过 32 层。请减少多余嵌套。"),
-        NAME("statement 的参数名无效。用单个小写字母或 h 后接一两个小写字母，可加一两位数字。"),
+        LEGACY_DEPTH("statement 的圆括号超过 32 层。请减少多余嵌套。"),
+        NAME("statement 的参数名无效。请用小写字母开头的英文标识符，避开关键字。"),
+        LEGACY_NAME("statement 的参数名无效。用单个小写字母或 h 后接一两个小写字母，可加一两位数字。"),
         DUPLICATE("statement 的参数名重复。请给不同的参数取不同名字。"),
         TYPE("statement 的参数类型或前提不受支持。请使用允许的类型和已声明的变量。"),
         COLON("statement 缺少冒号或结论。写作 (n : Nat) : 命题，无参数时直接写冒号和命题。"),
@@ -75,12 +77,14 @@ public final class ProofDraft {
         CASE("使用了 case 标签。请去掉标签，按子目标顺序写策略。归纳时使用规定的竖线分支。"),
         CASES("使用了不支持的 cases。对 Bool 参数 b 可用 apply Or.elim (Bool.eq_false_or_eq_true b)，再分支引入不同的新名称。"),
         CONSTRUCTOR("的 constructor 带有多余内容。请单独写 constructor，再按顺序完成各子目标。"),
-        INTRO_NAME("的 intro 名称无效。用单个小写字母或 h 后接一两个小写字母，末尾可加一两位数字。"),
+        INTRO_NAME("的 intro 名称无效。请用小写字母开头的英文标识符，避开关键字。"),
+        LEGACY_INTRO_NAME("的 intro 名称无效。用单个小写字母或 h 后接一两个小写字母，末尾可加一两位数字。"),
         INTRO_DUPLICATE("的 intro 名称重复。请用新名称，并同步修改本分支的后续引用。"),
         REFERENCE("的 exact 或 apply 首项引用无效。先写当前可用名称、允许的引理或清单前项全名，再写参数。"),
         EXPRESSION("的 exact 或 apply 表达式无效。请核对括号、运算符、参数名称及其作用域。"),
         SIMP("的 simp 参数无效。可单写 simp，或在 simp、simp only 后加空格和方括号。括号内用逗号分隔有效引用，不带参数或反向箭头。"),
-        REWRITE("的 rw 参数无效。rw 后加空格和方括号，用逗号分隔有效引用，可前置 ←。只有获准引理和清单前项可带一至三个局部名称或非负整数。");
+        REWRITE("的 rw 参数无效。rw 后加空格和方括号，用逗号分隔有效引用，可前置 ←。只有获准引理和清单前项可带局部名称或非负整数。"),
+        LEGACY_REWRITE("的 rw 参数无效。rw 后加空格和方括号，用逗号分隔有效引用，可前置 ←。只有获准引理和清单前项可带一至三个局部名称或非负整数。");
 
         private final String message;
         TacticIssue(String message) { this.message = message; }
@@ -119,10 +123,16 @@ public final class ProofDraft {
         /** Validate the historical wording before adapting obsolete grammar hints for a new attempt. */
         public static String currentDetail(String detail) {
             if (!knownDetail(detail)) return "";
-            if (Issue.LEGACY_SIZE.message.equals(detail) || Issue.SIZE.message.equals(detail) || Issue.LEGACY_LINES.message.equals(detail))
-                return "旧版曾因长度拒收该项。本版请核对命题及整份候选的容量后重试。";
+            if (Issue.LEGACY_SIZE.message.equals(detail) || Issue.SIZE.message.equals(detail)
+                    || Issue.LEGACY_LINES.message.equals(detail) || Issue.LEGACY_TOKEN_LIMIT.message.equals(detail)
+                    || Issue.LEGACY_DEPTH.message.equals(detail))
+                return "旧版曾限制长度或括号层数。本版可保留完整命题与证明重试。";
+            if (Issue.LEGACY_TOKEN.message.equals(detail)) return Issue.TOKEN.message;
+            if (Issue.LEGACY_NAME.message.equals(detail)) return Issue.NAME.message;
             String induction = "的归纳位置未被旧版接受。本版允许先写其他获准策略，也可多次或嵌套归纳。";
-            return detail.replace(TacticIssue.LEGACY_POSITION.message, induction)
+            return detail.replace(TacticIssue.LEGACY_INTRO_NAME.message, TacticIssue.INTRO_NAME.message)
+                    .replace(TacticIssue.LEGACY_REWRITE.message, TacticIssue.REWRITE.message)
+                    .replace(TacticIssue.LEGACY_POSITION.message, induction)
                     .replace(TacticIssue.LEGACY_NESTING.message, induction)
                     .replace(TacticIssue.LEGACY_BRANCH.message, TacticIssue.BRANCH.message);
         }
@@ -137,13 +147,13 @@ public final class ProofDraft {
             {"version":"1.2.0","name":"LocalReplay","lakeDir":".lake","packagesDir":".lake/packages","packages":[],"fixedToolchain":false}
             """;
     private static final Pattern SPACES = Pattern.compile(" +");
-    private static final Pattern LOCAL = Pattern.compile("(?:[a-z]|h[a-z]{1,2})[0-9]{0,2}");
+    private static final Pattern LOCAL = Pattern.compile("[a-z][a-zA-Z0-9_]*+");
     private static final Pattern INDUCTION = Pattern.compile("induction (" + LOCAL + ")(?: generalizing (" + LOCAL + "))? with");
-    private static final Pattern SUCCESSOR = Pattern.compile("\\| succ (" + LOCAL + ") (ih[0-9]{0,2}) =>");
-    private static final Pattern CONS = Pattern.compile("\\| cons (" + LOCAL + ") (" + LOCAL + ") (ih[0-9]{0,2}) =>");
-    private static final Pattern NUMBER = Pattern.compile("[0-9]{1,18}");
+    private static final Pattern SUCCESSOR = Pattern.compile("\\| succ (" + LOCAL + ") (ih[0-9]*+) =>");
+    private static final Pattern CONS = Pattern.compile("\\| cons (" + LOCAL + ") (" + LOCAL + ") (ih[0-9]*+) =>");
+    private static final Pattern NUMBER = Pattern.compile("[0-9]++");
     private static final Pattern TOKEN = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*+|[0-9]{1,18}(?![0-9])|=>|[_():+*/^%=<>≤≥≠∣→↔∧∨¬⊆∀,-]");
+            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*+|[0-9]++|=>|[_():+*/^%=<>≤≥≠∣→↔∧∨¬⊆∀,-]");
     private static final String PASCAL = "(Nat.rec (fun x : Nat => Nat.casesOn x 1 (fun _ => 0)) "
             + "(fun _ f x => Nat.casesOn x 1 (fun y => f y + f (Nat.succ y)))";
     private static final List<String> PASCAL_HEAD = List.copyOf(tokens(PASCAL));
@@ -211,7 +221,7 @@ public final class ProofDraft {
                 {"target":"Example.identity","statement":"(n : Nat) : n = n","proof":"rfl"}
                 target 各段以英文字母开头，后接字母、数字或下划线，可用点分隔。避开关键字、内核原语和公理名。
                 statement 单行，只写显式 (a b : Nat) (h : a = b) 等参数与冒号结论，无参数如 : True。
-                变量名用单个小写字母或 h 后接一两个小写字母，可加一两位数字。支持圆括号、整数、
+                变量名以小写英文字母开头，后接字母、数字或下划线，避开关键字。支持圆括号、整数、
                 算术、= ≠ < ≤ > ≥ ∣ → ↔ ∧ ∨ ¬，常量限 %s。
                 另准许 List.replicate 2 后接变量或布尔值，次数只能写 2。List.filterMap 只接受 id 后接列表变量或括号内的列表。
                 对布尔列表 w 逐项取反可写 List.map Bool.not w，只接受这个固定函数后接一个变量。
@@ -240,10 +250,10 @@ public final class ProofDraft {
                 用 List.countP_eq_length_filter 时核对筛选的底层列表。原列表与下标列表不同，须另证计数相等。
                 对 0 ≤ i < n 求和可用 List.sum (List.range n) 或 List.sum (List.map (fun i : Nat => 2 * i + 1) (List.range n))。
                 同一奇数和也可写作 (Nat.rec 0 (fun i s => s + (2 * i + 1)) n : Nat)。求和上限用已绑定变量，
-                也可加一或两层 (Nat.succ n)。索引 i 和累加器 s 须为新名字。求和项只用索引、外层变量、
+                也可嵌套使用 Nat.succ，如 (Nat.succ n)。索引 i 和累加器 s 须为新名字。求和项只用索引、外层变量、
                 自然数、算术运算及下述二项式系数。递归写法中，含加减的求和项须整体加括号。
                 二项式系数 C(n,k) 须完整写作 %s n k : Nat)，也可直接放入求和项。
-                只替换最后的行列下标，可用变量、0、(n + k) 或它们的一、二层 Nat.succ，如 (Nat.succ (n + k))。
+                只替换最后的行列下标，可用变量、0、(n + k) 或它们嵌套的 Nat.succ，如 (Nat.succ (n + k))。
                 禁止省略模板或改变递推式，不接受其他函数定义。
                 proof 是逐行策略字符串，不含 by、占位、注释、导入、代码围栏或额外命令。
                 可用 %s，或 intro h、exact h、apply h、rw [h, ← h2, Nat.succ_mul k k]、simp [h]、simp only [Nat.add_assoc]。
@@ -347,12 +357,17 @@ public final class ProofDraft {
                 i++;
             } else {
                 if (!matcher.region(i, text.length()).lookingAt()) return Issue.TOKEN;
-                if (result.size() >= 512) return Issue.TOKEN_LIMIT;
                 result.add(matcher.group());
                 i = matcher.end();
             }
         }
         return null;
+    }
+
+    private static boolean localName(String name) {
+        return LOCAL.matcher(name).matches() && DeclarationNames.draft(name)
+                && !CONSTANTS.contains(name) && !SIMPLE.contains(name)
+                && !name.equals("fun") && !name.equals("have") && !name.equals("match");
     }
 
     private static Issue statementIssue(String text, List<String> items, Set<String> locals,
@@ -369,7 +384,7 @@ public final class ProofDraft {
         while (i < items.size() && items.get(i).equals("(")) {
             i++;
             var names = new HashSet<String>();
-            while (i < items.size() && LOCAL.matcher(items.get(i)).matches()) {
+            while (i < items.size() && localName(items.get(i))) {
                 String name = items.get(i++);
                 if (locals.contains(name) || !names.add(name)) return Issue.DUPLICATE;
             }
@@ -400,10 +415,6 @@ public final class ProofDraft {
         var result = items.subList(i + 1, items.size());
         if (expression(result, locals, ref -> false, induction)) return null;
         // Give a fixed hint about the family in use. Never quote a rejected term or guess its value.
-        for (String item : result) {
-            if (item.equals("(") && ++level > 32) return Issue.DEPTH;
-            if (item.equals(")")) level--;
-        }
         if (result.contains("MathCoreV1.words") || result.contains("MathCoreV1.fib") || result.contains("∀"))
             return Issue.WORD;
         if (result.contains("Nat.rec") || result.contains("List.range")) return Issue.SUM;
@@ -411,33 +422,53 @@ public final class ProofDraft {
         return Issue.EXPRESSION;
     }
 
-    // Restrict the vocabulary and nesting, leaving elaboration and proof checking to the local verifier.
+    // Match delimiters once, so looking ahead across nested list arguments stays linear.
+    private static int[] closingParens(List<String> items) {
+        int[] ends = new int[items.size()];
+        int open = -1;
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i).equals("(")) {
+                ends[i] = open;
+                open = i;
+            } else if (items.get(i).equals(")")) {
+                if (open < 0) return null;
+                int previous = ends[open];
+                ends[open] = i;
+                open = previous;
+            }
+        }
+        return open == -1 ? ends : null;
+    }
+
+    // Check vocabulary and scope here. Lean checks elaboration and the proof itself.
     private static boolean expression(List<String> items, Set<String> locals, Predicate<String> proofReference) {
         return expression(items, locals, proofReference, null);
     }
 
     private static boolean expression(List<String> items, Set<String> locals, Predicate<String> proofReference,
                                       Map<String, Pattern> binders) {
+        int[] ends = closingParens(items);
+        if (ends == null) return false;
         int depth = 0;
         String word = null;
         int scope = -1;
         boolean operand = true;
         for (int i = 0; i < items.size(); i++) {
             String item = items.get(i);
-            int composition = compositionEnd(items, i, locals, depth);
+            int composition = compositionEnd(items, i, locals, ends);
             if (item.equals("∀")) {
                 // A single, parenthesized word binder. It does not introduce a name in the tactics.
                 if (binders == null || word != null || i == 0 || !items.get(i - 1).equals("(")
                         || i + 6 >= items.size() || !items.subList(i + 2, i + 6).equals(List.of(":", "List", "Bool", ",")))
                     return false;
                 word = items.get(i + 1);
-                if (!LOCAL.matcher(word).matches() || locals.contains(word)) return false;
+                if (!localName(word) || locals.contains(word)) return false;
                 locals = new HashSet<>(locals);
                 locals.add(word);
                 scope = depth;
                 i += 5;
             } else if (item.equals("Prod.fst") || item.equals("Prod.snd")) {
-                if (binders == null || depth >= 32 || !operand || i + 4 >= items.size()
+                if (binders == null || !operand || i + 4 >= items.size()
                         || !items.get(i + 1).equals("(") || !items.get(i + 4).equals(")")
                         || !endOfTerm(items, i + 4) || binders.get(items.get(i + 3)) != SUCCESSOR) return false;
                 String function = items.get(i + 2);
@@ -446,18 +477,18 @@ public final class ProofDraft {
                 operand = false;
             } else if (item.equals("Bool.toNat")) {
                 if (scope < 0 || !operand) return false;
-                i = weightIndicator(items, i, word, binders, depth);
+                i = weightIndicator(items, i, word, binders);
                 if (i < 0) return false;
                 operand = false;
             } else if (composition >= 0) {
                 i = composition;
                 operand = false;
             } else if (pascalHead(items, i)) {
-                i = pascal(items, i, locals::contains, depth);
+                i = pascal(items, i, locals::contains);
                 if (i < 0) return false;
                 operand = false;
             } else if (item.equals("(")) {
-                if (++depth > 32) return false;
+                depth++;
                 operand = true;
             } else if (item.equals(")")) {
                 if (depth == scope) {
@@ -472,19 +503,19 @@ public final class ProofDraft {
                 operand = true;
             } else if (item.equals("List.getD")) {
                 // Validate the shape here. The ordinary expression walk still checks the list itself.
-                if (!optionLookup(items, i, locals)) return false;
+                if (!optionLookup(items, i, locals, ends)) return false;
                 operand = true;
             } else if (item.equals("List.take") || item.equals("List.drop")) {
-                if (!slice(items, i, locals)) return false;
+                if (!slice(items, i, locals, ends)) return false;
                 operand = true;
             } else if (item.equals("List.filter")) {
-                i = positions(items, i, locals, depth);
+                i = positions(items, i, locals);
                 if (i < 0) return false;
                 operand = false;
             } else if (item.equals("List.map") && i + 2 < items.size() && items.get(i + 1).equals("Option.some")) {
                 i += 2;
                 if (items.get(i).equals("(")) {
-                    i = positions(items, i + 1, locals, depth + 1);
+                    i = positions(items, i + 1, locals);
                     if (i < 0 || ++i >= items.size() || !items.get(i).equals(")")) return false;
                 } else if (!locals.contains(items.get(i))) return false;
                 if (!endOfTerm(items, i)) return false;
@@ -507,7 +538,7 @@ public final class ProofDraft {
                 i += 2;
                 operand = false;
             } else if (item.equals("List.map") || item.equals("Nat.rec")) {
-                i = finiteSum(items, i, locals, depth);
+                i = finiteSum(items, i, locals);
                 if (i < 0) return false;
                 operand = false;
             } else {
@@ -520,10 +551,9 @@ public final class ProofDraft {
     }
 
     // In a word-count statement the only tests needed are weight = n and weight + 1 = n.
-    private static int weightIndicator(List<String> items, int start, String word, Map<String, Pattern> binders, int depth) {
+    private static int weightIndicator(List<String> items, int start, String word, Map<String, Pattern> binders) {
         if (start + 4 >= items.size()) return -1;
         boolean successor = items.get(start + 4).equals("Nat.succ");
-        if (depth + (successor ? 3 : 2) > 32) return -1;
         String weight = "(List.count true " + word + " + List.length " + word + ")";
         var shape = tokens("Bool.toNat (Nat.beq " + (successor ? "(Nat.succ " + weight + ")" : weight));
         int index = start + shape.size();
@@ -547,40 +577,35 @@ public final class ProofDraft {
             return new CompositionTerm(shape, shape.contains("⊆"));
         }
 
-        int end(List<String> items, int at, Set<String> locals, int depth) {
+        int end(List<String> items, int at, Set<String> locals) {
             // A subset's left side may be bare or grouped. All other outer parentheses
             // are counted by the usual expression loop. Each inner argument still needs
             // its mandatory delimiters, even when the author adds more pairs around it.
             int left = at;
             if (subset) while (at < items.size() && items.get(at).equals("(")) at++;
             int outer = at - left;
-            if (depth + outer > 32) return -1;
-            depth += outer;
             int[] groups = new int[3]; // deepest shape: encode(decode(x))
             int open = 0;
             for (String expected : shape) {
                 if (at < 0) return -1;
                 if (expected.equals("⊆")) {
                     at = close(items, at, outer);
-                    depth -= outer;
                 }
                 if (at < 0 || at >= items.size()) return -1;
                 if (expected.equals("(")) {
                     int start = at;
                     while (at < items.size() && items.get(at).equals("(")) at++;
                     int count = at - start;
-                    depth += count;
-                    if (count == 0 || depth > 32) return -1;
+                    if (count == 0) return -1;
                     groups[open++] = count;
                 } else if (expected.equals(")")) {
                     int count = groups[--open];
                     at = close(items, at, count);
-                    depth -= count;
                 } else if (expected.equals("x") || expected.equals("Nat.succ") || expected.equals("Bool.toNat")) {
                     int start = at;
                     while (at < items.size() && items.get(at).equals("(")) at++;
                     int count = at - start;
-                    if (depth + count > 32 || at == items.size()) return -1;
+                    if (at == items.size()) return -1;
                     String actual = items.get(at++);
                     if (expected.equals("x") ? !locals.contains(actual) : !expected.equals(actual)) return -1;
                     at = close(items, at, count);
@@ -597,10 +622,13 @@ public final class ProofDraft {
         }
     }
 
-    private static int compositionEnd(List<String> items, int at, Set<String> locals, int depth) {
+    private static int compositionEnd(List<String> items, int at, Set<String> locals, int[] ends) {
         if (at + 1 >= items.size()) return -1;
         String first = items.get(at), next = items.get(at + 1);
-        if (!first.equals("List.map") && !next.equals("⊆") && !first.equals("(")) return -1;
+        if (first.equals("(")) {
+            int after = ends[at] + 1;
+            if (after >= items.size() || !items.get(after).equals("⊆")) return -1;
+        } else if (!first.equals("List.map") && !next.equals("⊆")) return -1;
         if (at > 0) {
             String previous = items.get(at - 1);
             if (!previous.equals("(") && !previous.equals(":") && !previous.equals("¬")
@@ -608,28 +636,21 @@ public final class ProofDraft {
         }
         for (var term : COMPOSITIONS) {
             if (first.equals("(") && !term.subset()) continue;
-            int end = term.end(items, at, locals, depth);
+            int end = term.end(items, at, locals);
             if (end >= 0) return end;
         }
         return -1;
     }
 
     // Look ahead only. The expression walk still checks nesting, vocabulary and scope inside parentheses.
-    private static int listArgumentEnd(List<String> items, int list, Set<String> locals) {
+    private static int listArgumentEnd(List<String> items, int list, Set<String> locals, int[] ends) {
         if (list >= items.size()) return -1;
-        if (items.get(list).equals("(")) {
-            int open = 1;
-            while (open > 0 && ++list < items.size()) {
-                if (items.get(list).equals("(")) open++;
-                else if (items.get(list).equals(")")) open--;
-            }
-            return open == 0 ? list : -1;
-        }
+        if (items.get(list).equals("(")) return ends[list];
         return locals.contains(items.get(list)) ? list : -1;
     }
 
-    private static boolean optionLookup(List<String> items, int at, Set<String> locals) {
-        int list = listArgumentEnd(items, at + 1, locals);
+    private static boolean optionLookup(List<String> items, int at, Set<String> locals, int[] ends) {
+        int list = listArgumentEnd(items, at + 1, locals, ends);
         if (list < 0 || list + 2 >= items.size()) return false;
         String index = items.get(list + 1);
         return (locals.contains(index) || NUMBER.matcher(index).matches())
@@ -637,7 +658,7 @@ public final class ProofDraft {
     }
 
     // Only 0, 1, i, (i + 1), (List.length l) and (List.length l + 1) can index a slice.
-    private static boolean slice(List<String> items, int at, Set<String> locals) {
+    private static boolean slice(List<String> items, int at, Set<String> locals, int[] ends) {
         int i = at + 1;
         if (i >= items.size()) return false;
         String index = items.get(i++);
@@ -649,17 +670,16 @@ public final class ProofDraft {
             else if (!length) return false;
             if (i >= items.size() || !items.get(i++).equals(")")) return false;
         } else if (!locals.contains(index) && !index.equals("0") && !index.equals("1")) return false;
-        int end = listArgumentEnd(items, i, locals);
+        int end = listArgumentEnd(items, i, locals, ends);
         return end >= 0 && endOfTerm(items, end);
     }
 
     // Match every token, including both occurrences of the list and the new, non-escaping index.
-    // The predicate and the range each add two levels of parentheses to the surrounding term.
-    private static int positions(List<String> items, int at, Set<String> locals, int depth) {
-        if (depth + 2 > 32 || at + POSITION_SLOTS.size() > items.size()) return -1;
+    private static int positions(List<String> items, int at, Set<String> locals) {
+        if (at + POSITION_SLOTS.size() > items.size()) return -1;
         String index = items.get(at + POSITION_SLOTS.indexOf("j"));
         String list = items.get(at + POSITION_SLOTS.indexOf("p"));
-        if (!LOCAL.matcher(index).matches() || locals.contains(index) || !locals.contains(list)) return -1;
+        if (!localName(index) || locals.contains(index) || !locals.contains(list)) return -1;
         int match = at + POSITION_SLOTS.indexOf("value");
         String value = "Option.none";
         if (items.get(match).equals("(")) {
@@ -673,33 +693,31 @@ public final class ProofDraft {
                 && endOfTerm(items, end - 1) ? end - 1 : -1;
     }
 
-    // The entire closed Pascal recursor counts against the token and depth limits.
     // Internal binders never enter the scope of either index.
     private static boolean pascalHead(List<String> items, int at) {
         return items.get(at).equals("(") && at + PASCAL_HEAD.size() <= items.size()
                 && items.subList(at, at + PASCAL_HEAD.size()).equals(PASCAL_HEAD);
     }
 
-    private static int pascal(List<String> items, int at, Predicate<String> bound, int depth) {
-        if (depth + 4 > 32) return -1;
-        int row = naturalIndex(items, at + PASCAL_HEAD.size(), bound, depth + 1, true);
+    private static int pascal(List<String> items, int at, Predicate<String> bound) {
+        int row = naturalIndex(items, at + PASCAL_HEAD.size(), bound, true);
         if (row < 0) return -1;
-        int col = naturalIndex(items, row + 1, bound, depth + 1, true);
+        int col = naturalIndex(items, row + 1, bound, true);
         return col >= 0 && col + 3 < items.size()
                 && items.subList(col + 1, col + 4).equals(List.of(":", "Nat", ")")) ? col + 3 : -1;
     }
 
-    // Up to two successors of a bound variable. Pascal indices also allow zero and n + k.
-    private static int naturalIndex(List<String> items, int at, Predicate<String> bound, int depth, boolean pascal) {
+    // Successors of a bound variable. Pascal indices also allow zero and n + k.
+    private static int naturalIndex(List<String> items, int at, Predicate<String> bound, boolean pascal) {
         int successors = 0;
         while (at + 1 < items.size() && items.get(at).equals("(") && items.get(at + 1).equals("Nat.succ")) {
-            if (++successors > 2 || ++depth > 32) return -1;
+            successors++;
             at += 2;
         }
         if (at >= items.size()) return -1;
         String arg = items.get(at);
         if (pascal && arg.equals("(")) {
-            if (depth >= 32 || at + 4 >= items.size() || !items.get(at + 2).equals("+")
+            if (at + 4 >= items.size() || !items.get(at + 2).equals("+")
                     || !items.get(at + 4).equals(")") || !bound.test(items.get(at + 1))
                     || !bound.test(items.get(at + 3))) return -1;
             at += 4;
@@ -711,19 +729,19 @@ public final class ProofDraft {
     }
 
     // The index cannot escape the lambda or shadow a theorem binder.
-    private static int finiteSum(List<String> items, int at, Set<String> locals, int depth) {
+    private static int finiteSum(List<String> items, int at, Set<String> locals) {
         boolean map = items.get(at).equals("List.map");
         int open = at + (map ? 1 : 2);
-        if (depth >= 32 || open + 7 >= items.size() || !items.get(open).equals("(")
+        if (open + 7 >= items.size() || !items.get(open).equals("(")
                 || !items.get(open + 1).equals("fun")) return -1;
         String index = items.get(open + 2);
-        if (!LOCAL.matcher(index).matches() || locals.contains(index)) return -1;
+        if (!localName(index) || locals.contains(index)) return -1;
         if (map) {
             if (at < 2 || !items.get(at - 2).equals("List.sum") || !items.get(at - 1).equals("(")
                     || !items.subList(open + 3, open + 6).equals(List.of(":", "Nat", "=>"))) return -1;
         } else {
             String acc = items.get(open + 3);
-            if (!items.get(at + 1).equals("0") || !LOCAL.matcher(acc).matches() || locals.contains(acc)
+            if (!items.get(at + 1).equals("0") || !localName(acc) || locals.contains(acc)
                     || acc.equals(index) || !items.subList(open + 4, open + 7).equals(List.of("=>", acc, "+"))) return -1;
         }
         int nested = 0;
@@ -732,19 +750,19 @@ public final class ProofDraft {
             String token = items.get(i);
             if (pascalHead(items, i)) {
                 if (!operand) return -1;
-                i = pascal(items, i, name -> locals.contains(name) || index.equals(name), depth + 1 + nested);
+                i = pascal(items, i, name -> locals.contains(name) || index.equals(name));
                 if (i < 0) return -1;
                 operand = false;
             } else if (token.equals("(")) {
                 nested++;
-                if (!operand || depth + 1 + nested > 32) return -1;
+                if (!operand) return -1;
             } else if (token.equals(")")) {
                 if (operand) return -1;
                 if (nested == 0) {
-                    if (!map) return naturalIndex(items, i + 1, locals::contains, depth, false);
+                    if (!map) return naturalIndex(items, i + 1, locals::contains, false);
                     if (i + 2 >= items.size() || !items.get(i + 1).equals("(")
                             || !items.get(i + 2).equals("List.range")) return -1;
-                    int end = naturalIndex(items, i + 3, locals::contains, depth + 1, false);
+                    int end = naturalIndex(items, i + 3, locals::contains, false);
                     return end >= 0 && end + 2 < items.size() && items.get(end + 1).equals(")")
                             && items.get(end + 2).equals(")") ? end + 1 : -1;
                 }
@@ -822,7 +840,7 @@ public final class ProofDraft {
                 var step = frame.step().matcher(text);
                 check(i > frame.marker() + 1 && line.indent() == frame.indent() && step.matches(), row, Issue.INDUCTION);
                 scope.rewind(frame.mark());
-                for (int j = 1; j <= step.groupCount(); j++) check(scope.introduce(step.group(j)), row, Issue.INDUCTION);
+                for (int j = 1; j <= step.groupCount(); j++) check(localName(step.group(j)) && scope.introduce(step.group(j)), row, Issue.INDUCTION);
                 boolean unfold = frame.unfold();
                 if (frame.step() == SUCCESSOR) {
                     induction.put(step.group(1), SUCCESSOR);
@@ -912,7 +930,7 @@ public final class ProofDraft {
         if (SIMPLE.contains(line) || line.equals("apply List.rec")) return null;
         if (line.startsWith("intro ")) {
             for (String name : line.substring(6).split(" ")) {
-                if (!LOCAL.matcher(name).matches()) return TacticIssue.INTRO_NAME;
+                if (!localName(name)) return TacticIssue.INTRO_NAME;
                 if (!scope.introduce(name)) return TacticIssue.INTRO_DUPLICATE;
             }
             return null;
@@ -931,7 +949,7 @@ public final class ProofDraft {
                 if (reference(ref, locals, earlier)) continue;
                 String[] words = ref.split(" ", -1);
                 if (!rewrite) return TacticIssue.SIMP;
-                if (words.length < 2 || words.length > 4 || !(LEMMAS.contains(words[0]) || earlier.test(words[0])))
+                if (words.length < 2 || !(LEMMAS.contains(words[0]) || earlier.test(words[0])))
                     return TacticIssue.REWRITE;
                 for (int i = 1; i < words.length; i++) {
                     if (!locals.contains(words[i]) && !NUMBER.matcher(words[i]).matches())

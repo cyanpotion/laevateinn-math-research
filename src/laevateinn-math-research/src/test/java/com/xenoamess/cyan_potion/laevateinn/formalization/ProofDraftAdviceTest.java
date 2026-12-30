@@ -44,7 +44,7 @@ class ProofDraftAdviceTest {
 
     @Test void diagnosesTheFirstFailureWithoutQuotingAnyInput() throws IOException {
         repair(ADD, GENERIC, "rfl", "Private.command", "casesPrivate z88", "constructorPrivate", "inductionPrivate");
-        repair(INTRO, "intro 名称无效", "intro h\nexact h", "intro", "intro Private", "intro hhhh", "intro q777");
+        repair(INTRO, "intro 名称无效", "intro h\nexact h", "intro", "intro Private", "intro sorry", "intro by");
         repair(INTRO, "intro 名称重复", "intro h\nexact h", "intro q77", "intro z88 z88");
         repair(ADD, "首项引用无效", "exact Nat.add_zero q77", "exact Private.unknown q77", "apply z88", "exact");
         repair(ADD, "表达式无效", "apply Nat.add_zero", "exact Nat.add_zero z88", "apply Nat.add_zero (q77",
@@ -52,7 +52,7 @@ class ProofDraftAdviceTest {
         repair(ADD, "simp 参数无效", "simp only [Nat.add_zero]", "simp [Private.secret]", "simp only [Nat.add_zero q77]",
                 "simp [← Nat.add_zero]", "simp [Nat.add_zero,]", "simp[Nat.add_zero]", "simp only");
         repair(ADD, "rw 参数无效", "rw [Nat.add_zero q77]", "rw [Private.secret]", "rw [Nat.add_zero z88]",
-                "rw [Nat.add_zero q77 1 2 3]", "rw [Nat.add_zero (q77)]", "rw [q77 1]", "rw[Nat.add_zero]", "rw");
+                "rw [Nat.add_zero q77 1 2 bad]", "rw [Nat.add_zero (q77)]", "rw [q77 1]", "rw[Nat.add_zero]", "rw");
     }
 
     @Test void rejectedWrappersAndLineFormatsHaveFixedAdvice() throws IOException {

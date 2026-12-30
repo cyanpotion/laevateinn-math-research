@@ -192,9 +192,15 @@ class ProofDraftTest {
     }
 
     @Test void retainsGrammarChecksWithoutPerDraftLineAndTargetLimits() {
-        for (String tooBig : List.of(": " + "1".repeat(19),
-                ": " + "(".repeat(33) + "True" + ")".repeat(33), ": " + "True ∧ ".repeat(256) + "True")) {
-            assertThrows(IOException.class, () -> ProofDraft.assemble(List.of(A), one(tooBig, "rfl")));
+        String numeral = "1".repeat(200);
+        assertAccepted(1, "T", ": " + numeral + " = " + numeral, "rfl");
+        assertAccepted(1, "T", ": " + "(".repeat(20_000) + "True" + ")".repeat(20_000), "trivial");
+        assertAccepted(1, "T", ": " + "True ∧ ".repeat(2048) + "True", "simp");
+        assertAccepted(1, "T", "(longIndex1234 : Nat) : longIndex1234 = longIndex1234",
+                "exact Eq.refl " + "(".repeat(300) + "longIndex1234" + ")".repeat(300));
+        for (String name : List.of("sorry", "admit", "by", "unsafe", "theorem", "run_tac", "true")) {
+            assertThrows(IOException.class, () -> ProofDraft.assemble(List.of(A),
+                    one("(" + name + " : True) : True", "exact " + name)));
         }
         assertAccepted(1, "T", ": " + " ".repeat(4096) + "True", "trivial");
         assertAccepted(1, "T", STATEMENT, "symm\n".repeat(20_000) + "rfl");

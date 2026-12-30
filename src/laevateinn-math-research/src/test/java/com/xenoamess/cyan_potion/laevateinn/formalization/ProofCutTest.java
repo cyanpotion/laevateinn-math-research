@@ -74,18 +74,16 @@ class ProofCutTest {
         assertTrue(ProofDraft.instructions().contains("List.take 1 (List.drop i w) = List.cons false List.nil"));
     }
 
-    @Test void nestedSlicesRetainTheExpressionDepthAndTokenLimits() throws IOException {
+    @Test void nestedSlicesStillCheckTheWholeExpression() throws IOException {
         String term = "List.take 1 (List.drop (List.length l + 1) " + STITCH + ")";
-        assemble(ARGS + "(".repeat(29) + term + ")".repeat(29) + " = " + term, "rfl");
-        assertThrows(ProofDraft.InvalidDeclaration.class, () ->
-                assemble(ARGS + "(".repeat(30) + term + ")".repeat(30) + " = " + term, "rfl"));
+        assemble(ARGS + "(".repeat(100) + term + ")".repeat(100) + " = " + term, "rfl");
         for (int i = "List.take".length(); i < term.length(); i++) {
             String partial = term.substring(0, i);
             assertThrows(ProofDraft.InvalidDeclaration.class, () -> assemble(ARGS + partial, "rfl"), partial);
         }
         String oversized = ARGS + ("List.length (List.take i w) + ").repeat(78) + "0 = 0";
-        assertTrue(oversized.length() < 4096);
-        assertThrows(ProofDraft.InvalidDeclaration.class, () -> assemble(oversized, "rfl"));
+        assemble(oversized, "rfl");
+        assertThrows(ProofDraft.InvalidDeclaration.class, () -> assemble(oversized + " +", "rfl"));
     }
 
     private static Formalization.Inventory prepare(Path root) throws IOException {

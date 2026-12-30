@@ -91,8 +91,10 @@ class ProofChoiceTest {
             var indices = INDICES.replace("(Option.some true)", value).replace("j", "hix");
             assemble(args + indices + " ≤ List.length p", "simp");
         }
+        assemble(args + INDICES.replace("j", "unbounded") + " ≤ List.length p", "simp");
         for (String invalid : List.of(
-                INDICES.replace("j", "i"), INDICES.replace("j", "unbounded"),
+                INDICES.replace("j", "i"), INDICES.replace("j", "sorry"),
+                INDICES.replace("getD p j", "getD p unbounded"),
                 INDICES.replace("getD p j", "getD q j"), INDICES.replace("getD p j", "getD p i"),
                 INDICES.replace("length p", "length q"), INDICES.replace("length p", "length j"),
                 INDICES.replace("length p", "length (List.reverse p)"),
@@ -110,23 +112,20 @@ class ProofChoiceTest {
         assertThrows(ProofDraft.InvalidDeclaration.class, () -> assemble(args + INDICES + " = 0", "exact j"));
     }
 
-    @Test void templatesRespectDepthAndTokenLimitsAndRejectTruncation() throws IOException {
+    @Test void templatesAllowLongExpressionsAndRejectTruncation() throws IOException {
         var args = PREFIX + ": List.length ";
         var plain = INDICES.substring(1, INDICES.length() - 1);
         var mapped = "List.map Option.some " + INDICES;
         for (String term : List.of(plain, mapped)) {
-            int depth = term.equals(plain) ? 30 : 29;
-            assemble(args + "(".repeat(depth) + term + ")".repeat(depth) + " = 0", "simp");
-            assertThrows(ProofDraft.InvalidDeclaration.class, () ->
-                    assemble(args + "(".repeat(depth + 1) + term + ")".repeat(depth + 1) + " = 0", "simp"));
+            assemble(args + "(".repeat(80) + term + ")".repeat(80) + " = 0", "simp");
             for (int i = term.indexOf(' '); i < term.length(); i++) {
                 String partial = term.substring(0, i);
                 assertThrows(ProofDraft.InvalidDeclaration.class, () -> assemble(args + partial, "simp"), partial);
             }
         }
         String oversized = args + INDICES + (" + List.length " + INDICES).repeat(17) + " = 0";
-        assertTrue(oversized.length() < 4096);
-        assertThrows(ProofDraft.InvalidDeclaration.class, () -> assemble(oversized, "simp"));
+        assemble(oversized, "simp");
+        assertThrows(ProofDraft.InvalidDeclaration.class, () -> assemble(oversized + " + unknown", "simp"));
     }
 
     @Test void lookupNeedsACompleteListIndexAndDefault() throws IOException {

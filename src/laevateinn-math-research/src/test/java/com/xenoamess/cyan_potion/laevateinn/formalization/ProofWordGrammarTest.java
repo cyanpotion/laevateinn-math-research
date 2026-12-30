@@ -43,7 +43,7 @@ class ProofWordGrammarTest {
             reject(statement.replace(FIB, invalid));
         reject(statement.replace("Nat", "Bool"));
         reject("(n : Nat) (h : " + FIB + " = 1) : n = n");
-        reject("(n : Nat) : " + "(".repeat(32) + FIB + ")".repeat(32) + " = 1");
+        parse("Words.test", "(n : Nat) : " + "(".repeat(60) + FIB + ")".repeat(60) + " = " + FIB, "rfl");
         assertThrows(IOException.class, () -> parse("MathCoreV1.words", statement, "rfl"));
     }
 

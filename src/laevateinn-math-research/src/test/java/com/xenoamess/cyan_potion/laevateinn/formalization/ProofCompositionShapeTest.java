@@ -52,10 +52,12 @@ class ProofCompositionShapeTest {
         assertEquals(PARAMETERS + expression, parse(expression).statement());
     }
 
-    @Test void redundantGroupingCountsTowardsTheDepthLimit() throws IOException {
-        String term = "(".repeat(30) + ENCODE + ")".repeat(30);
+    @Test void redundantGroupingKeepsTheScopeAndOriginalText() throws IOException {
+        String term = "(".repeat(4096) + ENCODE + ")".repeat(4096);
         parse("(" + term + ")" + PARTS);
-        assertThrows(InvalidDeclaration.class, () -> parse("((" + term + "))" + PARTS));
+        String claim = "((" + term + "))" + PARTS;
+        assertEquals(PARAMETERS + claim, parse(claim).statement());
+        assertThrows(InvalidDeclaration.class, () -> parse(claim.replace(" w)", " z)")));
     }
 
     @Test void groupingCannotIntroduceNewNamesFunctionsOrDomains() {

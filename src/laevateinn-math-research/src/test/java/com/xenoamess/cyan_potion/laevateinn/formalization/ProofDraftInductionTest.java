@@ -208,7 +208,7 @@ class ProofDraftInductionTest {
         assertTrue(ProofDraft.instructions().contains("多次或嵌套归纳"));
     }
 
-    @Test void pascalOnlyAcceptsTheClosedRecurrenceWithScopedIndices() {
+    @Test void pascalOnlyAcceptsTheClosedRecurrenceWithScopedIndices() throws IOException {
         String choose = "(Nat.rec (fun x : Nat => Nat.casesOn x 1 (fun _ => 0)) "
                 + "(fun _ f x => Nat.casesOn x 1 (fun y => f y + f (Nat.succ y))) n k : Nat)";
         assertTrue(ProofDraft.instructions().contains(choose));
@@ -216,14 +216,23 @@ class ProofDraftInductionTest {
                 choose.replace("=> f y", "=> f n"), choose.replace("n k :", "n _ :"),
                 choose.replace("n k :", "(n + x) k :"), choose.replace("n k :", "(n + k) z :"),
                 choose.replace("n k :", "(Nat.succ n k :"), choose.replace(" : Nat)", " : Int)"),
-                choose.repeat(12), "(".repeat(29) + choose + ")".repeat(29), "Nat.casesOn n 1 (fun _ => 0)")) {
+                (choose + " + ").repeat(11) + choose.replace("n k :", "n unknown :"),
+                "Nat.casesOn n 1 (fun _ => 0)")) {
             invalid("(n k : Nat) : " + term + " = n", "rfl");
         }
         String sum = "(Nat.rec 0 (fun i s => s + " + choose.replace("n k :", "n i :") + ") (Nat.succ n) : Nat)";
         for (String term : List.of(sum.replace("n i :", "n s :"), sum.replace("(Nat.succ n)", "(Nat.succ i)"),
-                sum.replace("(Nat.succ n)", "(Nat.succ (Nat.succ (Nat.succ n)))"), sum + " + i",
+                sum + " + i",
                 "List.sum (List.map (fun i : Nat => i) (List.range (Nat.succ i)))")) {
             invalid("(n : Nat) : " + term + " = n", "rfl");
+        }
+        String deep = "(".repeat(90) + choose + ")".repeat(90);
+        String upper = "(Nat.succ ".repeat(50) + "n" + ")".repeat(50);
+        String nested = sum.replace("(Nat.succ n)", upper);
+        String term = "Nat.rec 0 (fun i s => s + " + "(".repeat(60) + "i" + ")".repeat(60) + ") n";
+        for (String expr : List.of(deep, nested, term, "Nat.succ " + choose, (choose + " + ").repeat(11) + choose)) {
+            var row = new Declaration("T", "(n k : Nat) : " + expr + " = " + expr, "rfl");
+            assertEquals(row, ProofDraft.assemble(List.of("T"), JSON.valueToTree(List.of(row))).declarations().getFirst());
         }
         for (int i = 1; i < choose.length(); i++) {
             invalid("(n k : Nat) : " + choose.substring(0, i), "rfl");
@@ -236,7 +245,7 @@ class ProofDraftInductionTest {
                 "Nat.rec 0 (fun i s => s * i) n", "Nat.rec 0 (fun i s => s + s) n",
                 "Nat.rec 0 (fun i s => s + i - 1) n", "Nat.rec 0 (fun i s => s + i) i",
                 "Nat.rec 0 (fun i s => s + (by sorry)) n", "Nat.rec 0 (fun i s => s + i) n + s",
-                "Nat.rec 0 (fun i s => s + " + "(".repeat(32) + "i" + ")".repeat(32) + ") n",
+                "Nat.rec 0 (fun i s => s + " + "(".repeat(32) + "z" + ")".repeat(32) + ") n",
                 "List.map (fun i : Nat => i) (List.range n)", "List.sum (List.map (fun i => i) (List.range n))",
                 "List.sum (List.map (fun i : Nat => i) (List.range n) + n)",
                 "List.sum (List.map (fun i : Nat => i) (List.range n)) + i",
@@ -248,7 +257,7 @@ class ProofDraftInductionTest {
 
     @Test void rewriteAndSimplificationNeverAcceptArbitraryTermsOrCommands() {
         for (String line : List.of("run_tac", "rfl; sorry", "exact sorry", "rw [← ih, *]", "rw [Nat.two_mul (by sorry)]",
-                "rw [Nat.succ_mul k unknown]", "rw [Nat.add_assoc k k k k]", "rw [Nat.two_mul k]\n#eval 0",
+                "rw [Nat.succ_mul k unknown]", "rw [Nat.add_assoc k k k z]", "rw [Nat.two_mul k]\n#eval 0",
                 "simp only [*, ih]", "simp only [← ih]", "simp only [Nat.add_assoc,]", "simp only [ih] at *")) {
             invalid("(n : Nat) : n = n", "induction n with\n| zero => rfl\n| succ k ih => " + line);
         }
