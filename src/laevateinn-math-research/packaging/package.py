@@ -25,6 +25,7 @@ import prepare_font
 import sync_public_rules as rules
 
 MODULE = "laevateinn-math-research"
+AGPL_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
 STEAM_CLIENT = "steamworks4j-1.10.0.jar"
 STEAM_CLIENT_SHA256 = "2da3d053f0405b6aeb68f94ab281f8eb827e7a9fc66230b7efb077be8aec2d64"
 STEAM_JAVA = "steamworks4j-1.10.0-java.jar"
@@ -231,10 +232,8 @@ def stage_source_han(stage, source):
 
 
 def game_license(stage):
-    copy(ROOT / "LICENSE", stage / "LICENSE")
-    name = "licenses/GPL-3.0.txt"
-    if digest(copy(HERE / name, stage / name)) != "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986":
-        raise ValueError("Unexpected GPLv3 license text.")
+    if digest(copy(ROOT / "LICENSE", stage / "LICENSE")) != AGPL_SHA256:
+        raise ValueError("Unexpected AGPL-3.0-only game license.")
 
 
 def public_assets(stage, source_han_font):
@@ -275,7 +274,9 @@ def game_jar(source, stage, platform):
     name = "app/laevateinn.jar"
     with ZipFile(copy(source, stage / name)) as jar:
         metadata = f"META-INF/maven/com.xenoamess.cyan_potion/{MODULE}"
-        assets = {*MUSIC, *EXPRESSIONS, *TOPIC_CARDS, *DISCARD_CARDS, "META-INF/MANIFEST.MF", "META-INF/LICENSE",
+        notices = {"META-INF/LICENSE": ROOT / "LICENSE",
+                   "META-INF/NOTICE": GAME / "src/main/resources/META-INF/NOTICE"}
+        assets = {*MUSIC, *EXPRESSIONS, *TOPIC_CARDS, *DISCARD_CARDS, "META-INF/MANIFEST.MF", *notices,
                   metadata + "/pom.properties", metadata + "/pom.xml", "art/studio.png", "story/prologue.json",
                   "log4j.properties", PINS}
         files = [item.filename for item in jar.infolist() if not item.is_dir()]
@@ -285,8 +286,13 @@ def game_jar(source, stage, platform):
             raise ValueError("Missing topic-card sheets in game jar: " + ", ".join(sorted(missing)))
         if missing := DISCARD_CARDS.difference(files):
             raise ValueError("Missing discard cards in game jar: " + ", ".join(sorted(missing)))
+        for entry, path in notices.items():
+            expected = codex.checked_path(path, directory=False).read_bytes()
+            if (entry not in files or not expected.strip() or jar.getinfo(entry).file_size != len(expected)
+                    or jar.read(entry) != expected):
+                raise ValueError(f"Missing or changed {entry} in game jar.")
         if not assets.issubset(files) or MAIN.replace(".", "/") + ".class" not in files:
-            raise ValueError("Expected the built desktop game jar with its art, story, license and Codex pins.")
+            raise ValueError("Expected the built desktop game jar with its art, story and Codex pins.")
         if any(WORKSPACE_ENTRY.search(name) for name in jar.namelist()) or len(set(files)) != len(files) or any(
                 entry not in assets and not re.fullmatch(r"com/xenoamess/cyan_potion/laevateinn/[\w$/-]+\.class", entry)
                 for entry in files):

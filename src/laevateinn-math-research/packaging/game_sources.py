@@ -7,7 +7,8 @@ import re
 import subprocess
 import sys
 import tempfile
-from zipfile import ZipFile, ZipInfo
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile, ZipInfo
 
 HERE = Path(__file__).absolute().parent
 ROOT = HERE.parents[2]
@@ -18,6 +19,10 @@ import sync_public_rules as rules
 NAME = "Laevateinn-game-sources.zip"
 GAME = "src/laevateinn-math-research"
 ENGINE = "engine/cyan_potion"
+NOTICE = f"{GAME}/src/main/resources/META-INF/NOTICE"
+AGPL_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+LEGACY_SHA256 = "1ce2466b71ebe0ac66796fb89fa64c3f3ea1eff0b63d948912670057a47a7a43"
+JAR_POM = "META-INF/maven/com.xenoamess.cyan_potion/laevateinn-math-research/pom.xml"
 GAME_FILES = (
     "LICENSE", "lombok.config", "mvnw", "mvnw.cmd", ".mvn/wrapper/maven-wrapper.properties",
     "scripts/build-laevateinn.ps1", "scripts/package-laevateinn.ps1", "scripts/laevateinn-paths.ps1",
@@ -50,7 +55,7 @@ ENGINE_FILES = (
 SUBTREES = {
     f"{GAME}/src/main/java": r"[\w/-]+\.java",
     f"{GAME}/src/main/resources": r"art/[\w/-]+\.png|laevateinn/music/\w+\.wav|story/prologue\.json"
-                                  r"|codex-[\d.]+\.properties|log4j\.properties",
+                                  r"|codex-[\d.]+\.properties|log4j\.properties|META-INF/NOTICE",
     f"{GAME}/docs/art": r"[\w/-]+\.(?:md|png|css|js|html)",
     **{f"{GAME}/packaging/{folder}": r"(?:[\w./+-]+/)?(?:\.gitattributes|[\w.+-]+\.(?:md|txt|java|tsv|toml)"
                                      r"|SOURCES\.json|[\w-]*LICENSE[\w-]*|COPYING|NOTICE|BSD-3Clause)"
@@ -140,7 +145,9 @@ with tempfile.TemporaryDirectory(dir=target) as folder:
 '''
 
 
-def readme(commit, engine):
+def readme(commit, engine, agpl):
+    licenses = (f"游戏采用 [AGPL-3.0-only](LICENSE)，版权声明见 [NOTICE]({NOTICE})。\n"
+                if agpl else "游戏许可见 [LICENSE](LICENSE)，")
     return f"""# Lævateinn 游戏与 Cyan Potion 源码
 
 - [游戏提交 {commit}](https://github.com/xenoamess-s-civilization/xenoamess-s-civilization/tree/{commit})
@@ -157,7 +164,7 @@ def readme(commit, engine):
 并复核 SHA-256。临时副本用完即清理，保留 Maven 产物。请只在已核验来源的包中执行脚本。
 
 打包另需 Python 3.11+ 和平台运行库等输入，见 [{GAME}/packaging/README.md]({GAME}/packaging/README.md)。
-游戏许可见 [LICENSE](LICENSE)，引擎许可见 [{ENGINE}/LICENSE]({ENGINE}/LICENSE)，
+{licenses}引擎许可见 [{ENGINE}/LICENSE]({ENGINE}/LICENSE)，
 画面与声音见[素材记录]({GAME}/docs/asset-provenance.md)。第三方组件保留各自声明与许可。
 
 根 pom.xml 只聚合发行所用模块。本页、根 pom.xml、verify_rebuild.py 和 RUNTIME.sha256 由附包工具生成，
@@ -244,6 +251,37 @@ def runtime(platform):
     return ("\n".join(rows) + "\n").encode()
 
 
+def check_game_license(commit, jar_path):
+    """Use the release commit's POM, even if the current checkout has since changed licenses."""
+    paths = ("LICENSE", f"{GAME}/pom.xml")
+    files = {name: data for name, _, data in sources(ROOT, commit, paths, (NOTICE,))}
+    pom = files[f"{GAME}/pom.xml"]
+    try:
+        project = ElementTree.fromstring(pom)
+    except ElementTree.ParseError as exc:
+        raise ValueError("Invalid game POM.") from exc
+    names = [item.text for item in project.findall("{*}licenses/{*}license/{*}name")]
+    if project.findtext("{*}properties/{*}module.license.directory") != "${project.basedir}/../..":
+        raise ValueError("Expected the game POM to reference the root license.")
+    checksum = hashlib.sha256(files["LICENSE"]).hexdigest()
+    expected = {JAR_POM: pom, "META-INF/LICENSE": files["LICENSE"]}
+    if names == ["AGPL-3.0-only"] and checksum == AGPL_SHA256:
+        if b"SPDX-License-Identifier: AGPL-3.0-only" not in files.get(NOTICE, b"").splitlines():
+            raise ValueError("Missing or inconsistent game META-INF/NOTICE.")
+        expected["META-INF/NOTICE"] = files[NOTICE]
+    elif names != ["GPL-3.0-or-later"] or checksum != LEGACY_SHA256 or NOTICE in files:
+        raise ValueError("Inconsistent game license files or unsupported POM declaration.")
+    # runtime() already verified that both platforms have the same game JAR.
+    with ZipFile(local.checked_path(jar_path, directory=False)) as jar:
+        if NOTICE not in files and "META-INF/NOTICE" in jar.namelist():
+            raise ValueError("Unexpected game META-INF/NOTICE in a legacy JAR.")
+        for name, data in expected.items():
+            if (jar.namelist().count(name) != 1 or jar.getinfo(name).file_size != len(data)
+                    or jar.read(name) != data):
+                raise ValueError(f"Game JAR differs from the release commit: {name}")
+    return NOTICE in files
+
+
 def write(stream, commit, windows, linux):
     engine = engine_commit(commit)
     note = local.checked_path(windows.parent / "SOURCE-MATERIALS.md", directory=False).read_text("utf-8")
@@ -253,6 +291,7 @@ def write(stream, commit, windows, linux):
     hashes = runtime(windows)
     if runtime(linux) != hashes:
         raise ValueError("Windows and Linux need the same game and engine JARs.")
+    agpl = check_game_license(commit, windows / "app/laevateinn.jar")
     with ZipFile(stream, "w") as archive:
         def add(path, data, mode=0o100644):
             info = ZipInfo(path)
@@ -260,7 +299,7 @@ def write(stream, commit, windows, linux):
             info.external_attr = mode << 16
             archive.writestr(info, data)
 
-        add("README.md", readme(commit, engine))
+        add("README.md", readme(commit, engine, agpl))
         add("RUNTIME.sha256", hashes)
         add("pom.xml", POM)
         add("verify_rebuild.py", VERIFY_REBUILD)
@@ -308,5 +347,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError) as failure:
+    except (OSError, ValueError, BadZipFile) as failure:
         sys.exit(f"Game source preparation failed: {failure}")

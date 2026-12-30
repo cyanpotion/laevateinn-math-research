@@ -230,8 +230,10 @@ paper_lessons_learned 分别复制到新安装目录下的同名位置，核对�
 SHA256SUMS 列出初始文件摘要，licenses/dependencies.tsv 索引随包依赖及许可。
 部分依赖另附源码包和许可，见 licenses/dependencies/SOURCES.md。
 同目录下的 SOURCES.tsv 列出各版本的源码地址、运行库与源码包的 SHA-256。
-本游戏的许可声明见 LICENSE。该声明引用的 GNU 通用公共许可证第 3 版
-英文全文见 licenses/GPL-3.0.txt，原文来自 https://www.gnu.org/licenses/gpl-3.0.txt 。
+本版游戏程序版权归 XenoAmess 所有，采用 GNU Affero 通用公共许可证第 3 版
+（AGPL-3.0-only）。英文全文见发行目录下的 LICENSE 和 app/laevateinn.jar
+内的 META-INF/LICENSE，版权声明见同一 JAR 内的 META-INF/NOTICE。
+随附第三方组件各自适用其原有许可。
 Cyan Potion 许可见 licenses/cyan_potion/LICENSE。
 游戏源码 https://github.com/xenoamess-s-civilization/xenoamess-s-civilization
 窗口与音频使用 LWJGL 3.4.3 原生库。各组件的许可和来源见 licenses/lwjgl/SOURCES.md。

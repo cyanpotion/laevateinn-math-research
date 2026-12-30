@@ -10,7 +10,7 @@ const controlled = new Set([...roots, ...top].map(name => name.toLowerCase()));
 const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
 const codexBinary = `${codexRoot}/bin/codex.exe`;
-const gplText = 'licenses/GPL-3.0.txt';
+const agplSha256 = '0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0';
 const proggyNotices = ['licenses/font/ProggyClean-LICENSE.txt', 'licenses/font/ProggyClean-SOURCES.md'];
 // Pin this checkout's catalog. A release cannot supply its own policy.
 const lwjglIndex = 'licenses/lwjgl/SOURCES.json';
@@ -45,6 +45,8 @@ for (const [artifact, record] of Object.entries(JSON.parse(supplementalBytes))) 
 }
 // Only the old side of an upgrade may use one of these previously verified Windows inventories.
 const priorWindows = new Set([
+  'daef8f668d0be421be20d782557e5cec8e378e28ee9048e81dcd967f2185f687', // 00e3aa39e
+  '8f45466cd8c517b6777f5dff8cee7a80a6802fb37b84dc542514d3be2bdbfb55', // 02e70306e
   'f384c1bd69d2b1b3e28d835a0fdfa66a2772c6df157c7b0794b4c57609f0c6fc', // 3fd281e06
   '6f1e9f6f393a913b0a399a8308278b389cda5bec637f3e5940ea5a2a88b71b17', // 4a0255109
   '1c0f05206e0f62a6490ff11edf6be24be18066214fcff5b6bf7a294d71841d89', // 0ecdfafdd
@@ -86,7 +88,7 @@ const minimumModules = ['java.base', 'java.desktop', 'java.management', 'java.ne
 const javaNotices = module => ['LICENSE', 'ASSEMBLY_EXCEPTION', 'ADDITIONAL_LICENSE_INFO']
   .map(name => `runtime/java/legal/${module}/${name}`);
 const commonFiles = [
-  'LICENSE', gplText, 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
+  'LICENSE', 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
   ...steamNotices, ...supplementalFiles.keys(),
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE', ...proggyNotices,
   'licenses/font/source-han-sans/url.txt', 'licenses/font/source-han-sans/SOURCES.md', 'licenses/script/LWJGL3/url.txt',
@@ -182,6 +184,8 @@ function parseInventory(text, platform, legacy) {
       assert.ok(part && !part.startsWith('.') && !part.endsWith('.')
         && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part), 'Invalid release path segment');
     }
+    // Only a pinned pre-AGPL upgrade source can include the old standalone GPL text.
+    if (legacy && name === 'licenses/GPL-3.0.txt') required.add(name);
     assert.ok(required.has(name) || lwjglFiles.has(name) || (optionalFile(name, platform) && !parts.some(privateName)),
       'Unexpected release path at SHA256SUMS line ' + (index + 1));
     const key = name.toLowerCase();
@@ -210,7 +214,6 @@ function parseInventory(text, platform, legacy) {
   // Previously verified upgrade sources may have a subset of today's notices.
   // Check allowed paths before relaxing presence checks for these pinned manifests.
   if (legacy) {
-    required.delete(gplText);
     for (const name of supplementalFiles.keys()) required.delete(name);
     required.delete('licenses/runtime/WINDOWS-CRT.md');
     for (const name of codexRustNotices) required.delete('licenses/codex/' + name);
@@ -220,8 +223,7 @@ function parseInventory(text, platform, legacy) {
     assert.notEqual(hashes.get(name), empty, 'Empty required release file: ' + name);
   }
   if (!legacy) {
-    assert.equal(hashes.get(gplText), '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986',
-      'Unexpected GPLv3 license text');
+    assert.equal(hashes.get('LICENSE'), agplSha256, 'Unexpected AGPL-3.0-only game license');
     for (const [path, hash] of supplementalFiles) {
       assert.equal(hashes.get(path), hash, 'Changed supplemental license file: ' + path);
     }

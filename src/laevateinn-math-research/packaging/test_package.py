@@ -39,15 +39,15 @@ class PackageTest(unittest.TestCase):
                          "D:/workspace/game-old/release", "Z:cyan_potion/tmp", "//server/share/cyan_potion/tmp"):
                 self.assertFalse(package.project_directory(Path(name)), name)
 
-    def test_game_license_keeps_repository_notice_and_requires_unmodified_gpl_text(self):
+    def test_game_license_requires_unmodified_agpl_text_without_a_second_copy(self):
         original = self.root / "input"
         package.game_license(original)
-        self.assertEqual((package.ROOT / "LICENSE").read_bytes(), (original / "LICENSE").read_bytes())
-        text = original / "licenses/GPL-3.0.txt"
-        self.assertEqual((package.HERE / "licenses/GPL-3.0.txt").read_bytes(), text.read_bytes())
-        with patch.object(package, "HERE", original):
+        text = original / "LICENSE"
+        self.assertEqual([text], list(original.iterdir()))
+        self.assertEqual((package.ROOT / "LICENSE").read_bytes(), text.read_bytes())
+        with patch.object(package, "ROOT", original):
             text.write_bytes(text.read_bytes()[:-1])
-            with self.assertRaisesRegex(ValueError, "Unexpected GPLv3 license text"):
+            with self.assertRaisesRegex(ValueError, "Unexpected AGPL-3.0-only game license"):
                 package.game_license(self.root / "changed")
             text.unlink()
             with self.assertRaises(FileNotFoundError):
@@ -319,7 +319,9 @@ class PackageTest(unittest.TestCase):
                 self.assertEqual(font.read_bytes(), (output / package.FONT).read_bytes())
                 sums = (output / "SHA256SUMS").read_text("utf-8")
                 self.assertNotIn(".ttc", sums)
-                for relative in ("LICENSE", "licenses/GPL-3.0.txt", package.FONT, "licenses/font/source-han-sans/LICENSE",
+                self.assertNotIn("licenses/GPL-3.0.txt", sums)
+                self.assertIn("AGPL-3.0-only", (output / "README.txt").read_text("utf-8"))
+                for relative in ("LICENSE", package.FONT, "licenses/font/source-han-sans/LICENSE",
                                  "licenses/font/source-han-sans/SOURCES.md"):
                     self.assertIn(f"{package.digest(output / relative)}  {relative}\n", sums)
                 self.assertIn(package.digest(output / "licenses/font/source-han-sans/LICENSE"), index)
@@ -661,7 +663,9 @@ class PackageTest(unittest.TestCase):
         resources = package.GAME / "src/main/resources"
         metadata = f"META-INF/maven/com.xenoamess.cyan_potion/{package.MODULE}"
         files = {package.MAIN.replace(".", "/") + ".class": b"", "META-INF/MANIFEST.MF": b"",
-                 "META-INF/LICENSE": b"", metadata + "/pom.properties": b"version=1",
+                 "META-INF/LICENSE": (package.ROOT / "LICENSE").read_bytes(),
+                 "META-INF/NOTICE": (resources / "META-INF/NOTICE").read_bytes(),
+                 metadata + "/pom.properties": b"version=1",
                  metadata + "/pom.xml": b"", "story/prologue.json": b"{}", "log4j.properties": b"",
                  package.PINS: (resources / package.PINS).read_bytes()}
         files.update(dict.fromkeys(package.MUSIC, self.silent_wav(1)))
@@ -673,6 +677,21 @@ class PackageTest(unittest.TestCase):
                 if name != omit:
                     jar.writestr(name, data)
         return source
+
+    def test_game_jar_requires_the_exact_license_and_copyright_notice(self):
+        source = self.game_jar()
+        for platform in ("windows", "linux"):
+            self.assertEqual(("app/laevateinn.jar", "1"),
+                             package.game_jar(source, self.root / platform, platform))
+        with ZipFile(source) as jar:
+            notices = {entry: jar.read(entry) for entry in ("META-INF/LICENSE", "META-INF/NOTICE")}
+        for entry, original in notices.items():
+            changed = bytes([original[0] ^ 1]) + original[1:]
+            for case, options in (("missing", {"omit": entry}), ("changed", {"override": {entry: changed}})):
+                with self.subTest(entry=entry, case=case), tempfile.TemporaryDirectory(dir=self.root) as stage:
+                    source = self.game_jar(**options)
+                    with self.assertRaisesRegex(ValueError, entry):
+                        package.game_jar(source, Path(stage), "windows")
 
     def test_checks_all_six_builtin_wav_files(self):
         for track in package.MUSIC:

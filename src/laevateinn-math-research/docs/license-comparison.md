@@ -1,4 +1,6 @@
-# 游戏源码许可怎么选
+# 游戏源码许可比较（历史方案）
+
+**现行决定**　全部游戏采用 [AGPL-3.0-only](../../../LICENSE)。下文记录当初按禁止商用这一目标所做的比较。非商业许可及配套 Steam 草案均未采用。
 
 [发行方案](distribution-license.md) · [非商业源码许可草案](noncommercial-draft.md) · [Steam 条款草案](steam-eula-draft.md)
 
@@ -38,7 +40,7 @@
 
 ## 生效前的实际限制
 
-1. 核清授权。现有模块为 GPL-3.0-or-later。此前已合法取得的 GPL 权利继续有效，第三方仍可基于旧版本开发。双许可若给所有人同时提供 GPL，仍可选择 GPL。若要逐案例外，只对经批准者另签商业许可。
+1. 核清授权。对比时的模块为 GPL-3.0-or-later。此前已合法取得的 GPL 权利继续有效，第三方仍可基于旧版本开发。双许可若给所有人同时提供 GPL，仍可选择 GPL。若要逐案例外，只对经批准者另签商业许可。
 2. 划清文件范围。独立引擎、随包的 Codex、Java 及其他依赖沿用各自条款。现有[图标来源记录](asset-provenance.md)未能确认早期作者，不能仅凭文件在仓库里就把它列为自有素材。
 3. 核对对外说明。GitHub 公开时遵守[平台关于查看和派生复制的条款](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)。Steam 免费与订阅接入是两项独立决定。[OpenAI 官方文档](https://developers.openai.com/siwc/token-sharing-open-source)没有在该页明确列出上述非商业许可，不能仅凭免费或公开源码断言适用。两条游戏通道目前共用游戏授权。
 4. 权利人确认后再生效。草案中的源码交付、按项目判断和玩家成果边界是建议，正式发布前应结合发行地与平台协议进行法律复核。

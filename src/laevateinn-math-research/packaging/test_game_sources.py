@@ -1,5 +1,6 @@
 """Exercise source selection and release binding using two tiny, local Git repositories."""
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import subprocess
@@ -7,10 +8,29 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 sys.path.insert(0, str(Path(__file__).absolute().parent))
 import game_sources as kit
+
+OLD = b"game license"
+NEW = (kit.ROOT / "LICENSE").read_bytes()
+NOTICE = (kit.ROOT / kit.NOTICE).read_bytes()
+
+
+def pom(name):
+    return (f'<project xmlns="http://maven.apache.org/POM/4.0.0"><licenses><license><name>{name}</name>'
+            '</license></licenses><properties><module.license.directory>${project.basedir}/../..'
+            '</module.license.directory></properties></project>').encode()
+
+
+def game_jar(name="GPL-3.0-or-later", license_text=OLD, notice=None):
+    result = BytesIO()
+    with ZipFile(result, "w") as jar:
+        for key, data in ((kit.JAR_POM, pom(name)), ("META-INF/LICENSE", license_text), ("META-INF/NOTICE", notice)):
+            if data is not None:
+                jar.writestr(ZipInfo(key), data)
+    return result.getvalue()
 
 
 def git(root, *args):
@@ -30,7 +50,11 @@ class GameSourcesTest(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.engine = self.repo / kit.ENGINE
         self.java = f"{kit.GAME}/src/main/java"
-        self.enterContext(patch.multiple(kit, ROOT=self.repo, GAME_FILES=("LICENSE", "mvnw", self.java),
+        self.resources = f"{kit.GAME}/src/main/resources"
+        self.enterContext(patch.multiple(kit, ROOT=self.repo,
+                                         LEGACY_SHA256=hashlib.sha256(OLD).hexdigest(),
+                                         GAME_FILES=("LICENSE", "mvnw", f"{kit.GAME}/pom.xml",
+                                                     self.java, self.resources),
                                          ENGINE_FILES=("LICENSE", "src/base/src/main/java")))
         self.engine.mkdir(parents=True)
         for root in (self.repo, self.engine):
@@ -40,7 +64,9 @@ class GameSourcesTest(unittest.TestCase):
         git(self.engine, "add", "LICENSE", "src")
         git(self.engine, "commit", "-qm", "engine")
         self.pin = git(self.engine, "rev-parse", "HEAD")
-        save(self.repo / "LICENSE", b"game license")
+        save(self.repo / "LICENSE", OLD)
+        save(self.repo / kit.GAME / "pom.xml", pom("GPL-3.0-or-later"))
+        save(self.repo / self.resources / "log4j.properties", b"log settings")
         save(self.repo / "mvnw", b"wrapper")
         save(self.repo / self.java / "Game.java", b"class Game {}")
         save(self.repo / kit.GAME / "researches/paper.txt", b"private")
@@ -59,9 +85,9 @@ class GameSourcesTest(unittest.TestCase):
         self.output = self.tmp / kit.NAME
         self.args = self.commit, self.windows, self.linux, self.output
 
-    def platform(self, root, engine=b"base"):
+    def platform(self, root, engine=b"base", game=None):
         rows = []
-        for name, data in (("app/laevateinn.jar", b"game"), ("lib/base-1.jar", engine),
+        for name, data in (("app/laevateinn.jar", game or game_jar()), ("lib/base-1.jar", engine),
                            ("lib/engine-mcp-1.jar", b"mcp")):
             save(root / name, data)
             rows.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
@@ -71,6 +97,8 @@ class GameSourcesTest(unittest.TestCase):
         kit.bundle(*self.args)
         save(self.repo / self.java / "Game.java", b"uncommitted")
         save(self.repo / self.java / "Local.java", b"untracked")
+        save(self.repo / "LICENSE", NEW)
+        save(self.repo / kit.NOTICE, NOTICE)
         save(self.engine / "LICENSE", b"newer engine")
         git(self.engine, "commit", "-qam", "advance engine HEAD")
         kit.verify(*self.args)
@@ -80,6 +108,8 @@ class GameSourcesTest(unittest.TestCase):
             self.assertEqual(z.read(f"{kit.ENGINE}/LICENSE"), b"engine license")
             self.assertEqual(z.getinfo("mvnw").external_attr >> 16, 0o100755)
             self.assertIn(self.pin, z.read("README.md").decode())
+            self.assertNotIn(b"AGPL", z.read("README.md"))
+            self.assertNotIn(kit.NOTICE, z.namelist())
             self.assertEqual(z.read("RUNTIME.sha256"), kit.runtime(self.windows))
             compile(z.read("verify_rebuild.py"), "verify_rebuild.py", "exec")
             self.assertFalse(any(key in name for name in z.namelist()
@@ -90,6 +120,50 @@ class GameSourcesTest(unittest.TestCase):
             stream.write(b"unexpected")
         with self.assertRaisesRegex(ValueError, "ZIP"):
             kit.verify(*self.args)
+
+    def agpl_commit(self, license_text=NEW, notice=NOTICE):
+        save(self.repo / "LICENSE", license_text)
+        save(self.repo / kit.GAME / "pom.xml", pom("AGPL-3.0-only"))
+        if notice is not None:
+            save(self.repo / kit.NOTICE, notice)
+        git(self.repo, "add", "LICENSE", "src")
+        git(self.repo, "commit", "-qm", "game license update")
+        commit = git(self.repo, "rev-parse", "HEAD")
+        self.note.write_text(f"游戏提交 {commit}，引擎提交 {self.pin}。\n", "utf-8")
+        return commit, self.windows, self.linux, self.output
+
+    def test_agpl_matches_root_license_notice_and_both_release_jars(self):
+        args = self.agpl_commit()
+        save(self.repo / "LICENSE", OLD)
+        save(self.repo / kit.NOTICE, b"local edits")
+        for root in (self.windows, self.linux):
+            self.platform(root, game=game_jar("AGPL-3.0-only", NEW, NOTICE))
+        kit.bundle(*args)
+        kit.verify(*args)
+        with ZipFile(self.output) as z:
+            self.assertEqual(z.read("LICENSE"), NEW)
+            self.assertEqual(z.read(kit.NOTICE), NOTICE)
+            self.assertIn("[AGPL-3.0-only](LICENSE)", z.read("README.md").decode())
+            self.assertIn(kit.NOTICE, z.read("README.md").decode())
+            self.assertNotIn(f"{kit.GAME}/LICENSE", z.namelist())
+            self.assertEqual(z.read(f"{kit.ENGINE}/LICENSE"), b"engine license")
+
+    def test_agpl_rejects_mismatched_jar_even_with_matching_platform_manifests(self):
+        args = self.agpl_commit()
+        for jar in (game_jar(), game_jar("AGPL-3.0-only", OLD, NOTICE), game_jar("AGPL-3.0-only", NEW),
+                    game_jar("AGPL-3.0-only", NEW, b"different notice")):
+            for root in (self.windows, self.linux):
+                self.platform(root, game=jar)
+            with self.assertRaisesRegex(ValueError, "Game JAR differs"):
+                kit.bundle(*args)
+        self.assertFalse(self.output.exists())
+
+    def test_agpl_requires_pinned_license_and_committed_notice(self):
+        with self.assertRaisesRegex(ValueError, "NOTICE"):
+            kit.bundle(*self.agpl_commit(notice=None))
+        with self.assertRaisesRegex(ValueError, "Inconsistent game license"):
+            kit.bundle(*self.agpl_commit(license_text=NEW.replace(b"\n", b"\r\n")))
+        self.assertFalse(self.output.exists())
 
     def test_requires_exact_release_and_consistent_jars(self):
         with self.assertRaises(ValueError):
@@ -127,7 +201,7 @@ class GameSourcesTest(unittest.TestCase):
 
     def test_rebuild_check_compares_each_maven_jar(self):
         save(self.tmp / "RUNTIME.sha256", kit.runtime(self.windows))
-        save(self.tmp / kit.GAME / "target/laevateinn-math-research-1.jar", b"game")
+        save(self.tmp / kit.GAME / "target/laevateinn-math-research-1.jar", game_jar())
         for module, data in (("base", b"base"), ("engine-mcp", b"mcp")):
             save(self.tmp / kit.ENGINE / f"src/{module}/target/{module}-1.jar", data)
         cmd = [sys.executable, "-I", "-B", "-c", kit.VERIFY_REBUILD.decode()]

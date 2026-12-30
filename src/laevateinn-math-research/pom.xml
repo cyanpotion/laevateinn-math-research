@@ -13,7 +13,7 @@
     <description>Mathematical Days with Dr. Lævateinn, a desktop research studio.</description>
     <licenses>
         <license>
-            <name>GPL-3.0-or-later</name>
+            <name>AGPL-3.0-only</name>
             <url>${source.repository.url}/blob/master/LICENSE</url>
         </license>
     </licenses>

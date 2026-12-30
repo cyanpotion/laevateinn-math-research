@@ -6,6 +6,8 @@ Windows 和 Linux x64 共用 `Laevateinn-game-sources.zip`。请从同一发布�
 
 包内根目录 `README.md` 记录游戏与引擎的完整提交及相应仓库链接。`RUNTIME.sha256` 记录两平台共用的游戏、引擎 base 和 engine-mcp 三个 JAR 的 SHA-256，路径相对各自平台根目录。
 
+按交付说明中的游戏提交核对许可。切换到 AGPL-3.0-only 的版本在源码包根目录 `LICENSE` 中保留完整许可，游戏版权声明位于 `src/laevateinn-math-research/src/main/resources/META-INF/NOTICE`。这两份原件分别进入游戏 JAR 的 `META-INF/LICENSE` 和 `META-INF/NOTICE`。Cyan Potion 引擎及第三方组件保留各自许可。较早的 GPL-3.0-or-later 版本按当时的提交保留原有许可与文件布局。
+
 在 Windows x64 上将 `JAVA_HOME` 和 `PATH` 设为同版 Eclipse Temurin JDK 25，在解压目录执行下列 PowerShell 命令。Maven Wrapper 首次运行需要下载 Maven 及依赖。使用已备齐的本机缓存时可以设置 `$env:MAVEN_ARGS = '-o'` 离线构建。
 
 ```powershell
@@ -37,7 +39,9 @@ if ($LASTEXITCODE) { throw 'Game source kit mismatch' }
 
 制作和复核均使用本机 Git 对象。工具按游戏提交读取 `engine/cyan_potion` 子模块指针，核对交付说明、两端三份 JAR 及平台清单，按指定范围导出已提交文件。它保留 Git 文件模式，固定 ZIP 顺序和时间戳，拒绝符号链接及已存在的输出路径。复核时用相同版本的工具重新生成 ZIP 并比较整包摘要。此过程不会编译程序或启动游戏。发行前请另在全新解压目录按上一节验证源码确能重建对应的程序。
 
-## 候选复核记录
+工具同时核对同版游戏 POM 中的许可标识及根目录引用，并逐字节比对 JAR 中的 POM、许可和适用的版权声明。AGPL 版根 `LICENSE` 使用 LF 换行，SHA-256 为 `0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0`。版本或文件不一致时，先检查交付提交及实际构建目录，再重新制作配套文件。
+
+## 旧版 GPL 候选复核记录
 
 在 Windows x64 上用游戏 `02e70306e6aee590d885966e0d5ae72a2949a76c`、引擎 `9783f190cf400a636a5008352516daef89e48215` 的本地 Git 对象复核，使用 Temurin 25.0.5.1+2、Maven 3.10.2、Python 3.13.2 和 zlib 1.3.1。该次验证使用两份平台清单和各自指向的三个 JAR，未启动游戏。附包共 1,000 项、57,191,536 字节，生成和离线复算均得 `3864ed8709eb3fb296257ca95084b7bac7a613492aeee10f1b7336ce1549c873`。独立目录离线构建成功，两个引擎 JAR 经 Maven 重建、游戏 JAR 经单独编译和封装后，均与两端原件的摘要一致。
 
