@@ -868,6 +868,14 @@ public final class ResearchPilot implements AutoCloseable {
                 reply = new StageReply(meaning, reply.summary(), reply.quote(), issues, data);
             }
         }
+        if (approved && stage instanceof OptimizeStage) {
+            var missing = OptimizeStageProposal.missingExcerpts(data);
+            if (!missing.isEmpty()) {
+                throw new StageReply.Invalid(String.join("、", missing)
+                        + " 在 data.body 的书目前找不到。请从本次提交的正文连续逐字摘录，保留空格、换行及公式转义。"
+                        + "只调整摘录，勿为匹配引文改写正文。若正文没有相应依据，请报 INCOMPLETE 并说明缺口。");
+            }
+        }
         if (round.rules().privateSource()) policies.bindPrivate(data, independent);
         // COMPLETE only nominates a proof or citation comparison for independent review.
         // A verbatim quote ties the claim to the answer, without constraining its phrasing.

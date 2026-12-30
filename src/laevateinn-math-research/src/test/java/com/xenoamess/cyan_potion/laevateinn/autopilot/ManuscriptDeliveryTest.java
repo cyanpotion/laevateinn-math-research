@@ -104,6 +104,7 @@ final class ManuscriptDeliveryTest {
         var fix = ManuscriptDelivery.forRepair(request, step, previous, BODY);
         assertTrue(fix.input().endsWith(BODY));
         assertTrue(fix.instructions().contains(step == 5 ? "data.replacement.body" : "data.body"));
+        assertEquals(step == 3, fix.instructions().contains("保留原标记 " + MARKER));
         for (var unsafe : List.of("token=synthetic-example", "Author: Jane Smith",
                 "C:\\Users\\test\\Desktop\\paper.tex", "token\\u003dexample")) {
             assertSame(request, ManuscriptDelivery.forRepair(request, step, previous, unsafe));

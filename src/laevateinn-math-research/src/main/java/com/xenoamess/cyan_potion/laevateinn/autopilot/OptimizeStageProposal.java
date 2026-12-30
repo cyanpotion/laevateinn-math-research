@@ -35,11 +35,12 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
         String body = fields.text("body");
         String content = mainText(body);
         require(english(title) && english(content) && !body.contains("```") && !body.contains("~~~"), "请提交完整的英文标题与正文。");
-        String claim = fields.anchor("claim", content);
-        String support = fields.anchor("support", content);
+        require(missingExcerpts(data).isEmpty(), "结论、支撑证据和改后论证须逐字引用新稿中的连续原文。");
+        String claim = fields.text("claim");
+        String support = fields.text("support");
         require(!ReviewStage.withoutWhitespace(claim).equals(ReviewStage.withoutWhitespace(support)),
                 "请分别提供正文中的核心结论和支撑证据。");
-        String after = fields.anchor("after", content);
+        String after = fields.text("after");
         String before = fields.text("before");
         String stop = fields.text("stop");
         require(List.of("continue", "target", "exhausted").contains(stop), "请说明继续改稿、同刊达标或主线收束。");
@@ -134,14 +135,17 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
         return data.path(key).isBoolean() && data.path(key).booleanValue();
     }
 
-    private record Fields(JsonNode data) {
-        String anchor(String key, String body) throws IOException {
-            String quote = text(key);
-            require(body.contains(quote),
-                    "结论、支撑证据和改后论证须逐字引用新稿中的连续原文。");
-            return quote;
-        }
+    // Called on the resolved submission. The previous edition and the meaning of the
+    // excerpts are deliberately outside this check and still require the stage review.
+    static List<String> missingExcerpts(JsonNode data) {
+        String body = mainText(data.path("body").asText(""));
+        return List.of("claim", "support", "after").stream().filter(key -> {
+            String quote = data.path(key).textValue();
+            return quote == null || quote.isBlank() || !body.contains(quote);
+        }).map(key -> "data." + key).toList();
+    }
 
+    private record Fields(JsonNode data) {
         String text(String key) throws IOException {
             String value = data.path(key).textValue();
             require(value != null && !value.isBlank(),

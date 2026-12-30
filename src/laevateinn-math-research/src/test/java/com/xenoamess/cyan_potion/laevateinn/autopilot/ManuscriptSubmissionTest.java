@@ -88,6 +88,19 @@ final class ManuscriptSubmissionTest {
         valid(3, optimization().put("before", "a, b, c.").put("impact", "结论。"));
     }
 
+    @Test void revisionExcerptsMustBeContiguousInTheResolvedBodyBeforeTheBibliography() {
+        var draft = optimization().put("body", "The sum is $\\frac{1}{n}$.\nFirst line\nSecond line.\n# References\n[1] Source.")
+                .put("claim", "The sum is $\\frac{1}{n}$.").put("support", "First line\nSecond line.")
+                .put("before", "Only in the old edition.").put("after", "Second line.");
+        assertEquals(List.of(), OptimizeStageProposal.missingExcerpts(draft));
+        draft.put("support", "First line Second line.").put("after", "[1] Source.");
+        var snapshot = draft.deepCopy();
+        assertEquals(List.of("data.support", "data.after"), OptimizeStageProposal.missingExcerpts(draft));
+        assertEquals(snapshot, draft);
+        draft.put("claim", "The sum is $\\frac{1}{N}$.");
+        assertEquals(List.of("data.claim", "data.support", "data.after"), OptimizeStageProposal.missingExcerpts(draft));
+    }
+
     @Test void closureFlagsMustBeBooleansButTheReviewDecidesWhetherTheySuffice() throws IOException {
         var data = optimization().putNull("estimate").put("stop", "exhausted");
         var closure = data.putObject("closure");
