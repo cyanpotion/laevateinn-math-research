@@ -41,12 +41,14 @@ class StudioDrawPoolTest {
 
     @Test void themedPoolsCoverEachSubjectOnceAndMixedKeepsTheOriginalText() {
         var groups = StudioDrawPool.values();
-        assertEquals(List.of("mixed/综合/", "algebra/代数/绫环", "number/数论/星穗", "analysis/分析与微分方程/澜音",
-                "geometry/几何与拓扑/弥环", "discrete/组合与图论/枝绘", "probability/概率与统计/晴骰",
-                "logic/逻辑与基础/言序", "applied/计算与应用数学/织衡"),
-                Arrays.stream(groups).map(group -> group.key + "/" + group.label + "/" + group.character).toList());
-        assertEquals(List.of("", "AC CT GR KT QA RA RT", "NT", "AP CA CV DS FA OA SP", "AG AT DG GN GT MG SG",
-                        "CO", "PR ST", "LO GM HO", "IT MP NA OC"),
+        assertEquals(List.of("mixed/综合", "algebra/代数", "number/数论与代数几何", "analysis/分析",
+                "geometry/几何与拓扑", "discrete/组合与信息论", "probability/概率与统计",
+                "logic/逻辑与基础", "applied/应用与数学物理"),
+                Arrays.stream(groups).map(group -> group.key + "/" + group.label).toList());
+        assertEquals(32, StudioDrawSubject.values().length);
+        assertEquals(List.of(StudioDrawSubject.values()), StudioDrawBanner.members(StudioDrawPool.MIXED));
+        assertEquals(List.of("", "GR QA RA RT KT", "NT AC AG", "CA CV FA OA SP", "AT DG GN GT MG SG",
+                        "CO IT", "PR ST", "LO CT GM HO", "AP DS MP NA OC"),
                 Arrays.stream(groups).map(group -> Arrays.stream(StudioDrawSubject.values())
                         .filter(subject -> subject.group == group).map(Enum::name).collect(Collectors.joining(" "))).toList());
         for (String text : List.of("", "   ", EXTRA)) assertEquals(text, StudioDrawPool.MIXED.focus(text));
@@ -56,8 +58,7 @@ class StudioDrawPoolTest {
         for (var pool : StudioDrawPool.values()) {
             if (pool == StudioDrawPool.MIXED) continue;
             String focus = pool.focus("");
-            assertTrue(focus.contains(pool.label));
-            assertFalse(focus.contains(pool.character));
+            assertTrue(focus.startsWith("本次主题池为「" + pool.label + "」"));
             assertTrue(focus.contains("较高概率") && focus.contains("较低概率") && focus.contains("不设固定占比"));
             assertTrue(focus.contains("自定义领域配比") && focus.contains("正权重"));
             assertEquals(focus, pool.focus("   "));
@@ -65,6 +66,8 @@ class StudioDrawPoolTest {
             assertTrue(pool.focus(EXTRA).endsWith(EXTRA));
             for (var subject : StudioDrawSubject.values()) {
                 assertEquals("math." + subject.name(), subject.code());
+                assertFalse(focus.contains(StudioDrawBanner.name(subject)));
+                assertEquals(pool == subject.group, StudioDrawBanner.members(pool).contains(subject));
                 assertFalse(subject.label.isBlank() || subject.topics.isBlank());
                 if (pool == subject.group) assertTrue(focus.contains(subject.code() + " " + subject.label));
                 else assertFalse(focus.contains(subject.code()));

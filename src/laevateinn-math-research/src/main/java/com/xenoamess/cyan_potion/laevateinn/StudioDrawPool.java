@@ -3,24 +3,23 @@ package com.xenoamess.cyan_potion.laevateinn;
 import java.util.Arrays;
 import java.util.stream.Collectors;
 
-/** One draw preference per pool. Character names stay in the local UI. */
+/** The selected pool biases the draw. Its displayed character has no effect on the request. */
 enum StudioDrawPool {
-    MIXED("mixed", "综合", "", "各数学分支及交叉方向"),
-    ALGEBRA("algebra", "代数", "绫环", "群论、环论、表示论"),
-    NUMBER("number", "数论", "星穗", "整数分拆、加性数论、解析数论"),
-    ANALYSIS("analysis", "分析与微分方程", "澜音", "调和分析、泛函分析、偏微分方程"),
-    GEOMETRY("geometry", "几何与拓扑", "弥环", "微分几何、代数几何、代数拓扑"),
-    DISCRETE("discrete", "组合与图论", "枝绘", "枚举组合、极值图论、图着色"),
-    PROBABILITY("probability", "概率与统计", "晴骰", "随机过程、极限定理、统计推断"),
-    LOGIC("logic", "逻辑与基础", "言序", "模型论、证明论、集合论"),
-    APPLIED("applied", "计算与应用数学", "织衡", "数值分析、最优化、数学建模");
+    MIXED("mixed", "综合", "各数学分支及交叉方向"),
+    ALGEBRA("algebra", "代数", "群论、环论、表示论"),
+    NUMBER("number", "数论与代数几何", "数论、交换代数、代数几何"),
+    ANALYSIS("analysis", "分析", "复变函数、泛函分析、谱理论"),
+    GEOMETRY("geometry", "几何与拓扑", "微分几何、几何拓扑、代数拓扑"),
+    DISCRETE("discrete", "组合与信息论", "枚举组合、极值图论、信息论"),
+    PROBABILITY("probability", "概率与统计", "随机过程、极限定理、统计推断"),
+    LOGIC("logic", "逻辑与基础", "模型论、范畴论、数学史"),
+    APPLIED("applied", "应用与数学物理", "偏微分方程、动力系统、数学物理");
 
-    final String key, label, character, topics;
+    final String key, label, topics;
 
-    StudioDrawPool(String key, String label, String character, String topics) {
+    StudioDrawPool(String key, String label, String topics) {
         this.key = key;
         this.label = label;
-        this.character = character;
         this.topics = topics;
     }
 

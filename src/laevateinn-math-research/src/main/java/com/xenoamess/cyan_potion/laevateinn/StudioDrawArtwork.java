@@ -4,11 +4,11 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.function.Consumer;
 
-/** One decoder follows the latest subject. Painting never waits for a resource or a PNG decode. */
+/** One decoder and one bounded cache serve both pool scenes and individual portraits. */
 final class StudioDrawArtwork {
     private static final int RETAINED = 3;
 
@@ -19,9 +19,9 @@ final class StudioDrawArtwork {
 
     private final Resources resources;
     private final Consumer<String> warning;
-    private final LinkedHashMap<StudioDrawSubject, BufferedImage> recent = new LinkedHashMap<>(4, .75f, true);
-    private final EnumSet<StudioDrawSubject> unavailable = EnumSet.noneOf(StudioDrawSubject.class);
-    private StudioDrawSubject requested;
+    private final LinkedHashMap<Enum<?>, BufferedImage> recent = new LinkedHashMap<>(4, .75f, true);
+    private final HashSet<Enum<?>> unavailable = new HashSet<>();
+    private Enum<?> requested;
     private boolean loading, dirty;
 
     StudioDrawArtwork() { this(StudioDrawArtwork.class::getResourceAsStream); }
@@ -36,13 +36,17 @@ final class StudioDrawArtwork {
         this.warning = warning;
     }
 
-    synchronized BufferedImage image(StudioDrawSubject subject) {
-        if (requested != subject) {
-            requested = subject;
+    BufferedImage image(StudioDrawSubject subject) { return request(subject); }
+
+    BufferedImage scene(StudioDrawPool pool) { return request(pool); }
+
+    private synchronized BufferedImage request(Enum<?> key) {
+        if (requested != key) {
+            requested = key;
             dirty = false;
         }
-        if (subject == null || unavailable.contains(subject)) return null;
-        var image = recent.get(subject);
+        if (key == null || unavailable.contains(key)) return null;
+        var image = recent.get(key);
         if (image == null && !loading) {
             loading = true;
             Thread.ofVirtual().name("draw-pool-art").start(this::load);
@@ -58,21 +62,21 @@ final class StudioDrawArtwork {
 
     private void load() {
         for (;;) {
-            StudioDrawSubject subject;
+            Enum<?> key;
             synchronized (this) {
-                subject = requested;
-                if (subject == null || unavailable.contains(subject) || recent.containsKey(subject)) {
+                key = requested;
+                if (key == null || unavailable.contains(key) || recent.containsKey(key)) {
                     loading = false;
                     return;
                 }
             }
-            var image = read(subject);
+            var image = read(key);
             synchronized (this) {
                 if (image == null) {
                     // Bundled resources are immutable for this session. Don't retry on every frame.
-                    unavailable.add(subject);
-                } else if (requested == subject) {
-                    recent.put(subject, image);
+                    unavailable.add(key);
+                } else if (requested == key) {
+                    recent.put(key, image);
                     if (recent.size() > RETAINED) recent.pollFirstEntry();
                     dirty = true;
                 }
@@ -80,8 +84,9 @@ final class StudioDrawArtwork {
         }
     }
 
-    private BufferedImage read(StudioDrawSubject subject) {
-        String path = "/art/draw-pools/" + subject.name() + ".png";
+    private BufferedImage read(Enum<?> key) {
+        String directory = key instanceof StudioDrawPool ? "/art/draw-pools/scenes/" : "/art/draw-pools/";
+        String path = directory + key.name() + ".png";
         String reason;
         try (var input = resources.open(path)) {
             var image = input == null ? null : ImageIO.read(input);

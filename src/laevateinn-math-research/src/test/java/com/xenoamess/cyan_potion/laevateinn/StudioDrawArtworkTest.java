@@ -13,11 +13,90 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
+import static com.xenoamess.cyan_potion.laevateinn.StudioDrawPool.*;
 import static com.xenoamess.cyan_potion.laevateinn.StudioDrawSubject.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioDrawArtworkTest {
     private static final Duration WAIT = Duration.ofSeconds(5);
+
+    @Test void scenesAndPortraitsShareOneDecoderAndOnlyPublishTheLatestChoice() throws Exception {
+        var first = new CountDownLatch(1);
+        var last = new CountDownLatch(1);
+        var opened = new LinkedBlockingQueue<String>();
+        var red = png(0xFFFF0000);
+        var blue = png(0xFF0000FF);
+        var caller = Thread.currentThread();
+        var art = new StudioDrawArtwork(path -> {
+            assertNotSame(caller, Thread.currentThread());
+            opened.add(path);
+            boolean mixed = path.endsWith("/MIXED.png");
+            await(mixed ? first : last);
+            return new ByteArrayInputStream(mixed ? red : blue);
+        });
+        try {
+            assertNull(art.scene(MIXED));
+            assertEquals("/art/draw-pools/scenes/MIXED.png", opened.poll(5, TimeUnit.SECONDS));
+            assertNull(art.image(AC));
+            assertNull(art.scene(ALGEBRA));
+            assertNull(art.scene(GEOMETRY));
+            assertTrue(opened.isEmpty());
+            first.countDown();
+            assertEquals("/art/draw-pools/scenes/GEOMETRY.png", opened.poll(5, TimeUnit.SECONDS));
+            assertFalse(art.changed());
+            assertNull(art.scene(GEOMETRY));
+            last.countDown();
+            var scene = publishedScene(art, GEOMETRY);
+            assertEquals(0xFF0000FF, scene.getRGB(0, 0));
+            assertSame(scene, art.scene(GEOMETRY));
+            assertTrue(opened.isEmpty());
+        } finally {
+            first.countDown();
+            last.countDown();
+        }
+    }
+
+    @Test void scenesUseTheSameThreeImageBudgetAsPortraits() throws Exception {
+        var bytes = png(0xFF26CF75);
+        var art = new StudioDrawArtwork(path -> new ByteArrayInputStream(bytes));
+        assertNull(art.scene(MIXED));
+        var mixed = publishedScene(art, MIXED);
+        assertNull(art.image(AC));
+        var portrait = published(art, AC);
+        assertNull(art.scene(ALGEBRA));
+        var algebra = publishedScene(art, ALGEBRA);
+        assertNotSame(algebra, portrait);
+        assertSame(mixed, art.scene(MIXED));
+        assertNull(art.scene(NUMBER));
+        var number = publishedScene(art, NUMBER);
+        assertSame(algebra, art.scene(ALGEBRA));
+        assertSame(mixed, art.scene(MIXED));
+        assertSame(number, art.scene(NUMBER));
+        assertFalse(art.changed());
+        assertNull(art.image(AC));
+        assertNotSame(portrait, published(art, AC));
+    }
+
+    @Test void aMissingSceneWarnsOnlyOnceAndDoesNotDisableItsPortrait() throws Exception {
+        var bytes = png(0xFF26CF75);
+        var paths = new LinkedBlockingQueue<String>();
+        var warnings = new LinkedBlockingQueue<String>();
+        var art = new StudioDrawArtwork(path -> {
+            paths.add(path);
+            return path.contains("/scenes/") ? null : new ByteArrayInputStream(bytes);
+        }, warnings::add);
+        assertNull(art.scene(ALGEBRA));
+        var warning = warnings.poll(5, TimeUnit.SECONDS);
+        assertNotNull(warning);
+        assertTrue(warning.contains("/art/draw-pools/scenes/ALGEBRA.png"));
+        assertNull(art.image(AC));
+        var portrait = published(art, AC);
+        for (int frame = 0; frame < 30; frame++) assertNull(art.scene(ALGEBRA));
+        assertSame(portrait, art.image(AC));
+        assertEquals(List.of("/art/draw-pools/scenes/ALGEBRA.png", "/art/draw-pools/AC.png"), List.copyOf(paths));
+        assertTrue(warnings.isEmpty());
+        assertNull(art.scene(null));
+    }
 
     @Test void rapidNavigationKeepsOneDecoderAndPublishesOnlyTheMostRecentSubject() throws Exception {
         var red = png(0xFFFF0000);
@@ -133,13 +212,24 @@ final class StudioDrawArtworkTest {
     }
 
     private static BufferedImage published(StudioDrawArtwork art, StudioDrawSubject subject) {
+        awaitChange(art);
+        var image = art.image(subject);
+        assertNotNull(image);
+        return image;
+    }
+
+    private static BufferedImage publishedScene(StudioDrawArtwork art, StudioDrawPool pool) {
+        awaitChange(art);
+        var image = art.scene(pool);
+        assertNotNull(image);
+        return image;
+    }
+
+    private static void awaitChange(StudioDrawArtwork art) {
         assertTimeoutPreemptively(WAIT, () -> {
             while (!art.changed()) Thread.sleep(2);
         });
         assertFalse(art.changed());
-        var image = art.image(subject);
-        assertNotNull(image);
-        return image;
     }
 
     private static void await(CountDownLatch gate) throws IOException {
