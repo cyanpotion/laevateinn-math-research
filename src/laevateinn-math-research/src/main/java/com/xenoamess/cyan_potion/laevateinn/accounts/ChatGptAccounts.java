@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.accounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Browser;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.TokenUse;
 
 import java.io.IOException;
 import java.net.ProxySelector;
@@ -86,7 +87,9 @@ public final class ChatGptAccounts {
         Account login() throws IOException, InterruptedException;
         default Account login(Browser browser) throws IOException, InterruptedException { return login(); }
         String accessToken() throws IOException, InterruptedException;
+        default String accessToken(TokenUse use) throws IOException, InterruptedException { return accessToken(); }
         default BooleanSupplier tokenValidity(String issued) { return () -> false; }
+        default BooleanSupplier tokenValidity(String issued, TokenUse use) { return tokenValidity(issued); }
         boolean logout();
         default boolean restore() { return false; }
         default boolean restoreBusy() { return false; }
@@ -109,6 +112,14 @@ public final class ChatGptAccounts {
 
         public String accessToken() throws IOException, InterruptedException {
             return auth.accessToken();
+        }
+
+        @Override public String accessToken(TokenUse use) throws IOException, InterruptedException {
+            return auth.accessTokenFor(use);
+        }
+
+        @Override public BooleanSupplier tokenValidity(String issued, TokenUse use) {
+            return auth.tokenValidity(issued, use);
         }
 
         @Override public BooleanSupplier tokenValidity(String issued) {
@@ -377,18 +388,26 @@ public final class ChatGptAccounts {
 
     /** Only dispatch for the explicitly selected task owner. Recheck after a possible token refresh. */
     public String accessToken(UUID taskOwner) throws IOException, InterruptedException {
-        return token(taskOwner, null);
+        return accessToken(taskOwner, TokenUse.STANDARD);
+    }
+
+    public String accessToken(UUID taskOwner, TokenUse use) throws IOException, InterruptedException {
+        return token(taskOwner, null, use);
     }
 
     /** Local lifetime check for an idle Codex process. It does not authorize a task. */
-    public synchronized BooleanSupplier tokenValidity(UUID owner, String issued) {
-        return slot(owner).session.tokenValidity(issued);
+    public BooleanSupplier tokenValidity(UUID owner, String issued) {
+        return tokenValidity(owner, issued, TokenUse.STANDARD);
+    }
+
+    public synchronized BooleanSupplier tokenValidity(UUID owner, String issued, TokenUse use) {
+        return slot(owner).session.tokenValidity(issued, use);
     }
 
     /** A read-only catalog/meter preflight uses a specific grant without selecting it for tasks. */
     public String meterToken(UUID id, Account expected) throws IOException, InterruptedException {
         if (expected == null) throw new IOException("请先登录并授权此账号。");
-        return token(id, expected);
+        return token(id, expected, TokenUse.STANDARD);
     }
 
     @FunctionalInterface
@@ -412,7 +431,7 @@ public final class ChatGptAccounts {
 
     private record Request(AccountStore.Entry entry, Slot slot, long revision, Account meter) {}
 
-    private String token(UUID owner, Account meter) throws IOException, InterruptedException {
+    private String token(UUID owner, Account meter, TokenUse use) throws IOException, InterruptedException {
         Request request;
         synchronized (this) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -424,7 +443,7 @@ public final class ChatGptAccounts {
         checkStatus(request);
         String token;
         try {
-            token = request.slot().session.accessToken();
+            token = request.slot().session.accessToken(use);
         } finally {
             synchronized (this) {
                 if (meter == null && request.slot().revision == request.revision()) {

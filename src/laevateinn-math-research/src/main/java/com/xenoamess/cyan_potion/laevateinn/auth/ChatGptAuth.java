@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
@@ -73,14 +74,23 @@ public final class ChatGptAuth {
 
     private record Registration(String host, String client, String subjectHash) {}
 
+    /** Only an automatic paper stage can reserve time for a long native turn. */
+    public enum TokenUse { STANDARD, RESEARCH }
+
     private record Session(Account account, String client, Set<String> scopes, String access, String refresh,
-                           Instant expiry, Object generation) {
-        Session(Account account, String client, Set<String> scopes, String access, String refresh, Instant expiry) {
-            this(account, client, scopes, access, refresh, expiry, new Object());
+                           Instant expiry, long researchLeadSeconds, Object generation) {
+        Session(Account account, String client, Set<String> scopes, String access, String refresh,
+                Instant issued, long lifetime) {
+            // The native process keeps its launch environment for the whole turn. Reserve up to
+            // 45 minutes, leaving the first 15 minutes of a fresh grant alone where possible.
+            this(account, client, scopes, access, refresh, issued.plusSeconds(lifetime),
+                    Math.clamp(lifetime - 15 * 60L, 60L, 45 * 60L), new Object());
         }
 
-        boolean needsRenewal(Instant now) {
-            return refresh == null ? !expiry.isAfter(now) : expiry.isBefore(now.plusSeconds(60));
+        boolean needsRenewal(Instant now, TokenUse use) {
+            if (refresh == null) return !expiry.isAfter(now);
+            long lead = use == TokenUse.RESEARCH ? researchLeadSeconds : 60;
+            return expiry.isBefore(now.plusSeconds(lead));
         }
 
         @Override
@@ -93,6 +103,7 @@ public final class ChatGptAuth {
     private final Path registration;
     private final Browser injectedBrowser;
     private final OpenAiOidc oidc;
+    private final InstantSource clock;
     /** No bearer token, ID token or browser data is serialized. */
     private record Renewal(int version, Registration binding, String label, Set<String> scopes, String refresh) {
         @Override public String toString() { return "ChatGPT renewal"; }
@@ -132,6 +143,11 @@ public final class ChatGptAuth {
     }
 
     ChatGptAuth(Path directory, Browser browser, URI server, ProxySelector proxy, boolean remember) {
+        this(directory, browser, server, proxy, remember, InstantSource.system());
+    }
+
+    ChatGptAuth(Path directory, Browser browser, URI server, ProxySelector proxy, boolean remember, InstantSource clock) {
+        this.clock = java.util.Objects.requireNonNull(clock);
         this.remember = remember;
         registration = directory.toAbsolutePath().normalize().resolve("chatgpt-registration.json");
         injectedBrowser = browser;
@@ -177,7 +193,7 @@ public final class ChatGptAuth {
                 Set<String> scopes = Set.copyOf(data.scopes());
                 binding = saved;
                 Account identity = new Account(data.label(), scopes.contains("chatgpt.tokens.use.direct"));
-                session = new Session(identity, saved.client(), scopes, null, data.refresh(), Instant.EPOCH);
+                session = new Session(identity, saved.client(), scopes, null, data.refresh(), Instant.EPOCH, 0);
                 stored = true;
                 return true;
             } finally {
@@ -317,22 +333,30 @@ public final class ChatGptAuth {
      * a generation marker, never the issued token or its refresh grant. No I/O or renewal.
      */
     public BooleanSupplier tokenValidity(String issued) {
+        return tokenValidity(issued, TokenUse.STANDARD);
+    }
+
+    public BooleanSupplier tokenValidity(String issued, TokenUse use) {
         var original = session;
         if (original == null || issued == null || !issued.equals(original.access()) || !original.account().planEnabled())
             return () -> false;
         Object generation = original.generation();
         return () -> {
             var live = session;
-            return live != null && live.generation() == generation && !live.needsRenewal(Instant.now());
+            return live != null && live.generation() == generation && !live.needsRenewal(clock.instant(), use);
         };
     }
 
     /** Returns a bearer token only for a plan-enabled account. Never log or persist it. */
-    public synchronized String accessToken() throws IOException, InterruptedException {
+    public String accessToken() throws IOException, InterruptedException {
+        return accessTokenFor(TokenUse.STANDARD);
+    }
+
+    public synchronized String accessTokenFor(TokenUse use) throws IOException, InterruptedException {
         if (session == null || !session.account().planEnabled()) {
             throw new IOException("请先登录并授权使用 ChatGPT 方案。");
         }
-        if (session.needsRenewal(Instant.now())) {
+        if (session.needsRenewal(clock.instant(), use)) {
             if (session.refresh() == null) {
                 session = null;
                 releaseVault();
@@ -399,7 +423,7 @@ public final class ChatGptAuth {
         return remote && local;
     }
 
-    private static Session readSession(JsonNode data, String label, String client, Session previous) throws IOException {
+    private Session readSession(JsonNode data, String label, String client, Session previous) throws IOException {
         long lifetime = data.path("expires_in").asLong();
         if (!"Bearer".equalsIgnoreCase(required(data, "token_type")) || lifetime <= 0 || lifetime > Integer.MAX_VALUE) {
             throw new IOException("ChatGPT 令牌类型或有效期不正确。");
@@ -415,7 +439,7 @@ public final class ChatGptAuth {
         String refresh = data.has("refresh_token") ? required(data, "refresh_token")
                 : previous == null ? null : previous.refresh();
         return new Session(grant, client, scopes, required(data, "access_token"),
-                refresh, Instant.now().plusSeconds(lifetime));
+                refresh, clock.instant(), lifetime);
     }
 
     private static String required(JsonNode data, String field) throws IOException {

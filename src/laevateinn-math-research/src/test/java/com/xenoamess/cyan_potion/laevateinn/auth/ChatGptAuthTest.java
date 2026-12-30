@@ -561,6 +561,76 @@ class ChatGptAuthTest {
     }
 
     @Test
+    void longPaperStageRenewsBeforeLaunchAndOrdinaryCallsKeepTheirExistingWindow() throws Exception {
+        var now = new AtomicReference<>(Instant.now());
+        auth = new ChatGptAuth(directory, this::browse, base, HttpClient.Builder.NO_PROXY, false, now::get);
+        var account = auth.login();
+        var research = ChatGptAuth.TokenUse.RESEARCH;
+        var first = auth.accessTokenFor(research);
+        var idle = auth.tokenValidity(first, research);
+        var regular = auth.tokenValidity(first);
+        assertTrue(idle.getAsBoolean());
+        assertEquals(1, grants.size());
+
+        now.updateAndGet(t -> t.plusSeconds(15 * 60));
+        assertTrue(idle.getAsBoolean(), "a full 45 minutes remains");
+        now.updateAndGet(t -> t.plusSeconds(1));
+        assertFalse(idle.getAsBoolean());
+        assertTrue(regular.getAsBoolean());
+        assertEquals(first, auth.accessToken());
+        assertEquals(1, grants.size(), "idle checks and ordinary requests do not renew early");
+
+        // Two papers arrive after the idle check. Only the first one needs a renewal.
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var a = executor.submit(() -> auth.accessTokenFor(research));
+            var b = executor.submit(() -> auth.accessTokenFor(research));
+            assertEquals("new-access", a.get(10, TimeUnit.SECONDS));
+            assertEquals(a.get(), b.get(10, TimeUnit.SECONDS));
+        }
+        assertSame(account, auth.account().orElseThrow());
+        assertEquals(2, grants.size());
+        assertFalse(regular.getAsBoolean(), "rotation retires the old idle process");
+        var fresh = auth.tokenValidity(auth.accessTokenFor(research), research);
+        assertTrue(fresh.getAsBoolean());
+        now.updateAndGet(t -> t.plusSeconds(60 * 60 - 15 * 60));
+        assertFalse(fresh.getAsBoolean());
+        assertTrue(auth.tokenValidity("new-access").getAsBoolean(), "past the first grant's expiry");
+        assertEquals(2, grants.size());
+    }
+
+    @Test
+    void shortResearchGrantDoesNotRenewOnEveryDispatch() throws Exception {
+        lifetime = 20 * 60;
+        var now = new AtomicReference<>(Instant.now());
+        auth = new ChatGptAuth(directory, this::browse, base, HttpClient.Builder.NO_PROXY, false, now::get);
+        auth.login();
+        var research = ChatGptAuth.TokenUse.RESEARCH;
+        var first = auth.accessTokenFor(research);
+        now.updateAndGet(t -> t.plusSeconds(15 * 60));
+        assertEquals(first, auth.accessTokenFor(research));
+        assertEquals(1, grants.size());
+        now.updateAndGet(t -> t.plusSeconds(1));
+        assertNotEquals(first, auth.accessTokenFor(research));
+        assertEquals(2, grants.size());
+    }
+
+    @Test
+    void accessOnlyResearchGrantStillExpiresAtItsActualDeadline() throws Exception {
+        issueRefreshToken = false;
+        var now = new AtomicReference<>(Instant.now());
+        auth = new ChatGptAuth(directory, this::browse, base, HttpClient.Builder.NO_PROXY, false, now::get);
+        auth.login();
+        var research = ChatGptAuth.TokenUse.RESEARCH;
+        var idle = auth.tokenValidity(auth.accessTokenFor(research), research);
+        now.updateAndGet(t -> t.plusSeconds(3599));
+        assertTrue(idle.getAsBoolean());
+        now.updateAndGet(t -> t.plusSeconds(1));
+        assertFalse(idle.getAsBoolean());
+        assertThrows(IOException.class, () -> auth.accessTokenFor(research));
+        assertEquals(1, grants.size());
+    }
+
+    @Test
     void tokenValidityRejectsRenewableTokensInsideTheLastMinuteWithoutRefreshing() throws Exception {
         lifetime = 30;
         var account = auth.login();

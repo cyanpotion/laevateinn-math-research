@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.TokenUse;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -23,6 +24,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -45,6 +47,7 @@ class ChatGptAccountsTest {
     private static final class Fake implements ChatGptAccounts.Session {
         private final Path file;
         private final String token = "synthetic-token-" + UUID.randomUUID();
+        private final String researchToken = "synthetic-token-research-" + UUID.randomUUID();
         private Account current;
         private boolean enabled = true;
         private boolean confirmed = true;
@@ -88,6 +91,10 @@ class ChatGptAccountsTest {
         }
 
         public String accessToken() throws InterruptedException, IOException {
+            return accessToken(TokenUse.STANDARD);
+        }
+
+        @Override public String accessToken(TokenUse use) throws InterruptedException, IOException {
             if (expired) {
                 current = null;
                 throw new IOException("expired");
@@ -97,7 +104,22 @@ class ChatGptAccountsTest {
                 proceed.await();
             }
             if (cancelOnTokenReturn) Thread.currentThread().interrupt();
-            return token;
+            return tokenFor(use);
+        }
+
+        @Override public BooleanSupplier tokenValidity(String issued) {
+            return tokenValidity(issued, TokenUse.STANDARD);
+        }
+
+        @Override public BooleanSupplier tokenValidity(String issued, TokenUse use) {
+            return () -> current != null && !expired && tokenFor(use).equals(issued);
+        }
+
+        private String tokenFor(TokenUse use) {
+            return switch (use) {
+                case STANDARD -> token;
+                case RESEARCH -> researchToken;
+            };
         }
 
         public boolean logout() {
@@ -417,6 +439,34 @@ class ChatGptAccountsTest {
     }
 
     @Test
+    void researchUsesTheOwnersSessionForIssuanceAndValidityWithoutChangingDefaultOrMeterRequests() throws Exception {
+        var accounts = open();
+        var owner = accounts.add("研究");
+        var other = accounts.add("另一注册");
+        var login = accounts.login(owner);
+        var otherLogin = accounts.login(other);
+        accounts.select(owner);
+        var session = sessions.get(owner);
+
+        var issued = accounts.accessToken(owner, TokenUse.RESEARCH);
+        assertEquals(session.researchToken, issued);
+        var valid = accounts.tokenValidity(owner, issued, TokenUse.RESEARCH);
+        assertTrue(valid.getAsBoolean());
+        assertFalse(accounts.tokenValidity(owner, session.token, TokenUse.RESEARCH).getAsBoolean());
+        assertFalse(accounts.tokenValidity(owner, issued).getAsBoolean());
+        assertFalse(accounts.tokenValidity(other, issued, TokenUse.RESEARCH).getAsBoolean());
+
+        assertEquals(session.token, accounts.accessToken(owner));
+        assertTrue(accounts.tokenValidity(owner, session.token).getAsBoolean());
+        assertEquals(session.token, accounts.meterToken(owner, login));
+        assertEquals(sessions.get(other).token, accounts.meterToken(other, otherLogin));
+        assertThrows(IOException.class, () -> accounts.accessToken(other, TokenUse.RESEARCH));
+        assertEquals(issued, accounts.accessToken(owner, TokenUse.RESEARCH));
+        session.expired = true;
+        assertFalse(valid.getAsBoolean());
+    }
+
+    @Test
     void followsTheExplicitSelectionAndDiscardsARefreshAcrossSwitches() throws Exception {
         var accounts = open();
         UUID one = accounts.add("A");
@@ -430,10 +480,11 @@ class ChatGptAccountsTest {
         accounts.login(one);
         accounts.login(two);
         accounts.select(one);
-        first.refreshing = new CountDownLatch(1);
+        first.refreshing = new CountDownLatch(2);
         first.proceed = new CountDownLatch(1);
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             var token = threads.submit(() -> accounts.accessToken(one));
+            var research = threads.submit(() -> accounts.accessToken(one, TokenUse.RESEARCH));
             try {
                 first.refreshing.await();
                 accounts.select(two);
@@ -442,6 +493,7 @@ class ChatGptAccountsTest {
                 first.proceed.countDown();
             }
             assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, token::get).getCause());
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, research::get).getCause());
         }
         assertTrue(accounts.logout(one));
         assertTrue(accounts.profiles().stream().noneMatch(ChatGptAccounts.Profile::selected));
@@ -482,10 +534,11 @@ class ChatGptAccountsTest {
         running.select(id);
         var session = sessions.get(id);
         var other = SyntheticAccounts.open(directory);
-        session.refreshing = new CountDownLatch(1);
+        session.refreshing = new CountDownLatch(2);
         session.proceed = new CountDownLatch(1);
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             var token = threads.submit(() -> running.accessToken(id));
+            var research = threads.submit(() -> running.accessToken(id, TokenUse.RESEARCH));
             try {
                 session.refreshing.await();
                 other.markUsageLimited(id);
@@ -493,10 +546,13 @@ class ChatGptAccountsTest {
                 session.proceed.countDown();
             }
             assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, token::get).getCause());
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, research::get).getCause());
         }
         assertTrue(running.profiles().getFirst().usageLimited());
+        assertThrows(IOException.class, () -> running.accessToken(id, TokenUse.RESEARCH));
         running.resumeAfterUsageCheck(id);
         assertEquals(session.token, running.accessToken(id));
+        assertEquals(session.researchToken, running.accessToken(id, TokenUse.RESEARCH));
     }
 
     @Test

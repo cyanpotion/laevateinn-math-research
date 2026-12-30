@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.researchagent;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.TokenUse;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
@@ -15,6 +16,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -26,6 +28,7 @@ interface ResearchSession extends AutoCloseable {
     @FunctionalInterface
     interface Provider {
         Launcher authorize() throws IOException, InterruptedException;
+        default Launcher authorizeResearch() throws IOException, InterruptedException { return authorize(); }
     }
 
     @FunctionalInterface
@@ -81,7 +84,7 @@ interface ResearchSession extends AutoCloseable {
     }
 
     static Function<CodexNetwork, Provider> authorized(ChatGptAuth auth, Path executable, boolean webSearch) {
-        return authorized(auth::account, auth::accessToken, auth::tokenValidity, executable, () -> {}, webSearch);
+        return authorized(auth::account, auth::accessTokenFor, auth::tokenValidity, executable, () -> {}, webSearch);
     }
 
     static Function<CodexNetwork, Provider> authorized(ChatGptAccounts accounts, UUID owner, Path executable) {
@@ -93,30 +96,40 @@ interface ResearchSession extends AutoCloseable {
         return authorized(() -> accounts.profiles().stream()
                         .filter(p -> p.id().equals(owner) && p.selected() && !p.usageLimited())
                         .findFirst().flatMap(ChatGptAccounts.Profile::identity),
-                () -> accounts.accessToken(owner), issued -> accounts.tokenValidity(owner, issued),
+                use -> accounts.accessToken(owner, use), (issued, use) -> accounts.tokenValidity(owner, issued, use),
                 executable, () -> accounts.markUsageLimited(owner), webSearch);
     }
 
     @FunctionalInterface
     interface TokenSource {
-        String accessToken() throws IOException, InterruptedException;
+        String accessToken(TokenUse use) throws IOException, InterruptedException;
     }
 
     private static Function<CodexNetwork, Provider> authorized(Supplier<Optional<ChatGptAuth.Account>> current,
-                                                                TokenSource source, Function<String, BooleanSupplier> validity,
+                                                                TokenSource source, BiFunction<String, TokenUse, BooleanSupplier> validity,
                                                                 Path executable, UsageStop stop,
                                                                 boolean webSearch) {
         // Queued papers retain the login approved for them, even if the same registration signs in again.
         var approved = current.get().orElse(null);
-        return network -> () -> {
-            var grant = grant(() -> current.get().filter(login -> login == approved));
-            String token = source.accessToken();
-            var reusableToken = validity.apply(token);
-            return directory -> {
-                if (!grant.getAsBoolean()) throw new IOException("本次研究的 ChatGPT 授权已失效。");
-                return new Native(CodexAppServer.open(executable, directory, token, network, webSearch),
-                        stop, grant, reusableToken);
-            };
+        return network -> new Provider() {
+            @Override public Launcher authorize() throws IOException, InterruptedException {
+                return prepare(TokenUse.STANDARD);
+            }
+
+            @Override public Launcher authorizeResearch() throws IOException, InterruptedException {
+                return prepare(TokenUse.RESEARCH);
+            }
+
+            private Launcher prepare(TokenUse use) throws IOException, InterruptedException {
+                var grant = grant(() -> current.get().filter(login -> login == approved));
+                String token = source.accessToken(use);
+                var reusableToken = validity.apply(token, use);
+                return directory -> {
+                    if (!grant.getAsBoolean()) throw new IOException("本次研究的 ChatGPT 授权已失效。");
+                    return new Native(CodexAppServer.open(executable, directory, token, network, webSearch),
+                            stop, grant, reusableToken);
+                };
+            }
         };
     }
 

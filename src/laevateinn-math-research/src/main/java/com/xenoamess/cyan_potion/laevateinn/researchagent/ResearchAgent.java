@@ -810,7 +810,8 @@ public final class ResearchAgent implements AutoCloseable {
     private ResearchSession openSession(Path directory, String instructions, RoundState round)
             throws IOException, InterruptedException {
         beforeRequest();
-        var launcher = provider.apply(network).authorize();
+        var source = provider.apply(network);
+        var launcher = round.stageReply ? source.authorizeResearch() : source.authorize();
         beforeRequest();
         ResearchSession opened = launcher.open(directory);
         synchronized (this) {
