@@ -83,6 +83,10 @@ public final class ReferenceStage implements Stage {
                 已查实的错误如实列入表内。尚有未查明事项则填 INCOMPLETE，列出具体编号和缺口。
                 """ + AUDIT;
         return AUDIT + """
+                本机可按书目链接自动核对 arXiv 和 DMTCS 公开原件。其他站点可照常检索和引用。
+                需要补原文时请重新查证。若另有公开版本，须确认它本身包含所引结论和条件。
+                有必要改引时用 revise，在书目中明确所用版本并保留正式出版信息，不能把预印本当成刊版。
+                不得只改初核表的 origin、沿用另一版本页码、删除必要引用或绕过玩家限制。
                 初核轮交 audit 表，封存后另派独立盲核。初核表完整也填 INCOMPLETE，summary 和 quote 例如
                 本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。
                 对照时，若本机已定位盲核摘录，仍须查阅同版原页，核对符号、前提、上下文及支持关系。
@@ -317,6 +321,11 @@ public final class ReferenceStage implements Stage {
 
     @Override public Evidence apply(Context c, Answer coordinator, Answer independent)
             throws IOException, InterruptedException {
+        return apply(c, coordinator, independent, Map.of());
+    }
+
+    Evidence apply(Context c, Answer coordinator, Answer independent, Map<String, ReferenceStageSources.Missing> absent)
+            throws IOException, InterruptedException {
         var run = c.run();
         if (run.step() != 6 || run.status() != ResearchRun.Status.PENDING
                 || !run.pending().revision().equals(c.revision())
@@ -379,12 +388,16 @@ public final class ReferenceStage implements Stage {
         } catch (ReferenceStageInventory.Missing | UnavailableBuild | ReferenceStageSources.OutsideRegistration failure) {
             // Let the coordinator repair the manuscript first. A failed audit can also reflect a
             // missing local prerequisite, even when the model omitted the corresponding row.
-            var blocked = index == null ? List.<String>of() : ReferenceStageSources.gaps(c, index, failure);
-            var gaps = blocked.isEmpty() ? List.of(failure.getMessage()) : blocked;
-            if (!blocked.isEmpty()) blocked.forEach(packet.putArray("sourceGaps")::add);
-            else if (failure instanceof SourceMismatch mismatch) mismatch.record(packet);
-            boolean requiresPlayer = !blocked.isEmpty() || failure instanceof UnavailableBuild;
-            return failed(c, packet, gaps, requiresPlayer);
+            if (index != null) {
+                var diagnosis = ReferenceStageSources.diagnose(c, index, failure,
+                        coordinator.meaning() == Meaning.BLOCKED ? Map.of() : absent);
+                if (!diagnosis.messages().isEmpty()) {
+                    diagnosis.messages().forEach(packet.putArray("sourceGaps")::add);
+                    return failed(c, packet, diagnosis.messages(), !diagnosis.automatic());
+                }
+            }
+            if (failure instanceof SourceMismatch mismatch) mismatch.record(packet);
+            return failed(c, packet, List.of(failure.getMessage()), failure instanceof UnavailableBuild);
         }
     }
 

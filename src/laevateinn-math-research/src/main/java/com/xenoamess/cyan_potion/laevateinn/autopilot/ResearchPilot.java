@@ -1192,6 +1192,7 @@ public final class ResearchPilot implements AutoCloseable {
             }
             Received response;
             boolean repairOnlyBlock;
+            var absentSources = new java.util.HashMap<String, ReferenceStageSources.Missing>();
             Response original = raw;
             try {
                 var blindAnswer = second == null ? null : second.answer();
@@ -1208,7 +1209,8 @@ public final class ResearchPilot implements AutoCloseable {
                         var lookup = grant.channel.preprints();
                         if (lookup.isEmpty()) return;
                         check(ctx, round, grant, policies);
-                        ReferenceStageSources.obtain(ctx, lookup.get(), grant::active, activity -> update(ctx, activity));
+                        absentSources.putAll(ReferenceStageSources.obtain(ctx, lookup.get(),
+                                grant::active, activity -> update(ctx, activity)));
                         checkRules(round, grant, policies);
                         if (!grant.active()) throw new IOException("委托失效。");
                     }
@@ -1288,6 +1290,9 @@ public final class ResearchPilot implements AutoCloseable {
                 evidence = proof.onVerification(count -> update(ctx,
                         "本机核验第 " + ctx.edition() + " 版的 " + count + " 项数学结论"))
                         .applyAutomatic(ctx, response.answer(), prior, prepared);
+            } else if (stage instanceof ReferenceStage reference && second == null && !absentSources.isEmpty()
+                    && ReferenceSubmission.isAudit(response.answer().data())) {
+                evidence = reference.apply(ctx, response.answer(), null, absentSources);
             } else {
                 evidence = stage.apply(ctx, response.answer(), second == null ? null : second.answer());
             }

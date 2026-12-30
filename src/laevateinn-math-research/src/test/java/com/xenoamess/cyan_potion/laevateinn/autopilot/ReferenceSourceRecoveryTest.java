@@ -1,0 +1,149 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprintTest;
+import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.AuditJourneyTest.PREPRINT;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+final class ReferenceSourceRecoveryTest {
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final String RETRY = "R1 未能取得可核对的公开原文，继续查证。";
+    private static final String PRIVATE = "PrivateDownloadDetail";
+
+    private static void assertReminder(String text) {
+        assertTrue(text.contains("本版上轮未完成点（本机核对）"));
+        assertTrue(text.contains(RETRY));
+        assertTrue(text.contains("请重新核对"));
+        assertFalse(text.contains(PRIVATE));
+    }
+
+    @ParameterizedTest @EnumSource(value = Meaning.class, names = {"INCOMPLETE", "BLOCKED"})
+    void failedPublicLookupCanResumeOnlyWithAnUnfinishedInitialAudit(Meaning first, @TempDir Path home)
+            throws Exception {
+        assumeTrue(TexCompiler.available());
+        AuditJourneyTest.copyRules(home, 6);
+        Path profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        // The second attempt can seal the initial table. Do not dispatch a blind reader in this fixture.
+        String id = book.start(book.topics().add("Trees", "What happens on one vertex?").id(), "", 2).id();
+        book.saveArticle(id, 0, "Trees", AuditJourneyTest.FIRST + "\n" + AuditJourneyTest.SECOND
+                + "\n# References\n[1] " + AuditJourneyTest.CITATION + " " + PREPRINT);
+        String revision = Stage.revisionOf(book, id);
+        var run = AuditJourneyTest.afterProofSkip(id, revision, 2);
+        while (run.status() == Status.READY) {
+            run = run.dispatch(revision, "legacy");
+            run = run.finish(run.pending().id(), StepReport.unverified(revision, "未核实"));
+        }
+        run = book.saveRun(id, LegacySkip.skip(run));
+        boolean blocked = first == Meaning.BLOCKED;
+        var calls = new ArrayList<String>();
+        var channel = new ResearchPilot.Channel() {
+            int downloads;
+
+            @Override public boolean valid() { return true; }
+
+            @Override public Optional<ResearchPilot.Preprints> preprints() {
+                return Optional.of((origin, active) -> {
+                    assertTrue(active.getAsBoolean());
+                    assertEquals(PREPRINT, origin);
+                    calls.add("fetch");
+                    if (++downloads == 1) throw new IOException(PRIVATE);
+                    return Optional.of(PublicPreprint.verify(origin,
+                            PublicPreprintTest.stamped("2401.12345v2", AuditJourneyTest.QUOTE + ".")));
+                });
+            }
+
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                assertEquals(6, step);
+                assertTrue(search);
+                assertFalse(independent);
+                var reopened = new Notebook(home, profile);
+                var pending = reopened.run(id).orElseThrow();
+                assertEquals(request, pending.pending().calls().coordinator());
+                int turn = pending.pending().number();
+                calls.add("main" + turn);
+                if (turn == 2) {
+                    assertReminder(message.input());
+                    var context = new Stage.Context(reopened, home, profile, pending, 1, 70, revision);
+                    assertReminder(new ReferenceStage().context(context));
+                    assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(reopened, id, 1, profile, PREPRINT));
+                }
+                String summary = blocked ? "初核受阻，需要玩家补充原件。" : "本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。";
+                var reply = JSON.createObjectNode().put("status", first.name()).put("summary", summary).put("quote", summary);
+                reply.putArray("gaps").add(blocked ? "需要玩家补充原件。" : "仍需独立盲核及对照。");
+                reply.set("data", AuditJourneyTest.audit("核对树的连通性定义", PREPRINT));
+                return reply.toString();
+            }
+
+            @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                                  boolean independent, int step) throws IOException {
+                return new ResearchPilot.Response(send(request, message, search, independent, step),
+                        List.of(PREPRINT + "/history"));
+            }
+        };
+        ResearchRun result;
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(6, new ReferenceStage()), ignored -> {})) {
+            result = pilot.start(run, 70, revision, channel).toCompletableFuture().get(120, TimeUnit.SECONDS);
+        }
+        var reopened = new Notebook(home, profile);
+        assertEquals(result, reopened.run(id).orElseThrow());
+        assertEquals(6, result.step());
+        var attempts = result.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();
+        var initial = attempts.getFirst();
+        assertEquals(blocked ? Action.BLOCK : Action.RETRY, initial.action(), initial.gaps()::toString);
+        assertEquals(first, initial.report().meaning());
+        assertEquals(List.of(Check.COMMIT), initial.report().receipts().stream().map(StepReport.Receipt::check).toList());
+        var packet = ReferenceStageArchive.committed(reopened, id, initial);
+        var gaps = initial.report().localGaps();
+        assertEquals(JSON.valueToTree(gaps), packet.path("sourceGaps"));
+        assertFalse(packet.toString().contains(PRIVATE));
+        assertFalse(packet.path("sealed").asBoolean());
+        assertEquals(blocked, gaps.stream().anyMatch(gap -> gap.contains("登记资料")));
+        assertEquals(!blocked, gaps.contains(RETRY));
+        if (blocked) {
+            assertEquals(List.of("main1", "fetch"), calls);
+            assertEquals(Status.BLOCKED, result.status());
+            assertEquals(1, attempts.size());
+            assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(reopened, id, 1, profile, PREPRINT));
+            return;
+        }
+        assertEquals(List.of("main1", "fetch", "main2", "fetch"), calls);
+        assertEquals(Status.LIMIT, result.status(), result.gaps()::toString);
+        assertEquals(2, attempts.size());
+        var sealed = attempts.getLast();
+        assertEquals(Action.RETRY, sealed.action());
+        assertEquals(Meaning.INCOMPLETE, sealed.report().meaning());
+        assertTrue(sealed.report().receipts().stream().anyMatch(r -> r.check() == Check.INITIAL));
+        var saved = ReferenceStageArchive.committed(reopened, id, sealed);
+        assertTrue(saved.path("sealed").asBoolean());
+        assertEquals(SourceDesk.matchQuote(reopened, id, 1, profile, PREPRINT, AuditJourneyTest.QUOTE, 1).orElseThrow(),
+                saved.at("/sourcePages/C1").textValue());
+    }
+}

@@ -8,6 +8,8 @@ import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk.Availability;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.StringJoiner;
 import java.util.function.BooleanSupplier;
@@ -26,9 +28,18 @@ final class ReferenceStageSources {
 
     private ReferenceStageSources() { }
 
+    enum Missing {
+        FETCH("未能取得可核对的公开原文，继续查证。"),
+        OTHER_SITE("本机不能直接下载该站的原文，继续查证公开版本。");
+
+        final String detail;
+        Missing(String detail) { this.detail = detail; }
+    }
+
     // Only the compiled bibliography chooses destinations. Ignore every URL in the model response.
-    static void obtain(Context c, ResearchPilot.Preprints lookup, BooleanSupplier active, Consumer<String> progress)
+    static Map<String, Missing> obtain(Context c, ResearchPilot.Preprints lookup, BooleanSupplier active, Consumer<String> progress)
             throws InterruptedException {
+        var absent = new HashMap<String, Missing>();
         BooleanSupplier current = () -> {
             try {
                 return active.getAsBoolean() && c.notebook().run(c.id()).filter(c.run()::equals).isPresent();
@@ -40,38 +51,47 @@ final class ReferenceStageSources {
             var index = ReferenceStageInventory.read(c);
             for (int i = 0; i < index.origins().size(); i++) {
                 String origin = index.origins().get(i);
-                if (!PublicPreprint.supports(origin)) continue;
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                if (!current.getAsBoolean()) return;
-                if (!SourceDesk.canRegisterPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin)) continue;
                 String id = index.works().get(i).id();
+                if (!PublicPreprint.supports(origin)) {
+                    absent.put(id, Missing.OTHER_SITE);
+                    continue;
+                }
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                if (!current.getAsBoolean()) return Map.of();
+                if (!SourceDesk.canRegisterPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin)) continue;
                 progress.accept("正在从 " + PublicPreprint.provider(origin) + " 获取 " + id + " 的公开原文");
                 c.ensureCurrent();
                 PublicPreprint file;
                 try {
                     var result = lookup.fetch(origin, current);
-                    if (result.isEmpty()) continue;
+                    if (result.isEmpty()) {
+                        absent.put(id, Missing.FETCH);
+                        continue;
+                    }
                     file = result.get();
                 } catch (IOException unavailable) {
                     // A remote failure belongs to this work. Keep notebook, grant and disk failures
                     // outside this catch so they still stop the entire acquisition.
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                    if (!current.getAsBoolean()) return;
+                    if (!current.getAsBoolean()) return Map.of();
+                    absent.put(id, Missing.FETCH);
                     progress.accept("未能取得 " + id + " 的公开原文，继续核对其他文献");
                     continue;
                 }
                 c.ensureCurrent();
-                if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
+                if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) return Map.of();
                 if (SourceDesk.registerPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin, file)) {
                     progress.accept("已登记 " + id + " 的公开原文，继续核对引用");
                 }
             }
+            return Map.copyOf(absent);
         } catch (InterruptedException cancelled) {
             if (Thread.currentThread().isInterrupted() || current.getAsBoolean()) throw cancelled;
         } catch (IOException | SecurityException unavailable) {
             // A missing registration follows the regular audit path.
             progress.accept("未能自动取得全部公开原文，继续核对已有资料");
         }
+        return Map.of();
     }
 
     // Printed page numbers, ranges and prose are not evidence of a physical PDF page.
@@ -111,7 +131,17 @@ final class ReferenceStageSources {
         };
     }
 
+    static boolean automatic(String text) {
+        if (text == null) return false;
+        int split = text.indexOf(' ');
+        if (split < 0 || !IDS.matcher(text.substring(0, split)).matches()) return false;
+        String detail = text.substring(split + 1);
+        for (var missing : Missing.values()) if (detail.equals(missing.detail)) return true;
+        return false;
+    }
+
     static boolean guidance(String text) {
+        if (automatic(text)) return true;
         if (text == null) return false;
         var page = PAGE_GAP.matcher(text);
         if (page.matches()) return pageNumber(page.group(1)) > 0;
@@ -130,7 +160,16 @@ final class ReferenceStageSources {
     }
 
     static List<String> gaps(Context c, ReferenceStageInventory index, IOException failure) throws IOException {
+        return diagnose(c, index, failure, Map.of()).messages();
+    }
+
+    record Diagnosis(List<String> messages, boolean automatic) { }
+
+    static Diagnosis diagnose(Context c, ReferenceStageInventory index, IOException failure,
+                              Map<String, Missing> absent) throws IOException {
         var byCause = new EnumMap<Availability, StringJoiner>(Availability.class);
+        var repairable = new EnumMap<Missing, StringJoiner>(Missing.class);
+        boolean needsPlayer = failure instanceof OutsideRegistration;
         var gaps = new ArrayList<String>();
         if (failure instanceof OutsideRegistration outside) {
             gaps.add(outside.getMessage());
@@ -142,11 +181,22 @@ final class ReferenceStageSources {
             String id = index.works().get(i).id();
             if (gaps.isEmpty()) gaps.add(id + " 缺原文");
             byCause.computeIfAbsent(state, unused -> new StringJoiner("、")).add(id);
+            Missing reason = absent.get(id);
+            if (state == Availability.MISSING && reason != null) {
+                repairable.computeIfAbsent(reason, unused -> new StringJoiner("、")).add(id);
+            } else needsPlayer = true;
+        }
+        // An unavailable site is a research problem. A revoked source, out-of-scope page,
+        // failed local write, or conflicting registration still needs the player's attention.
+        if (!needsPlayer && !repairable.isEmpty()) {
+            var advice = new ArrayList<String>();
+            repairable.forEach((reason, ids) -> advice.add(ids + " " + reason.detail));
+            return new Diagnosis(List.copyOf(advice), true);
         }
         if (!gaps.isEmpty()) {
             byCause.forEach((state, ids) -> gaps.add(ids + " " + reason(state)));
             gaps.add("请在「研究记录 → 研究助手 → 资料档案 → 登记资料」核对本版，补齐后再继续研究。");
         }
-        return List.copyOf(gaps);
+        return new Diagnosis(List.copyOf(gaps), false);
     }
 }

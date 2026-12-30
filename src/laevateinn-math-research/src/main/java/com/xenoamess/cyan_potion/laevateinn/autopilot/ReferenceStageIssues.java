@@ -183,6 +183,17 @@ final class ReferenceStageIssues {
         String prompt = "\n本版上轮未完成点（本机核对）";
         String gap = packet.path("gap").asText("");
         if (!gap.isEmpty() && report.localGaps().contains(gap)) {
+            if (ReferenceStageSources.automatic(gap) && packet.path("sourceGaps").isArray()) {
+                var advice = new StringBuilder(prompt);
+                for (var entry : packet.path("sourceGaps")) {
+                    String text = entry.textValue();
+                    if (ReferenceStageSources.automatic(text) && report.localGaps().contains(text))
+                        advice.append('\n').append(text);
+                }
+                return advice + "\n请重新核对各项缺件。可取回同版原文时重新初核。如另有公开版本，"
+                        + "查清版本差异、原文位置和支持范围，必要时提交 revise 修订完整稿件。"
+                        + "不得用其他版本冒充原件。确实无法取得必要材料且需要玩家介入时说明原因并填 BLOCKED。";
+            }
             if (ROW_GAP.matcher(gap).matches()) {
                 String hint = SourceMismatch.hint(packet, gap);
                 return prompt + (hint.isEmpty() ? "" : SourceMismatch.heading(packet)) + gap + hint;
