@@ -2187,6 +2187,12 @@ class ReferenceStageTest {
         assertTrue(prompt.contains(example));
         String blind = StageReply.instruction(stage.format(c, true));
         assertTrue(blind.contains("只读全量盲核"));
+        for (String instructions : List.of(prompt, blind)) {
+            assertTrue(instructions.contains("CORRECTIONS 检查的是本次核查证据和影响"));
+            assertTrue(instructions.contains("不要求出版方出具无勘误证明"));
+            assertTrue(instructions.contains("空索引或网页打不开都不能单独支持通过"));
+            assertTrue(instructions.contains("影响未排除时保留 PENDING"));
+        }
         assertFalse(blind.contains(FINISHED));
         assertFalse(blind.contains("mode=\"revise\""));
         assertFalse(blind.contains(syntax));

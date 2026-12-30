@@ -60,6 +60,12 @@ public final class ReferenceStage implements Stage {
             # References 下每行 [1] 作者、题名、年、末尾 HTTPS 来源，依次为 R1、R2。R 行另含 origin 原样来源链接、
             corrections 实查勘误渠道 HTTPS 地址。指标 AUTHENTICITY、METADATA、CORRESPONDENCE、CORRECTIONS，
             书目有 DOI 时另加 DOI。依据写清查阅版本与日期、核实范围，勘误渠道与影响，缺原文不得报通过。
+            CORRECTIONS 检查的是本次核查证据和影响。按适用规范查出版方通知、所引原文、版本史及更正和撤稿索引。
+            对照所引版本核查，分清预印本的修订史和正式发表后的通知，跟读相关通知并复验受影响的主张。
+            依内置规范，充分核查后在明确范围内未见通知，可据实际证据判断该项是否完成，不要求出版方出具无勘误证明。
+            在 basis 列明可复查的渠道、链接、日期、结果、受限处和对引用的影响，不能断言从未更正或撤稿。
+            空索引或网页打不开都不能单独支持通过。证据不足、通知归属不清或影响未排除时保留 PENDING，
+            指出尚缺哪项事实及下一条可行查证途径。重查历史待核项时，对照当前证据和适用规范重新判断。
             正文引用范围须逐条展开为 [1][2][3]，数学区间和下标放入公式。每次引用按出现顺序独立编号 C1、C2。
             C 行另含 ref（如 R1）、claim（该标记所在行、同一句内的连续原文主张，不可只填编号）、
             use（NAVIGATION 导读、SUBSTANTIVE 实质、MATHEMATICAL 数学）。均核对 CORRESPONDENCE，
