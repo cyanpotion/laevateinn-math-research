@@ -58,6 +58,8 @@ SUBTREES = {
     f"{GAME}/src/main/resources": r"art/[\w/-]+\.png|laevateinn/music/\w+\.wav|story/prologue\.json"
                                   r"|codex-[\d.]+\.properties|log4j\.properties|META-INF/NOTICE",
     f"{GAME}/docs/art": r"[\w/-]+\.(?:md|png|css|js|html)",
+    f"{GAME}/docs/characters": r"(?:README|AC|AG|AP|AT|CA|CO|CT|CV|DG|DS|FA|GM|GN|GR|GT|HO"
+                                r"|IT|KT|LO|MG|MP|NA|NT|OA|OC|PR|QA|RA|RT|SG|SP|ST)\.md",
     **{f"{GAME}/packaging/{folder}": r"(?:[\w./+-]+/)?(?:\.gitattributes|[\w.+-]+\.(?:md|txt|java|tsv|toml)"
                                      r"|SOURCES\.json|[\w-]*LICENSE[\w-]*|COPYING|NOTICE|BSD-3Clause)"
        for folder in ("licenses", "supplemental-licenses")},

@@ -51,10 +51,11 @@ class GameSourcesTest(unittest.TestCase):
         self.engine = self.repo / kit.ENGINE
         self.java = f"{kit.GAME}/src/main/java"
         self.resources = f"{kit.GAME}/src/main/resources"
+        self.characters = next(path for path in kit.GAME_FILES if path.endswith("/docs/characters"))
         self.enterContext(patch.multiple(kit, ROOT=self.repo,
                                          LEGACY_SHA256=hashlib.sha256(OLD).hexdigest(),
                                          GAME_FILES=("LICENSE", "mvnw", f"{kit.GAME}/pom.xml",
-                                                     self.java, self.resources),
+                                                     self.java, self.resources, self.characters),
                                          ENGINE_FILES=("LICENSE", "src/base/src/main/java")))
         self.engine.mkdir(parents=True)
         for root in (self.repo, self.engine):
@@ -67,6 +68,8 @@ class GameSourcesTest(unittest.TestCase):
         save(self.repo / "LICENSE", OLD)
         save(self.repo / kit.GAME / "pom.xml", pom("GPL-3.0-or-later"))
         save(self.repo / self.resources / "log4j.properties", b"log settings")
+        save(self.repo / self.characters / "README.md", b"[Combinatorics](CO.md)")
+        save(self.repo / self.characters / "CO.md", b"character card")
         save(self.repo / "mvnw", b"wrapper")
         save(self.repo / self.java / "Game.java", b"class Game {}")
         save(self.repo / kit.GAME / "researches/paper.txt", b"private")
@@ -104,6 +107,8 @@ class GameSourcesTest(unittest.TestCase):
         kit.verify(*self.args)
         with ZipFile(self.output) as z:
             self.assertEqual(z.read(f"{self.java}/Game.java"), b"class Game {}")
+            self.assertEqual(z.read(f"{self.characters}/README.md"), b"[Combinatorics](CO.md)")
+            self.assertEqual(z.read(f"{self.characters}/CO.md"), b"character card")
             self.assertEqual(z.read("LICENSE"), b"game license")
             self.assertEqual(z.read(f"{kit.ENGINE}/LICENSE"), b"engine license")
             self.assertEqual(z.getinfo("mvnw").external_attr >> 16, 0o100755)
@@ -181,6 +186,16 @@ class GameSourcesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "record"):
             kit.bundle(*self.args)
         self.assertFalse(self.output.exists())
+
+    def test_refuses_unlisted_character_files(self):
+        names = ("ZZ.md", "draft.md", "AC.txt", "notes/AC.md")
+        for name in names:
+            save(self.repo / self.characters / name, b"not a character card")
+        git(self.repo, "add", "src")
+        git(self.repo, "commit", "-qm", "unexpected character files")
+        for name in names:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Unsafe"):
+                list(kit.sources(self.repo, "HEAD", (f"{self.characters}/{name}",)))
 
     def test_refuses_unknown_or_linked_source_and_incomplete_tree(self):
         save(self.repo / self.java / "auth.json", b"unexpected")
