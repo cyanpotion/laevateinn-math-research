@@ -273,12 +273,43 @@ class StudioLongTaskTest {
 
     @Test void aPausedConnectionLossSurvivesReauthorizationAndResumeWithoutReplay() throws Exception {
         start(Ending.DISCONNECT);
+        var sent = posts.getFirst();
+        assertEquals("coordinator", sent.reserved().receipts().getFirst().request().role());
+        // The server is still waiting on release. Persist the hold before the connection drops.
         press("pause");
+        var held = room.notebook.run(room.paper.id()).orElseThrow();
+        assertEquals(Status.PAUSED, held.status());
+        assertEquals(Status.PENDING, held.phase());
+        assertEquals(attempt, held.pending());
+        assertEquals(sent.reserved(), BudgetLog.load(profile));
+
         settle();
-        var original = restart(Outcome.UNKNOWN, 5);
-        assertEquals(Status.PAUSED, room.run.status());
+        var settled = room.notebook.run(room.paper.id()).orElseThrow();
+        assertEquals(Status.PAUSED, settled.status());
+        assertEquals(Status.UNKNOWN, settled.phase());
+        assertEquals(attempt, settled.pending());
+        assertEquals(0, settled.used());
+        assertEquals(List.of(Action.DISPATCH, Action.PAUSE, Action.UNKNOWN),
+                settled.history().stream().map(ResearchRun.Event::action).toList());
+        assertEquals(List.of(sent), posts);
+
+        var original = restart(Outcome.UNKNOWN, 0);
+        assertEquals(settled, room.run);
+        assertNull(control("reconcile"));
         press("resume");
+        assertEquals(Status.UNKNOWN, room.run.status());
+        assertEquals(Action.RESUME, room.run.history().getLast().action());
+        assertFalse(room.researchInProgress());
+        assertNull(control("auto_start"));
+        assertEquals(original, BudgetLog.load(profile));
         keepUnknown(original);
+        assertEquals(List.of(sent), posts);
+    }
+
+    @Test void anUnpausedConnectionLossExhaustsReconnectsBeforeReconciliation() throws Exception {
+        start(Ending.DISCONNECT);
+        settle();
+        keepUnknown(restart(Outcome.UNKNOWN, 5));
     }
 
     @Test void admittedReconnectsConsumeSeparatePostsButOnlyOneWorkflowTurn() throws Exception {
