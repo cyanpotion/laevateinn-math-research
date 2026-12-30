@@ -35,6 +35,11 @@ class CodexRuntimeTest {
             session.execute("press", JSON.createObjectNode().put("id", "pool"));
             session.execute("add_topic", JSON.createObjectNode().put("title", "Test").put("question", "A test case"));
             session.execute("press", JSON.createObjectNode().put("id", "start"));
+            assertTrue(session.state().path("deskConversation").asBoolean());
+            click(session, "paper_tools");
+            click(session, "manuscript");
+            assertTrue(session.state().path("controls").valueStream()
+                    .anyMatch(c -> c.path("id").asText().equals("codex") && c.path("nativeOnly").asBoolean()));
             assertThrows(IllegalArgumentException.class, () -> session.execute("press",
                     JSON.createObjectNode().put("id", "codex")));
             click(session, "codex");
