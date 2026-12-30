@@ -55,6 +55,71 @@ final class StudioCodexConcurrentChatTest {
     private ResearchSession room;
 
     @Test void aBackgroundPdfToolCallAndTwoRepliesStayWithTheirOriginalChats() throws Exception {
+        withTwoChats(this::exercise);
+    }
+
+    @Test void explainingANewTopicAfterAPdfStartsWithOnlyTheQuestion() throws Exception {
+        withTwoChats((reader, plain) -> {
+            var library = room.notebook;
+            String question = "What is the shortest cycle in this graph?";
+            library.start(library.topics().add("Cycles", question).id(), "stable");
+            var file = figures();
+            click("chat");
+            var chat = room.chat;
+            int previous = chat.dialogue.current();
+            var files = chat.attachments();
+            files.chooser = reply -> reply.complete(List.of(file), "");
+            click("chat_attachments", "chat_files");
+            await(() -> !files.busy());
+            click("chat_attach_done");
+            send(BOOK);
+            click("approval_confirm");
+            post(bookPosts, previous).respond(chatResponse(BOOK.answer(), null, null));
+            await(() -> !chat.busy());
+            assertEquals(List.of(BOOK), chat.dialogue.turns());
+            room.chatText("上一份扫描件的草稿");
+            click("chat_close", "library", "book_0");
+            assertEquals("讲解这道题", StudioCanvas.chatLabel(room));
+            click("chat");
+            await(() -> !chat.attachments().busy());
+            int topic = chat.dialogue.current();
+            assertNotEquals(previous, topic);
+            assertTrue(chat.blankDraft());
+            assertTrue(chat.dialogue.turns().isEmpty());
+            assertTrue(chat.dialogue.context().isEmpty());
+            assertEquals(1, chat.attachments().count());
+            assertEquals(StudioChatAttachments.Origin.TOPIC, chat.attachments().origin());
+            assertEquals(question, chat.attachments().automatic().text(1));
+            if (chat.dialogue.autoSearch()) click("chat_search");
+            click("chat_example_0");
+            String example = chat.input.text();
+            assertTrue(example.contains("题面"));
+            click("chat_send", "approval_confirm");
+            var request = post(plainPosts, topic);
+            String body = request.body().toString();
+            assertTrue(request.question().at("/0/text").asText().endsWith(example));
+            for (var excluded : List.of(BOOK.question(), BOOK.answer(), "上一份扫描件的草稿",
+                    file.getFileName().toString(), "input_image")) assertFalse(body.contains(excluded), excluded);
+            request.respond(chatResponse("先找最短的简单环。", null, null));
+            await(() -> !chat.busy());
+            assertEquals(1, chat.dialogue.turns().size());
+            click("chat_close", "chat");
+            await(() -> !chat.attachments().busy());
+            assertNotEquals(topic, chat.dialogue.current());
+            assertTrue(chat.dialogue.turns().isEmpty());
+            select(previous);
+            assertEquals(List.of(BOOK), chat.dialogue.turns());
+            assertEquals("上一份扫描件的草稿", chat.input.text());
+            assertSame(files, chat.attachments());
+        });
+    }
+
+    @FunctionalInterface
+    private interface Scenario {
+        void run(CodexAppServer reader, CodexAppServer plain) throws Exception;
+    }
+
+    private void withTwoChats(Scenario scenario) throws Exception {
         var installed = SinglePaperSteeringJourneyTest.install(home);
         var profile = home.resolve("profile");
         var accounts = SyntheticAccounts.open(profile);
@@ -73,7 +138,7 @@ final class StudioCodexConcurrentChatTest {
                         room = session;
                         room.accounts.refresh.close();
                         assertTrue(room.execution.codex(StudioExecution.Feature.CHAT));
-                        exercise(reader, plain);
+                        scenario.run(reader, plain);
                         assertNotNull(book.requestId());
                         assertNotNull(other.requestId());
                         assertNotEquals(book.requestId(), other.requestId());

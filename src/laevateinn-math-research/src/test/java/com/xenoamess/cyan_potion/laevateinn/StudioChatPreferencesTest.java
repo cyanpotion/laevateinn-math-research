@@ -221,6 +221,10 @@ final class StudioChatPreferencesTest {
             click("older");
             click("chat");
             assertEquals(1, room.state().required("edition").asInt());
+            assertNotEquals(thread, room.chatInputScope());
+            await(() -> !room.chat.attachments().busy());
+            click("chat_history");
+            click("chat_pick_" + thread);
             room.chatText("新草稿");
             limited = owner;
             room.accounts.refresh.tick(room, System.nanoTime() + 2 * StudioAccountRefresh.PERIOD);

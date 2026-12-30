@@ -419,17 +419,18 @@ final class StudioCanvas {
         if (page + 1 < pages) button(report ? "report_next" : "next", "下一页", 661, 659, 155, 45, false, false);
     }
 
+    static boolean explainsPaper(ResearchSession s) {
+        if (s.screen == ResearchSession.Screen.READER) return true;
+        if (s.screen != ResearchSession.Screen.DESK || s.paper == null) return false;
+        return s.kind == Notebook.Kind.IMPORTED ? s.pages > 0 || s.legacyText
+                : s.edition > 0 || !s.question.isBlank();
+    }
+
     static String chatLabel(ResearchSession s) {
+        if (!explainsPaper(s)) return "和博士聊聊";
         if (s.screen == ResearchSession.Screen.READER) return s.reading == null ? "讲解这一页" : "讲解这一段";
-        if (s.screen == ResearchSession.Screen.DESK) {
-            if (s.kind == Notebook.Kind.IMPORTED) {
-                if (s.pages > 0) return "讲解这份 PDF";
-                return s.legacyText ? "讲解这份原稿" : "和博士聊聊";
-            }
-            if (s.edition > 0) return "讲解这版稿件";
-            if (!s.question.isBlank()) return "讲解这道题";
-        }
-        return "和博士聊聊";
+        if (s.kind == Notebook.Kind.IMPORTED) return s.pages > 0 ? "讲解这份 PDF" : "讲解这份原稿";
+        return s.edition > 0 ? "讲解这版稿件" : "讲解这道题";
     }
 
     private void dialogueBar(ResearchSession s) {
@@ -442,7 +443,7 @@ final class StudioCanvas {
         g.drawString("Dr. Lævateinn", 78, 842);
         g.drawLine(213, 793, 213, 847);
         boolean idle = s.progress.isEmpty();
-        boolean chatting = idle && s.chat.anyBusy();
+        boolean chatting = idle && s.chat.anyBusy() && !explainsPaper(s);
         int width = s.canSteer() ? 794 : 860;
         if (idle && s.screen == ResearchSession.Screen.POOL) {
             var rows = wrap(StudioPool.notice(s.message, metrics(21), width - 6), width, 21, 3);

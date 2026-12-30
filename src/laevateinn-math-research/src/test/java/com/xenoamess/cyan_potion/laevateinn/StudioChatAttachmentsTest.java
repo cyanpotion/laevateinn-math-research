@@ -62,11 +62,11 @@ final class StudioChatAttachmentsTest {
         var book = room.notebook;
         String id = book.start(book.topics().add("Paths", "Which paths are shortest?").id(), "stable").id();
         var manual = ChatDocument.text("manual.txt", "Keep this note");
-        attachments.add(manual);
         click("library", "book_0");
         assertEquals("讲解这道题", StudioCanvas.chatLabel(room));
         click("chat");
         assertEquals(TOPIC, attachments.origin());
+        attachments.add(manual);
         assertTrue(room.chat.examples().getFirst().contains("题面"));
         assertTrue(room.chat.examples().get(1).contains("简单情形"));
         assertEquals("Which paths are shortest?", attachments.automatic().text(1));

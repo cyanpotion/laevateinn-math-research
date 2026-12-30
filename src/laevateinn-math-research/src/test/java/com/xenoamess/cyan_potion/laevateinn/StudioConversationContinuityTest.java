@@ -142,9 +142,17 @@ final class StudioConversationContinuityTest {
             assertEquals(2, room.state().required("edition").asInt());
             click("older", "chat");
             assertEquals(1, room.state().required("edition").asInt());
+            assertNotEquals(thread, room.chatInputScope());
+            assertFalse(room.chat.busy());
+            assertTrue(room.chat.anyBusy());
+            assertTrue(room.chat.blankDraft());
+            assertTrue(room.chat.partial.isEmpty());
+            await(() -> !room.chat.attachments().busy());
+            assertEquals(1, room.chat.attachments().count());
+            click("chat_history", "chat_pick_" + thread);
             assertEquals(thread, room.chatInputScope());
             assertTrue(room.chat.busy());
-            // Reopening a conversation during a reply must not attach the newly visited paper.
+            // Returning through history must not attach the newly visited paper.
             assertFalse(room.chat.attachments().busy());
             assertTrue(room.chat.attachments().documents().isEmpty());
             check(1, a, "gpt-6-astra", "xhigh", "原题");

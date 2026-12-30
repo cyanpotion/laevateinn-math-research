@@ -174,6 +174,11 @@ final class StudioChatAttachments {
         });
     }
 
+    boolean readingSamePaper(ResearchSession s) {
+        return reading != null && reading.library() == s.notebook && s.paper != null
+                && reading.key().equals(key(s.paper, reading.key().edition()));
+    }
+
     void reading(ResearchSession s) {
         var paper = s.paper;
         int version = s.edition;

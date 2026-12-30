@@ -146,7 +146,11 @@ final class StudioChatChangeContextTest {
             room.chatText("沿用前文");
             click("chat_close", "library", "book_1", "older", "chat");
             assertAttachedEdition("PRIVATE original");
-            click("chat_login", "account_up_1");
+            assertNotEquals(thread, room.chatInputScope());
+            assertTrue(room.chat.dialogue.turns().isEmpty());
+            assertTrue(room.chat.dialogue.context().isEmpty());
+            assertTrue(room.chat.blankDraft());
+            click("chat_history", "chat_pick_" + thread, "chat_login", "account_up_1");
             await(() -> !room.accounts.saving() && second.equals(room.advisor.selectedAccount().orElse(null))
                     && !room.advisor.listModels().isEmpty());
             var discussion = room.advisor.listModels().stream().filter(m -> m.slug().equals("discussion"))
@@ -162,10 +166,13 @@ final class StudioChatChangeContextTest {
             assertEquals(1, sent.size());
 
             click("chat_model", "choice_0", "chat_effort", "choice_1", "chat_send", "approval_cancel");
-            assertAttachedEdition("PRIVATE original");
+            assertTrue(room.chat.attachments().documents().isEmpty());
             click("chat_close", "desk", "newer", "chat");
             assertAttachedEdition("PRIVATE revision");
-            removeEdition();
+            assertNotEquals(thread, room.chatInputScope());
+            assertTrue(room.chat.blankDraft());
+            click("chat_history", "chat_pick_" + thread);
+            assertTrue(room.chat.attachments().documents().isEmpty());
             assertEquals(2, room.edition);
             assertEquals(thread, room.chatInputScope());
             assertEquals("沿用前文", room.chat.input.text());

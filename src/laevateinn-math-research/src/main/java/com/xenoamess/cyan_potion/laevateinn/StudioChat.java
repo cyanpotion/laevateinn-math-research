@@ -99,12 +99,22 @@ final class StudioChat {
     void open(ResearchSession s) {
         deselect();
         origin = s.screen;
+        boolean explain = StudioCanvas.explainsPaper(s) && s.progress.isEmpty();
         s.screen = ResearchSession.Screen.CHAT;
         sync(s);
         history = confirm = false;
         attachments().close();
-        if (!busy() && (origin == ResearchSession.Screen.DESK || origin == ResearchSession.Screen.READER))
+        if (explain) {
+            // Only an unsent question on this paper follows page and edition changes.
+            // A completed or streaming chat keeps its own transcript, grant and Codex thread.
+            boolean otherDraft = (!blankDraft() || attachments().privateContent()) && !attachments().readingSamePaper(s);
+            if (busy() || !dialogue.turns().isEmpty() || otherDraft) {
+                dialogue.create();
+                reset();
+                bindChoice(s);
+            }
             attachments().reading(s);
+        }
         checkDraftFocus();
         wake();
     }

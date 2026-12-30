@@ -93,7 +93,7 @@ final class StudioChatExampleSwitchTest {
         click("chat_close", "reader_close");
         openBook("draft");
         click("chat");
-        assertEquals(thread, room.chat.dialogue.current());
+        assertNotEquals(thread, room.chat.dialogue.current());
         assertEquals(1, room.chat.attachments().count());
         assertEquals("Revised proof", room.chat.attachments().automatic().text(1));
     }
@@ -122,16 +122,19 @@ final class StudioChatExampleSwitchTest {
         assertTrue(room.chat.input.text().contains("这版论文"));
     }
 
-    @Test void editedDraftSurvivesSwitchWithNotice() throws Exception {
+    @Test void editedDraftStaysWithTheOriginalScanWhenExplainingAnotherPaper() throws Exception {
         String old = chooseScanExample();
+        int scan = room.chat.dialogue.current();
         room.chatText("请重点解释对角线。");
         String edited = old + "请重点解释对角线。";
         assertDraft(edited);
         switchToManuscript();
-        assertDraft(edited);
-        assertDraftNotice();
+        assertDraft("");
         click("chat_example_1");
+        assertDraft(room.chat.examples().get(1));
+        click("chat_history", "chat_pick_" + scan);
         assertDraft(edited);
+        assertEquals(17, room.chat.attachments().automatic().page());
     }
 
     @Test void returningToTheSamePaperAndPageKeepsTheExample() throws Exception {
