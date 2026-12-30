@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.IOException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -43,6 +44,9 @@ final class StudioPublicationTurn implements ResponseActivity {
     }
 
     void start(String status, Exchange exchange) {
+        var store = s.notebook.store();
+        var paper = s.paper;
+        int edition = s.edition;
         s.async(status, () -> {
             String message;
             try {
@@ -53,6 +57,13 @@ final class StudioPublicationTurn implements ResponseActivity {
                 Thread.currentThread().interrupt();
                 message = unconfirmed ? "插话未确认，本轮已停止。请核对历史后继续。" : "请求已中止。";
             } catch (IOException | RuntimeException unavailable) {
+                if (!unconfirmed && newerEdition(store, paper, edition)) {
+                    // A late correction cannot be previewed against the superseded manuscript.
+                    return () -> {
+                        if (active.getAsBoolean())
+                            s.message = "本篇已有新版。请从书架重新打开最新版并重新核对。本轮未操作网站。";
+                    };
+                }
                 message = unconfirmed ? "插话未确认，未采用本轮建议。请核对历史后继续。"
                         : "未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。";
             }
@@ -64,6 +75,15 @@ final class StudioPublicationTurn implements ResponseActivity {
             };
         });
         s.publicationTurn = this;
+    }
+
+    private static boolean newerEdition(PaperStore store, PaperStore.Paper paper, int edition) {
+        if (paper == null || edition < 1 || paper.versions().size() != edition) return false;
+        try {
+            return store.open(paper.id()).versions().size() > edition;
+        } catch (IOException | RuntimeException unreadable) {
+            return false;
+        }
     }
 
     private String send(String instructions, String prompt, Consumer<String> progress)

@@ -66,14 +66,55 @@ class StudioPublicationTurnTest {
         return s.state().path("controls").valueStream().anyMatch(c -> id.equals(c.path("id").asText()));
     }
 
-    private static void start(ResearchSession s, String open, String ask) throws Exception {
+    private static void preview(ResearchSession s, String open, String ask) throws Exception {
         click(s, open);
         until(s, () -> s.progress.isEmpty());
         click(s, ask);
         s.chatText("我想把研究结果公开。");
         click(s, "form_confirm");
         until(s, () -> visible(s, "approval_confirm") || s.progress.isEmpty() && !s.approval.showing());
+    }
+
+    private static void start(ResearchSession s, String open, String ask) throws Exception {
+        preview(s, open, ask);
         click(s, "approval_confirm");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"help_submit, submit_ask", "preprint_open, preprint_ask"})
+    void aNewEditionAfterPreviewRequiresReopeningWithoutSendingOrSavingTheQuestion(String open, String ask)
+            throws Exception {
+        try (var s = room()) {
+            s.publicationModel = ignored -> new StudioPublicationTurn.Channel("test",
+                    (i, p, d) -> fail("Expired approval must not reach the model"),
+                    () -> false, text -> fail("Unexpected steering"));
+            preview(s, open, ask);
+            s.notebook.store().saveDraft(s.paper.id(), "New edition", PaperPdf.draft("Trees", "One edge."));
+            click(s, "approval_confirm");
+            until(s, () -> s.progress.isEmpty());
+            assertTrue(s.message.contains("重新打开最新版"), s.message);
+            assertTrue(s.message.contains("重新核对"), s.message);
+            assertFalse(s.approval.showing());
+            assertEquals(1, s.edition);
+            assertTrue(SubmissionHistory.read(home, s.notebook.collection(), s.paper.id()).entries().isEmpty());
+            assertTrue(SubmissionHistory.readPreprints(home, s.notebook.collection(), s.paper.id()).entries().isEmpty());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"help_submit, submit_ask", "preprint_open, preprint_ask"})
+    void aModelErrorCannotClaimANewEditionOrExposeItsDiagnostic(String open, String ask) throws Exception {
+        try (var s = room()) {
+            var calls = new AtomicInteger();
+            s.publicationModel = ignored -> new StudioPublicationTurn.Channel("test", (i, p, d) -> {
+                calls.incrementAndGet();
+                throw new IOException("稿件已经更新，请重新打开。 " + home);
+            }, () -> false, text -> fail("Unexpected steering"));
+            start(s, open, ask);
+            until(s, () -> s.progress.isEmpty());
+            assertEquals(1, calls.get());
+            assertEquals("未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。", s.message);
+        }
     }
 
     @ParameterizedTest
