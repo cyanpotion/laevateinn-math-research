@@ -192,7 +192,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     volatile Object zenodoSettingsVisit;
 
     public boolean researchInProgress() {
-        return drawing() || pilot != null && pilot.busy() || worker != null || queue.active();
+        return drawing() || pilot != null && pilot.busy() || worker != null || chat.anyBusy() || queue.active();
     }
 
     int delegatedPapers() { return pilot == null ? 0 : pilot.delegated(); }
@@ -1232,7 +1232,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 .put("readZoom", readZoom).put("readOffset", readOffset).put("edition", edition).put("pages", pages).put("page", pages == 0 ? 0 : page + 1)
                 .put("step", run == null ? 0 : run.step()).put("status", run == null ? "NONE" : run.status().name())
                 .put("formalArticle", formalArticle).put("autoResearch", automating())
-                .put("busy", worker != null || drawVisible()).put("drawing", drawing())
+                .put("busy", worker != null || chat.anyBusy() || drawVisible()).put("drawing", drawing())
                 .put("drawBackground", drawing() && drawBackground).put("drawResultReady", hasDrawResult())
                 .put("shellEnabled", false).put("quitting", quit);
         if (screen == Screen.ROOM) {
@@ -1674,12 +1674,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (id.equals("chat_login") || id.equals("chat_settings")) {
                 chat.deselect();
                 navigate(id.equals("chat_login") ? Screen.ACCOUNTS : Screen.SETTINGS);
-            } else if (id.equals("chat_stop")) chat.stop(this, worker);
+            } else if (id.equals("chat_stop")) chat.stop();
             else chat.press(this, id);
             return;
         }
         if (id.equals("chat") && (screen == Screen.ROOM || screen == Screen.READER || screen == Screen.DESK
-                || advisor.planEnabled() || chat.busy())) {
+                || advisor.planEnabled() || chat.anyBusy())) {
             if (reading != null) reading.locateForChat(this);
             leaveReading();
             chat.open(this);
@@ -2243,8 +2243,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     return;
                 }
                 if (reading != null) reading.cancel();
-                if (chat.busy()) {
-                    chat.stop(this, worker);
+                if (worker == null) {
+                    if (chat.busy()) chat.stop();
                     return;
                 }
                 // A late browser handoff must not replace the player's clipboard while login unwinds.
@@ -3006,17 +3006,42 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         message = "实际收录 " + batch.cards().size() + " 张。";
     }
 
-    void sendChat(Object ticket, java.util.List<com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn> history,
+    Thread sendChat(Object ticket, java.util.List<com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn> history,
                   String question, Advisor.Choice choice) {
         UUID owner = advisor.selectedAccount().orElseThrow();
         var approved = chat.approved;
-        async("莱雯婷正在思考…", () -> {
-            var answer = StudioChatTransport.send(this, owner, history, question, choice,
-                    chat.preview(ticket, updates::add, () -> { if (chatOpen()) revision++; }));
-            return () -> {
-                if (chat.complete(this, ticket, answer.text(), answer.searchSources()) && approved != null)
-                    accounts.chatUsage.completed(approved.account(), advisor.profiles(), answer.inputTokens(), answer.outputTokens());
-            };
+        var conversation = chat.conversation;
+        var preview = chat.preview(ticket, updates::add, () -> { if (chatOpen()) revision++; });
+        revision++;
+        return Thread.ofVirtual().name("chat-" + approved.thread()).start(() -> {
+            try {
+                var answer = StudioChatTransport.send(this, owner, history, question, choice,
+                        preview, approved, conversation);
+                updates.add(() -> {
+                    if (chat.complete(this, ticket, answer.text(), answer.searchSources())) {
+                        accounts.chatUsage.completed(approved.account(), advisor.profiles(),
+                                answer.inputTokens(), answer.outputTokens());
+                    } else {
+                        conversation.discard();
+                        chat.failed(ticket, "未收到完整回复。");
+                    }
+                    revision++;
+                });
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                chatFailed(ticket, "请求已中止。");
+            } catch (Advisor.Notice | ResearchAgent.Notice | StudioChatTransport.Unavailable safe) {
+                chatFailed(ticket, safe.getMessage());
+            } catch (IOException | RuntimeException error) {
+                chatFailed(ticket, "未取得完整结果，请核对账号、模型和网络。已显示的片段仅供参考。");
+            }
+        });
+    }
+
+    private void chatFailed(Object ticket, String message) {
+        updates.add(() -> {
+            chat.failed(ticket, message);
+            revision++;
         });
     }
 
@@ -3211,7 +3236,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 openingReading = false;
                 progress = "";
                 done.run();
-                if (chat.busy()) chat.failed(message);
                 if (screen == Screen.REPLY && reply.isEmpty()) reply = message;
                 revision++;
             });

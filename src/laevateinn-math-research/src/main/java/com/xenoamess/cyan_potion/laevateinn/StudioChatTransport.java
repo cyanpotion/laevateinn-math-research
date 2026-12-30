@@ -43,7 +43,7 @@ final class StudioChatTransport {
         boolean codex() { return mode == StudioExecution.Mode.CODEX; }
 
         void verify(ResearchSession room, UUID owner, Advisor.Choice choice) throws IOException {
-            if (room.chat.approved != this || !account.id().equals(owner)
+            if (!room.chat.authorized(this) || !account.id().equals(owner)
                     || room.execution.legacy(mode) || room.execution.mode(CHAT) != mode || !room.execution.current()
                     || room.advisor.refreshUsagePause() || room.advisor.selectedAccount().filter(owner::equals).isEmpty()
                     || !StudioAccountActions.sameProfile(account, StudioConsent.previewAccount(room.advisor.profiles()))
@@ -61,8 +61,15 @@ final class StudioChatTransport {
     }
 
     static MeteredRound send(ResearchSession room, UUID owner, List<Turn> history, String question,
-                       Advisor.Choice choice, Consumer<String> delta) throws IOException, InterruptedException {
-        return send(room, owner, history, question, choice, delta, (id, state, request, model, search) -> {
+                             Advisor.Choice choice, Consumer<String> delta) throws IOException, InterruptedException {
+        return send(room, owner, history, question, choice, delta, room.chat.approved, room.chat.conversation);
+    }
+
+    /** A worker receives the exact grant and conversation captured at submission, even after a tab switch. */
+    static MeteredRound send(ResearchSession room, UUID owner, List<Turn> history, String question,
+                             Advisor.Choice choice, Consumer<String> delta, Approval approved,
+                             Conversation conversation) throws IOException, InterruptedException {
+        Codex bundled = (id, state, request, model, search) -> {
             Path exe;
             try {
                 exe = room.codex.verified();
@@ -70,12 +77,18 @@ final class StudioChatTransport {
                 throw new Unavailable("请在「研究设置」点「检查 Codex」。若文件缺失或校验失败，请重新解压完整发行包。");
             }
             return room.advisor.codex(id, exe, state, request, model, search);
-        });
+        };
+        return send(room, owner, history, question, choice, delta, approved, conversation, bundled);
     }
 
     static MeteredRound send(ResearchSession room, UUID owner, List<Turn> history, String question,
-                       Advisor.Choice choice, Consumer<String> delta, Codex codex) throws IOException, InterruptedException {
-        var approved = room.chat.approved;
+                             Advisor.Choice choice, Consumer<String> delta, Codex codex) throws IOException, InterruptedException {
+        return send(room, owner, history, question, choice, delta, room.chat.approved, room.chat.conversation, codex);
+    }
+
+    static MeteredRound send(ResearchSession room, UUID owner, List<Turn> history, String question,
+                             Advisor.Choice choice, Consumer<String> delta, Approval approved,
+                             Conversation conversation, Codex codex) throws IOException, InterruptedException {
         if (approved == null) throw new Unavailable("本次聊天授权已结束。");
         var turns = List.copyOf(history);
         if (!StudioDialogue.safe(question) || turns.stream().anyMatch(turn ->
@@ -94,12 +107,12 @@ final class StudioChatTransport {
                 delta instanceof ResponseActivity listener ? listener : null);
         String prompt = materials == null ? question : materials.prompt(question);
         if (!approved.codex()) {
-            room.chat.conversation.close();
+            conversation.close();
             return room.advisor.chat(owner, turns, prompt, choice, approved.autoSearch(), delta,
                     StudioDialogue::safe, verify, materials);
         }
         try {
-            return room.chat.conversation.execute(room, approved, choice, turns, prompt, delta, codex, verify, materials);
+            return conversation.execute(room, approved, choice, turns, prompt, delta, codex, verify, materials);
         } catch (ResearchAgent.RoundFailure failure) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (failure.usageLimited()) throw new Unavailable("用量已受限，请在账号管理中核对。");
@@ -167,7 +180,7 @@ final class StudioChatTransport {
                 if (materials == null && StudioDialogue.safe(reply.text()) && agent.canContinueChat()) {
                     var next = new Idle(agent, grant, choice, route, window, turns, new Turn(question, reply.text()));
                     parked = idle.compareAndSet(null, next);
-                    if (parked && room.chat.approved != grant && idle.compareAndSet(next, null)) parked = false;
+                    if (parked && !room.chat.authorized(grant) && idle.compareAndSet(next, null)) parked = false;
                 }
                 return reply;
             } finally {

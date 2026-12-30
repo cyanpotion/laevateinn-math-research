@@ -25,12 +25,17 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -108,16 +113,19 @@ final class StudioChatTransportTest {
     }
 
     private String send(List<Turn> history, Consumer<String> listener, boolean expectedSearch) throws Exception {
-        return StudioChatTransport.send(room, owner, history, QUESTION, CHOICE, listener,
-                (id, state, request, choice, search) -> {
-                    assertEquals(expectedSearch, search);
-                    assertEquals(owner, id);
-                    var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
-                    accounts.select(id);
-                    return codex.bindRequest(accounts, id, room.profile.resolve("unused"), state.resolve(id.toString()), request,
-                            new RuleLoader(room.profile.resolve("no-paper-rules")), choice.slug(), choice.effort(), search,
-                            ignored -> {});
-                }).text();
+        return StudioChatTransport.send(room, owner, history, QUESTION, CHOICE, listener, launcher(expectedSearch)).text();
+    }
+
+    private StudioChatTransport.Codex launcher(boolean expectedSearch) {
+        return (id, state, request, choice, search) -> {
+            assertEquals(expectedSearch, search);
+            assertEquals(owner, id);
+            var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
+            accounts.select(id);
+            return codex.bindRequest(accounts, id, room.profile.resolve("unused"), state.resolve(id.toString()), request,
+                    new RuleLoader(room.profile.resolve("no-paper-rules")), choice.slug(), choice.effort(), search,
+                    ignored -> {});
+        };
     }
 
     @Test void onlyApprovedCompletePairsAreSentToAFreshToolFreeThread() throws Exception {
@@ -201,6 +209,85 @@ final class StudioChatTransportTest {
         assertEquals(ANSWER, send(List.of(new Turn(QUESTION, ANSWER))));
         assertNotSame(first, codex.pipe);
         assertFalse(first.isAlive());
+    }
+
+    @Test void anExplicitGrantCannotBeReplacedByAnEqualGrantAtDispatch() throws Exception {
+        approve();
+        var captured = room.chat.approved;
+        approve();
+        assertEquals(captured, room.chat.approved);
+        assertNotSame(captured, room.chat.approved);
+        var unavailable = assertThrows(StudioChatTransport.Unavailable.class, () ->
+                StudioChatTransport.send(room, owner, List.of(), QUESTION, CHOICE, preview::append,
+                        captured, new StudioChatTransport.Conversation()));
+        assertTrue(unavailable.getMessage().contains("请重新核对后发送"));
+        assertTrue(preview.isEmpty());
+    }
+
+    @Test void explicitConversationsKeepSeparateProcessesAndReuseOnlyTheirOwnHistory() throws Exception {
+        var other = new StudioChatTransport.Conversation();
+        var requests = new ArrayList<UUID>();
+        StudioChatTransport.Codex launch = (id, state, request, choice, search) -> {
+            requests.add(request);
+            return launcher(false).open(id, state, request, choice, search);
+        };
+        try {
+            approve();
+            assertEquals(ANSWER, StudioChatTransport.send(room, owner, List.of(), QUESTION, CHOICE,
+                    preview::append, launch).text());
+            var first = codex.pipe;
+            room.chat.approved = new StudioChatTransport.Approval(
+                    StudioConsent.previewAccount(room.advisor.profiles()), room.execution.mode(CHAT), false, 45);
+            assertEquals(ANSWER, StudioChatTransport.send(room, owner, List.of(), QUESTION, CHOICE,
+                    preview::append, room.chat.approved, other, launch).text());
+            var second = codex.pipe;
+            assertNotSame(first, second);
+            assertTrue(first.isAlive());
+            assertTrue(second.isAlive());
+            assertEquals(2, requests.size());
+            assertNotEquals(requests.getFirst(), requests.getLast());
+            for (var request : requests) {
+                assertTrue(Files.isDirectory(room.profile.resolve("chat").resolve(owner.toString()).resolve(request.toString())));
+            }
+            other.close();
+            assertFalse(second.isAlive());
+            assertTrue(first.isAlive());
+            first.send("{\"id\":3,\"result\":{\"turn\":{\"id\":\"B\"}}}\n"
+                    + codex.events.replace("\"A\"", "\"B\""));
+            approve();
+            assertEquals(ANSWER, StudioChatTransport.send(room, owner, List.of(new Turn(QUESTION, ANSWER)),
+                    QUESTION, CHOICE, preview::append, launch).text());
+            assertEquals(2, requests.size());
+            assertEquals("turn/start", first.sent(2).path("method").asText());
+        } finally {
+            other.close();
+        }
+    }
+
+    @Test void interruptingAnExplicitTurnLeavesTheOtherIdleThreadAlive() throws Exception {
+        approve();
+        assertEquals(ANSWER, send(List.of()));
+        var first = codex.pipe;
+        var other = new StudioChatTransport.Conversation();
+        var started = new CountDownLatch(1);
+        codex.events = codex.events.lines().findFirst().orElseThrow() + "\n";
+        var captured = new StudioChatTransport.Approval(StudioConsent.previewAccount(room.advisor.profiles()),
+                room.execution.mode(CHAT), false, 45);
+        room.chat.approved = captured;
+        var request = new FutureTask<>(() -> StudioChatTransport.send(room, owner, List.of(), QUESTION, CHOICE,
+                ignored -> started.countDown(), captured, other, launcher(false)));
+        var worker = Thread.startVirtualThread(request);
+        try {
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            worker.interrupt();
+            assertInstanceOf(InterruptedException.class, assertThrows(ExecutionException.class, request::get).getCause());
+            assertNotSame(first, codex.pipe);
+            assertFalse(codex.pipe.isAlive());
+            assertTrue(first.isAlive());
+        } finally {
+            worker.interrupt();
+            other.close();
+        }
     }
 
     @Test void withdrawnApprovalWithholdsHistoryAndTheNewQuestion() throws Exception {

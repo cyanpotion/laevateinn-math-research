@@ -442,6 +442,7 @@ final class StudioCanvas {
         g.drawString("Dr. Lævateinn", 78, 842);
         g.drawLine(213, 793, 213, 847);
         boolean idle = s.progress.isEmpty();
+        boolean chatting = idle && s.chat.anyBusy();
         int width = s.canSteer() ? 794 : 860;
         if (idle && s.screen == ResearchSession.Screen.POOL) {
             var rows = wrap(StudioPool.notice(s.message, metrics(21), width - 6), width, 21, 3);
@@ -454,11 +455,12 @@ final class StudioCanvas {
         if (s.canSteer()) button("steer", "插话", 1068, 795, 118, 47, true, true);
         if (s.committingCollection()) disabledButton("保存中", 1207, 795, 144, 47);
         else if (!idle) button("cancel", "取消", 1207, 795, 144, 47, false, true);
+        else if (chatting && s.chat.busy()) button("cancel", "停止回复", 1207, 795, 144, 47, false, true);
         else if (s.preprintOpen()) text("预印本对话", 1210, 827, 20, GOLD);
         else if (s.submissionOpen()) text("投稿对话", 1220, 827, 20, GOLD);
-        else if (find("chat") == null) button("chat", chatLabel(s), 1194, 795, 158, 47, true,
+        else if (find("chat") == null) button("chat", chatting ? "回到对话" : chatLabel(s), 1194, 795, 158, 47, true,
                 s.screen != ResearchSession.Screen.ROOM || s.advisor.signedIn());
-        if (!idle && s.chat.busy()) button("chat", "回到对话", 1044, 795, 146, 47, true, true);
+        if (chatting && s.chat.busy()) button("chat", "回到对话", 1044, 795, 146, 47, true, true);
     }
 
     private void dialogue(ResearchSession s) {

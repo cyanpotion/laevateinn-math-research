@@ -152,7 +152,7 @@ final class StudioChatReadingProgressTest {
         old.attachmentPage(1, 1, 1, false);
         flush();
         assertNotNull(chat.readingProgress());
-        chat.stop(room, Thread.ofVirtual().unstarted(() -> {}));
+        chat.stop();
         assertNull(chat.readingProgress());
         old.attachmentPage(1, 1, 1, false);
         flush();

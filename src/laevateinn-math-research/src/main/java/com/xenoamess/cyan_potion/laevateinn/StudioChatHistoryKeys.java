@@ -18,6 +18,11 @@ final class StudioChatHistoryKeys {
         return rows.get(index(rows, dialogue.current())).id();
     }
 
+    boolean canDelete(StudioDialogue dialogue) {
+        int current = dialogue.current();
+        return focused(dialogue) == current && !dialogue.running(current);
+    }
+
     boolean move(StudioDialogue dialogue, int key) {
         var rows = dialogue.threads();
         if (rows.isEmpty()) return false;

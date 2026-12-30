@@ -71,6 +71,121 @@ final class StudioChatPageChoicesTest {
         assertEquals("保留这段草稿", room.chat.input.text());
     }
 
+    @Test void aRunningFirstQuestionCanBeReopenedWithoutDeletingItOrChangingAccount() {
+        var chat = room.chat;
+        var dialogue = chat.dialogue;
+        int first = dialogue.current();
+        String question = "第一段独有的问题" + "按步骤解释".repeat(30);
+        var ticket = dialogue.begin(room, question);
+        paint();
+        assertTrue(chat.busy());
+        assertNull(canvas.find("chat_login"));
+        assertNull(canvas.find("chat_settings"));
+        assertFalse(button("chat_history").intersects(button("chat_new")));
+        button("chat_stop");
+        click("chat_history");
+        paint();
+        var running = button("chat_pick_" + first);
+        assertTrue(hasRunningBadge(running));
+        assertNull(canvas.find("chat_delete"));
+        chat.press(room, "chat_delete");
+        assertFalse(chat.confirm);
+        assertTrue(dialogue.running(first));
+        assertTrue(canvas.controls.stream().allMatch(StudioCanvas.Control::nativeOnly));
+        assertFalse(room.state().toString().contains("第一段独有的问题"));
+
+        click("chat_new");
+        int second = dialogue.current();
+        assertNotEquals(first, second);
+        assertFalse(chat.busy());
+        assertTrue(chat.anyBusy());
+        room.chatText("第二段先留作草稿");
+        paint();
+        button("chat_send");
+        assertNull(canvas.find("chat_stop"));
+        assertNull(canvas.find("chat_login"));
+        click("chat_history");
+        paint();
+        assertTrue(hasRunningBadge(button("chat_pick_" + first)));
+        assertFalse(hasRunningBadge(button("chat_pick_" + second)));
+        button("chat_delete");
+        room.chatKey(GLFW_KEY_END, 0);
+        paint();
+        assertNull(canvas.find("chat_delete"));
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertEquals(first, dialogue.current());
+        paint();
+        button("chat_stop");
+        assertNull(canvas.find("chat_login"));
+
+        assertTrue(dialogue.completed(room, ticket, "已经完成。"));
+        paint();
+        button("chat_login");
+        click("chat_history");
+        paint();
+        assertFalse(hasRunningBadge(button("chat_pick_" + first)));
+        button("chat_delete");
+        click("chat_pick_" + second);
+        assertEquals("第二段先留作草稿", chat.input.text());
+    }
+
+    @Test void bothRunningThreadsStaySelectableAndOnlyTheFinishedOneRegainsDeletion() {
+        var chat = room.chat;
+        var dialogue = chat.dialogue;
+        int first = dialogue.current();
+        var one = dialogue.begin(room, "第一段");
+        click("chat_new");
+        int second = dialogue.current();
+        var two = dialogue.begin(room, "第二段");
+        click("chat_history");
+        paint();
+        assertTrue(hasRunningBadge(button("chat_pick_" + first)));
+        assertTrue(hasRunningBadge(button("chat_pick_" + second)));
+        assertNull(canvas.find("chat_delete"));
+        click("chat_pick_" + first);
+        assertEquals(first, dialogue.current());
+        click("chat_history");
+        assertTrue(dialogue.completed(room, two, "第二段先完成。"));
+        paint();
+        assertTrue(hasRunningBadge(button("chat_pick_" + first)));
+        assertFalse(hasRunningBadge(button("chat_pick_" + second)));
+        assertNull(canvas.find("chat_delete"));
+        click("chat_pick_" + second);
+        paint();
+        assertNull(canvas.find("chat_login"));
+        click("chat_history");
+        paint();
+        button("chat_delete");
+        assertTrue(dialogue.completed(room, one, "第一段后完成。"));
+        click("chat_history");
+        paint();
+        button("chat_login");
+    }
+
+    @Test void theAccountPromptAlsoStaysHiddenUntilAnInvalidatedBackgroundRequestIsCleared() throws Exception {
+        var chat = room.chat;
+        chat.dialogue.begin(room, "后台问题");
+        click("chat_new");
+        room.advisor.logout(room.advisor.selectedAccount().orElseThrow());
+        // Draw the blocked state before the next tick reconciles the change of login.
+        assertTrue(chat.anyBusy());
+        assertFalse(StudioChat.sendBlock(room).isEmpty());
+        paint();
+        assertNull(canvas.find("chat_login"));
+        assertNull(canvas.find("chat_settings"));
+        assertNull(canvas.find("chat_send"));
+        chat.sync(room);
+        paint();
+        button("chat_login");
+        button("chat_settings");
+    }
+
+    private boolean hasRunningBadge(Rectangle row) {
+        // The dark status chip lies between the title and the separate current-thread marker.
+        var pixels = canvas.frame.getRGB(row.x + row.width - 169, row.y + 6, 76, 20, null, 0, 76);
+        return Arrays.stream(pixels).filter(pixel -> (pixel & 0xffffff) == 0x153f38).count() > 600;
+    }
+
     @Test void chatRouteStaysVisibleWithLongChoicesAndGivesWayToLocalPreviewAfterLogout() throws Exception {
         var chat = room.chat;
         chat.dialogue.choice(room.advisor.resolveChoice(new Advisor.Choice(LONG_MODEL, "xhigh")));

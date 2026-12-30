@@ -123,17 +123,26 @@ final class StudioDialogueUsagePauseTest {
     void pauseRevokesAnInFlightTurnEvenIfItsAnswerArrivesAfterRecovery(boolean recoverFirst) throws Exception {
         var dialogue = room.chat.dialogue;
         assertTrue(dialogue.completed(room, dialogue.begin(room, "第一问"), "第一答"));
+        int first = dialogue.current();
+        int background = dialogue.create();
+        var otherTicket = dialogue.begin(room, "另一段对话");
+        assertTrue(dialogue.select(first));
         var pending = dialogue.begin(room, "尚未完成的问题");
         room.chatText("下一问草稿");
         pause();
+        assertFalse(dialogue.anyRunning());
         if (recoverFirst) room.advisor.resumeAfterUsageCheck(owner);
         assertFalse(dialogue.completed(room, pending, "迟到的答复"));
+        assertFalse(dialogue.completed(room, otherTicket, "另一条答复"));
         if (!recoverFirst) room.advisor.resumeAfterUsageCheck(owner);
         room.tick();
         assertFalse(room.chat.busy());
         assertEquals("下一问草稿", room.chat.input.text());
         assertEquals(List.of(new Turn("第一问", "第一答")), dialogue.turns());
         assertEquals(dialogue.turns(), dialogue.context());
+        assertTrue(dialogue.select(background));
+        assertEquals("另一段对话", dialogue.draft());
+        assertTrue(dialogue.turns().isEmpty());
     }
 
     @Test void aChangedDefaultAfterRecoveryKeepsTheConversation() throws Exception {

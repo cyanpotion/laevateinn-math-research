@@ -32,6 +32,7 @@ class StudioChatHistoryKeysTest {
             chat.press(session, "chat_new");
             chat.press(session, "chat_history");
             assertEquals(blank, chat.historyKeys.focused(chat.dialogue));
+            assertFalse(chat.historyKeys.canDelete(chat.dialogue));
             chat.key(session, GLFW_KEY_ENTER, 0);
             assertFalse(chat.history);
             assertEquals("有内容的草稿", chat.input.text());
@@ -47,7 +48,9 @@ class StudioChatHistoryKeysTest {
         dialogue.draft("最新一段");
         assertTrue(dialogue.select(middle));
         assertEquals(middle, keys.focused(dialogue));
+        assertTrue(keys.canDelete(dialogue));
         moveTo(GLFW_KEY_UP, newest);
+        assertFalse(keys.canDelete(dialogue));
         moveTo(GLFW_KEY_UP, newest);
         moveTo(GLFW_KEY_DOWN, middle);
         moveTo(GLFW_KEY_DOWN, oldest);
@@ -56,6 +59,7 @@ class StudioChatHistoryKeysTest {
         assertEquals("先保留这个问题", dialogue.draft());
         keys.reset();
         assertEquals(middle, keys.focused(dialogue));
+        assertTrue(keys.canDelete(dialogue));
     }
 
     @Test void pagingAndArrowsStayInBoundsAndKeepTheDraftOnTheOriginalThread() {

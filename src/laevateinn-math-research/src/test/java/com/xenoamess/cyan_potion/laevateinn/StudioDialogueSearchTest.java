@@ -79,13 +79,15 @@ final class StudioDialogueSearchTest {
         assertTrue(dialogue.autoSearch());
         assertTrue(dialogue.sources(0).isEmpty());
         dialogue.draft("Second draft");
-        assertFalse(dialogue.completed(room, late, "Late", LINKS));
+        assertTrue(dialogue.completed(room, late, "Late", LINKS));
+        assertEquals(second, dialogue.current());
+        assertTrue(dialogue.sources(1).isEmpty());
         assertTrue(dialogue.select(first));
         assertFalse(dialogue.autoSearch());
         assertTrue(dialogue.includeHistory());
         assertEquals("First draft", dialogue.draft());
         assertEquals(LINKS, dialogue.sources(0));
-        assertTrue(dialogue.sources(1).isEmpty());
+        assertEquals(LINKS, dialogue.sources(1));
         dialogue.remove();
         assertEquals(second, dialogue.current());
         assertEquals("Second draft", dialogue.draft());

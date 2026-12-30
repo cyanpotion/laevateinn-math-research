@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -57,6 +58,7 @@ final class StudioDialogueMemoryTest {
     }
 
     @AfterEach void close() {
+        dialogue.clear();
         if (room != null) room.close();
         if (server != null) server.stop(0);
     }
@@ -304,15 +306,21 @@ final class StudioDialogueMemoryTest {
         }
     }
 
-    @Test void cancelledLateDuplicateAndSwitchedRepliesCannotReviveAConversation() {
+    @Test void switchingKeepsTheRequestButCancellationDeletionAndDuplicateRepliesAreFinal() {
         var old = dialogue.begin(room, "repeat");
-        assertTrue(dialogue.threads().isEmpty());
+        assertEquals("repeat", dialogue.threads().getFirst().title());
+        assertFalse(dialogue.threads().getFirst().draftOnly());
+        assertTrue(dialogue.hasPrivateContent());
         assertThrows(IllegalStateException.class, () -> dialogue.begin(room, "overlap"));
         dialogue.cancel();
+        assertTrue(dialogue.threads().isEmpty());
         var fresh = dialogue.begin(room, "repeat");
+        dialogue.cancel(old);
+        dialogue.restoreDraft(old, "cancelled");
+        assertTrue(dialogue.draft().isEmpty());
         assertFalse(dialogue.completed(room, old, "late"));
         assertFalse(dialogue.completed(room, null, "none"));
-        assertTrue(dialogue.threads().isEmpty());
+        assertTrue(dialogue.pending(fresh));
         assertTrue(dialogue.completed(room, fresh, "correct"));
         assertEquals("repeat", dialogue.threads().getFirst().title());
         assertFalse(dialogue.completed(room, fresh, "duplicate"));
@@ -323,14 +331,143 @@ final class StudioDialogueMemoryTest {
         int first = dialogue.current();
         int next = dialogue.create();
         assertTrue(dialogue.select(first));
-        assertFalse(dialogue.completed(room, switching, "after switch"));
-        assertEquals(List.of(new Turn("repeat", "correct")), dialogue.context());
+        assertTrue(dialogue.completed(room, switching, "after switch"));
+        assertEquals(List.of(new Turn("repeat", "correct"), new Turn("switch", "after switch")), dialogue.context());
         var deleting = dialogue.begin(room, "remove");
+        dialogue.remove();
+        assertEquals(first, dialogue.current());
+        assertTrue(dialogue.pending(deleting));
+        dialogue.cancel();
         dialogue.remove();
         assertFresh(next);
         assertTrue(dialogue.threads().isEmpty());
         assertFalse(dialogue.completed(room, deleting, "after delete"));
         assertTrue(dialogue.context().isEmpty());
+    }
+
+    @Test void twoFirstQuestionsCanFinishInReverseOrderWithoutMovingTheReader() {
+        int first = dialogue.current();
+        var a = dialogue.begin(room, "  第一问\n 怎么做  ");
+        var sent = dialogue.times(0);
+        assertEquals("第一问 怎么做", dialogue.threads().getFirst().title());
+        int second = dialogue.create();
+        var b = dialogue.begin(room, "第二问");
+        assertEquals(2, dialogue.threadCount());
+        assertTrue(dialogue.running(first));
+        assertTrue(dialogue.running(second));
+        dialogue.firstReply(a);
+        dialogue.activity(a, "检索", "第一份");
+        dialogue.activity(b, "整理", "第二份");
+        dialogue.searchCompleted(a, true);
+        String page = "https://example.test/a";
+        dialogue.openedPages(a, List.of(page, "https://example.test/unused"));
+        assertNull(dialogue.times(0).answeredAt());
+        assertSame(dialogue.activityFor(b), dialogue.activity(0));
+        assertEquals("整理 · 第二份", dialogue.activity(0).summary());
+        assertEquals("检索 · 第一份", dialogue.activityFor(a).summary());
+        assertTrue(dialogue.select(first));
+        var started = dialogue.times(0);
+        assertEquals(sent.askedAt(), started.askedAt());
+        assertNotNull(started.answeredAt());
+        assertTrue(dialogue.completed(room, b, "第二答"));
+        assertEquals(first, dialogue.current());
+        assertFalse(dialogue.running(second));
+        assertTrue(dialogue.pending(a));
+        assertTrue(dialogue.turns().isEmpty());
+        assertTrue(dialogue.select(second));
+        dialogue.draft("正在写的下一问");
+        assertTrue(dialogue.completed(room, a, "第一答", List.of(page)));
+        assertFalse(dialogue.anyRunning());
+        assertEquals(second, dialogue.current());
+        assertEquals("正在写的下一问", dialogue.draft());
+        assertEquals(List.of(new Turn("第二问", "第二答")), dialogue.context());
+        assertFalse(dialogue.searched(0));
+        assertTrue(dialogue.openedPages(0).isEmpty());
+        assertTrue(dialogue.select(first));
+        assertEquals(List.of(new Turn("  第一问\n 怎么做  ", "第一答")), dialogue.context());
+        assertEquals(started, dialogue.times(0));
+        assertTrue(dialogue.searched(0));
+        assertEquals(Set.of(page), dialogue.openedPages(0));
+        assertEquals("检索 · 第一份", dialogue.activity(0).summary());
+    }
+
+    @Test void cancellationAndDraftRecoveryAreScopedToOneLiveTicket() {
+        int first = dialogue.current();
+        var a = dialogue.begin(room, "未完成");
+        int second = dialogue.create();
+        var b = dialogue.begin(room, "也未完成");
+        dialogue.draft("新的输入");
+        dialogue.restoreDraft(a, "未完成");
+        dialogue.cancel(a);
+        dialogue.restoreDraft(b, "也未完成");
+        assertEquals(second, dialogue.current());
+        assertEquals("新的输入", dialogue.draft());
+        assertTrue(dialogue.pending(b));
+        assertTrue(dialogue.select(first));
+        assertEquals("未完成", dialogue.draft());
+        var retry = dialogue.begin(room, "未完成");
+        dialogue.draft("");
+        dialogue.activity(a, "迟到", "不应显示");
+        dialogue.restoreDraft(a, "迟到的错误");
+        assertNull(dialogue.activityFor(retry));
+        assertTrue(dialogue.draft().isEmpty());
+        dialogue.cancel();
+        assertFalse(dialogue.pending(retry));
+        assertTrue(dialogue.pending(b));
+        assertTrue(dialogue.completed(room, b, "成功"));
+        assertEquals(first, dialogue.current());
+        assertEquals(1, dialogue.threadCount());
+        assertEquals(second, dialogue.threads().getFirst().id());
+    }
+
+    @Test void changingLoginRevokesAllTicketsAndRestoresOnlyEmptyInputs() throws Exception {
+        int first = dialogue.current();
+        var a = dialogue.begin(room, "第一问");
+        int second = dialogue.create();
+        var b = dialogue.begin(room, "第二问");
+        dialogue.draft("第二份新草稿");
+        switchLogin();
+        assertEquals(second, dialogue.current());
+        assertFalse(dialogue.anyRunning());
+        assertFalse(dialogue.completed(room, a, "第一答"));
+        assertFalse(dialogue.completed(room, b, "第二答"));
+        assertEquals("第二份新草稿", dialogue.draft());
+        assertTrue(dialogue.select(first));
+        assertEquals("第一问", dialogue.draft());
+        assertTrue(dialogue.turns().isEmpty());
+        assertTrue(dialogue.threads().stream().allMatch(StudioDialogue.ThreadInfo::draftOnly));
+    }
+
+    @Test void onlyCompletePublicTurnsOfPersistentThreadsReopen() {
+        var archive = home.resolve("chat-profile");
+        dialogue.attach(archive);
+        int first = dialogue.current();
+        var saved = dialogue.begin(room, "保存的问题");
+        dialogue.activity(saved, "本机", "仅这次");
+        dialogue.create();
+        dialogue.toggleTemporary();
+        var temporary = dialogue.begin(room, "临时问题");
+        dialogue.toggleTemporary();
+        assertTrue(dialogue.temporary());
+        assertTrue(dialogue.completed(room, saved, "保存的回答"));
+        assertTrue(dialogue.select(first));
+        var unfinished = dialogue.begin(room, "尚未答复");
+        dialogue.create();
+        var sensitive = dialogue.begin(room, "本地问题");
+        assertTrue(dialogue.completed(room, temporary, "临时回答"));
+        assertTrue(dialogue.completed(room, sensitive, "Bearer synthetic-value"));
+        dialogue.create();
+        turn("另一个问题", "另一个回答");
+        dialogue.clear();
+        dialogue.attach(archive);
+        assertFalse(dialogue.pending(unfinished));
+        assertEquals(List.of("另一个问题", "保存的问题"),
+                dialogue.threads().stream().map(StudioDialogue.ThreadInfo::title).toList());
+        assertTrue(dialogue.select(dialogue.threads().getLast().id()));
+        assertEquals(List.of(new Turn("保存的问题", "保存的回答")), dialogue.turns());
+        assertNull(dialogue.activity(0));
+        assertTrue(dialogue.draft().isEmpty());
+        assertTrue(dialogue.needsConsent(room));
     }
 
     @Test void modelPaperEditionAndNotebookChangesKeepTheConversationAndAcceptThePendingReply() throws Exception {
@@ -411,7 +548,10 @@ final class StudioDialogueMemoryTest {
         var pending = dialogue.begin(room, "queued");
         var before = dialogue.threads();
         UUID other = switchLogin();
-        assertEquals(before, dialogue.threads());
+        assertEquals(before.getLast(), dialogue.threads().getLast());
+        assertEquals("queued", before.getFirst().title());
+        assertTrue(dialogue.threads().getFirst().draftOnly());
+        assertEquals("未发送的草稿", dialogue.threads().getFirst().title());
         assertEquals(second, dialogue.current());
         assertFalse(dialogue.needsConsent(room));
         assertFalse(dialogue.pending(pending));

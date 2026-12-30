@@ -20,7 +20,7 @@ import static org.lwjgl.glfw.GLFW.*;
 /** One in-room conversation surface. Drafts, keystrokes and streaming previews remain in memory. */
 final class StudioChat {
     static final List<String> EXAMPLES = List.of("一张三行四列的棋盘，有多少个长方形？", "陪我从一个小例子开始，练习怎么找反例。");
-    final StudioChatTransport.Conversation conversation = new StudioChatTransport.Conversation();
+    StudioChatTransport.Conversation conversation = new StudioChatTransport.Conversation();
     final StudioDialogue dialogue = new StudioDialogue();
     final StudioChatHistoryKeys historyKeys = new StudioChatHistoryKeys();
     final StudioChatInput input;
@@ -47,7 +47,7 @@ final class StudioChat {
         return log == null ? "" : log.summary();
     }
     String question = "", hint = "";
-    final StringBuilder partial = new StringBuilder();
+    StringBuilder partial = new StringBuilder();
 
     private record Page(int document, int number) {}
 
@@ -128,9 +128,14 @@ final class StudioChat {
             bindChoice(s);
             return true;
         }
-        if (ticket != null && !dialogue.pending(ticket)) {
-            failed("原请求已中断，草稿和历史已保留。");
-            loginChanged = true;
+        if (!streams.isEmpty() && (loginChanged || !dialogue.anyRunning())) {
+            for (var stream : List.copyOf(streams.values())) {
+                if (!dialogue.pending(stream.ticket)) {
+                    finish(stream, "原请求已中断，草稿和历史已保留。");
+                    if (stream.worker != null) stream.worker.interrupt();
+                    loginChanged = true;
+                }
+            }
         }
         if (loginChanged) {
             conversation.discard();
@@ -163,15 +168,22 @@ final class StudioChat {
         thread = dialogue.current();
         historyKeys.reset();
         cancelDrag();
-        ticket = null;
-        approved = null;
-        conversation.discard();
-        history = confirm = stopped = searching = false;
-        reading = null;
+        if (ticket == null) conversation.discard();
         sources.close();
         activity.close();
-        question = hint = "";
-        partial.setLength(0);
+        history = confirm = false;
+        var active = streams.get(thread);
+        ticket = active == null ? null : active.ticket;
+        approved = active == null || active.stopped ? null : active.grant;
+        conversation = active == null ? new StudioChatTransport.Conversation() : active.transport;
+        question = active == null ? "" : active.question;
+        partial = active == null ? new StringBuilder() : active.partial;
+        stopped = active != null && active.stopped;
+        searching = active != null && active.searching;
+        reading = active == null ? null : active.reading;
+        sentAt = active == null ? 0 : active.sentAt;
+        hint = stopped ? "正在停止回复…" : notices.getOrDefault(thread, "");
+        notices.remove(thread);
         transcript.clear();
         transcript.restore(offset);
         input.replace(dialogue.draft());
@@ -180,6 +192,14 @@ final class StudioChat {
     }
 
     void clear() {
+        approved = null;
+        grants.clear();
+        notices.clear();
+        for (var stream : streams.values()) {
+            if (stream.worker != null) stream.worker.interrupt();
+            stream.transport.discard();
+        }
+        streams.clear();
         conversation.close();
         dialogue.clear();
         reset();
@@ -188,7 +208,7 @@ final class StudioChat {
     void state(ObjectNode state) {
         state.put("chatTurns", dialogue.turns().size()).put("chatSessions", dialogue.threadCount())
                 .put("chatContext", dialogue.includeHistory() ? dialogue.context().size() : 0).put("chatHistory", history)
-                .put("chatTemporary", dialogue.temporary())
+                .put("chatTemporary", dialogue.temporary()).put("chatRunning", streams.size()).put("chatCurrentRunning", busy())
                 .put("chatAutoSearch", dialogue.autoSearch()).put("chatSearching", searching);
     }
 
@@ -346,7 +366,47 @@ final class StudioChat {
         history = confirm = false;
     }
 
-    boolean busy() { return ticket != null; }
+    boolean busy() { return dialogue.running(dialogue.current()); }
+    boolean anyBusy() { return dialogue.anyRunning(); }
+
+    Thread currentReader() {
+        var active = streams.get(dialogue.current());
+        return active == null ? null : active.worker;
+    }
+
+    // Callbacks run on the game thread. Only the grant identity crosses to a transport worker.
+    private final java.util.Map<Integer, String> notices = new java.util.HashMap<>();
+    boolean interrupted(int id) { return notices.containsKey(id); }
+    private final java.util.Map<Integer, Stream> streams = new java.util.HashMap<>();
+    private final java.util.Set<StudioChatTransport.Approval> grants =
+            java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+
+    boolean authorized(StudioChatTransport.Approval grant) {
+        return grant != null && (approved == grant || grants.contains(grant));
+    }
+
+    private static final class Stream {
+        final int thread;
+        final Object ticket;
+        final StudioChatTransport.Approval grant;
+        final StudioChatTransport.Conversation transport;
+        final String question;
+        final long sentAt;
+        final StringBuilder partial;
+        boolean searching, stopped;
+        Reading reading;
+        Thread worker;
+
+        Stream(StudioChat chat) {
+            thread = chat.thread;
+            ticket = chat.ticket;
+            grant = chat.approved;
+            transport = chat.conversation;
+            question = chat.question;
+            sentAt = chat.sentAt;
+            partial = chat.partial;
+        }
+    }
     boolean blankDraft() { return StudioDialogue.blankDraft(input.text()); }
 
     void press(ResearchSession s, String id) {
@@ -376,7 +436,7 @@ final class StudioChat {
             case "chat_send" -> send(s);
             case "chat_new" -> { dialogue.create(); reset(); }
             case "chat_delete" -> {
-                if (!history || historyKeys.focused(dialogue) != thread) return;
+                if (!history || thread != dialogue.current() || !historyKeys.canDelete(dialogue)) return;
                 if (confirm) { dialogue.remove(); reset(); }
                 else confirm = true;
             }
@@ -526,16 +586,21 @@ final class StudioChat {
             approved = approval;
             sentAt = System.nanoTime();
             reading = null;
-            s.sendChat(ticket, dialogue.includeHistory() ? dialogue.context() : List.of(), text, model);
-            dialogue.activity(ticket, "已发送", model.slug() + "  ·  " + model.effort());
             question = text;
-            partial.setLength(0);
+            partial = new StringBuilder();
             stopped = searching = false;
+            var stream = new Stream(this);
+            streams.put(thread, stream);
+            grants.add(approval);
+            stream.worker = s.sendChat(ticket, dialogue.includeHistory() ? dialogue.context() : List.of(), text, model);
+            dialogue.activity(ticket, "已发送", model.slug() + "  ·  " + model.effort());
             deselect();
             input.replace("");
             edited();
             transcript.bottom();
         } catch (IllegalStateException | java.util.NoSuchElementException unavailable) {
+            streams.remove(thread);
+            grants.remove(approval);
             dialogue.cancel();
             ticket = null;
             approved = null;
@@ -544,43 +609,68 @@ final class StudioChat {
         }
     }
 
-    /** Queue retry boundaries with the text they replace. The game thread owns the ticket and draft. */
+    private Stream stream(Object expected) {
+        if (expected == null) return null;
+        for (var candidate : streams.values()) if (candidate.ticket == expected) return candidate;
+        // Callers may supply a locally initiated ticket before a reader is attached.
+        if (ticket != expected || !dialogue.pending(expected)) return null;
+        return streams.computeIfAbsent(thread, _ -> new Stream(this));
+    }
+
+    private boolean accepts(Stream stream) {
+        return stream != null && !stream.stopped && dialogue.pending(stream.ticket);
+    }
+
+    /** Bind each callback to its originating turn before handing it to the transport. */
     ResponseActivity preview(Object expected, Consumer<Runnable> post, Runnable refresh) {
+        var stream = stream(expected);
+        Runnable repaint = () -> {
+            if (ticket != expected) return;
+            reading = stream.reading;
+            searching = stream.searching;
+            refresh.run();
+        };
         return new ResponseActivity() {
             @Override public void accept(String text) {
                 post.accept(() -> {
-                    if (delta(expected, text)) refresh.run();
+                    if (!accepts(stream)) return;
+                    if (!text.isBlank()) {
+                        dialogue.firstReply(expected);
+                        if (stream.reading != null) stream.reading.last = null;
+                    }
+                    stream.partial.append(text);
+                    repaint.run();
                 });
             }
 
             @Override public void chatOpenedPages(List<String> pages) {
                 var snapshot = List.copyOf(pages);
                 post.accept(() -> {
-                    if (acceptsPreview(expected) && approved != null && approved.autoSearch())
+                    if (accepts(stream) && stream.grant != null && stream.grant.autoSearch())
                         dialogue.openedPages(expected, snapshot);
                 });
             }
 
             @Override public void chatActivity(String action, String detail) {
                 post.accept(() -> {
-                    if (!acceptsPreview(expected) || approved == null) return;
+                    if (!accepts(stream) || stream.grant == null) return;
                     dialogue.activity(expected, action, detail);
-                    refresh.run();
+                    repaint.run();
                 });
             }
 
             @Override public void attachmentPage(int document, int page, int total, boolean image) {
                 post.accept(() -> {
-                    if (!acceptsPreview(expected) || approved == null || document < 1
-                            || document > approved.documents().size() || page < 1 || page > total
-                            || approved.documents().get(document - 1).pages() != total) return;
-                    if (reading == null) reading = new Reading();
-                    reading.pages.add(new Page(document, page));
-                    reading.last = "本轮附件 " + document + "  ·  第 " + page + " 页 / 共 " + total
+                    if (!accepts(stream) || stream.grant == null || document < 1
+                            || document > stream.grant.documents().size() || page < 1 || page > total
+                            || stream.grant.documents().get(document - 1).pages() != total) return;
+                    if (stream.reading == null) stream.reading = new Reading();
+                    stream.reading.pages.add(new Page(document, page));
+                    stream.reading.last = "本轮附件 " + document + "  ·  第 " + page + " 页 / 共 " + total
                             + " 页  ·  " + (image ? "已提供页图" : "已提供文字");
-                    reading.generating = false;
-                    dialogue.activity(expected, "已读取", reading.last);
-                    refresh.run();
+                    stream.reading.generating = false;
+                    dialogue.activity(expected, "已读取", stream.reading.last);
+                    repaint.run();
                 });
             }
 
@@ -588,91 +678,95 @@ final class StudioChat {
                 if (phase != Phase.RETRYING && phase != Phase.SEARCHING && phase != Phase.SEARCHED
                         && phase != Phase.GENERATING && phase != Phase.COMPLETED) return;
                 post.accept(() -> {
-                    if (!acceptsPreview(expected)) return;
-                    boolean allowed = approved != null && approved.autoSearch();
+                    if (!accepts(stream)) return;
+                    boolean allowed = stream.grant != null && stream.grant.autoSearch();
                     // A retry can arrive after a search with no preview text to clear.
                     if (phase == Phase.RETRYING || phase == Phase.SEARCHED)
                         dialogue.searchCompleted(expected, phase == Phase.SEARCHED && allowed);
                     boolean active = phase == Phase.SEARCHING && allowed;
-                    boolean clear = phase == Phase.RETRYING && !partial.isEmpty();
-                    if (clear) partial.setLength(0);
+                    boolean clear = phase == Phase.RETRYING && !stream.partial.isEmpty();
+                    if (clear) stream.partial.setLength(0);
                     if (phase == Phase.RETRYING) dialogue.activity(expected, "重新连接", "正在恢复本轮回复");
-                    if (active && !searching) dialogue.activity(expected, "检索", "正在搜索公开资料");
+                    if (active && !stream.searching) dialogue.activity(expected, "检索", "正在搜索公开资料");
                     if (phase == Phase.SEARCHED && allowed) dialogue.activity(expected, "检索", "本次搜索结束");
                     boolean progressChanged = false;
-                    if (reading != null) {
+                    if (stream.reading != null) {
                         boolean generating = phase == Phase.GENERATING;
-                        progressChanged = phase == Phase.RETRYING || reading.generating != generating;
-                        if (phase == Phase.RETRYING) reading = null;
-                        else reading.generating = generating;
+                        progressChanged = phase == Phase.RETRYING || stream.reading.generating != generating;
+                        if (phase == Phase.RETRYING) stream.reading = null;
+                        else stream.reading.generating = generating;
                     }
-                    if (!clear && !progressChanged && active == searching && phase != Phase.RETRYING && phase != Phase.SEARCHED) return;
-                    searching = active;
-                    refresh.run();
+                    if (!clear && !progressChanged && active == stream.searching && phase != Phase.RETRYING && phase != Phase.SEARCHED) return;
+                    stream.searching = active;
+                    repaint.run();
                 });
             }
         };
     }
 
-    private boolean acceptsPreview(Object expected) {
-        return expected != null && ticket == expected && !stopped;
-    }
-
-    boolean delta(Object expected, String text) {
-        if (!acceptsPreview(expected)) return false;
-        // Text supersedes a previous page, but a later lookup can follow a short reading plan.
-        if (!text.isBlank()) {
-            dialogue.firstReply(expected);
-            if (reading != null) reading.last = null;
-        }
-        partial.append(text);
-        return true;
-    }
-
-    /** The reader may have exited with its last delta and completion queued for the next tick. */
-    void stop(ResearchSession s, Thread reader) {
-        if (!busy() || stopped) return;
+    /** A final delta may already be queued. Revoke this grant before interrupting the reader. */
+    void stop() {
+        var stream = stream(ticket);
+        if (stream == null || stream.stopped) return;
         dialogue.activity(ticket, "停止", "正在停止回复");
-        stopped = true;
+        stream.stopped = stopped = true;
+        approved = null;
+        grants.remove(stream.grant);
         reading = null;
         searching = false;
-        s.progress = "正在停止回复…";
-        hint = s.progress;
-        reader.interrupt();
+        hint = "正在停止回复…";
+        Thread reader = currentReader();
+        if (reader != null) reader.interrupt();
     }
 
     boolean complete(ResearchSession s, Object expected, String answer, List<String> pages) {
-        if (ticket != expected || stopped || sync(s)) return false;
-        searching = false;
-        reading = null;
-        var visible = approved != null && approved.autoSearch()
+        var stream = stream(expected);
+        if (!accepts(stream)) return false;
+        var visible = stream.grant != null && stream.grant.autoSearch()
                 ? pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream()).distinct().toList()
                 : List.<String>of();
-        var log = dialogue.activity(dialogue.turns().size());
+        var log = dialogue.activityFor(expected);
         if (!dialogue.completed(s, expected, answer, visible)) {
-            failed("没有收到完整回复。");
+            finish(stream, "没有收到完整回复。");
             return false;
         }
         if (log != null) log.add("完成", "已收到完整回复");
-        ticket = null;
-        approved = null;
-        partial.setLength(0);
-        question = "";
-        hint = dialogue.context().isEmpty() ? "这条回复仅供回看，下一次提问不会附上它。" : "";
+        finish(stream, null);
         return true;
     }
 
-    void failed(String message) {
-        dialogue.activity(ticket, stopped ? "已停止" : "中断", "未收到完整回复");
+    void failed(String message) { failed(ticket, message); }
+
+    void failed(Object expected, String message) {
+        var stream = stream(expected);
+        if (stream != null) finish(stream, message);
+    }
+
+    private void finish(Stream stream, String error) {
+        if (error != null) {
+            dialogue.activity(stream.ticket, stream.stopped ? "已停止" : "中断", "未收到完整回复");
+            dialogue.restoreDraft(stream.ticket, stream.question);
+            dialogue.cancel(stream.ticket);
+        }
+        streams.remove(stream.thread, stream);
+        grants.remove(stream.grant);
+        if (ticket != stream.ticket) {
+            if (error != null) notices.put(stream.thread, stream.stopped ? "已停止回复。" : error);
+            stream.transport.discard();
+            return;
+        }
         searching = false;
         reading = null;
-        dialogue.cancel();
         ticket = null;
         approved = null;
-        hint = stopped ? "已停止。这段回复不会带入后续提问。" : message;
-        if (blankDraft()) {
-            input.replace(question);
-            dialogue.draft(input.text());
+        if (error == null) {
+            partial.setLength(0);
+            question = "";
+            hint = dialogue.context().isEmpty() ? "这条回复仅供回看，下一次提问不会附上它。" : "";
+        } else {
+            conversation.discard();
+            hint = stream.stopped ? "已停止。这段回复不会带入后续提问。" : error;
+            if (blankDraft()) input.replace(dialogue.draft());
         }
     }
 

@@ -45,7 +45,7 @@ final class StudioChatPage {
                             chat.dialogue::times, i -> !chat.activitySummary(i).isBlank(), chat.readingProgress()));
             page.composer(s);
         }
-        if (s.advisor.signedIn() || chat.dialogue.hasPrivateContent()) {
+        if (chat.anyBusy() || s.advisor.signedIn() || chat.dialogue.hasPrivateContent()) {
             c.controls.replaceAll(button -> new StudioCanvas.Control(button.id(), button.x(), button.y(),
                     button.w(), button.h(), true));
         }
@@ -86,10 +86,8 @@ final class StudioChatPage {
                 chip("chat_temporary", mode, 256, HEADER_BUTTON_Y, 106, 44, true, true);
             } else c.text(mode, 309 - c.width(mode, 20) / 2, 74, 20, GOLD);
         }
-        if (!chat.busy()) {
-            chip("chat_history", chat.history ? "回到对话" : "历史对话", 488, HEADER_BUTTON_Y, 106, 44, true, false);
-            chip("chat_new", "＋ 新对话", 604, HEADER_BUTTON_Y, 119, 44, true, false);
-        }
+        chip("chat_history", chat.history ? "回到对话" : "历史对话", 488, HEADER_BUTTON_Y, 106, 44, true, false);
+        chip("chat_new", "＋ 新对话", 604, HEADER_BUTTON_Y, 119, 44, true, false);
         chip("chat_close", "收起", 733, HEADER_BUTTON_Y, 93, 44, true, false);
     }
 
@@ -300,14 +298,25 @@ final class StudioChatPage {
             String number = (i < 9 ? "0" : "") + (i + 1);
             g.fillRoundRect(88, y + 10, badge, 34, 34, 34);
             c.text(number, 88 + (badge - c.width(number, 16)) / 2, y + 33, 16, selected ? LIGHT : WARM);
-            StudioPool.excerpt(g, item.title(), x, y + 23, 711 - x, 19, 1, INK, true);
+            boolean running = chat.dialogue.running(item.id());
+            boolean badgeVisible = running || chat.interrupted(item.id());
+            StudioPool.excerpt(g, item.title(), x, y + 23, (badgeVisible ? 629 : 711) - x, 19, 1, INK, true);
+            if (badgeVisible) {
+                g.setColor(running ? INK : WARM);
+                g.fillRoundRect(641, y + 5, 78, 23, 18, 18);
+                g.setColor(GOLD);
+                g.fillOval(651, y + 13, 7, 7);
+                c.text(running ? "运行中" : "已中断", 664, y + 22, 15, LIGHT);
+            }
             c.text("开始   " + CLOCK.format(item.startedAt()), x, y + 45, 15, MUTE);
             c.text("最近   " + CLOCK.format(item.updatedAt()), x + 244, y + 45, 15, MUTE);
             if (selected) c.text("当前", 756, y + 23, 17, INK);
             String mode = item.temporary() ? "临时对话" : item.draftOnly() ? "草稿仅本次" : "本机保存";
             c.text(mode, 790 - c.width(mode, 15), y + 45, 15, WARM);
         }
-        if (rows.get(focus).id() != current) {
+        if (chat.dialogue.running(rows.get(focus).id())) {
+            c.text("这段对话正在运行，可以打开查看。回复结束后才能删除。", 80, 757, 19, MUTE);
+        } else if (!chat.historyKeys.canDelete(chat.dialogue)) {
             c.text("选择一段对话即可继续。只有当前对话可以删除。", 80, 757, 19, MUTE);
         } else if (chat.confirm) {
             // Keep confirmation clear of both the initial click and the send button that reappears.
@@ -403,8 +412,9 @@ final class StudioChatPage {
         if (chat.busy()) c.text(entry, 756 - c.width(entry, 16) / 2, 724, 16, MUTE);
         else chip("chat_attachments", entry, 704, 703, 104, 27, false, true);
         String block = StudioChat.sendBlock(s);
+        boolean anyBusy = chat.anyBusy();
         if (chat.busy()) chip("chat_stop", "停止", 704, 735, 104, 46, false, true);
-        else if (s.execution.damaged()) c.disabledButton("发送 ↑", 704, 735, 104, 46);
+        else if (s.execution.damaged() || anyBusy && !block.isEmpty()) c.disabledButton("发送 ↑", 704, 735, 104, 46);
         else if (!block.isEmpty()) c.button("chat_login", "账号管理", 698, 735, 110, 46, true, true);
         else {
             boolean enabled = !files.busy() && !chat.blankDraft();
@@ -413,10 +423,11 @@ final class StudioChatPage {
             g.fillRoundRect(704, 735, 104, 46, 28, 28);
             c.text("发送 ↑", 726, 765, 20, enabled ? LIGHT : MUTE);
         }
-        if (!chat.busy()) {
-            if (block.isEmpty()) chip("chat_login", "切换账号", 372, HEADER_BUTTON_Y, 106, 44, true, true);
-            else chip("chat_settings", "研究设置", 372, HEADER_BUTTON_Y, 106, 44, true, true);
-        }
+        if (anyBusy) {
+            String status = chat.busy() ? "本轮运行中" : "后台运行中";
+            c.text(status, 425 - c.width(status, 17) / 2, 73, 17, GOLD);
+        } else if (block.isEmpty()) chip("chat_login", "切换账号", 372, HEADER_BUTTON_Y, 106, 44, true, true);
+        else chip("chat_settings", "研究设置", 372, HEADER_BUTTON_Y, 106, 44, true, true);
         boolean viaPlan = block.isEmpty() || chat.busy();
         String route = !viaPlan ? "本机预览  ·  可编辑草稿，暂不能发送"
                 : "ChatGPT 方案  ·  " + (chat.viaCodex(s) ? "原版 Codex" : "调试  ·  Responses 直连")

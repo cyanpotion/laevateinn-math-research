@@ -60,7 +60,7 @@ final class StudioChatDocumentIsolationTest {
     }
 
     private static void awaitIdle(ResearchSession room) throws InterruptedException {
-        while (!room.progress.isEmpty() || room.chat.attachments().busy()) {
+        while (!room.progress.isEmpty() || room.chat.busy() || room.chat.attachments().busy()) {
             room.tick();
             Thread.sleep(5);
         }

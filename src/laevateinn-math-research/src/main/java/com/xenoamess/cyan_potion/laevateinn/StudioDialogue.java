@@ -14,7 +14,9 @@ import java.time.Instant;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.RandomAccess;
 import java.util.Set;
@@ -84,10 +86,27 @@ final class StudioDialogue {
         @Override public String toString() { return "Sources[redacted]"; }
     }
 
-    private static final class Pending {
+    // Only the opaque ticket goes to a worker. It retains neither the thread nor any text.
+    private static final class Ticket {
+        final int id;
+        Ticket(int id) { this.id = id; }
+    }
+
+    private final class Pending {
+        final Conversation thread;
+        final Ticket ticket;
+        final String question;
+        final boolean sentHistory;
         TurnTimes times = new TurnTimes(Instant.now(), null);
         boolean searched;
         Set<String> opened = Set.of();
+
+        Pending(Conversation thread, String question) {
+            this.thread = thread;
+            this.ticket = new Ticket(thread.id);
+            this.question = question;
+            this.sentHistory = thread.includeHistory;
+        }
     }
 
     // Completed turns never change. A snapshot exposes only the slots filled when it was
@@ -126,7 +145,7 @@ final class StudioDialogue {
         boolean restoredWithoutChoice;
         Login lastLogin;
         int knownSuffix;
-        String title = "未发送的草稿";
+        String title;
         String draft = "";
         boolean example;
         StudioChatAttachments.Focus draftFocus;
@@ -137,7 +156,7 @@ final class StudioDialogue {
         final List<Sources> sourcesByTurn = new ArrayList<>();
         final List<TurnTimes> timesByTurn = new ArrayList<>();
         // Tool activity is local to the live conversation, never archived or sent as chat history.
-        final java.util.Map<Integer, StudioChatActivity.Log> activities = new java.util.HashMap<>();
+        final Map<Integer, StudioChatActivity.Log> activities = new HashMap<>();
         Turn[] entries = new Turn[0];
         List<Turn> turns = List.of();
         List<Turn> context = List.of();
@@ -145,7 +164,27 @@ final class StudioDialogue {
 
         Conversation(int id) { this.id = id; }
 
-        boolean inHistory() { return !turns.isEmpty() || !blankDraft(draft); }
+        boolean inHistory() { return !turns.isEmpty() || running(id) || !blankDraft(draft); }
+
+        ThreadInfo info() {
+            boolean draftOnly = turns.isEmpty() && !running(id);
+            return new ThreadInfo(id, draftOnly ? "未发送的草稿" : title, startedAt, updatedAt, temporary, draftOnly);
+        }
+
+        void firstQuestion(String text) {
+            String question = text.strip().replaceAll("\\s+", " ");
+            title = question.codePointCount(0, question.length()) <= 40 ? question
+                    : question.substring(0, question.offsetByCodePoints(0, 26))
+                    + "…" + question.substring(question.offsetByCodePoints(question.length(), -13));
+        }
+
+        void draft(String text) {
+            if (draft.equals(Objects.requireNonNull(text))) return;
+            draft = text;
+            example = false;
+            draftFocus = text.isEmpty() ? null : attachments.focus();
+            touch();
+        }
 
         void touch() {
             threadInfo = null;
@@ -155,12 +194,7 @@ final class StudioDialogue {
 
         void append(Turn turn, Sources sources, TurnTimes times) {
             touch();
-            if (turns.isEmpty()) {
-                String question = turn.question().strip().replaceAll("\\s+", " ");
-                title = question.codePointCount(0, question.length()) <= 40 ? question
-                        : question.substring(0, question.offsetByCodePoints(0, 26))
-                        + "…" + question.substring(question.offsetByCodePoints(question.length(), -13));
-            }
+            if (turns.isEmpty() && title == null) firstQuestion(turn.question());
             int index = turns.size();
             if (index == entries.length) entries = Arrays.copyOf(entries, index + (index >> 1) + 1);
             entries[index] = turn;
@@ -196,9 +230,7 @@ final class StudioDialogue {
     private int next;
     private Conversation current;
     private Login login;
-    private boolean sentHistory;
-    private Pending pending;
-    private String question;
+    private final Map<Integer, Pending> active = new HashMap<>();
 
     private StudioChatStore store;
 
@@ -237,17 +269,17 @@ final class StudioDialogue {
     boolean temporary() { return current.temporary; }
 
     void toggleTemporary() {
-        if (current.turns.isEmpty() && pending == null) {
+        if (current.turns.isEmpty() && !running(current.id)) {
             current.temporary = !current.temporary;
             threadInfo = null;
         }
     }
 
-    private void remember() {
-        if (store == null || current.temporary || current.turns.isEmpty() || current.replayFrom != 0) return;
-        var choice = current.restoredWithoutChoice ? null : StudioChatArchive.preference(current.choice);
-        current.saved = new StudioChatArchive.Entry(current.startedAt, current.updatedAt, choice,
-                current.includeHistory, current.autoSearch, current.turns, current.sourcesByTurn, current.timesByTurn);
+    private void remember(Conversation thread) {
+        if (store == null || thread.temporary || thread.turns.isEmpty() || thread.replayFrom != 0) return;
+        var choice = thread.restoredWithoutChoice ? null : StudioChatArchive.preference(thread.choice);
+        thread.saved = new StudioChatArchive.Entry(thread.startedAt, thread.updatedAt, choice,
+                thread.includeHistory, thread.autoSearch, thread.turns, thread.sourcesByTurn, thread.timesByTurn);
         save();
     }
 
@@ -272,10 +304,10 @@ final class StudioDialogue {
 
     private boolean sync(Profile selected) {
         // A reply queued before the pause must not enter history, even after recovery.
-        if (selected != null && selected.usageLimited()) cancel();
+        if (selected != null && selected.usageLimited()) cancelAll();
         if (login != null && login.matches(selected)) return false;
         boolean changed = login != null;
-        cancel();
+        cancelAll();
         login = new Login(selected);
         return changed;
     }
@@ -298,6 +330,7 @@ final class StudioDialogue {
         if (store != null) store.close();
         store = null;
         login = null;
+        active.clear();
         threads.clear();
         threadInfo = null;
         current = null;
@@ -308,7 +341,6 @@ final class StudioDialogue {
 
     // Only the active input may be empty. Leaving it discards its local settings.
     private void leaveCurrent() {
-        cancel();
         if (current != null && !current.inHistory()) threads.remove(current);
     }
 
@@ -343,7 +375,7 @@ final class StudioDialogue {
     }
 
     void remove() {
-        cancel();
+        if (running(current.id)) return;
         threadInfo = null;
         int index = threads.indexOf(current);
         var removed = threads.remove(index);
@@ -355,28 +387,29 @@ final class StudioDialogue {
     List<ThreadInfo> threads() {
         if (threadInfo == null) {
             threadInfo = threads.reversed().stream().filter(Conversation::inHistory)
-                    .map(t -> new ThreadInfo(t.id, t.title, t.startedAt, t.updatedAt, t.temporary, t.turns.isEmpty())).toList();
+                    .map(Conversation::info).toList();
         }
         return threadInfo;
     }
 
     /** The history picker exposes titles even when the selected conversation is blank. */
     boolean hasPrivateContent() {
-        return current.attachments.privateContent() || threads.size() > 1 || !current.draft.isEmpty() || !current.turns.isEmpty();
+        return current.attachments.privateContent() || threads.size() > 1 || !current.draft.isEmpty()
+                || !current.turns.isEmpty() || anyRunning();
     }
 
     boolean includeHistory() { return current.includeHistory; }
     void toggleHistory() {
         current.includeHistory = !current.includeHistory;
         current.touch();
-        remember();
+        remember(current);
     }
 
     boolean autoSearch() { return current.autoSearch; }
     void toggleSearch() {
         current.autoSearch = !current.autoSearch;
         current.touch();
-        remember();
+        remember(current);
     }
 
     Advisor.Choice choice() { return current.choice; }
@@ -395,7 +428,7 @@ final class StudioDialogue {
         }
         current.choice = choice;
         // Merely showing the current account default does not replace a missing preference.
-        if (!current.restoredWithoutChoice) remember();
+        if (!current.restoredWithoutChoice) remember(current);
     }
 
     String draft() { return current.draft; }
@@ -410,13 +443,11 @@ final class StudioDialogue {
         return true;
     }
 
-    void draft(String text) {
-        if (!current.draft.equals(Objects.requireNonNull(text))) {
-            current.draft = text;
-            current.example = false;
-            current.draftFocus = text.isEmpty() ? null : current.attachments.focus();
-            current.touch();
-        }
+    void draft(String text) { current.draft(text); }
+
+    void restoreDraft(Object ticket, String text) {
+        var pending = request(ticket);
+        if (pending != null && blankDraft(pending.thread.draft)) pending.thread.draft(text);
     }
 
     List<Turn> turns() { return current.turns; }
@@ -424,13 +455,21 @@ final class StudioDialogue {
 
     StudioChatActivity.Log activity(int index) { return current.activities.get(index); }
 
+    StudioChatActivity.Log activityFor(Object ticket) {
+        var pending = request(ticket);
+        return pending == null ? null : pending.thread.activities.get(pending.thread.turns.size());
+    }
+
     void activity(Object ticket, String action, String detail) {
-        if (pending(ticket))
-            current.activities.computeIfAbsent(current.turns.size(), _ -> new StudioChatActivity.Log()).add(action, detail);
+        var pending = request(ticket);
+        if (pending == null) return;
+        var thread = pending.thread;
+        thread.activities.computeIfAbsent(thread.turns.size(), _ -> new StudioChatActivity.Log()).add(action, detail);
     }
 
     TurnTimes times(int index) {
         var times = current.timesByTurn;
+        var pending = active.get(current.id);
         if (index == times.size() && pending != null) return pending.times;
         return index < 0 || index >= times.size() ? TurnTimes.UNKNOWN : times.get(index);
     }
@@ -452,33 +491,44 @@ final class StudioDialogue {
 
     /** The ticket carries no text and cannot be forged by repeating a question. */
     Object begin(ResearchSession s, String text) {
-        if (!available(s) || pending != null || !safe(text)) {
+        if (!available(s) || running(current.id) || !safe(text)) {
             throw new IllegalStateException("请核对当前账号、对话和消息内容。");
         }
         current.touch();
-        sentHistory = current.includeHistory;
-        question = text;
+        if (current.turns.isEmpty()) current.firstQuestion(text);
         current.activities.remove(current.turns.size());
-        pending = new Pending();
-        return pending;
+        var pending = new Pending(current, text);
+        active.put(current.id, pending);
+        return pending.ticket;
     }
 
-    boolean pending(Object ticket) { return ticket != null && ticket == pending; }
+    private Pending request(Object ticket) {
+        if (!(ticket instanceof Ticket key)) return null;
+        var pending = active.get(key.id);
+        return pending != null && pending.ticket == key ? pending : null;
+    }
+
+    boolean pending(Object ticket) { return request(ticket) != null; }
+    boolean running(int id) { return active.containsKey(id); }
+    boolean anyRunning() { return !active.isEmpty(); }
 
     /** Record only the first public answer text, never search or tool progress. */
     void firstReply(Object ticket) {
-        if (pending(ticket) && pending.times.answeredAt() == null)
+        var pending = request(ticket);
+        if (pending != null && pending.times.answeredAt() == null)
             pending.times = new TurnTimes(pending.times.askedAt(), Instant.now());
     }
 
     void searchCompleted(Object ticket, boolean completed) {
-        if (!pending(ticket)) return;
+        var pending = request(ticket);
+        if (pending == null) return;
         pending.searched = completed;
         if (!completed) pending.opened = Set.of();
     }
 
     void openedPages(Object ticket, List<String> pages) {
-        if (pending(ticket)) pending.opened = Set.copyOf(pages);
+        var pending = request(ticket);
+        if (pending != null) pending.opened = Set.copyOf(pages);
     }
 
     /** Call only with the final reply, never a streaming preview. */
@@ -489,34 +539,50 @@ final class StudioDialogue {
     boolean completed(ResearchSession s, Object ticket, String answer, List<String> sources) {
         var selected = selected(s);
         sync(selected);
-        if (!pending(ticket)) return false;
+        var pending = request(ticket);
+        if (pending == null) return false;
         if (answer == null || answer.isBlank()) {
-            cancel();
+            restoreDraft(ticket, pending.question);
+            cancel(ticket);
             return false;
         }
         firstReply(ticket); // A non-streamed answer may arrive only with the final response.
-        var times = pending.times;
-        boolean included = sentHistory;
-        String sent = question;
+        var thread = pending.thread;
         boolean searched = pending.searched || !sources.isEmpty();
         // Keep only evidence attached to a visible URL in the same final response.
         var opened = sources.stream().filter(pending.opened::contains).collect(java.util.stream.Collectors.toSet());
-        cancel();
         // A turn sent with history off shares only its own pair. Earlier turns may still
         // need consent when history is turned back on, however long ago they were sent.
-        int known = current.lastLogin != null && current.lastLogin.matches(selected) ? current.knownSuffix : 0;
-        current.append(new Turn(sent, answer), new Sources(sources, searched, opened), times);
-        current.lastLogin = login;
-        current.restoredWithoutChoice = false;
-        current.knownSuffix = included ? current.context.size() : Math.min(known + 1, current.context.size());
-        remember();
+        int known = thread.lastLogin != null && thread.lastLogin.matches(selected) ? thread.knownSuffix : 0;
+        thread.append(new Turn(pending.question, answer), new Sources(sources, searched, opened), pending.times);
+        active.remove(thread.id);
+        thread.lastLogin = login;
+        thread.restoredWithoutChoice = false;
+        thread.knownSuffix = pending.sentHistory ? thread.context.size() : Math.min(known + 1, thread.context.size());
+        remember(thread);
         return true;
     }
 
     void cancel() {
-        pending = null;
-        sentHistory = false;
-        question = null;
+        var pending = active.get(current.id);
+        if (pending != null) cancel(pending.ticket);
+    }
+
+    void cancel(Object ticket) {
+        var pending = request(ticket);
+        if (pending == null) return;
+        var thread = pending.thread;
+        active.remove(thread.id);
+        if (thread.turns.isEmpty()) thread.title = null;
+        if (thread != current && !thread.inHistory()) threads.remove(thread);
+        threadInfo = null;
+    }
+
+    private void cancelAll() {
+        for (var pending : List.copyOf(active.values())) {
+            restoreDraft(pending.ticket, pending.question);
+            cancel(pending.ticket);
+        }
     }
 
     static boolean safe(String text) {

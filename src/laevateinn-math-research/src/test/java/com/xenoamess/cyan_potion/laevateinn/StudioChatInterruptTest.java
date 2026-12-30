@@ -450,9 +450,8 @@ class StudioChatInterruptTest {
 
     private void finishBeforeNextTick() throws Exception {
         // Wait for the actual HTTP reader to enqueue its result, without draining the UI queue.
-        var worker = ResearchSession.class.getDeclaredField("worker");
-        worker.setAccessible(true);
-        var reading = (Thread) worker.get(room);
+        var reading = room.chat.currentReader();
+        assertNotNull(reading);
         release.countDown();
         assertTrue(reading.join(Duration.ofSeconds(10)));
         assertTrue(room.chat.busy());

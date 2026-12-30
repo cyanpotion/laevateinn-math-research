@@ -148,9 +148,9 @@ final class StudioChatSwitchBoundaryTest {
         click("chat_close");
 
         // Stop between the network thread posting its final event and the next game tick reading it.
-        var field = ResearchSession.class.getDeclaredField("worker");
-        field.setAccessible(true);
-        assertTrue(((Thread) field.get(room)).join(Duration.ofSeconds(10)));
+        var reading = room.chat.currentReader();
+        assertNotNull(reading);
+        assertTrue(reading.join(Duration.ofSeconds(10)));
         assertTrue(room.chat.busy());
         check(2, a, "gpt-6-astra", true, "甲的问题", "答复1", "未接收的旧问题");
         room.advisor.logout(a);
