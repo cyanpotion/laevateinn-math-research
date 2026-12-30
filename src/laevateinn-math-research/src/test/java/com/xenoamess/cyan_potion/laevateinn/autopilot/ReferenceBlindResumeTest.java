@@ -77,6 +77,8 @@ class ReferenceBlindResumeTest {
             @Override public Response sendObserved(UUID request, Message message, boolean search,
                                                     boolean independent, int step) throws IOException {
                 var run = book.run(id).orElseThrow();
+                if (independent || step == 6 && run.group() == 1 && run.pending().number() == 1)
+                    assertFalse(message.instructions().contains("本次独立报告已有网页检索记录"));
                 if (step != 6 || run.group() == 1 && run.pending().number() == 1) {
                     return new Response(other.send(request, message, search, independent, step),
                             search ? List.of(ORIGIN) : List.of());
@@ -105,6 +107,10 @@ class ReferenceBlindResumeTest {
                     return new Response(ReferenceVerdictTest.pass(message.input()), List.of());
                 }
                 assertTrue(search && message.input().contains("独立读者的依据"));
+                // The original comparison and both resumed comparisons use the same verified reader pages.
+                assertTrue(message.instructions().contains("本次独立报告已有网页检索记录"));
+                assertTrue(message.instructions().contains("仍须核对报告内容"));
+                assertTrue(message.instructions().contains("历史中的检索失败不适用于这份报告"));
                 assertTrue(message.input().contains("本版盲核摘录定位"));
                 assertTrue(message.input().contains("R1 · PDF 第 1 页"));
                 assertEquals(calls.coordinator(), request);

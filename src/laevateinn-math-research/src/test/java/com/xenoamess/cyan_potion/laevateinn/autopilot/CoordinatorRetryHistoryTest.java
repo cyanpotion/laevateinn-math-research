@@ -97,7 +97,9 @@ class CoordinatorRetryHistoryTest {
         var reopened = open();
         var next = reopened.saveRun(id, reopened.run(id).orElseThrow().extend());
         var message = capture(next, new ReferenceStage(), false);
-        assertTrue(message.instructions().contains("引用核验缺少可核对的网页来源"));
+        assertTrue(message.instructions().contains("上一次检索没有取得可核对的网页来源"));
+        assertFalse(message.instructions().contains("未采纳本轮答复"));
+        assertFalse(message.instructions().contains("本次独立报告已有网页检索记录"));
         ordered(message.input(), "更正引文位置", "第七页已改为第九页", "初核记录树的定义", "主笔对照认为 C1 是推论");
     }
 

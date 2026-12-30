@@ -40,7 +40,8 @@ public final class ReferenceStage implements Stage {
             "(?im)(?:^|[\\s(\"'=：，])(?:/[^/\\s]+/|\\\\\\\\[^\\\\\\s]+\\\\)"
                     + "|(?<![\\w-])(?:account|(?:account|session|request|user)[ _-]?id|账号|帐号|请求号|会话号)[\"']?\\h*+[:=：]");
     private static final String AUDIT = """
-            初核、盲核和对照须各自在本轮检索并打开公开原文。可从冻结稿索引 R 行的完整 HTTPS 链接查起。
+            初核、盲核和对照须各自在本轮检索并打开公开原文。先用网页搜索工具按题名、作者或 DOI 提交查询，
+            再打开来源全文，核对冻结稿索引 R 行的完整 HTTPS 链接和版本。只打开已知链接或页内查找不能代替检索。
             若用 Codex，请把完整网址交给 open_page，勿只传搜索结果编号。重连或收到新指令后请重新打开并核对。
             逐篇打开一手来源，全文核对漏引及每个主张。发现一标多主张时列为待核，修订时拆成多个标记。
             用冻结稿索引逐条回到正文和书目，自行复点并查漏引。索引的 P 是本稿页序，不能填作所引原文页码。
@@ -160,7 +161,8 @@ public final class ReferenceStage implements Stage {
             if (ResearchPilot.missingSourceRetry(event, c.revision())
                     && rules.equals(event.attempt().rulesVersion())
                     && event.attempt().instructionCount() == c.run().instructions().size()) {
-                return event.report().localGaps().getFirst() + "\n"
+                return "上一次检索没有取得可核对的网页来源，退回的仅是当时那份答复。"
+                        + "本次请重新检索并打开原文，按本次实际取得的证据判断。\n"
                         + "旧表、检索摘要、Crossref 查询或本机命令均不能补足本轮的网页记录。\n";
             }
             break;

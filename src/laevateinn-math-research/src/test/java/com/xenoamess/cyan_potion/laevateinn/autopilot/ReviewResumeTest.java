@@ -13,6 +13,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -63,6 +64,10 @@ final class ReviewResumeTest {
     }
 
     private ResearchRun delegate(String owner, Unavailable stop) throws Exception {
+        return delegate(owner, stop, SOURCES);
+    }
+
+    private ResearchRun delegate(String owner, Unavailable stop, List<String> sources) throws Exception {
         var book = new Notebook(home, profile);
         var ready = book.run(id).orElseThrow();
         String revision = Stage.revisionOf(book, id);
@@ -72,11 +77,13 @@ final class ReviewResumeTest {
             @Override public String reviewModel() { return model; }
 
             @Override public Optional<Sheet> loadReview(String basis, UUID request) throws IOException {
-                return ReviewCheckpoint.load(profile, id, owner, "DIRECT", basis, request);
+                var loaded = ReviewCheckpoint.load(profile, id, owner, "DIRECT", basis, request);
+                loaded.ifPresent(sheet -> assertEquals(sources, sheet.sources()));
+                return loaded;
             }
 
             @Override public void saveReview(String basis, Sheet sheet) throws IOException {
-                assertEquals(SOURCES, sheet.sources());
+                assertEquals(sources, sheet.sources());
                 ReviewCheckpoint.save(profile, id, owner, "DIRECT", basis, sheet);
             }
 
@@ -96,12 +103,13 @@ final class ReviewResumeTest {
                 assertEquals(revision, review.revision());
                 assertEquals(book.run(id).orElseThrow().pending().calls().independent(), request);
                 assertFalse(message.input().contains(FIRST));
+                assertFalse(message.instructions().contains("本次独立报告已有网页检索记录"));
                 readers.add(request);
                 int edition = book.store().open(id).versions().size();
                 var data = AuditJourneyTest.review(book, id, edition, home, profile, AuditJourneyTest.SECOND, false)
                         .put("review", readers.size() == 1 ? FIRST : FRESH);
                 opinions.add(complete(data));
-                return new Response(opinions.getLast(), SOURCES);
+                return new Response(opinions.getLast(), sources);
             }
 
             @Override public Response coordinateReview(UUID request, Message message, boolean search, int step,
@@ -109,6 +117,8 @@ final class ReviewResumeTest {
                 assertEquals(5, step);
                 assertEquals(revision, current);
                 assertEquals(book.run(id).orElseThrow().pending().calls().coordinator(), request);
+                for (String note : List.of("本次独立报告已有网页检索记录", "仍须核对报告内容", "历史中的检索失败不适用于这份报告"))
+                    assertEquals(!sources.isEmpty(), message.instructions().contains(note), note);
                 writers.add(request);
                 inputs.add(message.input());
                 if (stop != null) throw stop;
@@ -131,16 +141,27 @@ final class ReviewResumeTest {
         book.saveRun(id, next.status() == Status.LIMIT ? next.extend() : next);
     }
 
-    @ParameterizedTest @EnumSource(Scenario.class)
-    void onlyAnUnchangedBudgetInterruptionCanFinishWithTheOriginalIndependentSheet(Scenario scenario) throws Exception {
+    private void start(int limit) throws Exception {
         AuditJourneyTest.copyRules(home, 4);
         profile = home.resolve("profile");
         var book = new Notebook(home, profile);
-        String owner = UUID.randomUUID().toString();
-        int limit = scenario == Scenario.SECOND_BUDGET_STOP ? 1 : 2;
         id = book.start(book.topics().add("Trees", "Count the edges of a singleton.").id(), "", limit).id();
         book.saveDraft(id, 0, "Trees", BODY);
         book.saveRun(id, ResearchRun.start(id, 5, limit).instruct("boundary", "核对单点树。"));
+    }
+
+    @Test void aReaderReplyAloneDoesNotProveAWebSearch() throws Exception {
+        start(1);
+        // A synthetic channel can supply a valid scorecard without any recorded pages.
+        delegate(UUID.randomUUID().toString(), Unavailable.accepted(Unavailable.Issue.INCOMPLETE), List.of());
+        assertEquals(1, writers.size());
+    }
+
+    @ParameterizedTest @EnumSource(Scenario.class)
+    void onlyAnUnchangedBudgetInterruptionCanFinishWithTheOriginalIndependentSheet(Scenario scenario) throws Exception {
+        start(scenario == Scenario.SECOND_BUDGET_STOP ? 1 : 2);
+        var book = new Notebook(home, profile);
+        String owner = UUID.randomUUID().toString();
         recover(delegate(owner, scenario == Scenario.OTHER_FAILURE
                 ? Unavailable.accepted(Unavailable.Issue.INCOMPLETE) : Unavailable.budget()));
         assertEquals(1, readers.size());

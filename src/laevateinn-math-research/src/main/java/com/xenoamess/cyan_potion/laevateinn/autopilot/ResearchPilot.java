@@ -905,6 +905,12 @@ public final class ResearchPilot implements AutoCloseable {
             input += data;
         }
         String contract = proofFiles ? ProofStage.sourceFormat() : stage.format(context, blind);
+        if (!blind && prior != null && (stage instanceof ReviewStage || stage instanceof ReferenceStage)
+                && !ReviewSourceEvidence.checkedPages(prior.answer().searchSources()).isEmpty()) {
+            contract += "\n本次独立报告已有网页检索记录。历史中的检索失败不适用于这份报告。"
+                    + "这只说明独审取得了来源，仍须核对报告内容、覆盖范围和未解决的问题。"
+                    + "独审的来源不能替代主笔自己的检索记录。\n";
+        }
         if (reportOffset >= 0) {
             contract += "\n开头列出本轮独立评审原分。请对照本轮独立只读报告，核实各项依据、待办和实际缺口。"
                     + "历史记录中的旧分、旧缺口与旧结论只供追溯。同一版稿件补证后也应以本轮原分为准。"

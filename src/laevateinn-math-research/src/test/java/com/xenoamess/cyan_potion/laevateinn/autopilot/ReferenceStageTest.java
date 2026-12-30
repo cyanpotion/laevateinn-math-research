@@ -1460,8 +1460,9 @@ class ReferenceStageTest {
         assertTrue(prior.contains("主笔对照表中的摘录") && prior.contains("R1 摘录未能唯一定位"));
         assertTrue(prior.contains("上次核验时本机可读取已登记原文"));
         assertFalse(prior.contains("Private rejected extract"));
-        assertTrue(stage.format(retry, false).contains(gap));
-        assertFalse(stage.format(retry, true).contains(gap));
+        assertTrue(stage.format(retry, false).contains("上一次检索没有取得可核对的网页来源"));
+        assertFalse(stage.format(retry, false).contains(gap));
+        assertFalse(stage.format(retry, true).contains("上一次检索没有取得可核对的网页来源"));
         assertFalse(stage.material(retry, true).contains("摘录未能唯一定位"));
         assertFalse(stage.material(retry, true).contains("缺原文"));
     }
@@ -1478,7 +1479,7 @@ class ReferenceStageTest {
         for (var other : List.of(reserved.finish(reserved.pending().id(), claimed),
                 retry.instruct("new", "请重读本稿"), changed.finish(changed.pending().id(), local))) {
             var ctx = new Context(c.notebook(), HOME, c.profile(), other, 1, 70, c.revision());
-            assertFalse(stage.format(ctx, false).contains(gap));
+            assertFalse(stage.format(ctx, false).contains("上一次检索没有取得可核对的网页来源"));
         }
     }
 

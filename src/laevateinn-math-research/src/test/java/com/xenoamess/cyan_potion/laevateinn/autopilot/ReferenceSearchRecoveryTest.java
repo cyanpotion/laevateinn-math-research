@@ -33,6 +33,16 @@ class ReferenceSearchRecoveryTest {
         }
     }
 
+    private static void checkSearchStatus(Message message, boolean comparison) {
+        String priorFailure = "独立复核缺少可核对的网页来源";
+        assertFalse(message.instructions().contains(priorFailure), priorFailure);
+        if (!comparison) assertFalse(message.input().contains(priorFailure), priorFailure);
+        for (String marker : List.of("本次独立报告已有网页检索记录", "仍须核对报告内容", "历史中的检索失败不适用于这份报告")) {
+            assertEquals(comparison, message.instructions().contains(marker), marker);
+            if (!comparison) assertFalse(message.input().contains(marker), marker);
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(Blind.class)
     void missingBlindSourceRetriesOnlyTheBlindAuditAndFinalOpinionNeedsNoSearch(Blind blind, @TempDir Path home)
@@ -60,7 +70,14 @@ class ReferenceSearchRecoveryTest {
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
                 var pending = book.run(id).orElseThrow().pending();
-                if (step == 6 && pending.number() == 1) checkLocations(message, false);
+                if (step == 6 && search) {
+                    assertTrue(message.instructions().contains("先用网页搜索工具"));
+                    assertTrue(message.instructions().contains("只打开已知链接或页内查找不能代替检索"));
+                }
+                if (step == 6 && pending.number() == 1) {
+                    checkLocations(message, false);
+                    checkSearchStatus(message, false);
+                }
                 if (step != 6 || pending.number() == 1)
                     return script.send(request, message, search, independent, step);
                 var calls = pending.calls();
@@ -68,7 +85,7 @@ class ReferenceSearchRecoveryTest {
                     assertTrue(independent && search);
                     checkLocations(message, false);
                     assertFalse(message.input().contains("初核独有的检索笔记"));
-                    assertFalse(message.instructions().contains("独立复核缺少可核对的网页来源"));
+                    checkSearchStatus(message, false);
                     if (missing == null) {
                         missing = request;
                         throw Unavailable.accepted(Unavailable.Issue.NO_SOURCE);
@@ -78,7 +95,7 @@ class ReferenceSearchRecoveryTest {
                 } else if (request.equals(calls.coordinator())) {
                     assertNotNull(repeated, "缺少来源后应保留封存初核表并先重做盲核");
                     assertTrue(search && !independent);
-                    assertTrue(message.instructions().contains("独立复核缺少可核对的网页来源"));
+                    checkSearchStatus(message, true);
                     assertTrue(message.instructions().contains("完整 HTTPS"));
                     assertTrue(message.input().contains("初核独有的检索笔记"));
                     assertTrue(message.input().contains("新盲核依据"));
@@ -87,6 +104,7 @@ class ReferenceSearchRecoveryTest {
                 } else {
                     assertTrue(independent);
                     assertFalse(search);
+                    checkSearchStatus(message, false);
                     assertNull(opinion);
                     opinion = request;
                     return ReferenceVerdictTest.pass(message.input());
@@ -127,6 +145,7 @@ class ReferenceSearchRecoveryTest {
         var archive = ReferenceStage.verifiedPublication(new Notebook(home, profile), id, passed);
         assertEquals(attempts.getFirst().attempt().id(), archive.comparison().path("initialAttempt").textValue());
         assertEquals(channel.repeated.toString(), archive.comparison().at("/blind/session").textValue());
+        assertEquals(1, archive.comparison().at("/blind/correctionSearch/sourceCount").intValue());
         var receipt = passed.report().receipts().getLast();
         assertEquals(StepReport.Check.MODEL_OPINION, receipt.check());
         assertEquals(channel.opinion.toString(), receipt.source());
