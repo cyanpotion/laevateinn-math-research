@@ -167,7 +167,8 @@ class TexCompilerTest {
                     return Thread.interrupted();
                 });
                 long start = System.nanoTime();
-                while (Files.exists(artifact) && !result.isDone()
+                // During Windows deletion both exists and notExists can briefly return false.
+                while (!Files.notExists(artifact) && !result.isDone()
                         && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(3)) Thread.sleep(10);
                 assertTrue(Files.notExists(artifact));
                 assertFalse(result.isDone());
