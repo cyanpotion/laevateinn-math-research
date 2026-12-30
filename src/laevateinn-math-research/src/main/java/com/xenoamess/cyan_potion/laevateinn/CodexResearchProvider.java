@@ -135,6 +135,15 @@ final class CodexResearchProvider implements ResearchProvider {
                     case UNEXPECTED_TOOL -> Issue.CODEX_TOOL_EVENT;
                     case RESTRICTED -> Issue.CODEX_RESTRICTED;
                     case CONTEXT_WINDOW_EXCEEDED -> Issue.CONTEXT_WINDOW_EXCEEDED;
+                    case SESSION_BUDGET -> Issue.CODEX_SESSION_BUDGET;
+                    case API_KEY_SPEND_LIMIT -> Issue.CODEX_API_KEY_SPEND_LIMIT;
+                    case PROJECT_SPEND_LIMIT -> Issue.CODEX_PROJECT_SPEND_LIMIT;
+                    case ORGANIZATION_SPEND_LIMIT -> Issue.CODEX_ORGANIZATION_SPEND_LIMIT;
+                    case GATEWAY_SPEND_LIMIT -> Issue.CODEX_GATEWAY_SPEND_LIMIT;
+                    case BAD_REQUEST -> Issue.CODEX_BAD_REQUEST;
+                    case ROLLBACK_FAILED -> Issue.CODEX_ROLLBACK_FAILED;
+                    case SANDBOX_ERROR -> Issue.CODEX_SANDBOX_ERROR;
+                    case NOT_STEERABLE -> Issue.CODEX_NOT_STEERABLE;
                     case FAILED -> Issue.CODEX_TURN_FAILED;
                     default -> Issue.UNKNOWN;
                 };

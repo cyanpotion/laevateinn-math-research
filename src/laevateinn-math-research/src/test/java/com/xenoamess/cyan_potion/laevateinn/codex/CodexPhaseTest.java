@@ -165,6 +165,23 @@ class CodexPhaseTest {
     }
 
     @Test
+    void aSpecificDiagnosticSurvivesAnEmptyTerminalErrorButNotANativeRetry() throws Exception {
+        String bad = ERROR.formatted(false).replace("usageLimitExceeded", "badRequest");
+        String other = ERROR.formatted(false).replace("usageLimitExceeded", "other");
+        String terminal = FAILED.formatted("\"other\"");
+        assertEquals(FailureKind.BAD_REQUEST, run(bad + other + terminal).failureKind());
+        assertEquals(FailureKind.FAILED, run(bad + ERROR.formatted(true) + terminal).failureKind());
+        assertEquals(FailureKind.USAGE_LIMIT, run(ERROR.formatted(false) + bad + terminal).failureKind());
+        assertEquals(FailureKind.USAGE_LIMIT, run(ERROR.formatted(false) + ERROR.formatted(true) + terminal).failureKind());
+        String stream = ERROR.formatted(false).replace("\"usageLimitExceeded\"", "{\"responseStreamDisconnected\":{}}");
+        assertEquals(ConnectionFailure.STREAM_DISCONNECTED,
+                run(stream + FAILED.formatted("\"sandboxError\"")).connectionFailure());
+        String info = "{\"activeTurnNotSteerable\":{\"turnKind\":\"%s\"}}";
+        assertEquals(FailureKind.NOT_STEERABLE, run(FAILED.formatted(info.formatted("compact"))).failureKind());
+        assertEquals(FailureKind.FAILED, run(FAILED.formatted(info.formatted("unknown"))).failureKind());
+    }
+
+    @Test
     void connectionNotificationCannotLeakAcrossRetriesOrTurns() throws Exception {
         String notification = ERROR.replace("\"usageLimitExceeded\"", "{\"responseStreamDisconnected\":{}}");
         var failure = run(notification.formatted(false) + FAILED.formatted("null"));

@@ -288,6 +288,12 @@ final class StudioReview {
             case CODEX_PROCESS_EXITED, CODEX_CHANNEL -> "请检查本机 Codex 能否正常启动和通信。" + REQUEST_ID_HINT;
             case CODEX_TOOL_EVENT -> "请核对本轮启用的工具与工作副本。未采用该事件或回复。" + REQUEST_ID_HINT;
             case CODEX_RESTRICTED -> "请核对服务提示和本轮研究内容。" + REQUEST_ID_HINT;
+            case CODEX_SESSION_BUDGET -> "请核对 Codex 会话的用量。此提示来自 Codex，调整游戏的研究预算无法解除。";
+            case CODEX_API_KEY_SPEND_LIMIT, CODEX_PROJECT_SPEND_LIMIT, CODEX_ORGANIZATION_SPEND_LIMIT,
+                    CODEX_GATEWAY_SPEND_LIMIT -> "请核对服务端的支出设置。此提示不能说明 ChatGPT 订阅用量已耗尽。";
+            case CODEX_BAD_REQUEST -> "请核对所选模型与请求参数，保留本轮记录。";
+            case CODEX_SANDBOX_ERROR -> "请检查 Codex 运行环境与执行权限。";
+            case CODEX_ROLLBACK_FAILED, CODEX_NOT_STEERABLE -> "请先核对已保存的稿件和本轮记录。";
             case CODEX_INTERRUPTED, CODEX_NO_ANSWER, CODEX_TURN_FAILED -> "请核对本轮请求记录，不能用回复片段代替最终答复。" + REQUEST_ID_HINT;
             case CONNECTION, DEADLINE, HEADERS_TIMEOUT, HEADERS_IO, STREAM_READ_TIMEOUT,
                     STREAM_PROGRESS_TIMEOUT, STREAM_SILENCE_TIMEOUT, SOCKET_INTERRUPTED,

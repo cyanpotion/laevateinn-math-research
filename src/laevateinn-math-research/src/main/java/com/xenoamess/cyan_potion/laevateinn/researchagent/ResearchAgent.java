@@ -200,7 +200,10 @@ public final class ResearchAgent implements AutoCloseable {
             delivery = switch (result.failureKind()) {
                 case NONE, NO_FINAL_ANSWER, RESTRICTED, UNEXPECTED_TOOL -> Delivery.ACCEPTED;
                 case USAGE_LIMIT, AUTHORIZATION, RATE_LIMIT, MODEL, CONTEXT_WINDOW_EXCEEDED -> Delivery.REJECTED;
-                case INTERRUPTED, TEMPORARY, FAILED -> Delivery.UNKNOWN;
+                case INTERRUPTED, TEMPORARY, FAILED,
+                        SESSION_BUDGET, API_KEY_SPEND_LIMIT, PROJECT_SPEND_LIMIT,
+                        ORGANIZATION_SPEND_LIMIT, GATEWAY_SPEND_LIMIT, BAD_REQUEST,
+                        ROLLBACK_FAILED, SANDBOX_ERROR, NOT_STEERABLE -> Delivery.UNKNOWN;
             };
         }
 

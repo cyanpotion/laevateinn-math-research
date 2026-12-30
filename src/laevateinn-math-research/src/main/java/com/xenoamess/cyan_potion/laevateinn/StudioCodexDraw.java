@@ -109,6 +109,15 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
                     case AUTHORIZATION, MODEL, RATE_LIMIT, USAGE_LIMIT, RESTRICTED, UNEXPECTED_TOOL -> DrawProblem.CODEX_RESTRICTED;
                     case INTERRUPTED -> DrawProblem.INCOMPLETE;
                     case CONTEXT_WINDOW_EXCEEDED -> DrawProblem.CONTEXT_WINDOW_EXCEEDED;
+                    case SESSION_BUDGET -> DrawProblem.CODEX_SESSION_BUDGET;
+                    case API_KEY_SPEND_LIMIT -> DrawProblem.CODEX_API_KEY_SPEND_LIMIT;
+                    case PROJECT_SPEND_LIMIT -> DrawProblem.CODEX_PROJECT_SPEND_LIMIT;
+                    case ORGANIZATION_SPEND_LIMIT -> DrawProblem.CODEX_ORGANIZATION_SPEND_LIMIT;
+                    case GATEWAY_SPEND_LIMIT -> DrawProblem.CODEX_GATEWAY_SPEND_LIMIT;
+                    case BAD_REQUEST -> DrawProblem.CODEX_BAD_REQUEST;
+                    case ROLLBACK_FAILED -> DrawProblem.CODEX_ROLLBACK_FAILED;
+                    case SANDBOX_ERROR -> DrawProblem.CODEX_SANDBOX_ERROR;
+                    case NOT_STEERABLE -> DrawProblem.CODEX_NOT_STEERABLE;
                     case FAILED -> DrawProblem.CODEX_TURN_FAILED;
                     case NONE -> DrawProblem.UNKNOWN;
                 };

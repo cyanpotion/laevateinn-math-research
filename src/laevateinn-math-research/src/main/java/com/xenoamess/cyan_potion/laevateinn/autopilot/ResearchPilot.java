@@ -54,6 +54,15 @@ public final class ResearchPilot implements AutoCloseable {
             CODEX_PROCESS_EXITED("本机 Codex 进程已退出"),
             CODEX_CHANNEL("与本机 Codex 的通信中断"),
             CODEX_INTERRUPTED("Codex 本轮调用中断"),
+            CODEX_SESSION_BUDGET("Codex 报告本次会话的预算已用尽"),
+            CODEX_API_KEY_SPEND_LIMIT("Codex 报告 API 密钥已达到支出上限"),
+            CODEX_PROJECT_SPEND_LIMIT("Codex 报告项目已达到支出上限"),
+            CODEX_ORGANIZATION_SPEND_LIMIT("Codex 报告组织已达到支出上限"),
+            CODEX_GATEWAY_SPEND_LIMIT("Codex 报告网关已达到支出上限"),
+            CODEX_BAD_REQUEST("Codex 报告请求参数有误"),
+            CODEX_ROLLBACK_FAILED("Codex 未能回退对话"),
+            CODEX_SANDBOX_ERROR("Codex 报告沙箱错误"),
+            CODEX_NOT_STEERABLE("Codex 当前轮次无法接收插话"),
             CODEX_TURN_FAILED("Codex 报告本轮失败，未提供可核实的具体原因"),
             CODEX_TOOL_EVENT("本机未能核准 Codex 的工具事件"),
             CODEX_RESTRICTED("Codex 服务限制了本轮请求"),
@@ -136,7 +145,10 @@ public final class ResearchPilot implements AutoCloseable {
                             INTERRUPTED_AFTER_DONE, INTERRUPTED_DONE_ONLY -> TransportIssue.DISCONNECTED;
                     case CODEX_PROCESS_EXITED -> TransportIssue.PROCESS_EXIT;
                     case CODEX_CHANNEL -> TransportIssue.LOCAL_CHANNEL;
-                    case CODEX_TURN_FAILED -> TransportIssue.CODEX_TURN_FAILED;
+                    case CODEX_TURN_FAILED,
+                        CODEX_SESSION_BUDGET, CODEX_API_KEY_SPEND_LIMIT, CODEX_PROJECT_SPEND_LIMIT,
+                        CODEX_ORGANIZATION_SPEND_LIMIT, CODEX_GATEWAY_SPEND_LIMIT, CODEX_BAD_REQUEST,
+                        CODEX_ROLLBACK_FAILED, CODEX_SANDBOX_ERROR, CODEX_NOT_STEERABLE -> TransportIssue.CODEX_TURN_FAILED;
                     case CODEX_INTERRUPTED -> TransportIssue.CODEX_INTERRUPTED;
                     case PROTOCOL, MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA, CONFLICTING_RESPONSE,
                             SEQUENCE_MISSING, SEQUENCE_INVALID, SEQUENCE_REPEATED, SEQUENCE_REVERSED, SEQUENCE_GAP,

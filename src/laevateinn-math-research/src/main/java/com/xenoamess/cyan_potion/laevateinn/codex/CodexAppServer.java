@@ -462,7 +462,10 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Recovery categories derived only from structured protocol fields. */
     public enum FailureKind {
-        NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, UNEXPECTED_TOOL, TEMPORARY, MODEL, INTERRUPTED, CONTEXT_WINDOW_EXCEEDED, FAILED
+        NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, UNEXPECTED_TOOL, TEMPORARY, MODEL, INTERRUPTED, CONTEXT_WINDOW_EXCEEDED, FAILED,
+        SESSION_BUDGET, API_KEY_SPEND_LIMIT, PROJECT_SPEND_LIMIT,
+        ORGANIZATION_SPEND_LIMIT, GATEWAY_SPEND_LIMIT, BAD_REQUEST,
+        ROLLBACK_FAILED, SANDBOX_ERROR, NOT_STEERABLE
     }
 
     /** Whitelisted connection details from codexErrorInfo. These never determine admission. */
@@ -532,8 +535,23 @@ public final class CodexAppServer implements AutoCloseable {
                     connectionFailure) : this;
         }
 
-        private boolean genericFailure() {
-            return failureKind == FailureKind.FAILED && httpStatus == 0;
+        // A bare "other" on the same turn must not erase a more specific error.
+        // Refusals and HTTP status take precedence over the diagnostic-only categories.
+        private Completion withEarlierError(Completion earlier) {
+            if (earlier == null || httpStatus != 0 || !diagnosticOnly()) return this;
+            if (earlier.httpStatus != 0 || !earlier.diagnosticOnly()) return earlier;
+            if (connectionFailure != ConnectionFailure.NONE) return this;
+            return failureKind == FailureKind.FAILED || earlier.connectionFailure != ConnectionFailure.NONE
+                    ? earlier : this;
+        }
+
+        private boolean diagnosticOnly() {
+            return switch (failureKind) {
+                case FAILED, SESSION_BUDGET, API_KEY_SPEND_LIMIT, PROJECT_SPEND_LIMIT,
+                            ORGANIZATION_SPEND_LIMIT, GATEWAY_SPEND_LIMIT, BAD_REQUEST,
+                            ROLLBACK_FAILED, SANDBOX_ERROR, NOT_STEERABLE -> true;
+                default -> false;
+            };
         }
 
         /** True only for an acknowledged successful turn with a final answer. */
@@ -642,6 +660,14 @@ public final class CodexAppServer implements AutoCloseable {
             }
         }
         FailureKind kind = switch (info.asText("")) {
+            case "sessionBudgetExceeded" -> FailureKind.SESSION_BUDGET;
+            case "apiKeySpendLimitExceeded" -> FailureKind.API_KEY_SPEND_LIMIT;
+            case "projectSpendLimitExceeded" -> FailureKind.PROJECT_SPEND_LIMIT;
+            case "organizationSpendLimitExceeded" -> FailureKind.ORGANIZATION_SPEND_LIMIT;
+            case "gatewaySpendLimitExceeded" -> FailureKind.GATEWAY_SPEND_LIMIT;
+            case "badRequest" -> FailureKind.BAD_REQUEST;
+            case "threadRollbackFailed" -> FailureKind.ROLLBACK_FAILED;
+            case "sandboxError" -> FailureKind.SANDBOX_ERROR;
             case "usageLimitExceeded" -> FailureKind.USAGE_LIMIT;
             case "rateLimitExceeded" -> FailureKind.RATE_LIMIT;
             case "unauthorized" -> FailureKind.AUTHORIZATION;
@@ -658,6 +684,10 @@ public final class CodexAppServer implements AutoCloseable {
                 default -> httpStatus >= 500 ? FailureKind.TEMPORARY : FailureKind.FAILED;
             };
         };
+        if (info.isObject() && info.size() == 1 && info.path("activeTurnNotSteerable").isObject()) {
+            String turn = info.path("activeTurnNotSteerable").path("turnKind").textValue();
+            if ("review".equals(turn) || "compact".equals(turn)) kind = FailureKind.NOT_STEERABLE;
+        }
         return new Completion("failed", "", kind, httpStatus, -1, -1, false, List.of(), connection);
     }
 
@@ -929,13 +959,7 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 if ("failed".equals(status) || turn.hasNonNull("error")) {
                     Completion failure = failed(turn.path("error").path("codexErrorInfo"));
-                    // Preserve refusal and HTTP precedence. When both are generic, keep any
-                    // terminal connection detail even if the earlier notification omitted it.
-                    if (notification != null && failure.genericFailure()
-                            && (!notification.genericFailure() || failure.connectionFailure() == ConnectionFailure.NONE)) {
-                        failure = notification;
-                    }
-                    return failure.afterWork(accepted);
+                    return failure.withEarlierError(notification).afterWork(accepted);
                 }
                 if (notification != null) return notification.afterWork(accepted);
                 var result = new Completion(status, finalMessage, FailureKind.NONE, 0, counts == null ? -1 : counts.input,
@@ -969,6 +993,9 @@ public final class CodexAppServer implements AutoCloseable {
             } else if ("error".equals(method)) {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
+                    // A later retry can supersede only a diagnostic, never an explicit refusal.
+                    if (notification != null && notification.diagnosticOnly() && notification.httpStatus() == 0
+                            && notification.connectionFailure() == ConnectionFailure.NONE) notification = null;
                     if (summaries != null) summaries.retry();
                     // An earlier, settled tool round stays in the native input. The interrupted
                     // POST itself cannot supply evidence, even with both web item completions.
@@ -985,7 +1012,7 @@ public final class CodexAppServer implements AutoCloseable {
                     // Drop the preview without starting a second application request.
                     signal(onDelta, Phase.RETRYING);
                 } else {
-                    notification = failed(params.path("error").path("codexErrorInfo"));
+                    notification = failed(params.path("error").path("codexErrorInfo")).withEarlierError(notification);
                 }
             } else if (CodexDrawSummaries.PART.equals(method) || CodexDrawSummaries.DELTA.equals(method)) {
                 if (summaries != null && !interruptRequested && frame.sequence() > progressAfter) {

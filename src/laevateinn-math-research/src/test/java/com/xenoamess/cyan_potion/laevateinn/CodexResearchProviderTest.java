@@ -727,6 +727,41 @@ class CodexResearchProviderTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "sessionBudgetExceeded,CODEX_SESSION_BUDGET",
+            "apiKeySpendLimitExceeded,CODEX_API_KEY_SPEND_LIMIT",
+            "projectSpendLimitExceeded,CODEX_PROJECT_SPEND_LIMIT",
+            "organizationSpendLimitExceeded,CODEX_ORGANIZATION_SPEND_LIMIT",
+            "gatewaySpendLimitExceeded,CODEX_GATEWAY_SPEND_LIMIT",
+            "badRequest,CODEX_BAD_REQUEST",
+            "threadRollbackFailed,CODEX_ROLLBACK_FAILED",
+            "sandboxError,CODEX_SANDBOX_ERROR",
+            "activeTurnNotSteerable,CODEX_NOT_STEERABLE"
+    })
+    void nativeDiagnosticsExplainFailedWorkWithoutChangingAccountOrDelivery(String category,
+                                                                          Unavailable.Issue expected) throws Exception {
+        var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
+        var info = category.equals("activeTurnNotSteerable")
+                ? "{\"activeTurnNotSteerable\":{\"turnKind\":\"review\"}}" : "\"" + category + "\"";
+        server.events = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"ws_1"}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed","items":[],\
+                "error":{"message":"private error","codexErrorInfo":%s,"additionalDetails":"private data"}}}}
+                """.formatted(info);
+        try (var session = enabled.open(request(true, false))) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(Delivery.ACCEPTED, failure.delivery());
+            assertEquals(expected, failure.issue());
+            assertFalse(failure.rateLimited());
+            assertFalse(accounts.profiles().getFirst().usageLimited());
+            assertFalse(failure.issue().acceptedGap().contains("private"));
+            assertFalse(failure.getMessage().contains("private"));
+            assertNull(failure.getCause());
+            assertEquals(1, bindings);
+        }
+    }
+
     @ParameterizedTest @ValueSource(booleans = {true, false})
     void contextErrorRetainsAnyEarlierSearchReceipt(boolean searched) throws Exception {
         var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
