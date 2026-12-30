@@ -167,6 +167,12 @@ final class StudioChatMarkdown {
                 next = words.next();
             }
             if (!block && last > start && last < end && clusters.isBoundary(last)) end = last;
+            if (!block && end < text.length()) {
+                // Move the closing phrase only if its styled runs fit in the existing last row.
+                int split = StudioOpeningPages.keepClosingPhrase(text, start, end);
+                if (split < end && clusters.isBoundary(split)
+                        && measure.getLineBreakIndex(split, available) == text.length()) end = split;
+            }
             var line = measure.getLayout(start, end);
             int h = Math.max(block ? 30 : 32, (int) Math.ceil(line.getAscent() + line.getDescent()) + 6);
             int baseline = height + Math.round((h + line.getAscent() - line.getDescent()) / 2);
