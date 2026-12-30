@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewAdjudication;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewJourneyProgress.Round;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -23,12 +24,12 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.hash;
 import static com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.automaticReviewer;
@@ -300,9 +301,12 @@ class ReviewAdjudicationFlowTest {
         };
         ResearchRun done;
         var stages = Map.<Integer, Stage>of(5, new ReviewStage(), 6, supplementary ? new ReferenceStage() : boundary);
-        try (var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> { })) {
+        var progress = new ReviewJourneyProgress();
+        var expectedRounds = supplementary ? List.of(new Round(6, 1, 1), new Round(6, 1, 2))
+                : List.of(new Round(5, 1, 1), new Round(5, 1, 2), new Round(6, 1, 1));
+        try (var pilot = new ResearchPilot(book, home, profile, 1, stages, progress::accept)) {
             boundary.pilot = pilot;
-            done = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            done = progress.await(pilot.start(ready, 70, revision, channel), Duration.ofSeconds(90), expectedRounds);
         }
         assertEquals(6, done.step(), done.gaps()::toString);
         if (!supplementary) assertEquals(ResearchRun.Status.PAUSED, done.status(), done.gaps()::toString);

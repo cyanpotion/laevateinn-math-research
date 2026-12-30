@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Response;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewJourneyProgress.Round;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprintTest;
@@ -14,11 +15,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.AuditJourneyTest.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -119,8 +120,11 @@ class ReferenceInitialSpacingJourneyTest {
         };
         var stages = Map.<Integer, Stage>of(5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         ResearchRun result;
-        try (var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> {})) {
-            result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(180, TimeUnit.SECONDS);
+        var progress = new ReviewJourneyProgress();
+        var expectedRounds = List.of(new Round(5, 1, 1), new Round(5, 1, 2),
+                new Round(6, 1, 1), new Round(6, 1, 2), new Round(7, 1, 1));
+        try (var pilot = new ResearchPilot(book, home, profile, 1, stages, progress::accept)) {
+            result = progress.await(pilot.start(ready, 70, revision, channel), Duration.ofSeconds(180), expectedRounds);
         }
         assertEquals(List.of("initial", "spacing", "blind", "compare", "opinion"), order, result.gaps()::toString);
         assertEquals(ResearchRun.Status.SHELVED, result.status(), result.gaps()::toString);
