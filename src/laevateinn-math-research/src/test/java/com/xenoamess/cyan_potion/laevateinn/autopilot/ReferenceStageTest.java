@@ -458,6 +458,18 @@ class ReferenceStageTest {
         assertFalse(stage.context(reopened).contains("合成样例书目"));
     }
 
+    @Test void preparedAuditNeverUsesTheSupplementaryContractOrAStaleReservation() throws Exception {
+        var c = start();
+        for (boolean independent : List.of(true, false)) {
+            var delivery = stage.delivery(c, independent, false);
+            assertEquals(stage.material(c, independent), delivery.material());
+            assertEquals(stage.format(c, independent), delivery.contract());
+            assertThrows(ReviewStage.Unavailable.class, () -> stage.delivery(c, independent, true));
+        }
+        c.notebook().saveRun(c.id(), c.run().recover());
+        assertThrows(IOException.class, () -> stage.delivery(c, true, false));
+    }
+
     @Test void privateSupplementaryReviewUsesApprovedTextAndKeepsItsDigestLocal() throws Exception {
         var profile = root.resolve("profile");
         var book = new Notebook(root, profile);
@@ -469,6 +481,10 @@ class ReferenceStageTest {
         var review = rules.scoringSnapshot(5, RuleLoader.Role.COORDINATOR);
         for (boolean independent : List.of(true, false)) {
             var prompt = stage.format(c, independent);
+            var delivery = stage.delivery(c, independent, true);
+            assertEquals(stage.material(c, independent), delivery.material());
+            assertEquals(prompt, delivery.contract());
+            assertThrows(ReviewStage.Unavailable.class, () -> stage.delivery(c, independent, false));
             assertTrue(prompt.contains("EditionReview"));
             assertEquals(!independent, prompt.contains("EditionProof"));
             assertFalse(prompt.contains("LocalOnly"));

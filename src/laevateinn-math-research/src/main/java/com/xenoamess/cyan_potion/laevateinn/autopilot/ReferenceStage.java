@@ -140,7 +140,22 @@ public final class ReferenceStage implements Stage {
     @Override public String format(Context c, boolean independent) throws IOException {
         // Pin the citation reservation before attaching a proof draft or supplementary review policy.
         String rules = ReferenceStageArchive.currentAuditRules(c);
-        if (!reviewDue(c)) return independent ? format(true)
+        return format(c, independent, reviewDue(c), rules);
+    }
+
+    // The table, manuscript index and completion instructions must describe the same task.
+    // Re-read the review receipts for each recipient, never share a decision across requests.
+    record Delivery(String material, String contract) {}
+
+    Delivery delivery(Context c, boolean independent, boolean supplementary) throws IOException {
+        String rules = ReferenceStageArchive.currentAuditRules(c);
+        if (!reserved(c) || supplementary != reviewDue(c)) throw new ReviewStage.Unavailable();
+        return new Delivery(material(c, independent, supplementary),
+                format(c, independent, supplementary, rules));
+    }
+
+    private String format(Context c, boolean independent, boolean supplementary, String rules) throws IOException {
+        if (!supplementary) return independent ? format(true)
                 : searchRetry(c, rules) + format(false) + ReviewStage.proofInstructions(c);
         var policy = reviewPolicy(c, independent);
         return "第 6 步内本轮仅补审本版论文。按下列第 5 步规则和表格审稿，"
@@ -258,12 +273,21 @@ public final class ReferenceStage implements Stage {
 
     /** Both readers receive the same mechanical index. The sealed table stays in coordinator context only. */
     @Override public String material(Context c, boolean independent) throws IOException {
+        if (!reserved(c)) return "";
+        return material(c, independent, reviewDue(c));
+    }
+
+    private static boolean reserved(Context c) throws IOException {
         var run = c.run();
         if (run.step() != 6 || c.edition() < 1 || run.status() != ResearchRun.Status.PENDING
                 || !run.pending().revision().equals(c.revision())
-                || run.pending().instructionCount() != run.instructions().size()) return "";
+                || run.pending().instructionCount() != run.instructions().size()) return false;
         c.ensureCurrent();
-        if (reviewDue(c)) return new ReviewStage().material(c, independent);
+        return true;
+    }
+
+    private String material(Context c, boolean independent, boolean supplementary) throws IOException {
+        if (supplementary) return new ReviewStage().material(c, independent);
         try {
             var index = ReferenceStageInventory.read(c);
             c.ensureCurrent();
