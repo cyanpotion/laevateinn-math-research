@@ -8,6 +8,8 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -60,34 +62,70 @@ final class StudioSubjectArt {
         return subject == null ? null : PORTRAITS.image(subject);
     }
 
-    static BufferedImage portrait(StudioDrawSubject subject) { return PORTRAITS.image(subject); }
+    // The mixed-pool banner shows every subject. Keep that pass behind individual card requests.
+    static BufferedImage portrait(StudioDrawSubject subject) { return PORTRAITS.galleryImage(subject); }
 
     static void warmup() { PORTRAITS.warmup(); }
     static boolean changed() { return PORTRAITS.changed(); }
 
-    /** One background pass per immutable set of resources, including failed entries. */
+    /** One decoder at a time, with a single attempt per immutable resource. */
     static final class Cache {
         private final StudioDrawArtwork.Resources resources;
         private final AtomicReferenceArray<BufferedImage> images =
                 new AtomicReferenceArray<>(StudioDrawSubject.values().length);
-        private final AtomicBoolean started = new AtomicBoolean(), dirty = new AtomicBoolean();
+        private final AtomicBoolean dirty = new AtomicBoolean();
+        private final EnumSet<StudioDrawSubject> remaining = EnumSet.allOf(StudioDrawSubject.class);
+        private final ArrayDeque<StudioDrawSubject> visible = new ArrayDeque<>();
+        private boolean warming, loading;
 
         Cache(StudioDrawArtwork.Resources resources) { this.resources = resources; }
 
         BufferedImage image(StudioDrawSubject subject) {
             var image = images.get(subject.ordinal());
-            if (image == null && !started.get()) warmup();
+            if (image == null) request(subject);
             return image;
         }
 
-        void warmup() {
-            if (started.compareAndSet(false, true)) Thread.ofVirtual().name("topic-card-portraits").start(this::load);
+        BufferedImage galleryImage(StudioDrawSubject subject) {
+            var image = images.get(subject.ordinal());
+            if (image == null) warmup();
+            return image;
+        }
+
+        private synchronized void request(StudioDrawSubject subject) {
+            if (!remaining.remove(subject)) return;
+            visible.addLast(subject);
+            startWorker();
+        }
+
+        synchronized void warmup() {
+            if (warming || remaining.isEmpty()) return;
+            warming = true;
+            startWorker();
+        }
+
+        private void startWorker() {
+            if (loading) return;
+            loading = true;
+            Thread.ofVirtual().name("topic-card-portraits").start(this::load);
+        }
+
+        private synchronized StudioDrawSubject next() {
+            if (!visible.isEmpty()) return visible.removeFirst();
+            if (warming && !remaining.isEmpty()) {
+                var subject = remaining.iterator().next();
+                remaining.remove(subject);
+                return subject;
+            }
+            loading = false;
+            return null;
         }
 
         boolean changed() { return dirty.getAndSet(false); }
 
         private void load() {
-            for (var subject : StudioDrawSubject.values()) {
+            StudioDrawSubject subject;
+            while ((subject = next()) != null) {
                 String path = "/art/draw-pools/" + subject.name() + ".png";
                 try (var stream = resources.open(path)) {
                     if (stream == null) throw new IOException("Missing portrait");
@@ -100,6 +138,11 @@ final class StudioSubjectArt {
                             "题卡立绘不可用 " + path + "（" + e.getClass().getSimpleName() + "）");
                 } catch (OutOfMemoryError exhausted) {
                     // Keep the original card face for the remaining subjects.
+                    synchronized (this) {
+                        remaining.clear();
+                        visible.clear();
+                        loading = false;
+                    }
                     return;
                 }
             }
@@ -123,6 +166,7 @@ final class StudioSubjectArt {
                 g.drawImage(crop, 0, 0, WIDTH, HEIGHT, null);
             } finally {
                 g.dispose();
+                crop.flush();
             }
             return result;
         } finally {
