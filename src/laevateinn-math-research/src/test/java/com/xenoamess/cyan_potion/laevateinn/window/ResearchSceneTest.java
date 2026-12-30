@@ -397,6 +397,26 @@ final class ResearchSceneTest {
         assertEquals(List.of("DOWN", "ENTER", "ENTER", "SPACE", "CTRL+V", "F1", "ALT+2"), room);
     }
 
+    @Test void catchUpPollsSkipOnlyStationaryHoversWithinOnePresentation() {
+        var pointer = new ResearchScene.FramePointer();
+        for (int frame = 0; frame < 8; frame++) {
+            assertTrue(pointer.sample(0, 0), "Refresh targets even during continuous animation");
+            for (int update = 1; update < 5; update++) assertFalse(pointer.sample(0, 0));
+            pointer.reset();
+        }
+    }
+
+    @Test void motionAndNewInputStillReachHoverBeforeTheNextDraw() {
+        var pointer = new ResearchScene.FramePointer();
+        assertTrue(pointer.sample(20, 25));
+        assertTrue(pointer.sample(21, 25));
+        assertTrue(pointer.sample(21, 26));
+        assertTrue(pointer.sample(20, 25));
+        assertFalse(pointer.sample(20, 25));
+        pointer.reset(); // A new input or a restored window can expose another control here.
+        assertTrue(pointer.sample(20, 25));
+    }
+
     @Test void localInputRequiresTheCurrentRoomToBeVisibleAndNoPendingExitWarning() {
         assertTrue(ResearchScene.acceptsInput(false, true, 0, 0));
         assertFalse(ResearchScene.acceptsInput(true, true, 4, 4));

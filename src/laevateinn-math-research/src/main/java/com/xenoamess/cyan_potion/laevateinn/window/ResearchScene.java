@@ -40,6 +40,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
     private final ExitWarning warning = new ExitWarning(inputs::add);
     private final ResearchSession session;
     private final ZoomWheel zoomWheel;
+    private final FramePointer pointer = new FramePointer();
     private final DesktopReopen reopen;
     private final AutomationBridge bridge;
     private final RoomTray tray;
@@ -208,6 +209,25 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                 if (dialog != null) dialog.dispose();
             });
         }
+    }
+
+    /**
+     * Several logic updates can precede one draw. Repeating a stationary hover after a tick
+     * forces hit testing to paint a frame that the next tick may immediately replace.
+     */
+    static final class FramePointer {
+        private int x, y;
+        private boolean sampled;
+
+        boolean sample(int x, int y) {
+            if (sampled && this.x == x && this.y == y) return false;
+            this.x = x;
+            this.y = y;
+            sampled = true;
+            return true;
+        }
+
+        void reset() { sampled = false; }
     }
 
     /** High-resolution wheels report fractions of a notch. Keep the remainder only within one gesture. */
@@ -409,6 +429,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         session.readerWindowWidth(window.getRealWindowWidth());
         Runnable input;
         while (getGameManager().isAlive() && !session.quitting() && (input = inputs.poll()) != null) {
+            pointer.reset(); // A click or key can change the control underneath the pointer.
             try {
                 input.run();
             } catch (IllegalArgumentException | IllegalStateException | UncheckedIOException failure) {
@@ -427,9 +448,11 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         boolean active = drawable && roomFocused(warning.showing(), glfwGetWindowAttrib(window.getWindow(), GLFW_FOCUSED));
         if (!active || !session.readerZoomAvailable()) zoomWheel.reset();
         if (!active) session.cancelChatDrag();
-        if (drawable) {
-            if (!warning.showing()) session.hover((int) window.getMousePosX(), (int) window.getMousePosY());
-        } else {
+        if (drawable && !warning.showing()) {
+            int x = (int) window.getMousePosX(), y = (int) window.getMousePosY();
+            if (pointer.sample(x, y)) session.hover(x, y);
+        } else pointer.reset();
+        if (!drawable) {
             uploadedRevision = Long.MIN_VALUE;
             if (bridge != null) bridge.drain();
         }
@@ -473,6 +496,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             uploadedTextScope = session.textOpen() ? session.textScope() : 0;
         }
         picture.draw(getGameWindow());
+        pointer.reset();
         return true;
     }
 

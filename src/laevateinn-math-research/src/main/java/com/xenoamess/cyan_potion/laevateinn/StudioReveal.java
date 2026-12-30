@@ -10,6 +10,7 @@ import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.RadialGradientPaint;
+import java.awt.RenderingHints;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
@@ -17,6 +18,9 @@ import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /** A time-based overlay of one saved draw. Painting never reads the pool or requests research. */
@@ -24,7 +28,7 @@ final class StudioReveal {
     private static final Pattern WHITESPACE = Pattern.compile("\\p{javaWhitespace}+");
     private static final long OPENING = 1_550_000_000L, FADE = 250_000_000L;
     private static final long GROUP = 4_100_000_000L, TURN = 540_000_000L, SPREAD = 1_134_000_000L;
-    private static final long TRACE = 700_000_000L, FRAME = 33_333_333L;
+    private static final long TRACE = 700_000_000L, FRAME = 1_000_000_000L / 60;
     private static final Material[] MATERIALS = Material.values();
     private static final Color INK = new Color(0x133C35), CREAM = new Color(0xFFF6DD);
     private static final Color GOLD = new Color(0xF5D38B), BRASS = new Color(0xAA8042);
@@ -32,11 +36,13 @@ final class StudioReveal {
     private static final BufferedImage BOARD = board();
     private static final Color FOIL = new Color(0x74FFFFDB, true);
     private static final BasicStroke GOLD_LINE = line(2.6f), PLAIN_LINE = line(1.7f);
+    private static final AtomicBoolean PREPARING = new AtomicBoolean();
 
     private final List<Card> dealt;
     private final String heading, result;
     private final StudioCardSkin skin;
     private BufferedImage reverse;
+    private Future<BufferedImage> openingFace;
     private final boolean reducedMotion;
     private final long start, duration;
     private final int groups;
@@ -123,7 +129,12 @@ final class StudioReveal {
         return elapsed >= 0 && elapsed < duration;
     }
 
-    /** Cap the animated portion at 30 fps and reuse the settled frame while the player reads. */
+    /** The caller uses the same timestamp for this check and paint, including the first fade frame. */
+    boolean opaque(long nowNanos) {
+        return active(nowNanos) && (reducedMotion || duration - (nowNanos - start) >= FADE);
+    }
+
+    /** Animate at 60 Hz and reuse the settled frame while the player reads. */
     boolean redraw(long nowNanos) {
         if (!active(nowNanos)) return false;
         long elapsed = nowNanos - start;
@@ -152,13 +163,19 @@ final class StudioReveal {
         c.g = g;
         try {
             long elapsed = nowNanos - start;
+            if (!reducedMotion && elapsed < OPENING) prepareFirstFace(g);
             int group = group(elapsed);
             long local = elapsed - OPENING - group * GROUP;
             int first = group * 10, count = count(group);
             float alpha = reducedMotion ? 1 : (float) ease((duration - elapsed) / (double) FADE);
             g.setComposite(AlphaComposite.SrcOver.derive(alpha));
             // The pool underneath already contains the new cards. Hide it even on the first frame.
-            g.drawImage(BOARD, 0, 0, 1440, 900, null);
+            if (g.getRenderingHint(RenderingHints.KEY_INTERPOLATION) == RenderingHints.VALUE_INTERPOLATION_BILINEAR
+                    && g.getTransform().isIdentity()) {
+                g.drawImage(Backdrop.IMAGE, 0, 0, null);
+            } else {
+                g.drawImage(BOARD, 0, 0, 1440, 900, null);
+            }
             g.setColor(BRASS);
             g.drawRoundRect(26, 24, 1388, 852, 27, 27);
             g.drawRoundRect(32, 30, 1376, 840, 22, 22);
@@ -253,6 +270,20 @@ final class StudioReveal {
             var bounds = glyph.getVisualBounds();
             g.drawGlyphVector(glyph, (float) (x - bounds.getCenterX()), (float) (796 - bounds.getCenterY()));
             c.text("× " + count, x + 21, 803, 18, CREAM);
+        }
+    }
+
+    /** One immutable background at the canvas resolution. Contains no batch or player data. */
+    private static final class Backdrop {
+        static final BufferedImage IMAGE = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
+        static {
+            var g = IMAGE.createGraphics();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g.drawImage(BOARD, 0, 0, IMAGE.getWidth(), IMAGE.getHeight(), null);
+            } finally {
+                g.dispose();
+            }
         }
     }
 
@@ -398,8 +429,26 @@ final class StudioReveal {
         }
     }
 
+    // First use of the text shaper and font fallback can take longer than a flip. Do that
+    // work during the opening on a private surface. Never queue a batch, wait or share faces.
+    private void prepareFirstFace(Graphics2D g) {
+        if (openingFace != null || faces[0] != null || !PREPARING.compareAndSet(false, true)) return;
+        var style = skin;
+        var first = dealt.getFirst();
+        var hints = g.getRenderingHints();
+        var task = new FutureTask<>(() -> {
+            try {
+                return renderCard(hints, style, first, null);
+            } finally {
+                PREPARING.set(false);
+            }
+        });
+        openingFace = task;
+        Thread.ofVirtual().name("first-reveal-card").start(task);
+    }
+
     private void back(StudioCanvas c) {
-        if (reverse == null) reverse = renderCard(c, null, null);
+        if (reverse == null) reverse = renderCard(c.g.getRenderingHints(), skin, null, null);
         c.g.drawImage(reverse, -112, -139, null);
     }
 
@@ -407,29 +456,28 @@ final class StudioReveal {
         int slot = index % faces.length;
         var saved = faces[slot];
         if (saved == null || saved.index() != index) {
-            var image = renderCard(c, dealt.get(index), saved == null ? null : saved.pixels());
+            var image = index == 0 && openingFace != null && openingFace.state() == Future.State.SUCCESS
+                    ? openingFace.resultNow()
+                    : renderCard(c.g.getRenderingHints(), skin, dealt.get(index), saved == null ? null : saved.pixels());
+            if (slot == 0) openingFace = null;
             faces[slot] = saved = new Face(index, image);
         }
         c.g.drawImage(saved.pixels(), -112, -139, null);
     }
 
     /** Rasterize one common back and reuse ten full-size surfaces across all groups. */
-    private BufferedImage renderCard(StudioCanvas c, Card card, BufferedImage image) {
+    private static BufferedImage renderCard(RenderingHints hints, StudioCardSkin skin, Card card, BufferedImage image) {
         if (image == null) image = new BufferedImage(224, 278, BufferedImage.TYPE_INT_ARGB_PRE);
-        var base = c.g;
         var surface = image.createGraphics();
         try {
-            surface.setRenderingHints(base.getRenderingHints());
-            surface.setFont(base.getFont());
+            surface.setRenderingHints(hints);
             surface.setComposite(AlphaComposite.Clear);
             surface.fillRect(0, 0, image.getWidth(), image.getHeight());
             surface.setComposite(AlphaComposite.SrcOver);
-            c.g = surface;
-            if (card == null) StudioCardArt.back(c, skin, 0, 0);
-            else StudioCardArt.face(c, skin, card, 0, 0);
+            if (card == null) StudioSkinAtlas.draw(surface, skin, "", 0, 0);
+            else StudioCardArt.face(surface, skin, card, 0, 0);
             return image;
         } finally {
-            c.g = base;
             surface.dispose();
         }
     }

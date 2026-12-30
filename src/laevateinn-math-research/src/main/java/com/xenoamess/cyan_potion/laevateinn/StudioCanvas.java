@@ -187,6 +187,14 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            long frameTime = System.nanoTime();
+            var reveal = s.formOpen() ? null : s.reveal;
+            // The reveal covers the full opaque framebuffer. Paint the underlying view only during the fade.
+            if (reveal != null && reveal.opaque(frameTime)) {
+                reveal.paint(this, frameTime);
+                if (s.picker.showing()) s.picker.paint(this);
+                return;
+            }
             g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
             if (s.executionOpen && s.execution.debugEnabled()) {
                 StudioExecutionPage.paint(this, s);
@@ -221,7 +229,7 @@ final class StudioCanvas {
                 dialogue(s);
                 if (s.screen == ResearchSession.Screen.ACCOUNTS) s.accounts.paintDrag(this);
             }
-            if (s.reveal != null && !s.formOpen()) s.reveal.paint(this, System.nanoTime());
+            if (reveal != null) reveal.paint(this, frameTime);
             if (s.picker.showing()) s.picker.paint(this);
         } finally {
             g.dispose();

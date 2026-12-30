@@ -58,7 +58,11 @@ final class StudioCardArt {
     }
 
     static void face(StudioCanvas c, StudioCardSkin skin, Card card, int x, int y) {
-        var g = (Graphics2D) c.g.create(x, y, StudioSkinAtlas.WIDTH, StudioSkinAtlas.HEIGHT);
+        face(c.g, skin, card, x, y);
+    }
+
+    static void face(Graphics2D parent, StudioCardSkin skin, Card card, int x, int y) {
+        var g = (Graphics2D) parent.create(x, y, StudioSkinAtlas.WIDTH, StudioSkinAtlas.HEIGHT);
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);

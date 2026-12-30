@@ -9,6 +9,7 @@ import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Rectangle;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -351,6 +352,70 @@ class StudioRevealTest {
             }
             if (groups > 0) assertTrue(reveal.redraw(START + duration - 200_000_000L));
             assertFalse(reveal.redraw(START + duration));
+        }
+    }
+
+    @Test
+    void replayOffersEveryMovingFrameAtSixtyHertzAndSkipsBothReadingPauses() {
+        var replay = new StudioReveal(batch(10, 16), START, false, StudioCardSkin.CAMPUS, true);
+        assertEquals(10_000_000_000L, replay.durationNanos());
+        for (int tick = 0; tick < 600; tick++) {
+            long now = START + tick * 1_000_000_000L / 60;
+            // Include the first fully settled frame after each page's last highlight.
+            boolean moving = tick <= 236 || tick >= 339 && tick <= 482 || tick >= 585;
+            assertEquals(moving, replay.redraw(now), "tick " + tick);
+            assertFalse(replay.redraw(now));
+        }
+    }
+
+    @Test
+    void onlySkipTheUnderlayUntilTheFadeAndNeverOutsideTheReveal() {
+        var draw = batch(10, 16);
+        assertFalse(new StudioReveal(batch(1, 0), START).opaque(START));
+        for (boolean quiet : List.of(false, true)) {
+            var replay = new StudioReveal(draw, START, quiet, StudioCardSkin.CAMPUS, true);
+            long end = START + replay.durationNanos();
+            assertFalse(replay.opaque(START - 1));
+            assertTrue(replay.opaque(START));
+            assertTrue(replay.opaque(end - 250_000_000L));
+            assertEquals(quiet, replay.opaque(end - 249_999_999L));
+            assertEquals(quiet, replay.opaque(end - 1));
+            assertFalse(replay.opaque(end));
+        }
+    }
+
+    @Test
+    void interleavedReplaysNeverShareFirstCardsOrReuseLaterSlotsForEarlierPages() throws IOException {
+        var canvas = new StudioCanvas();
+        var first = withFirstCard("第一组问题", "暂缓", "补证");
+        var second = withFirstCard("另一组问题", "暂缓", "核对");
+        var a = new StudioReveal(first, START, false, StudioCardSkin.CAMPUS, true);
+        var b = new StudioReveal(second, START, false, StudioCardSkin.CAMPUS, true);
+        var many = new StudioReveal(batch(10, 116), START, false, StudioCardSkin.CAMPUS, true);
+        var slot = new Rectangle(104, 158, 224, 278);
+        assertEquals(bilinearHash(canvas, a, 0, slot), bilinearHash(canvas, b, 0, slot));
+        int firstPage = bilinearHash(canvas, many, 5100, slot);
+        int lastPage = bilinearHash(canvas, many, 5100 + 11 * 4100, slot);
+        assertNotEquals(firstPage, lastPage);
+        assertEquals(firstPage, bilinearHash(canvas, many, 5100, slot));
+        int firstFace = bilinearHash(canvas, a, 5100, slot);
+        int otherFace = bilinearHash(canvas, b, 5100, slot);
+        assertNotEquals(firstFace, otherFace);
+        assertEquals(firstFace, bilinearHash(canvas, new StudioReveal(first, START), 5100, slot));
+        assertEquals(otherFace, bilinearHash(canvas, new StudioReveal(second, START), 5100, slot));
+    }
+
+    private static int bilinearHash(StudioCanvas canvas, StudioReveal reveal, int ms, Rectangle region) {
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            canvas.g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            canvas.g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            canvas.g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            reveal.paint(canvas, START + ms * 1_000_000L);
+            return Arrays.hashCode(canvas.frame.getRGB(region.x, region.y, region.width, region.height,
+                    null, 0, region.width));
+        } finally {
+            canvas.g.dispose();
         }
     }
 
