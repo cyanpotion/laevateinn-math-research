@@ -43,6 +43,8 @@ final class DailyRestoreTest {
                 press(session, "pool");
                 session.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "Count leaves."));
                 press(session, "start");
+                press(session, "paper_tools");
+                press(session, "research_record");
                 press(session, "pause");
                 paused = session.notebook.run(session.paper.id()).orElseThrow();
                 assertEquals(ResearchRun.Status.PAUSED, paused.status());
@@ -71,6 +73,8 @@ final class DailyRestoreTest {
                 press(reopened, "book_0");
                 assertEquals("PAUSED", reopened.state().path("status").asText());
                 assertFalse(reopened.state().path("busy").asBoolean());
+                press(reopened, "paper_tools");
+                press(reopened, "research_record");
                 press(reopened, "resume");
                 assertEquals(paused.resume(), reopened.notebook.run(paused.id()).orElseThrow());
             }
