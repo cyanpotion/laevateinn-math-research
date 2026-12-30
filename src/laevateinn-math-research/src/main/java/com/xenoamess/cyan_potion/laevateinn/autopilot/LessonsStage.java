@@ -49,6 +49,11 @@ public final class LessonsStage implements Stage {
                 经验将在本机各论文集合间共用，不写姓名、单位、账号、地址、路径、论文标识、原句或其他私密内容。
                 判断本稿能否上架时，对照本版全文和摘句，区分已解决的旧问题、本稿遗留问题和下一篇的建议。
                 本稿仍需修订或经验依据不足时，填 INCOMPLETE，在 gaps 说明原因。不能把本稿待办移入 nextCheck。
+                本机上架不代表适合投稿。有首投写作目标或本版 PDF 页数时，结合已知的期刊、栏目或路线，
+                在 summary 单列投稿前的版式与篇幅建议，如按栏目模板重排后复核页数、确认参考文献是否计入篇幅。
+                若已有栏目篇幅说明，区分建议范围和硬性限制，指出与本版页数的差异。缺少依据时说明投稿前应查什么，
+                不臆测页限或声称本轮已联网复查。
+                不能只凭本机页数判断是否符合栏目要求。仅投稿前的排版适配不阻止上架，不写入 gaps 或共享经验。
                 仅供下一篇使用的建议可以写在 summary 和 nextCheck 中，不影响本稿完成。
                 没有依据时说明缺口，不编造经历、审阅、检查或上架结果。
                 """;
@@ -94,6 +99,8 @@ public final class LessonsStage implements Stage {
         if (!matchesAudit(context)) throw new IOException(AUDIT_GAP);
         var revisions = LessonRevision.read(context);
         var material = new StringBuilder();
+        String fit = PublicationFit.context(context);
+        if (!fit.isEmpty()) material.append('\n').append(fit);
         if (!revisions.isEmpty()) {
             material.append("\n第 3 步修订对照。旧摘句已不见于修订后正文及本版正文。");
             for (var revision : revisions) material.append(revision.material());

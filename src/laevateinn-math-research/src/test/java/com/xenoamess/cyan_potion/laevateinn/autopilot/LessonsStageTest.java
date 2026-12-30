@@ -10,7 +10,9 @@ import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -37,6 +39,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LessonsStageTest {
     private static final String ANCHOR = "A singleton tree has no edges.";
@@ -163,6 +166,65 @@ class LessonsStageTest {
             assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
         }
         assertEquals(3, stage.apply(context, answer(fields), null).receipts().size());
+    }
+
+    @Test void finalAdviceUsesTheCurrentBuildAndSelectedRouteWithoutAddingAShelfCondition() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires locally provisioned pdfLaTeX");
+        AuditJourneyTest.copyRules(home, 2);
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        String id = book.start(book.topics().add("Trees", "How many edges?").id(), "", 1).id();
+        book.saveArticle(id, 0, "Trees", BODY);
+        String first = Stage.revisionOf(book, id);
+        String policy = new RuleLoader(home.resolve(RULES)).snapshot(2, RuleLoader.Role.COORDINATOR).digest();
+        var survey = ResearchRun.start(id, 2, 1).dispatch(first, policy);
+        book.saveRun(id, survey);
+        var selection = JournalStageTest.sample();
+        ((ObjectNode) selection.at("/routes/0")).put("路线", "Short Notes");
+        var selected = new JournalStage().apply(new Context(book, home, profile, survey, 1, 50, first),
+                new Answer(selection, "survey", true), null);
+        assertTrue(selected.gaps().isEmpty(), selected.gaps()::toString);
+        var run = survey.finish(survey.pending().id(), new StepReport(first, "选刊完成", StepReport.Meaning.COMPLETE,
+                "选刊完成", List.of(), selected.receipts()));
+        assertEquals(3, run.step());
+        book.saveRun(id, run);
+        book.saveArticle(id, 1, "Trees", BODY + "\n\nA path in a tree joins distinct vertices.".repeat(100));
+        String revision = Stage.revisionOf(book, id);
+        int pages = PaperPdf.validateCompiled(book.store().readPdf(id, 2));
+        assertTrue(pages > PaperPdf.validateCompiled(book.store().readPdf(id, 1)));
+        while (run.step() < 7) {
+            var sent = run.dispatch(revision, "fixture");
+            run = LegacySkip.skip(sent.finish(sent.pending().id(), StepReport.unverified(revision, "No report")));
+        }
+        book.saveRun(id, run);
+        String advice = "投稿前按短札模板重排并确认参考文献的计页规则。";
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertEquals(7, step);
+                assertFalse(search || independent);
+                assertTrue(message.instructions().contains("本机上架不代表适合投稿"));
+                assertTrue(message.instructions().contains("在 summary 单列投稿前的版式与篇幅建议"));
+                assertTrue(message.instructions().contains("区分建议范围和硬性限制"));
+                assertTrue(message.input().contains("第 2 版本机编译的 PDF 共 " + pages + " 页"));
+                assertFalse(message.input().contains("第 1 版本机编译的 PDF"));
+                assertTrue(message.input().contains("Example 1") && message.input().contains("Short Notes"));
+                assertFalse(message.input().contains("Example 2") || message.input().contains("synthetic.invalid"));
+                var fields = proposal(message.input());
+                fields.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
+                return """
+                        {"status":"COMPLETE","summary":"本篇经验已整理。%s","quote":"本篇经验已整理。","gaps":[],"data":%s}
+                        """.formatted(advice, fields);
+            }
+        };
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(7, stage), ignored -> {})) {
+            var end = pilot.start(run, 50, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.SHELVED, end.status(), end.gaps()::toString);
+            assertTrue(end.history().getLast().report().reply().contains(advice));
+        }
+        for (String file : List.of(id + ".md", "README.md", "paper_checklist.md")) {
+            assertFalse(Files.readString(home.resolve("paper_lessons_learned").resolve(file)).contains(advice));
+        }
     }
 
     @Test void pilotChecksEveryProposalBeforeWritingAnySharedFileAndShelvesOnlyTheCorrection() throws Exception {
