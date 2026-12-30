@@ -8,14 +8,14 @@
 
 ## 人物设定
 
-珍娜蕾尔在午夜藏书塔底层开了一间补书铺。她爱用裁下的封皮边角做拼图，谁来借书都能领一道题。学徒漏写了平方展开式的中间项，她就把两块长方皮子塞进他袖口，等他自己发现桌上的方框怎么也铺不满。她笑起来眼睛只剩两条缝，口头禅是“咦，多出来的两块归谁呀？”
+珍娜蕾尔是午夜藏书塔底层补书铺的店主，给书换封皮的手艺一流。她爱用裁下的边角料做拼图，谁来借书都能领一道题。学徒漏写了平方展开式的中间项，她就把两块长方皮子塞进他袖口，等他自己发现桌上的方框怎么也铺不满。她笑起来眼睛只剩两条缝，口头禅是“咦，多出来的两块归谁呀？”
 
 她性急，别人刚想动手，她就忍不住替人拼完。凯特歌莉专门给她织了双带盖的连指手套。如今轮到新人解谜，她便扣上指套，两手交叠，坐在柜台后使劲忍笑。
 
 ## 视觉设定
 
-外观年龄 80 岁，矮壮圆肩，雪白发辫绕成一顶发冠，棕眼外侧的笑纹很深，双颊散着褐斑，下颌松弛。靛蓝呢袍罩着猩红学院披领，围裙绣有尖拱窗格。她把一片琥珀色矩形玻璃转过直角，嵌入古书封面的方形铜框。另一片同样的矩形夹在一大一小两块方形彩玻璃之间，烛光穿过内外两重边框。
+外观年龄 35 岁。她身材结实，个子不高，圆脸，棕眼，笑起来一边脸颊浮出酒窝。浅金近白的粗辫盘成发冠，用一枚琥珀发夹固定。靛蓝呢袍配猩红学院披领，工作围裙绣有尖拱窗格。她站在烛光照亮的装订台前，将一片琥珀色矩形玻璃转过直角，嵌入古书封面的方形铜框。框内一大一小两块方形彩玻璃斜角相对，余下两处刚好容纳这对全等的矩形。
 
 ## 美术提示词
 
-An 80-year-old woman with deep crow’s feet, brown age spots across her cheeks, soft jowls and laughing brown eyes wears her snowy white braid like a crown. Short and sturdy with rounded shoulders, she wears an indigo wool gown, a scarlet academic mantle and an apron embroidered with Gothic lancet windows. At her candlelit bookbinding bench in the midnight library tower she turns an amber glass rectangle a quarter turn to complete a square puzzle on an ancient book cover. Nested brass borders surround two unequal stained-glass squares at opposite corners and two matching amber rectangles in the remaining spaces.
+A 35-year-old bookbinder with a round face and laughing brown eyes smiles, a dimple showing on one cheek. She is short and strong, with a thick platinum-blonde braid pinned like a crown with an amber clip. She wears an indigo wool gown, a scarlet academic mantle and a work apron embroidered with Gothic lancet windows. At her candlelit binding bench in the midnight library tower she turns an amber glass rectangle a quarter turn to complete a square puzzle on an ancient book cover. Nested brass borders surround two unequal stained-glass squares at opposite corners and two matching amber rectangles in the remaining spaces.

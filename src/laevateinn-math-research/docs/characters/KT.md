@@ -8,12 +8,12 @@
 
 ## 人物设定
 
-守着古战场名册的年轻书记员。每支合编的队伍交来一块长牌，牌上记着原来的守军和新编入的援军。她记账时把中间一项的类写成两端之和，核对总数从没出错。可她刚上任时以为账能拆开，队伍也一定能照原样分开，差点把共用的渡船调给两个营。阿尔洁布拉带她重看了一遍不分裂的短正合列。她给名册添了一个空栏，专记只看合计数找不回的编队细节。如今她爱修旧织物，总把接缝留在明处，还替蕾普莉森缇雅给乐谱钉扣子。她常说“账合上了，接缝还得看。”
+在镜殿档案室学抄古战场名册的少女。每支合编的队伍都留下一块长牌，牌上记着原来的守军和新编入的援军。凯希欧莉把中间一项的类写成两端之和，核对总数从没出错。可她第一次给沙盘配船时，以为账能拆开，队伍也能照原样分开，差点把共用的渡船分给两个营。阿尔洁布拉带她重看了一遍不分裂的短正合列。她给习作簿添了一个空栏，专记只看合计数找不回的编队细节。课后她爱修旧织物，总把接缝留在明处，还替蕾普莉森缇雅给乐谱封套钉扣子。她常说“账合上了，接缝还得看。”
 
 ## 视觉设定
 
-外观 22 岁，身量矮而结实，浅褐眼，脸颊圆润，鼻尖一颗小痣。浅金色齐下巴短发，发尾染成藤紫色。白色罩裙外系紫绒腰封，铂金链连着三片薄薄的账牌。她坐在棋盘台阶上，一手挑起中牌，一手将两端的短牌并在下方，细线穿过三牌的孔眼。紫晶穹厅两排镜柱间，古战场的两队步兵正在桥头会合。
+外观 15 岁，个子不高，浅褐眼，脸颊圆润，鼻尖一颗小痣。浅金色短发齐下巴，发尾染成藤紫色。她穿白色长袖及踝罩裙，紫绒腰带上挂着一条串起三片象牙账牌的铂金链。她坐在棋盘台阶上，膝上摊着习作簿，一手挑起中牌，一手将两端的短牌并在下方，紫色细线穿过三牌的孔眼。紫晶穹厅两排镜柱间，古战场的两队步兵正在桥头会合。
 
 ## 美术提示词
 
-A 22-year-old woman with a short sturdy build, round cheeks, hazel eyes and a small mole on her nose has a chin-length pale blond bob with wisteria tips. A violet velvet sash gathers her white overdress. Three thin ivory tally plaques hang from a platinum chain at her waist. Sitting on checkered steps, she lifts the middle plaque and aligns the two shorter outer plaques beneath it. Fine purple thread still runs through all three, tracing a short exact sequence. Between mirrored columns of the amethyst hall, two matching infantry columns converge at a bridge on the ancient battlefield.
+A 15-year-old girl of short stature has round cheeks, light brown eyes and a small mole on her nose. Her chin-length pale blond bob ends in wisteria tips. She wears a long-sleeved, ankle-length white overdress with a violet velvet sash. Three ivory tally plaques hang from a platinum chain on the sash. Seated on checkered steps with her exercise book open on her lap, the apprentice archivist lifts the middle plaque and aligns the two shorter outer plaques beneath it. Fine purple thread runs through all three, tracing a short exact sequence. Between mirrored columns of the amethyst hall, two infantry columns converge at a bridge on the ancient battlefield.

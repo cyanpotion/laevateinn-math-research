@@ -8,12 +8,12 @@
 
 ## 人物设定
 
-紫晶穹厅的守阵官。战前她总请最年轻的传令兵先走一步，自己只问哪几座哨塔还能留在原位。遇到方城，她会把四次转动和沿四条对称轴的翻折逐一摆给新兵看。她相信把一座塔的去向看明白，往往就能省下半幅作战图。闲时爱剪团花，沿折痕落剪前，先猜展开后会有几个缺口。她有个坏习惯，见到两条对称的退路就只肯勘察一条。有回西桥少了半块踏板，险些误了撤军。此后她把西桥的巡查交给蕾普莉森缇雅，请她专挑两幅镜像里对不上的细节。口头禅是“转过来，谁还守在原地？”
+紫晶穹厅新任的守阵官。格露珀第一次带队排练就让新兵抢先转动阵盘，自己只问哪几座哨塔还在原位。轮到她示范，她把方城的四种旋转和沿四条对称轴的翻折摆成两排。她爱剪团花，沿折痕落剪前总猜展开后会有几个缺口。可她一见两条对称的退路，就只肯勘察一条。有回西桥少了半块踏板，险些耽误全队过桥。如今她请蕾普莉森缇雅和她分走两边，回来对着团花图标出两条路上不同的地方。她常问“转过来，谁还守在原地？”
 
 ## 视觉设定
 
-外观 39 岁，身材高直，冷灰眼，眉间一道竖纹，笑时眼尾有细纹。银紫长发盘成方髻，白色长披风下露出深紫鳞甲，铂金护肩各嵌一枚方镜。她按住白石棋盘正中的轴钉，另一只手把方形阵盘旋过直角。盘沿八枚令牌分刻四种旋转和四种反射。镜殿外的古战场上，四座角楼随盘换位，中央的白旗纹丝不动。
+外观 20 岁，高挑挺拔，眉峰清晰，冷灰色眼睛里映着棋盘。银紫长发盘成方髻，髻边别一朵折纸团花。白色长披风下是深紫鳞甲，铂金护肩各嵌一枚方镜。她一手按住白石方阵盘正中的轴钉，另一手将盘沿推转四分之一圈。八枚象牙令牌分刻四种旋转和四种反射。紫晶穹厅外的古战场上，四座角楼随盘换位，中央的白旗纹丝不动。
 
 ## 美术提示词
 
-A 39-year-old woman stands tall and straight, with cool gray eyes, a vertical crease between her brows and fine smile lines at the outer corners of her eyes. Silver lilac hair forms a square coiled bun. She wears dark violet scale armor beneath a sweeping white cloak and platinum pauldrons inset with square mirrors. She pins the central pivot of a square battle board with one hand and turns its rim a quarter turn with the other. Eight ivory seals depict four rotations and four reflections. Beneath the amethyst dome, four mirrored watchtowers exchange places around a stationary white standard on an ancient battlefield.
+A 20-year-old woman stands tall and straight, her sharply arched brows framing cool gray eyes that reflect the checkered board. A folded paper rosette adorns her square bun of silver lilac hair. A long white cloak falls over deep violet scale armor and platinum pauldrons inset with square mirrors. She steadies the central pivot of a white stone battle board with one hand and turns the square rim a quarter turn with the other. Eight ivory seals depict four rotations and four reflections. Beyond the amethyst hall, four watchtowers on an ancient battlefield exchange places around a stationary white standard.

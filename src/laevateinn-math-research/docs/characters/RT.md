@@ -8,12 +8,12 @@
 
 ## 人物设定
 
-镜殿的军乐指挥，平日爱模仿同伴走路，隔着帘子也能把人逗笑。格露珀让方阵转过半圈，她把同一条军令写成两份谱。按平面上的两个坐标方向演奏，两支号都要反向，矩阵的迹是负二。按四座角楼各占一个声部来演奏，四声部两两交换，没有一个留在原位，迹就是零。她擅长找出可以单独排练的声部，却常忘了告诉新兵自己用的是哪一份谱。凯希欧莉只好给每页谱都缝上不同数目的扣子。她的口头禅是“先说好，今天谁来演？”
+镜殿军乐队的见习指挥，头一回站上指挥台，先模仿格露珀走路，把两排号手都逗笑了。格露珀让方阵转过半圈，蕾普莉森缇雅把同一条军令写成两份谱。按平面上的两个坐标方向演奏，两支号都要反向，矩阵的迹是负二。按四座角楼各占一个声部来演奏，四声部两两交换，没有一个留在原位，迹就是零。她擅长找出可以单独排练的声部，却常忘了告诉乐手自己用的是哪一份谱。凯希欧莉便给两份谱的封套分别缝了两枚和四枚扣子。开场前，她总要举起谱子问一句“先说好，今天谁来演？”
 
 ## 视觉设定
 
-外观 31 岁，瘦长挺拔，橄榄色皮肤，鼻梁高直，眼尾笑起时微微起皱。深紫短卷发偏梳，左耳垂着一串铂金音叉。她身披白色燕尾军礼服，内衬紫缎，右手挥动双尖指挥棒，左手展开两面铰接的水晶谱架。两根银箭同时倒转，四枚紫晶棋子却正交换对角。穹厅的镜面地砖映出古战场上成对列阵的号手。
+外观 19 岁，瘦长挺拔，橄榄色皮肤，鼻梁高直，笑起来眼尾上扬。深紫短卷发偏梳，左耳垂着一串铂金音叉。白色燕尾军礼服的衣摆翻出紫缎衬里。她右手挥动双尖指挥棒，左手展开铰接的双面水晶谱架。一面谱上两根银箭同时倒转，另一面上四枚紫晶棋子两两交换对角。穹厅的镜面地砖映出古战场上成对列阵的号手。
 
 ## 美术提示词
 
-A 31-year-old woman with a tall slender build, olive skin, a straight prominent nose and delicate creases beside her smiling eyes wears short deep violet curls swept to one side. Tiny platinum tuning forks dangle from her left ear. Her white military tailcoat opens to reveal purple satin lining. She sweeps a forked baton above a hinged crystal music stand, spreading its panels with her left hand. Two silver arrows reverse direction on one panel while four amethyst chess pieces trade opposite corners on the other. Mirrored floor tiles beneath the dome reflect paired ranks of trumpeters on an ancient battlefield.
+A 19-year-old woman stands tall and slender, with olive skin, a straight prominent nose and eyes that turn up as she smiles. Short deep violet curls sweep to one side, revealing tiny platinum tuning forks dangling from her left ear. Purple satin lining flashes at the hem of her white military tailcoat. The apprentice conductor sweeps a forked baton with her right hand and opens a hinged crystal music stand with her left. Two silver arrows reverse direction on one panel while four amethyst chess pieces trade opposite corners in pairs on the other. Mirrored floor tiles beneath the dome reflect paired ranks of trumpeters on an ancient battlefield.

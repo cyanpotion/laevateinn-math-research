@@ -8,12 +8,12 @@
 
 ## 人物设定
 
-镜殿里跑得最快的信使。两军使者在桥头交错时，她拿三根丝带替他们排演。先换左边一对，再换右边一对，最后换左边一对。另一次从右边一对起手，依次换右、左、右。每次都让相邻两股里靠左的从上面经过，固定两端也能把一条辫子滑成另一条。她把两种走法各编一条系在腰间，专给桥头换班的新人解惑。她眼尖手快，偏偏最爱抢答，曾只瞧绳头就把打了两次同向交叉的辫子当成直绳。阿尔洁布拉从此每回都把绳头蒙上，请她摸出谁从谁上方经过。她爱给退役战马编鬃毛，口头禅是“别松手，让我换个走法！”
+镜殿驿站里跑得最快的小学徒。珂婉塔姆给桥头的信使送完信，常拿三股彩绳排演他们错身的步子。先换左边一对，再换右边一对，最后换左边一对。另一次从右边一对起手，依次换右、左、右。每次都让相邻两股里靠左的从上面经过，固定两端也能把一条辫子滑成另一条。她把两条样辫系在书包上，谁想学都能拆下来试。她爱抢答，曾只瞧绳头就把打了两次同向交叉的辫子当成直绳。阿尔洁布拉从此每回都把绳头蒙上，请她摸出谁从谁上方经过。放学后她爱给退役战马编鬃毛，口头禅是“别松手，让我换个走法！”
 
 ## 视觉设定
 
-外观 19 岁，个子娇小，腿脚结实，圆脸有雀斑，琥珀眼，葡萄紫短发扎两枚高髻。白色短骑装配紫裤、铂金扣和系带软靴。她单膝蹲在紫晶穹厅的棋盘桥头，一手举起三齿编辫叉，另一手把白、紫、银三股军绦交错穿过。桥下古战场的两路骑兵在水镜里排成对称的弧线。
+外观 12 岁，圆脸的小姑娘，鼻梁和两颊散着雀斑，琥珀眼，葡萄紫短发扎成两个高髻。她穿白色高领长袖骑行外套，衣摆盖过臀部，配铂金扣、宽松的紫色长裤和系带软靴。书包侧边挂着两条样辫。她单膝跪在棋盘桥头，一手举起圆头三齿编辫叉，另一手把白、紫、银三股绳交错穿过。紫晶穹厅的桥下倒映着古战场上的两列骑兵，排成对称的弧线。
 
 ## 美术提示词
 
-A 19-year-old woman with a petite athletic build, strong calves, a round freckled face and bright amber eyes has grape purple hair gathered in two high buns. She wears a white cropped riding jacket with platinum clasps, violet breeches and soft laced boots. Kneeling on one knee beside a checkered bridge, she raises a three-pronged braiding fork and threads white, violet and silver cords over one another with her free hand. Each crossing is clearly visible. Beneath the amethyst dome, cavalry on the ancient battlefield sweep into two matching arcs reflected in the water below the bridge.
+A 12-year-old girl with a round face, freckles across her cheeks and nose, and bright amber eyes wears her grape purple hair in two high buns. Her high-collared, long-sleeved white riding coat fastens with platinum clasps and falls to mid-thigh over loose violet trousers and soft lace-up boots. Two sample braids hang from her school satchel. Kneeling on one knee beside a checkered bridge, the young courier apprentice holds a braiding fork with three rounded prongs and weaves white, violet and silver cords, each crossing clearly visible. Beneath the amethyst dome, water under the bridge reflects two symmetrical arcs of cavalry on an ancient battlefield.
