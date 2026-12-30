@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Each approval opens a new pilot, channel and notebook. The channel uses synthetic model replies. */
 @Timeout(120)
 final class ReviewResumeTest {
-    private enum Scenario { SAME, SECOND_BUDGET_STOP, NOT_SENT, EDITION, INSTRUCTION, RULES, ACCOUNT, MODEL, OTHER_FAILURE }
+    private enum Scenario { SAME, REJECTED, RATE_LIMIT, SECOND_BUDGET_STOP, NOT_SENT, EDITION, INSTRUCTION, RULES, ACCOUNT, MODEL, OTHER_FAILURE }
     private static final String EXPLANATION = "There is no pair of distinct vertices.";
     private static final String BODY = AuditJourneyTest.SECOND + "\n" + EXPLANATION;
     private static final String FIRST = "首审核对唯一顶点没有邻边。";
@@ -158,12 +158,16 @@ final class ReviewResumeTest {
     }
 
     @ParameterizedTest @EnumSource(Scenario.class)
-    void onlyAnUnchangedBudgetInterruptionCanFinishWithTheOriginalIndependentSheet(Scenario scenario) throws Exception {
+    void onlyAnEligibleInterruptionCanFinishWithTheOriginalIndependentSheet(Scenario scenario) throws Exception {
         start(scenario == Scenario.SECOND_BUDGET_STOP ? 1 : 2);
         var book = new Notebook(home, profile);
         String owner = UUID.randomUUID().toString();
-        recover(delegate(owner, scenario == Scenario.OTHER_FAILURE
-                ? Unavailable.accepted(Unavailable.Issue.INCOMPLETE) : Unavailable.budget()));
+        recover(delegate(owner, switch (scenario) {
+            case OTHER_FAILURE -> Unavailable.accepted(Unavailable.Issue.INCOMPLETE);
+            case REJECTED -> Unavailable.rejected(Unavailable.Issue.UNKNOWN);
+            case RATE_LIMIT -> Unavailable.rateLimited(ResearchPilot.Delivery.REJECTED);
+            default -> Unavailable.budget();
+        }));
         assertEquals(1, readers.size());
         assertTrue(inputs.getFirst().contains(FIRST));
         UUID original = readers.getFirst();
@@ -200,7 +204,10 @@ final class ReviewResumeTest {
         var reopened = new Notebook(home, profile);
         assertEquals(finished, reopened.run(id).orElseThrow());
         assertEquals(Status.LIMIT, finished.status(), finished.gaps()::toString);
-        boolean reused = scenario == Scenario.SAME || scenario == Scenario.SECOND_BUDGET_STOP;
+        boolean reused = switch (scenario) {
+            case SAME, REJECTED, RATE_LIMIT, SECOND_BUDGET_STOP -> true;
+            default -> false;
+        };
         assertEquals(reused ? 1 : 2, readers.size());
         assertEquals(reused ? List.of(original) : List.of(), cleared);
         assertEquals(scenario == Scenario.SECOND_BUDGET_STOP ? 3 : 2, writers.size());

@@ -53,6 +53,29 @@ class ResearchInterruptedReviewTest {
         }
     }
 
+    @Test void aDeclinedWriterMayOnlyContinueAPreviouslyInterruptedSheet() {
+        for (int step : List.of(5, 6)) {
+            var first = dispatch(ResearchRun.start("paper", step, 2));
+            UUID original = first.pending().calls().independent();
+            var retry = dispatch(interrupt(first).recover());
+            for (int i = 0; i < 2; i++) {
+                var declined = retry.reject(retry.pending().id(), "未发出");
+                assertEquals(1, declined.used());
+                for (var invalid : List.of(declined,
+                        declined.withInstructionReceipt(retry.pending(), receipt(retry, false, UUID.randomUUID())),
+                        declined.withInstructionReceipt(retry.pending(), receipt(retry, true, original)))) {
+                    var next = dispatch(invalid.recover());
+                    assertTrue(next.interruptedReview().isEmpty());
+                    assertTrue(next.interruptedBlindReview().isEmpty());
+                }
+                var rejected = declined.withInstructionReceipt(retry.pending(), receipt(retry, false, original));
+                retry = dispatch(rejected.recover());
+                assertEquals(2, retry.pending().number());
+                assertEquals(Optional.of(original), step == 5 ? retry.interruptedReview() : retry.interruptedBlindReview());
+            }
+        }
+    }
+
     private static InstructionReceipt receipt(ResearchRun sent, boolean answered, UUID review) {
         return new InstructionReceipt(sent.pending().calls().coordinator(), answered, List.of(), review);
     }

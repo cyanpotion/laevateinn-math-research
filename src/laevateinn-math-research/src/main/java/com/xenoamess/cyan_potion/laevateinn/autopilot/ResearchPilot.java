@@ -1207,8 +1207,10 @@ public final class ResearchPilot implements AutoCloseable {
                 coordinator.answered = true;
                 if (proofFiles && raw.sources() == null) throw Unavailable.workspace(true);
             } catch (Unavailable failure) {
-                // Only a verified sheet interrupted by the local budget may be reused.
-                if (failure.reason == Unavailable.Reason.BUDGET && scorecard && reviewKey != null && second != null
+                // The independent reader has finished. A declined writer request (including a
+                // failed account refresh before POST) must not consume another independent review.
+                if ((failure.reason == Unavailable.Reason.BUDGET || failure.delivery == Delivery.REJECTED)
+                        && scorecard && reviewKey != null && second != null
                         && coordinator.resumedReview == null && !ctx.heldReplyOnly()) {
                     sending = false;
                     check(ctx, round, grant, policies);

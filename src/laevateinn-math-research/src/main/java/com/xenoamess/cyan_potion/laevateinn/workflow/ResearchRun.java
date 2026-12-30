@@ -159,8 +159,10 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Attach transport evidence to the new settlement before it is appended to the notebook. */
     public ResearchRun withInstructionReceipt(Attempt attempt, InstructionReceipt receipt) {
         var last = history.getLast();
+        boolean declinedWriter = last.action == Action.REJECT && (attempt.step == 5 || attempt.step == 6)
+                && attempt.calls != null && receipt.resumedReview != null && !receipt.answered && receipt.sameTurn.isEmpty();
         if (!attempt.equals(last.attempt) || last.instructionReceipt != null
-                || last.report == null && last.action != Action.INTERRUPT && last.action != Action.UNKNOWN
+                || last.report == null && last.action != Action.INTERRUPT && last.action != Action.UNKNOWN && !declinedWriter
                 || attempt.calls != null && !attempt.calls.coordinator.equals(receipt.coordinator)) return this;
         var events = new ArrayList<>(history);
         events.set(events.size() - 1, new Event(last.action, last.step, last.group, attempt, last.instruction,
@@ -420,13 +422,19 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
             if (i < 1) return Optional.empty();
             var interrupted = history.get(i--);
             var prior = interrupted.attempt;
-            if (interrupted.action != Action.INTERRUPT || interrupted.step != task || interrupted.group != priorGroup
+            // A writer rejected after loading a sheet has consumed no new round. Only a
+            // recorded reuse can bridge a rejection, never start a new chain of its own.
+            boolean declinedWriter = interrupted.action == Action.REJECT;
+            if (declinedWriter && (extended || interrupted.instructionReceipt == null
+                    || interrupted.instructionReceipt.resumedReview == null)) return Optional.empty();
+            if (interrupted.action != Action.INTERRUPT && !declinedWriter
+                    || interrupted.step != task || interrupted.group != priorGroup
                     || interrupted.report != null || interrupted.instruction != null || prior == null
                     || prior.step != task || prior.group != priorGroup || !prior.revision.equals(next.revision)
                     || !prior.rulesVersion.equals(next.rulesVersion) || prior.instructionCount != next.instructionCount
                     || !interrupted.gaps.equals(history.get(dispatch).gaps)) return Optional.empty();
             if (extended ? next.number != 1 || prior.number != groupLimit(task, priorGroup)
-                    : next.number != prior.number + 1) return Optional.empty();
+                    : next.number != prior.number + (declinedWriter ? 0 : 1)) return Optional.empty();
             var receipt = interrupted.instructionReceipt;
             // Only citation audits checkpoint before the coordinator starts. UNKNOWN alone
             // never releases the reservation. A later explicit loss decision settles it.
