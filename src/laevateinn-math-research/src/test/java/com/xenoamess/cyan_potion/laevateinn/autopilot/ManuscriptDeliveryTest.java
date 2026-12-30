@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -111,6 +112,109 @@ final class ManuscriptDeliveryTest {
         assertSame(request, ManuscriptDelivery.forRepair(request, step, previous, null));
         assertSame(request, ManuscriptDelivery.forRepair(request, step, "Broken " + MARKER, BODY));
         assertSame(request, ManuscriptDelivery.forRepair(request, 4, previous, BODY));
+    }
+
+    private static String authorAnswer(int step, String note, String title, String body) {
+        var data = proposal(step);
+        var edit = step == 5 ? (ObjectNode) data.get("replacement") : data;
+        if (title == null) edit.remove("title");
+        else edit.put("title", title);
+        if (body == null) edit.remove("body");
+        else edit.put("body", body);
+        var reply = JSON.createObjectNode().put("status", "COMPLETE").put("summary", "写作完成。" + note)
+                .put("quote", "写作完成。");
+        reply.putArray("gaps");
+        reply.set("data", data);
+        return reply.toString();
+    }
+
+    // The envelope parses, but a missing manuscript field still requires a correction.
+    private static List<Message> corrections(int step, String snapshot, String first, String... attempts) throws Exception {
+        var messages = new ArrayList<Message>();
+        var request = new Message("Original.", "Evidence.");
+        String complete = authorAnswer(step, "完整交付", TITLE, BODY);
+        var result = FormatRepair.readAuthor(request, first, step, snapshot, text -> {
+            var data = (ObjectNode) StageReply.parse(text, step, false).data();
+            ManuscriptDelivery.resolve(step, data, snapshot);
+            var edit = step == 5 ? data.path("replacement") : data;
+            if (!edit.path("title").isTextual() || !edit.path("body").isTextual())
+                throw new StageReply.Invalid("请补全标题和正文。");
+            return edit.path("body").textValue();
+        }, (id, message, attempt) -> {
+            messages.add(message);
+            return attempt <= attempts.length ? attempts[attempt - 1] : complete;
+        });
+        assertEquals(attempts.length + 1, result.corrections());
+        assertEquals(complete, result.text());
+        assertEquals(BODY, result.value());
+        return messages;
+    }
+
+    private static void assertOnce(String text, String fragment) {
+        assertTrue(text.contains(fragment));
+        assertEquals(text.indexOf(fragment), text.lastIndexOf(fragment));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3, 5, 6})
+    void selectedSnapshotSurvivesPartialHiddenAndEmptyAuthorCorrections(int step) throws Exception {
+        String first = authorAnswer(step, "首轮论证", null, MARKER);
+        String partial = authorAnswer(step, "最新修正", TITLE, null);
+        String hidden = authorAnswer(step, "token=synthetic-hidden", TITLE, null);
+        var messages = corrections(step, BODY, first, partial, hidden, "");
+        for (var message : messages) {
+            assertOnce(message.input(), "首轮论证");
+            assertOnce(message.input(), BODY);
+            assertTrue(message.instructions().contains(step == 5 ? "data.replacement.body" : "data.body"));
+            assertFalse((message.input() + message.instructions()).contains("synthetic-hidden"));
+        }
+        assertOnce(messages.get(1).input(), "最新修正");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3, 5, 6})
+    void repeatedAuthorAnswersAndRepeatedMarkersIncludeOnlyOneSnapshot(int step) throws Exception {
+        String first = authorAnswer(step, "首次判断", null, MARKER);
+        String revised = authorAnswer(step, "修正判断", null, MARKER);
+        var messages = corrections(step, BODY, first, first, revised);
+        for (var message : messages) {
+            assertOnce(message.input(), "首次判断");
+            assertOnce(message.input(), BODY);
+        }
+        assertOnce(messages.getLast().input(), "修正判断");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3, 5, 6})
+    void inlineAuthorDraftSurvivesWithoutSelectingAFileDuringCorrection(int step) throws Exception {
+        String first = authorAnswer(step, "内联初稿", null, BODY);
+        String partial = authorAnswer(step, "遗漏正文", TITLE, null);
+        String marker = authorAnswer(step, "补入标记", null, MARKER);
+        var messages = corrections(step, "Unselected earlier draft.", first, partial, marker);
+        for (var message : messages) {
+            assertFalse((message.input() + message.instructions()).contains("Unselected earlier draft."));
+            assertOnce(message.input(), "Proof. Adding the vertex weights gives one.");
+        }
+        assertOnce(messages.getLast().input(), "补入标记");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3, 5, 6})
+    void privateOriginalAnswerOrSnapshotStaysHiddenAcrossCorrections(int step) throws Exception {
+        String selected = authorAnswer(step, "原始判断", null, MARKER);
+        String blocked = authorAnswer(step, "token=synthetic-private", null, MARKER);
+        String partial = authorAnswer(step, "最新修正", TITLE, null);
+        String repeated = authorAnswer(step, "再次选择", null, MARKER);
+        for (var messages : List.of(corrections(step, BODY + "\nAuthor: Jane Smith", selected, partial, repeated),
+                corrections(step, BODY, blocked, partial, repeated))) {
+            for (var message : messages) {
+                String text = message.instructions() + message.input();
+                assertFalse(text.contains("Jane Smith"));
+                assertFalse(text.contains("synthetic-private"));
+                assertFalse(text.contains("Adding the vertex weights gives one."));
+            }
+            assertOnce(messages.get(1).input(), "最新修正");
+        }
     }
 
     private static void rejected(int step, ObjectNode data, String body) {

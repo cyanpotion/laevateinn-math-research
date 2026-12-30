@@ -76,6 +76,32 @@ class FormatRepairTest {
         assertEquals(1, result.corrections());
     }
 
+    @Test void verdictRetainsItsFirstOpinionThroughPartialOrHiddenCorrections() throws Exception {
+        var first = "原判定，定理二还缺证据";
+        var second = "修正定理编号为三";
+        var hidden = "Author: Private Person";
+        var fixed = FormatRepair.readVerdict(ORIGINAL, first, text -> {
+            if (!text.equals("corrected")) throw new StageReply.Invalid("仍缺字段");
+            return text;
+        }, (id, message, attempt) -> {
+            assertTrue(message.input().startsWith(ORIGINAL.input()));
+            assertTrue(message.input().contains(first));
+            assertEquals(message.input().indexOf(first), message.input().lastIndexOf(first));
+            assertEquals(attempt == 2, message.input().contains(second));
+            assertFalse(message.input().contains(hidden));
+            assertEquals(attempt == 3, message.instructions().contains("原文已隐藏"));
+            assertTrue(message.instructions().contains("UNKNOWN"));
+            assertFalse(message.instructions().contains("INCOMPLETE"));
+            return switch (attempt) {
+                case 1 -> second;
+                case 2 -> hidden;
+                case 3 -> first;
+                default -> "corrected";
+            };
+        });
+        assertEquals(4, fixed.corrections());
+    }
+
     @Test void verdictCorrectionKeepsItsOwnSchemaEvenWhenTheRejectedTextIsHidden() throws Exception {
         for (String answer : List.of("unfinished opinion", "Author: Private Person")) {
             var result = FormatRepair.readVerdict(ORIGINAL, answer, text -> {
