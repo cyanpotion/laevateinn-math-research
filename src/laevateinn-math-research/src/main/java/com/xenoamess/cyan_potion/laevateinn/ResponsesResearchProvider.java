@@ -33,6 +33,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
         private long attempted;
         private boolean dirty;
         private Unavailable blocked;
+        private boolean withdrawn;
         private String searchDraft;
 
         Monitor(Path profile, UUID id) {
@@ -54,6 +55,11 @@ final class ResponsesResearchProvider implements ResearchProvider {
         @Override public UUID clientRequestId() { return id; }
         @Override public void activity(Phase phase) { }
         @Override public void accept(String preview) { }
+
+        private boolean mayContinue() {
+            if (!control.continuation().getAsBoolean()) withdrawn = true;
+            return !withdrawn;
+        }
 
         @Override public void withheldSearchDraft(String text) {
             if (mayCarryDraft) searchDraft = text;
@@ -82,6 +88,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
             try {
                 if (control == null || !id.equals(current)) throw new Unavailable(Delivery.REJECTED);
                 control.check();
+                if (!mayContinue()) throw Unavailable.withdrawn();
             } catch (Unavailable stop) {
                 // The interrupted POST is still open until its budget owner takes it back.
                 blocked = accepted && stop.budgetLimited() ? Unavailable.budget(Delivery.ACCEPTED)
@@ -120,6 +127,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 @Override public Advisor.Reservation next() throws IOException, InterruptedException {
                     try {
                         if (!control.valid().getAsBoolean()) throw new Unavailable(Delivery.REJECTED);
+                        if (!mayContinue()) throw Unavailable.withdrawn();
                         switchRequest(control.posts().next());
                         return new Advisor.Reservation(id, control.check());
                     } catch (Unavailable stop) {
@@ -217,12 +225,13 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 }
                 var posts = request.tools() == null ? null : monitor.continuations();
                 var round = advisor.executeMeteredRound(owner, request.message(), request.searchMode(),
-                        monitor, choice, remaining, request.tools(), posts);
+                        monitor, choice, remaining, request.tools(), posts, monitor::mayContinue);
                 return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
             } catch (Advisor.RoundFailure failure) {
                 // Advisor sanitizes service errors. Keep only the original local admission decision.
                 if (monitor.blocked != null) throw monitor.blocked;
                 var delivery = Delivery.valueOf(failure.delivery().name());
+                if (monitor.withdrawn && delivery == Delivery.REJECTED) throw Unavailable.withdrawn();
                 var issue = Issue.valueOf(failure.diagnostic().name());
                 if (delivery == Delivery.ACCEPTED && failure.inputTokens() >= 0 && failure.outputTokens() >= 0) {
                     if (failure.budgetLimited()) throw Unavailable.budget(failure.inputTokens(), failure.outputTokens());

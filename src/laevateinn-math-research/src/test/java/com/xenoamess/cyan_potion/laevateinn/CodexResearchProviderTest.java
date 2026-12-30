@@ -20,6 +20,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Result;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.IdleWriterProbe;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
@@ -81,12 +82,16 @@ class CodexResearchProviderTest {
     }
 
     private static ResearchTools tools(AtomicInteger calls) {
-        var schema = JsonNodeFactory.instance.objectNode().put("type", "object");
-        var definition = new ResearchTools.Definition("check_draft", "Check approved draft", schema);
-        return new ResearchTools(List.of(definition), (name, arguments) -> {
+        return tools((name, arguments) -> {
             calls.incrementAndGet();
             return "checked " + arguments.path("section").asInt();
         });
+    }
+
+    private static ResearchTools tools(ResearchTools.Handler handler) {
+        var schema = JsonNodeFactory.instance.objectNode().put("type", "object");
+        var definition = new ResearchTools.Definition("check_draft", "Check approved draft", schema);
+        return new ResearchTools(List.of(definition), handler);
     }
 
     private static Request coordinator(String input) {
@@ -368,6 +373,133 @@ class CodexResearchProviderTest {
             assertEquals(4, rejected.inputTokens());
             assertEquals(2, rejected.outputTokens());
             assertFalse(server.pipe.isAlive());
+        }
+    }
+
+    private static String toolCall(int id) {
+        return """
+                {"id":%d,"method":"item/tool/call","params":{"threadId":"T","turnId":"A","callId":"r%d",\
+                "namespace":"research_tools","tool":"check_draft","arguments":{"section":%d}}}
+                """.formatted(id, id, id);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"before", "success", "error"})
+    void pausedTurnCannotRunAnotherToolOrReplyEvenWithAnError(String pause) throws Exception {
+        var continuing = new AtomicBoolean(true);
+        var consent = new Control(control.valid(), control.remaining(), null, continuing::get);
+        var recorded = new ArrayList<Integer>();
+        var grant = tools((_, args) -> {
+            int section = args.path("section").asInt();
+            recorded.add(section);
+            if (section == 21) {
+                continuing.set(false);
+                if (pause.equals("error")) throw new IOException("local failure");
+            }
+            return "recorded " + section;
+        });
+        var request = new Request(UUID.randomUUID(), new Message("role", "approved"), "chosen", "high",
+                false, false, grant, true);
+        server.events = """
+                {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":20,"windowDurationMins":300}}}}
+                """ + toolCall(20);
+        try (var paper = new CodexResearchProvider(binding, new NetworkProxy(home), false, true);
+             var session = paper.open(request)) {
+            var pending = new FutureTask<>(() -> session.execute(consent));
+            Thread.startVirtualThread(pending);
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+            var first = server.pipe.pendingControl();
+            assertEquals("recorded 20", first.at("/result/contentItems/0/text").asText());
+            if (pause.equals("before")) continuing.set(false);
+            server.pipe.send(toolCall(21) + toolCall(22) + completed("late"));
+            var stopped = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            var failure = assertInstanceOf(Unavailable.class, stopped.getCause());
+            assertEquals(Delivery.ACCEPTED, failure.delivery());
+            assertEquals(Unavailable.Issue.CODEX_INTERRUPTED, failure.issue());
+            assertFalse(server.pipe.isAlive());
+            assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(3));
+            assertEquals(pause.equals("before") ? List.of(20) : List.of(20, 21), recorded);
+            assertThrows(IOException.class, () -> grant.call("r20", "check_draft", JsonNodeFactory.instance.objectNode()));
+            assertEquals(1, bindings);
+        }
+    }
+
+    @Test void aCommandCompletedAtPauseIsArchivedOnceForTheNextAuthor() throws Exception {
+        var shelf = Files.createDirectory(home.resolve("researches"));
+        var id = UUID.randomUUID().toString();
+        var turn = UUID.randomUUID();
+        var continuing = new AtomicBoolean(true);
+        var consent = new Control(control.valid(), control.remaining(), null, continuing::get);
+        try (var work = PaperWorkspace.author(home, shelf, id, "v1", "Compute.", "", () -> true, null);
+             var paper = new CodexResearchProvider(binding, new NetworkProxy(home), false, true)) {
+            var instructions = work.commandHistory(4, turn);
+            var workspace = work.tools(true, true);
+            var grant = new ResearchTools(workspace.definitions(), (name, args) -> {
+                String result = workspace.call(UUID.randomUUID().toString(), name, args);
+                continuing.set(false);
+                return result;
+            });
+            var request = new Request(turn, new Message(instructions, "Compute."), "chosen", "high",
+                    false, false, grant, true);
+            server.events = """
+                    {"id":20,"method":"item/tool/call","params":{"threadId":"T","turnId":"A","callId":"r1",\
+                    "namespace":"research_tools","tool":"run_shell","arguments":{"command":"echo proof-174"}}}
+                    {"id":21,"method":"item/tool/call","params":{"threadId":"T","turnId":"A","callId":"r2",\
+                    "namespace":"research_tools","tool":"run_shell","arguments":{"command":"echo proof-175"}}}
+                    """ + completed("late");
+            try (var session = paper.open(request)) {
+                var failure = assertThrows(Unavailable.class, () -> session.execute(consent));
+                assertEquals(Delivery.ACCEPTED, failure.delivery());
+                assertEquals(Unavailable.Issue.CODEX_INTERRUPTED, failure.issue());
+                assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2));
+            }
+        }
+        try (var work = PaperWorkspace.author(home, shelf, id, "v1", "Review.", "", () -> true, null)) {
+            work.commandHistory(4, UUID.randomUUID());
+            var workspace = work.tools(true, true);
+            var history = workspace.call("list", "list_files", JsonNodeFactory.instance.objectNode()).lines()
+                    .filter(path -> path.startsWith("history/commands/step-4/" + turn + "/")).toList();
+            assertEquals(1, history.size());
+            var args = JsonNodeFactory.instance.objectNode().put("path", history.getFirst());
+            assertEquals("exit=0\nproof-174", workspace.call("read", "read_file", args).strip());
+        }
+    }
+
+    @Test void pausingStopsSteeringButKeepsTheCompletedAnswerAndItsMetering() throws Exception {
+        var continuing = new AtomicBoolean(true);
+        var consent = new Control(control.valid(), control.remaining(), null, continuing::get);
+        server.events = """
+                {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":20,"windowDurationMins":300}}}}
+                """;
+        try (var paper = new CodexResearchProvider(binding, new NetworkProxy(home), false, true);
+             var session = paper.open(coordinator("first"))) {
+            var pending = new FutureTask<>(() -> session.execute(consent));
+            Thread.startVirtualThread(pending);
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+            continuing.set(false);
+            assertFalse(session.steerConfirmed("late"));
+            server.pipe.send(completed("finished"));
+            assertEquals(new Result("finished", List.of(), 4, 2), pending.get(5, TimeUnit.SECONDS));
+            assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2));
+            // A new authorization on the same paper must not use the paused turn's callback.
+            server.pipe.send(secondTurn("fresh"));
+            try (var next = paper.open(coordinator("next"))) {
+                assertEquals("fresh", next.execute(control).text());
+                assertEquals(1, bindings);
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void pausingDuringStartupBlocksBothCoordinatorAndIndependentTurns(boolean coordinator) throws Exception {
+        var continuing = new AtomicBoolean(true);
+        var consent = new Control(control.valid(), control.remaining(), null, continuing::get);
+        server.beforeTurn = () -> continuing.set(false);
+        server.events = completed("late");
+        try (var paper = new CodexResearchProvider(binding, new NetworkProxy(home), false, true);
+             var session = paper.open(coordinator ? coordinator("first") : request(false, true))) {
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> session.execute(consent)).delivery());
+            assertEquals("thread/start", server.pipe.sent(0).path("method").textValue());
+            assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(1));
         }
     }
 

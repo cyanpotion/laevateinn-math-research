@@ -16,6 +16,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 /** Thread-wide definitions, with a separate workspace grant for each authorized coordinator turn. */
 final class CodexResearchTools {
@@ -103,27 +104,40 @@ final class CodexResearchTools {
         return text.substring(0, text.offsetByCodePoints(0, points)) + "\n[next offset=" + (offset + points) + "]";
     }
 
+    enum Reply { HANDLED, INVALID, PAUSED }
+
+    private static boolean mayContinue(BooleanSupplier continuation) {
+        try {
+            return continuation.getAsBoolean();
+        } catch (RuntimeException unavailable) {
+            // A failed permission check must not become a tool error sent to the model.
+            return false;
+        }
+    }
+
     // The server's RPC id is unrelated to the model's callId, which the grant uses for deduplication.
-    boolean reply(CodexStdio rpc, JsonNode request, long deadline) throws IOException {
+    Reply reply(CodexStdio rpc, JsonNode request, long deadline, BooleanSupplier continuation) throws IOException {
         JsonNode id = request.path("id");
         JsonNode params = request.path("params");
         if (!(id.isIntegralNumber() || id.isTextual() && !id.textValue().isBlank())
-                || !registered(params, "callId")) return false;
+                || !registered(params, "callId")) return Reply.INVALID;
         FutureTask<ResearchTools.Output> job;
         synchronized (this) {
             rpc.requireConnected();
-            if (cancelled) return true;
+            if (cancelled) return Reply.HANDLED;
             if (deadline - System.nanoTime() <= 0) throw new CodexExchangeException(Stage.COMPLETION, Reason.DEADLINE);
             var current = grant;
-            if (current == null) return false;
-            job = new FutureTask<>(() -> current.invoke(params.path("callId").textValue(),
-                    params.path("tool").textValue(), params.get("arguments")));
+            if (current == null) return Reply.INVALID;
+            job = new FutureTask<>(() -> mayContinue(continuation)
+                    ? current.invoke(params.path("callId").textValue(), params.path("tool").textValue(),
+                            params.get("arguments")) : null);
             running = job;
             Thread.startVirtualThread(job);
         }
         Map<String, ?> result;
         try {
             var output = job.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            if (output == null) return Reply.PAUSED;
             var parts = new ArrayList<Map<String, String>>();
             parts.add(Map.of("type", "inputText", "text",
                     page(params.path("tool").textValue(), params.path("arguments"), output.text())));
@@ -135,7 +149,7 @@ final class CodexResearchTools {
         } catch (CancellationException stopped) {
             // A live turn/interrupt still needs its terminal event. A lost pipe cannot confirm this call.
             rpc.requireConnected();
-            return true;
+            return Reply.HANDLED;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("Research tool wait interrupted");
@@ -156,8 +170,10 @@ final class CodexResearchTools {
                 running = null;
             }
         }
+        // The tool may already have saved a command receipt. Either RPC result would start more work.
+        if (!cancelled && !mayContinue(continuation)) return Reply.PAUSED;
         if (cancelled) rpc.requireConnected();
         else rpc.send(Map.of("id", id, "result", result), deadline);
-        return true;
+        return Reply.HANDLED;
     }
 }

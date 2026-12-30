@@ -16,6 +16,7 @@ import java.util.function.BooleanSupplier;
 final class StudioToolPosts implements ResearchProvider.Posts, AutoCloseable {
     private enum State { POST, TOOL, CLOSED }
     private final BooleanSupplier valid;
+    private final BooleanSupplier continuation;
     private final boolean toolsEnabled;
     private StudioBudget.Ticket ticket;
     private State state = State.POST;
@@ -23,24 +24,30 @@ final class StudioToolPosts implements ResearchProvider.Posts, AutoCloseable {
     private int reconnects;
 
     StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid, boolean tools) {
-        this(first, valid, tools, null);
+        this(first, valid, tools, null, () -> true);
     }
 
     StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid, ResearchTools tools) {
-        this(first, valid, tools != null, tools);
+        this(first, valid, tools, () -> true);
     }
 
-    private StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid, boolean enabled, ResearchTools grant) {
+    StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid, ResearchTools tools, BooleanSupplier continuation) {
+        this(first, valid, tools != null, tools, continuation);
+    }
+
+    private StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid, boolean enabled, ResearchTools grant,
+                            BooleanSupplier continuation) {
         first.bindTools(grant);
         this.ticket = first;
+        this.continuation = continuation;
         this.toolsEnabled = enabled;
         this.valid = enabled ? () -> valid.getAsBoolean() && first.permitsTools() : valid;
     }
 
     ResearchProvider.Control control(StudioExecution.Mode mode) {
         return mode == StudioExecution.Mode.DIRECT
-                ? new ResearchProvider.Control(valid, this::remaining, this)
-                : new ResearchProvider.Control(valid, ticket::remaining);
+                ? new ResearchProvider.Control(valid, this::remaining, this, continuation)
+                : new ResearchProvider.Control(valid, ticket::remaining, null, continuation);
     }
 
     synchronized int reconnects() { return reconnects; }
@@ -52,6 +59,7 @@ final class StudioToolPosts implements ResearchProvider.Posts, AutoCloseable {
     private void checkGrant() throws Unavailable, InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         if (!valid.getAsBoolean()) throw new Unavailable(Delivery.REJECTED);
+        if (!continuation.getAsBoolean()) throw Unavailable.withdrawn();
     }
 
     @Override public synchronized void beforeTool(long inputTokens, long outputTokens)

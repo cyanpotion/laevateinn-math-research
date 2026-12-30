@@ -24,6 +24,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -218,6 +219,7 @@ public final class ResearchScheduler implements AutoCloseable {
         long requestedAt = ++sequence;
         final Set<Object> withdrawnKeys = new HashSet<>();
         volatile boolean withdrawn;
+        volatile long withdrawnThrough;
 
         void requestAgain(long request) {
             if (request <= requestedAt) return;
@@ -287,6 +289,16 @@ public final class ResearchScheduler implements AutoCloseable {
         }
     }
 
+    /** Capture the current job during preparation. A later resume or schedule cannot reopen an old exchange. */
+    public BooleanSupplier continuation(String paperId) {
+        synchronized (CLAIMS) {
+            Job job = scheduled.get(paperId);
+            if (job == null || job.withdrawn || job.key == null) return () -> false;
+            long request = job.requestedAt;
+            return () -> !closed && !job.withdrawn && request > job.withdrawnThrough;
+        }
+    }
+
     /** Save one explicit player action or reconciled receipt. Call schedule separately to run again. */
     public ResearchRun change(String paperId, UnaryOperator<ResearchRun> action) throws IOException {
         // A second window may be editing the checkpoint of another scheduler's live job.
@@ -316,7 +328,12 @@ public final class ResearchScheduler implements AutoCloseable {
                         if (waiting.requestedAt <= before) waiting.withdrawnKeys.add(key);
                     }
                     Job owner = CLAIMS.get(key);
-                    if (owner != null && owner.requestedAt <= before) owner.withdrawn = true;
+                    if (owner != null) {
+                        // A new schedule can race the checkpoint write. It may keep the job,
+                        // but cannot authorize a tool or reconnect from an earlier dispatch.
+                        owner.withdrawnThrough = Math.max(owner.withdrawnThrough, before);
+                        if (owner.requestedAt <= before) owner.withdrawn = true;
+                    }
                 }
                 job = scheduled.get(paperId);
                 if (job == null || job.requestedAt > before) return next;
@@ -427,6 +444,7 @@ public final class ResearchScheduler implements AutoCloseable {
     }
 
     private void release(String id, Job job) {
+        job.withdrawn = true;
         leaveWaiting(id, job);
         scheduled.remove(id, job);
         CLAIMS.remove(job.key, job);

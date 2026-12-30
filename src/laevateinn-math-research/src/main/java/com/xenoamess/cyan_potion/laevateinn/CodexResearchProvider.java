@@ -150,7 +150,7 @@ final class CodexResearchProvider implements ResearchProvider {
         private volatile Active active;
         private volatile boolean closed;
         private Thread worker;
-        private Unavailable denied;
+        private volatile Unavailable denied;
 
         Turn(Request request) {
             this.request = request;
@@ -177,6 +177,13 @@ final class CodexResearchProvider implements ResearchProvider {
                 denied = stopped;
                 throw new CancellationException();
             }
+        }
+
+        private boolean mayContinue(Control control) {
+            if (control.continuation().getAsBoolean()) return true;
+            // Only an unsent turn can release the reservation. A tool request already proves acceptance.
+            denied = Unavailable.withdrawn();
+            return false;
         }
 
         @Override public Result execute(Control control) throws Unavailable, InterruptedException {
@@ -221,6 +228,7 @@ final class CodexResearchProvider implements ResearchProvider {
             boolean retain = false;
             try {
                 check(control);
+                if (!mayContinue(control)) throw denied;
                 if (previous != null && (!scope.equals(previous.scope()) || !agent.canContinueCoordinator())) {
                     agent.close();
                     agent = null;
@@ -246,9 +254,9 @@ final class CodexResearchProvider implements ResearchProvider {
                         ? remaining : ResearchAgent.UNTIL_COMPLETION;
                 var reply = scope == null
                         ? agent.executeMeteredRound(request.message(), limit, ignored -> {}, request.tools(),
-                                request.stageReply())
+                                request.stageReply(), () -> mayContinue(control))
                         : agent.executeCoordinatorTurn(request.id(), request.message(), limit, request.tools(),
-                                () -> beforeSend(control), borrowed);
+                                () -> beforeSend(control), borrowed, () -> mayContinue(control));
                 var result = new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
                         reply.inputTokens(), reply.outputTokens());
                 if (scope != null) {
@@ -289,8 +297,8 @@ final class CodexResearchProvider implements ResearchProvider {
             check(current.control());
             if (current != active || !current.agent().running()) return false;
             // ResearchAgent verifies the grant and the original turn's acknowledgement before returning.
-            current.agent().steer(scope == null ? null : request.id(), text);
-            return !closed && current == active;
+            return current.agent().steerIfAllowed(scope == null ? null : request.id(), text,
+                    current.control().continuation()) && !closed && current == active;
         }
 
         @Override public void close() {

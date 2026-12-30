@@ -42,7 +42,7 @@ public final class ResearchPilot implements AutoCloseable {
 
     public static final class Unavailable extends IOException {
         @java.io.Serial private static final long serialVersionUID = 1L;
-        private enum Reason { OTHER, BUDGET, RATE_LIMIT }
+        private enum Reason { OTHER, BUDGET, RATE_LIMIT, WITHDRAWN }
         // Only a fixed, payload-free category may reach the game. It never authorizes a retry.
         public enum Issue {
             UNKNOWN(""),
@@ -191,6 +191,11 @@ public final class ResearchPilot implements AutoCloseable {
             return new Unavailable(answered ? Delivery.ACCEPTED : Delivery.REJECTED, Reason.OTHER, -1, -1, Issue.WORKSPACE);
         }
 
+        /** The scheduler stopped this dispatch before it could reach the service. */
+        public static Unavailable withdrawn() {
+            return new Unavailable(Delivery.REJECTED, Reason.WITHDRAWN);
+        }
+
         public static Unavailable unconfirmed(Issue issue) {
             return new Unavailable(Delivery.UNKNOWN, Reason.OTHER, -1, -1, java.util.Objects.requireNonNull(issue));
         }
@@ -324,6 +329,8 @@ public final class ResearchPilot implements AutoCloseable {
 
     public interface Channel extends AutoCloseable {
         boolean valid();
+        /** Only gates new actions. Already returned results still belong to this delegation. */
+        default void bindContinuation(BooleanSupplier continuation) { }
         /** A requested search requires completed tool evidence. Missing evidence after acceptance is an interruption. */
         String send(UUID request, Message message, boolean search, boolean independent, int step)
                 throws IOException, InterruptedException;
@@ -570,6 +577,7 @@ public final class ResearchPilot implements AutoCloseable {
         Stage stage = stages.get(ready.step());
         if (stage == null || grant == null || !grant.active() || !grant.accepts(ready))
             throw new IOException("研究授权已失效。");
+        grant.channel.bindContinuation(scheduler.continuation(ready.id()));
         Stage.Context context = context(ready, grant);
         update(context, "核对本篇资料与所选规范");
         var policies = Policies.prepare(context, stage);
@@ -1553,6 +1561,7 @@ public final class ResearchPilot implements AutoCloseable {
         } catch (ReviewStage.Unavailable | RulesChanged invalid) {
             return accepted ? Result.interrupted(invalid.getMessage()) : Result.rejected(invalid.getMessage());
         } catch (Unavailable e) {
+            if (!accepted && e.reason == Unavailable.Reason.WITHDRAWN) return Result.withdrawn(run);
             if (e.issue == Unavailable.Issue.WORKSPACE) {
                 return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(e.issue.label())
                         : Result.rejected(e.issue.label());

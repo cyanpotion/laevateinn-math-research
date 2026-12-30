@@ -219,7 +219,7 @@ final class CodexResearchToolsTest {
             rpc.enableResearchTools(tools);
             var request = JSON.readTree(CALL);
             var replying = new FutureTask<>(() -> assertThrows(CodexExchangeException.class,
-                    () -> tools.reply(rpc, request, System.nanoTime() + TimeUnit.SECONDS.toNanos(1))));
+                    () -> tools.reply(rpc, request, System.nanoTime() + TimeUnit.SECONDS.toNanos(1), () -> true)));
             Thread.startVirtualThread(replying);
             var failure = replying.get(5, TimeUnit.SECONDS);
             assertEquals(1, pipe.available());

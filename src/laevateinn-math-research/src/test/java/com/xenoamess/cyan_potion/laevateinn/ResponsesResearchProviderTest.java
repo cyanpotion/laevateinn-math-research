@@ -481,6 +481,79 @@ class ResponsesResearchProviderTest {
         }
     }
 
+    @Test void pauseDuringTheFirstEvidenceReadStopsTheRestOfItsBatch() throws Exception {
+        var allowed = new AtomicBoolean(true);
+        var tickets = new Tickets();
+        var tools = ResearchTools.reviewEvidence(Map.of("article.txt", "article"), () -> {
+            allowed.set(false);
+            return true; // The document itself remains authorized.
+        });
+        String read = """
+                {"type":"function_call","namespace":"research_tools","name":"read_evidence",
+                "id":"fc_%1$d","call_id":"call_%1$d","status":"completed",
+                "arguments":"{\\"path\\":\\"article.txt\\",\\"offset\\":0,\\"length\\":null}"}
+                """;
+        answer = """
+                data: {"type":"response.completed","sequence_number":0,"response":{"id":"resp_tool","status":"completed",
+                "usage":{"input_tokens":11,"output_tokens":5},"output":[%s,%s]}}
+                """.formatted(read.formatted(1), read.formatted(2)).replace("\n", "") + "\n\n";
+        var request = new Request(UUID.randomUUID(), new Message("Review", "Trees"), "gpt-6-astra", "high",
+                true, true, tools, true);
+        var control = new Control(READY.valid(), READY.remaining(), tickets, allowed::get);
+        try (var session = provider.open(request)) {
+            var stopped = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(Delivery.ACCEPTED, stopped.delivery());
+        }
+        assertEquals(1, calls.get());
+        assertEquals(1, tickets.settled);
+        assertEquals(0, tickets.reserved);
+        // Each tool ID can be consumed only once. The second must still be unused.
+        var args = JsonNodeFactory.instance.objectNode().put("path", "article.txt");
+        assertThrows(IOException.class, () -> tools.call("call_1", "read_evidence", args));
+        assertEquals("article", tools.call("call_2", "read_evidence", args));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void pauseAfterReservationVetoesTheLastDispatchCallback(boolean reconnect) {
+        var tickets = new Tickets() {
+            @Override public UUID reconnect(boolean accepted) {
+                assertTrue(accepted);
+                reserved++;
+                return second;
+            }
+        };
+        // Both reservations happen after token lookup. Only the new POST is still unsent.
+        var control = new Control(READY.valid(), READY.remaining(), tickets, () -> tickets.reserved == 0);
+        replies.add(reconnect ? INTERRUPTED : TOOL);
+        try (var session = reconnect ? open() : withTools(UUID.randomUUID(), false, (_, _) -> "local-result")) {
+            var stopped = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(Delivery.REJECTED, stopped.delivery());
+            assertFalse(stopped.budgetLimited());
+        }
+        assertEquals(1, tickets.reserved);
+        assertEquals(reconnect ? 0 : 1, tickets.settled);
+        assertEquals(1, calls.get());
+    }
+
+    @Test void pauseAfterDispatchAllowsTheAnswerButNoReconnect() throws Exception {
+        var tickets = new Tickets() {
+            @Override public UUID reconnect(boolean accepted) { return fail("Paused before reconnection"); }
+        };
+        var control = new Control(READY.valid(), READY.remaining(), tickets, () -> calls.get() == 0);
+        try (var session = open()) {
+            assertEquals("Answer", session.execute(control).text());
+        }
+        assertEquals(1, calls.get());
+        replies.add(INTERRUPTED);
+        var next = new Control(READY.valid(), READY.remaining(), tickets, () -> calls.get() == 1);
+        try (var session = open()) {
+            var stopped = assertThrows(Unavailable.class, () -> session.execute(next));
+            assertEquals(Delivery.ACCEPTED, stopped.delivery());
+        }
+        assertEquals(2, calls.get());
+    }
+
     @Test void authorizationAndRemainingTimeAreRecheckedBeforeTheNextPost() {
         for (boolean revoked : List.of(true, false)) {
             var tickets = new Tickets();

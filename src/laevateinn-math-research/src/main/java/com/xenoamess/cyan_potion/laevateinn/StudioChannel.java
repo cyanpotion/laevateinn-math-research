@@ -81,6 +81,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile ResearchPilot.Unavailable.Issue issue = ResearchPilot.Unavailable.Issue.UNKNOWN;
     private volatile int reconnects;
     private volatile boolean closed;
+    private volatile BooleanSupplier continuation = () -> true;
     private record Live(UUID request, ResearchRoutes.Opened opened) { }
     private volatile Live active;
 
@@ -347,6 +348,10 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     private static String steps(int start, int end) {
         return "第 " + start + (start == end ? "" : " 至 " + end) + " 步";
+    }
+
+    @Override public void bindContinuation(BooleanSupplier continuation) {
+        this.continuation = continuation;
     }
 
     @Override public boolean valid() {
@@ -791,6 +796,8 @@ final class StudioChannel implements ResearchPilot.Channel {
                                                 boolean independent, int step, ResearchTools tools)
             throws IOException, InterruptedException {
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        var allowed = continuation;
+        if (!allowed.getAsBoolean()) throw ResearchPilot.Unavailable.withdrawn();
         var choice = models.choice(step);
         StudioBudget.Ticket ticket;
         try {
@@ -799,7 +806,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             throw ResearchPilot.Unavailable.budget();
         }
         ResearchPilot.Response reply;
-        try (var posts = new StudioToolPosts(ticket, this::valid, tools)) {
+        try (var posts = new StudioToolPosts(ticket, this::valid, tools, allowed)) {
             try {
                 if (search == WebSearch.OPTIONAL) {
                     message = new Message(message.instructions() + """
@@ -839,6 +846,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                 active = new Live(request.id(), opened);
             }
             try {
+                if (!control.continuation().getAsBoolean()) throw ResearchPilot.Unavailable.withdrawn();
                 var result = opened.session().execute(control);
                 boolean missing = request.searchMode() == WebSearch.REQUIRED
                         && result.searchSources().stream().noneMatch(source -> !source.isBlank());
@@ -865,7 +873,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         var current = active;
         if (current == null || !current.request().equals(request) || !current.opened().steerable()) return;
         Thread.startVirtualThread(() -> {
-            if (!valid() || current != active) return;
+            if (!valid() || current != active || !continuation.getAsBoolean()) return;
             try {
                 if (!current.opened().session().steerConfirmed(text)) return;
                 synchronized (this) {

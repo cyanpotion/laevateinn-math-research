@@ -490,6 +490,9 @@ public final class ResponsesClient implements AutoCloseable {
     public interface RoundProgress extends Consumer<Progress> {
         void usage(long inputTokens, long outputTokens);
 
+        /** A completed POST can request several local calls. Recheck each without settling it twice. */
+        default void checkContinuation() { }
+
         /** Settle a completed request and recheck permission before executing its validated local call. */
         default void beforeTool() throws IOException, InterruptedException { }
 
@@ -650,6 +653,7 @@ public final class ResponsesClient implements AutoCloseable {
         for (int round = 1; ; round++) {
             JsonNode response;
             try {
+                if (progress instanceof RoundProgress observer) observer.checkContinuation();
                 response = transport.respond(accessToken, request, stream, windows);
             } catch (Failure failure) {
                 throw stream.outputStarted ? failure.afterOutput() : failure;
@@ -828,6 +832,7 @@ public final class ResponsesClient implements AutoCloseable {
                 int remaining = stream.bounds.requestBytes;
                 for (ToolCall toolCall : toolCalls) {
                     transport.checkActive();
+                    if (progress instanceof RoundProgress observer) observer.checkContinuation();
                     ResearchTools.Output result;
                     try {
                         result = grant.invoke(toolCall.id(), toolCall.name(), toolCall.arguments());

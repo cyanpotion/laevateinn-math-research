@@ -28,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -122,6 +123,7 @@ public final class ResearchAgent implements AutoCloseable {
         final ResearchTools tools;
         final boolean stageReply;
         final Runnable turnApproval;
+        BooleanSupplier continuation = () -> true;
         final UUID coordinatorRequest;
         final List<Turn> initialHistory;
         final Stage idleStage;
@@ -461,7 +463,14 @@ public final class ResearchAgent implements AutoCloseable {
     /** An independent stage reply needs the full envelope even though the workspace is unavailable. */
     public MeteredRound executeMeteredRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
                                             ResearchTools tools, boolean stageReply) throws IOException, InterruptedException {
+        return executeMeteredRound(message, timeout, delta, tools, stageReply, () -> true);
+    }
+
+    public MeteredRound executeMeteredRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
+                                            ResearchTools tools, boolean stageReply, BooleanSupplier continuation)
+            throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime(), tools, stageReply);
+        round.continuation = Objects.requireNonNull(continuation);
         try {
             return completeRound(message, timeout, delta, round);
         } catch (RoundFailure failure) {
@@ -519,8 +528,15 @@ public final class ResearchAgent implements AutoCloseable {
     public MeteredRound executeCoordinatorTurn(UUID request, ResearchInstructions.Message message, Duration timeout,
                                                 ResearchTools tools, Runnable approval, boolean borrowedCoordinator)
             throws IOException, InterruptedException {
+        return executeCoordinatorTurn(request, message, timeout, tools, approval, borrowedCoordinator, () -> true);
+    }
+
+    public MeteredRound executeCoordinatorTurn(UUID request, ResearchInstructions.Message message, Duration timeout,
+                                                ResearchTools tools, Runnable approval, boolean borrowedCoordinator,
+                                                BooleanSupplier continuation) throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime(), Objects.requireNonNull(tools), true,
                 Objects.requireNonNull(approval), Objects.requireNonNull(request), List.of(), Stage.COORDINATOR_IDLE, null);
+        round.continuation = Objects.requireNonNull(continuation);
         round.borrowedCoordinator = borrowedCoordinator;
         try {
             return executeLiveTurn(message, timeout, ignored -> {}, round);
@@ -622,6 +638,8 @@ public final class ResearchAgent implements AutoCloseable {
         requireSendGrant(target);
         if (approvalCheck != null) approvalCheck.run();
         if (round.turnApproval != null) round.turnApproval.run();
+        // A hold prevents new work. It does not revoke the receipt of an already completed answer.
+        if (!round.continuation.getAsBoolean()) throw new IOException("本轮研究已暂停，未发送。");
         if (round.borrowedCoordinator && accounts != null && accounts.selectedGrantRevision() != grantRevision) {
             throw new IOException("主笔授权已变化，本轮未发送。");
         }
@@ -891,7 +909,7 @@ public final class ResearchAgent implements AutoCloseable {
                 remaining = Duration.ofNanos(deadline - clock.nanoTime());
                 if (!remaining.isPositive()) throw new RoundTimeout();
             }
-            var result = opened.awaitCompletion(remaining, preview(opened, delta, round));
+            var result = opened.awaitCompletion(remaining, preview(opened, delta, round), round.continuation);
             // A failed local pause write cannot undo the server's receipt or turn it into a disconnect.
             round.terminal(result);
             if (round.failureKind == CodexAppServer.FailureKind.USAGE_LIMIT) {
@@ -993,6 +1011,11 @@ public final class ResearchAgent implements AutoCloseable {
 
     /** A delayed instruction from a previous request must never reach a newer turn on the same agent. */
     public void steer(UUID request, String approvedText) throws IOException {
+        steerIfAllowed(request, approvedText, () -> true);
+    }
+
+    /** A paused request can still receive a final answer while refusing a new instruction. */
+    public boolean steerIfAllowed(UUID request, String approvedText, BooleanSupplier continuation) throws IOException {
         if (approvedText == null || approvedText.isBlank()) {
             throw new IllegalArgumentException("补充说明不能为空。");
         }
@@ -1009,6 +1032,7 @@ public final class ResearchAgent implements AutoCloseable {
             try {
                 requireSendGrant(target);
                 if (publicationApproval != null) publicationApproval.run();
+                if (!continuation.getAsBoolean()) return false;
                 if (!running()) throw new IOException();
                 // A sender interrupted while waiting for the controls or grant has sent nothing.
                 // Leave the paper running so it can receive a later approved instruction.
@@ -1019,7 +1043,7 @@ public final class ResearchAgent implements AutoCloseable {
                     if (publicationApproval != null) publicationApproval.run();
                     // The grant lookup may have waited while the turn was cancelled or expired.
                     if (!running()) throw new IOException();
-                    return;
+                    return true;
                 }
             } catch (IOException | RuntimeException error) {
                 shutdown();

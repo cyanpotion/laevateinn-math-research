@@ -88,8 +88,12 @@ public interface ResearchProvider extends AutoCloseable {
         UUID next() throws IOException, InterruptedException;
     }
 
-    /** Call immediately before dispatch, including after any blocking local setup. */
-    record Control(BooleanSupplier valid, Supplier<Duration> remaining, Posts posts) {
+    /** A pause prevents new sends and tool calls. It does not invalidate a reply already received. */
+    record Control(BooleanSupplier valid, Supplier<Duration> remaining, Posts posts, BooleanSupplier continuation) {
+        public Control(BooleanSupplier valid, Supplier<Duration> remaining, Posts posts) {
+            this(valid, remaining, posts, () -> true);
+        }
+
         public Control(BooleanSupplier valid, Supplier<Duration> remaining) {
             this(valid, remaining, null);
         }

@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -708,6 +709,12 @@ public final class CodexAppServer implements AutoCloseable {
      * Deltas are previews. Timing out terminates this app-server process.
      */
     public Completion awaitCompletion(Duration timeout, Consumer<String> onDelta) throws IOException {
+        return awaitCompletion(timeout, onDelta, () -> true);
+    }
+
+    /** The current turn alone controls whether a dynamic tool can run or send a reply. */
+    public Completion awaitCompletion(Duration timeout, Consumer<String> onDelta, BooleanSupplier continuation)
+            throws IOException {
         String active;
         synchronized (this) {
             active = activeTurn();
@@ -716,7 +723,7 @@ public final class CodexAppServer implements AutoCloseable {
             collecting = true;
         }
         try {
-            var result = collect(active, timeout, onDelta);
+            var result = collect(active, timeout, onDelta, continuation);
             if (coordinatorModel != null && !result.successful()) close();
             return result;
         } catch (IOException | RuntimeException aborted) {
@@ -749,7 +756,8 @@ public final class CodexAppServer implements AutoCloseable {
                 ? failure.afterCompletedTool() : failure;
     }
 
-    private Completion collect(String active, Duration timeout, Consumer<String> onDelta) throws IOException {
+    private Completion collect(String active, Duration timeout, Consumer<String> onDelta, BooleanSupplier continuation)
+            throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
         var usage = new TurnUsage(tokenBaseline);
         var searches = webSearch ? new CodexWebEvidence() : null;
@@ -791,7 +799,13 @@ public final class CodexAppServer implements AutoCloseable {
                         || !threadId.equals(params.path("threadId").textValue())
                         || !active.equals(params.path("turnId").textValue())) return stopRestricted();
                 if (interruptRequested) continue;
-                if (!researchTools.reply(rpc, event, deadline)) return stopRestricted();
+                var reply = researchTools.reply(rpc, event, deadline, continuation);
+                if (reply == CodexResearchTools.Reply.INVALID) return stopRestricted();
+                if (reply == CodexResearchTools.Reply.PAUSED) {
+                    // A valid tool request proves acceptance. Never replay it or accept a queued answer.
+                    close();
+                    return new Completion("interrupted", "", FailureKind.INTERRUPTED, 0, -1, -1, true);
+                }
                 accepted = true;
                 if (!interruptRequested) lastTool = frame.sequence();
                 continue;

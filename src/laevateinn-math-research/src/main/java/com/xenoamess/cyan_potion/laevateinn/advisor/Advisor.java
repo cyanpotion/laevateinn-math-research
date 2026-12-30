@@ -40,6 +40,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -1057,6 +1058,7 @@ public final class Advisor implements AutoCloseable {
         private boolean finished;
         private final ResearchTools tools;
         private final ToolBudget posts;
+        private final BooleanSupplier continuation;
         private volatile boolean cancelled;
         private boolean priorUnconfirmed;
         volatile Delivery delivery = Delivery.REJECTED;
@@ -1067,13 +1069,14 @@ public final class Advisor implements AutoCloseable {
         volatile long inputTokens = -1, outputTokens = -1;
 
         RoundState(Duration remaining) {
-            this(remaining, null, null);
+            this(remaining, null, null, () -> true);
         }
 
-        RoundState(Duration remaining, ResearchTools tools, ToolBudget posts) {
+        RoundState(Duration remaining, ResearchTools tools, ToolBudget posts, BooleanSupplier continuation) {
             deadline(remaining);
             this.tools = tools;
             this.posts = posts;
+            this.continuation = continuation;
         }
 
         private synchronized void deadline(Duration remaining) {
@@ -1114,10 +1117,15 @@ public final class Advisor implements AutoCloseable {
             });
         }
 
+        @Override public void checkContinuation() {
+            checkOpen();
+            if (!continuation.getAsBoolean()) throw new CancellationException();
+        }
+
         @Override public void accept(ResponsesClient.Progress event) {
             // SENDING is the last callback before HttpClient.send, including after a token refresh.
             if (event == ResponsesClient.Progress.SENDING) {
-                checkOpen();
+                checkContinuation();
                 if (delivery == Delivery.UNKNOWN) priorUnconfirmed = true;
                 if (delivery == Delivery.REJECTED) delivery = Delivery.UNKNOWN;
             } else {
@@ -1239,7 +1247,14 @@ public final class Advisor implements AutoCloseable {
                                             Consumer<String> delta, Choice override, Duration remaining,
                                             ResearchTools tools, ToolBudget posts)
             throws IOException, InterruptedException {
-        var round = new RoundState(remaining, tools, posts);
+        return executeMeteredRound(owner, message, search, delta, override, remaining, tools, posts, () -> true);
+    }
+
+    public MeteredRound executeMeteredRound(UUID owner, ResearchInstructions.Message message, WebSearch search,
+                                            Consumer<String> delta, Choice override, Duration remaining,
+                                            ResearchTools tools, ToolBudget posts, BooleanSupplier continuation)
+            throws IOException, InterruptedException {
+        var round = new RoundState(remaining, tools, posts, continuation);
         if (search == WebSearch.OPTIONAL && (tools == null || tools.readOnlyReview())) {
             throw new RoundFailure(round, "按需检索须有本轮主笔工具授权。");
         }
