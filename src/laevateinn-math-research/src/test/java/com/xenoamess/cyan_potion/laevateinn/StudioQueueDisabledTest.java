@@ -10,20 +10,13 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioQueueDisabledTest {
-    private record Preview(String title, String text, Consumer<String> accept) {
-        void confirm() { accept.accept(text); }
-    }
-
-    private final ArrayDeque<Preview> previews = new ArrayDeque<>();
     private ResearchSession room;
     private Path profile;
     private Path bindings;
@@ -41,7 +34,7 @@ final class StudioQueueDisabledTest {
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         room = new ResearchSession(home, profile, false, advisor);
         room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
-        room.editor = (title, text, accept) -> previews.add(new Preview(title, text, accept));
+        room.editor = (title, text, accept) -> fail("Unexpected queue dialog");
         owner = advisor.addAccount("账号甲");
         other = advisor.addAccount("账号乙");
         advisor.login(owner);
@@ -64,66 +57,57 @@ final class StudioQueueDisabledTest {
         room.advisor.seedModels(selected, List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
     }
 
-    private Preview preview(String alias) throws Exception {
+    private void start() throws Exception {
         room.queue.act("queue_start");
-        assertEquals(1, previews.size(), () -> room.message);
-        var preview = previews.remove();
-        assertTrue(preview.title.contains(alias));
-        return preview;
+        assertFalse(room.approval.showing());
     }
 
-    @Test void disablingDuringPreviewDoesNotBindANewCardOrBlockTheNextAccount() throws Exception {
-        var stale = preview("账号甲");
+    @Test void disablingBeforeStartingDoesNotBindANewCardOrBlockTheNextAccount() throws Exception {
         SyntheticAccounts.open(profile).setEnabled(owner, false);
-        stale.confirm();
+        start();
         assertFalse(room.queue.active(), () -> room.message);
         assertFalse(room.queue.tick());
         assertTrue(Files.notExists(bindings));
         selectPreferred(other);
-        preview("账号乙").confirm();
+        start();
         assertTrue(room.queue.active());
         String id = room.queue.approvedPapers().getFirst();
         assertEquals(other.toString(), JSON.readTree(bindings.toFile()).path(id).textValue());
     }
 
-    @Test void aDisabledOwnerNeedsAFreshPreviewForAPreviouslyPausedBatch() throws Exception {
-        preview("账号甲").confirm();
+    @Test void enablingTheOriginalOwnerDoesNotStartAPausedBatch() throws Exception {
+        start();
         room.queue.act("queue_pause");
         var original = Files.readAllBytes(bindings);
-        var stale = preview("账号甲");
         SyntheticAccounts.open(profile).setEnabled(owner, false);
-        stale.confirm();
+        start();
         assertFalse(room.queue.active(), () -> room.message);
         selectPreferred(other);
-        room.queue.act("queue_start");
-        assertTrue(previews.isEmpty());
+        start();
         assertTrue(room.message.contains("逐篇复核"));
         room.advisor.enableAccount(owner, true);
         selectPreferred(owner);
-        stale.confirm();
         assertFalse(room.queue.tick());
         assertArrayEquals(original, Files.readAllBytes(bindings));
         assertTrue(room.notebook.store().list().isEmpty());
-        preview("账号甲").confirm();
+        start();
         assertTrue(room.queue.active());
     }
 
-    @Test void aUsageStopDuringPreviewLeavesTheCardUnbound() throws Exception {
-        var stale = preview("账号甲");
+    @Test void aUsageStopBeforeStartingLeavesTheCardUnbound() throws Exception {
         SyntheticAccounts.open(profile).markUsageLimited(owner);
-        stale.confirm();
+        start();
         assertFalse(room.queue.active());
         assertTrue(Files.notExists(bindings));
         selectPreferred(other);
-        preview("账号乙").confirm();
+        start();
         assertTrue(room.queue.active());
     }
 
-    @Test void onlyNewApprovalsRequireTheOwnerToRemainEnabled() throws Exception {
-        var current = preview("账号甲");
+    @Test void onlyNewStartsRequireTheOwnerToRemainEnabled() throws Exception {
         var settings = SyntheticAccounts.open(profile);
         settings.markUsageLimited(other);
-        current.confirm();
+        start();
         var approved = room.queue.approvedPapers();
         assertEquals(1, approved.size());
         settings.setEnabled(owner, false);

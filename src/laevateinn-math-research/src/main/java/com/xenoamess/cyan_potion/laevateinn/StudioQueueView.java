@@ -3,7 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import java.awt.Color;
 import java.util.List;
 
-/** Draw the local batch snapshot. No lookup, authorization or scheduling happens during painting. */
+/** Draw the local batch snapshot. No lookup or scheduling happens during painting. */
 final class StudioQueueView {
     static final int PAGE_SIZE = 5;
     private static final Color INK = new Color(0x143E37);
@@ -52,7 +52,7 @@ final class StudioQueueView {
                             ? "点「加入筛选结果」批量入队，或回到选题簿逐张点「入队」。"
                             : "回到选题簿，选择尚未开题、未冻结的题卡，点「入队」。",
                     113, 408, 677, 20, 2, INK);
-            c.text("入队只记录选题。核对清单并授权后才会开始研究。", 113, 477, 18, GOLD);
+            c.text("入队只记录选题。点「开始研究」后才会开题。", 113, 477, 18, GOLD);
         } else {
             int first = page.page() * PAGE_SIZE;
             for (int slot = 0; slot < PAGE_SIZE && first + slot < count; slot++) {
@@ -70,11 +70,12 @@ final class StudioQueueView {
         c.g.setColor(new Color(0xCFBC94));
         c.g.drawLine(88, 619, 834, 619);
         if (page.active()) {
-            c.button("queue_pause", "暂停递补", 675, 635, 160, 43, true, false);
+            // A second click at the original Start position must not pause the new batch.
+            c.button("queue_pause", "暂停递补", 500, 635, 160, 43, true, false);
             c.text("暂停后不再启动下一篇，已开始的论文继续研究。", 89, 715, 17, MUTED);
         } else if (count > 0) {
-            if (page.canStart()) c.button("queue_start", "批量授权", 675, 635, 160, 43, true, true);
-            c.text("编辑队列可排序、移除或调整录用率目标。批量授权仅用于研究。", 89, 715, 17, MUTED);
+            if (page.canStart()) c.button("queue_start", "开始研究", 675, 635, 160, 43, true, true);
+            c.text("研究会消耗所选账号的用量，每篇论文保存在独立的本机工作目录。", 89, 715, 17, MUTED);
         }
     }
 

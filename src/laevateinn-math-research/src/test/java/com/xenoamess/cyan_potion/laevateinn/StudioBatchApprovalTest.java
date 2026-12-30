@@ -19,7 +19,7 @@ import java.util.UUID;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Local input on the in-game approval panel. The model catalog is synthetic and no scheduler is started. */
+/** Local queue input with a synthetic account. No model is contacted. */
 final class StudioBatchApprovalTest {
     private ResearchSession room;
     private UUID owner;
@@ -43,8 +43,7 @@ final class StudioBatchApprovalTest {
         press("queue_open");
         press("queue_add_all");
         assertEquals(2, room.queue.size());
-        click("queue_start");
-        assertTrue(room.approval.showing(), () -> room.message);
+        assertUnbound();
     }
 
     private void selectPreferred(UUID id) {
@@ -58,51 +57,67 @@ final class StudioBatchApprovalTest {
         if (room != null) room.close();
     }
 
-    @Test void pagingAndCancellingLeaveBothCardsWaitingForApproval() throws IOException {
+    @Test void aLocalClickStartsOnceAndASecondClickAtTheSamePositionCannotPauseIt() throws IOException {
         var store = new TopicQueue(room.profile, room.collection);
         var before = store.read();
-        assertFalse(visible("queue_start"));
-        assertFalse(visible("approval_back"));
-        click("approval_next");
-        click("approval_back");
-        assertFalse(visible("approval_back"));
-        readToEnd();
-        var confirm = point("approval_confirm");
-        assertThrows(IllegalArgumentException.class, () -> press("approval_confirm"));
-        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", confirm));
-        assertTrue(room.approval.showing());
-        click("approval_cancel");
+        var start = point("queue_start");
+        assertThrows(IllegalArgumentException.class, () -> press("queue_start"));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", start));
         assertUnbound();
+        click("queue_start");
+        assertFalse(room.approval.showing());
+        assertTrue(room.queue.active(), () -> room.message);
+        assertFalse(visible("queue_start"));
+        assertTrue(visible("queue_pause"));
+        assertFalse(visible("approval_confirm"));
+        var scheduled = room.queue.approvedPapers();
+        assertEquals(2, scheduled.size());
+        for (var id : scheduled) assertEquals(owner, room.consent.binding(id));
+        room.input("ui_click", start);
+        assertEquals(scheduled, room.queue.approvedPapers());
         assertEquals(before, store.read());
+        press("queue_pause");
         assertTrue(visible("queue_start"));
+        assertFalse(room.queue.active());
     }
 
-    @Test void anotherWindowReorderingTheQueueInvalidatesThePreviewBeforeBinding() throws IOException {
+    @Test void anotherWindowReorderingTheQueueInvalidatesTheDisplayedSelectionBeforeBinding() throws IOException {
         var other = new TopicQueue(room.profile, room.collection);
         var before = other.read();
         var changed = other.replace(before, before.entries().reversed());
-        readToEnd();
-        click("approval_confirm");
+        click("queue_start");
         assertUnbound();
         assertEquals(changed, other.read());
-
         press("queue_refresh");
         click("queue_start");
-        readToEnd();
-        click("approval_confirm");
         var ids = room.cards.reversed().stream().map(Notebook::paperId).toList();
         assertEquals(ids, room.queue.approvedPapers());
         for (String id : ids) assertEquals(owner, room.consent.binding(id));
     }
 
-    @Test void anotherLoginCannotInheritTheDisplayedAuthorization() throws Exception {
+    @Test void loginAndRefreshingTheSelectionCannotStartTheQueue() throws Exception {
         var other = room.advisor.addAccount("另一合成账号");
         room.advisor.login(other);
         room.advisor.moveAccount(other, 0);
         selectPreferred(other);
-        readToEnd();
-        click("approval_confirm");
+        press("queue_refresh");
+        room.tick();
         assertUnbound();
+        click("queue_start");
+        assertTrue(room.queue.active());
+        for (String id : room.queue.approvedPapers()) assertEquals(other, room.consent.binding(id));
+    }
+
+    @Test void changingTheOwnerInAnotherWindowBeforeOpeningStopsThisBatch() throws Exception {
+        click("queue_start");
+        String id = room.queue.approvedPapers().getFirst();
+        var index = room.profile.resolve("send-accounts.json");
+        var changed = ((ObjectNode) JSON.readTree(index.toFile())).put(id, UUID.randomUUID().toString());
+        Files.write(index, JSON.writeValueAsBytes(changed));
+        room.tick();
+        assertFalse(room.queue.active());
+        assertTrue(room.notebook.store().list().isEmpty());
+        assertEquals(changed, JSON.readTree(index.toFile()));
     }
 
     private void assertUnbound() throws IOException {
@@ -134,13 +149,6 @@ final class StudioBatchApprovalTest {
                 .orElseThrow(() -> new AssertionError("Missing control " + id));
         assertTrue(control.path("nativeOnly").asBoolean(), id);
         return JSON.createObjectNode().put("x", control.get("x").asInt()).put("y", control.get("y").asInt());
-    }
-
-    private void readToEnd() {
-        for (int page = 1; visible("approval_next"); page++) {
-            assertTrue(page < 20, "The two-card preview did not reach the final page");
-            click("approval_next");
-        }
     }
 
     private void click(String id) {

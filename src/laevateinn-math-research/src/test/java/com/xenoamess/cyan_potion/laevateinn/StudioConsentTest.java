@@ -68,8 +68,8 @@ final class StudioConsentTest {
         consent.request(() -> List.of(active), blocked, message -> status = message,
                 PAPER, "讨论", PAYLOAD, sent::add);
         assertTrue(status.contains("已启用"));
-        consent.requestBatch(() -> List.of(active), blocked, message -> status = message,
-                List.of(UUID.randomUUID().toString()), PAYLOAD, sent::add);
+        assertThrows(StudioConsent.Unavailable.class, () -> consent.bindBatch(List.of(UUID.randomUUID().toString()),
+                A, () -> List.of(active), () -> sent.add(PAYLOAD)));
         assertTrue(sent.isEmpty());
         assertFalse(Files.exists(index()));
     }
@@ -81,9 +81,9 @@ final class StudioConsentTest {
         StudioConsent.Dialog blocked = (title, text, accepted) -> fail("Preview used the previous login");
         consent.request(() -> rows, blocked, message -> status = message, PAPER, "讨论", PAYLOAD, sent::add);
         assertTrue(status.contains("首选"), status);
-        consent.requestBatch(() -> rows, blocked, message -> status = message,
-                List.of(UUID.randomUUID().toString()), PAYLOAD, sent::add);
-        assertTrue(status.contains("首选"), status);
+        var blockedStart = assertThrows(StudioConsent.Unavailable.class, () -> consent.bindBatch(
+                List.of(UUID.randomUUID().toString()), A, () -> rows, () -> sent.add(PAYLOAD)));
+        assertTrue(blockedStart.getMessage().contains("首选"));
         assertTrue(sent.isEmpty());
         assertFalse(Files.exists(index()));
     }
@@ -101,10 +101,9 @@ final class StudioConsentTest {
             assertTrue(status.contains("重新预览"), status);
             rows.addFirst(rows.removeLast());
         }
-        consent.requestBatch(() -> rows, editor, message -> status = message,
-                List.of(UUID.randomUUID().toString()), PAYLOAD, sent::add);
         rows.addFirst(rows.removeLast());
-        dialogs.getLast().confirm();
+        assertThrows(StudioConsent.Unavailable.class, () -> consent.bindBatch(
+                List.of(UUID.randomUUID().toString()), A, () -> rows, () -> sent.add(PAYLOAD)));
         assertTrue(sent.isEmpty());
         assertFalse(Files.exists(index()));
     }
@@ -171,28 +170,36 @@ final class StudioConsentTest {
         assertEquals(List.of(PAYLOAD), sent);
 
         String next = UUID.randomUUID().toString();
-        consent.requestBatch(() -> List.of(active),
-                (title, text, accepted) -> dialogs.add(new Prompt(title, text, accepted)), message -> status = message,
-                List.of(next), PAYLOAD, sent::add);
+        var previous = active;
         active = withUsage(100);
-        dialogs.getLast().confirm();
+        consent.bindBatch(List.of(next), previous, () -> List.of(active), () -> sent.add(PAYLOAD));
         assertEquals(List.of(PAYLOAD, PAYLOAD), sent);
         var data = new ObjectMapper().readTree(index().toFile());
         assertEquals(A.id().toString(), data.path(PAPER).textValue());
         assertEquals(A.id().toString(), data.path(next).textValue());
     }
 
-    @Test void batchExplainsExtraRequestsOnceWithoutEditingItsPayload() throws Exception {
+    @Test void aSingleResearchStartBindsOnlyThePaperAndNeverTransfersItImplicitly() throws Exception {
         var consent = new StudioConsent(profile);
-        var ids = java.util.stream.Stream.generate(() -> UUID.randomUUID().toString()).limit(100).toList();
-        consent.requestBatch(() -> List.of(active),
-                (title, text, accepted) -> dialogs.add(new Prompt(title, text, accepted)), message -> fail(message),
-                ids, PAYLOAD, sent::add);
-        var batch = dialogs.getLast();
-        assertTrue(batch.title().contains(StudioBudget.RESEARCH_COST));
-        assertEquals(batch.title().indexOf(StudioBudget.RESEARCH_COST), batch.title().lastIndexOf(StudioBudget.RESEARCH_COST));
-        assertEquals(PAYLOAD, batch.text());
-        batch.confirm();
+        consent.bind("topics", A, () -> List.of(A), () -> sent.add(PAYLOAD));
+        assertEquals(A.id(), consent.binding("topics"));
+        assertThrows(StudioConsent.Unavailable.class,
+                () -> consent.bind("topics", B, () -> List.of(B), () -> sent.add(PAYLOAD)));
+        assertTrue(dialogs.isEmpty());
+        assertEquals(List.of(PAYLOAD), sent);
+        var data = new ObjectMapper().readTree(index().toFile());
+        assertEquals(1, data.size());
+        assertEquals(A.id().toString(), data.path("paper:topics").textValue());
+    }
+
+    @Test void failedResearchStartsRollBackOnlyNewBindings() throws IOException {
+        var consent = new StudioConsent(profile);
+        StudioConsent.Transfer failed = () -> { throw new IOException("Cannot start"); };
+        assertThrows(IOException.class, () -> consent.bind(PAPER, A, () -> List.of(A), failed));
+        assertFalse(Files.exists(index()));
+        consent.bind(PAPER, A, () -> List.of(A), () -> sent.add(PAYLOAD));
+        assertThrows(IOException.class, () -> consent.bind(PAPER, A, () -> List.of(A), failed));
+        assertEquals(A.id(), consent.binding(PAPER));
         assertEquals(List.of(PAYLOAD), sent);
     }
 

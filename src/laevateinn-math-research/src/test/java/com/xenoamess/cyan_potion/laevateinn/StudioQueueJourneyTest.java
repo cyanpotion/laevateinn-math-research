@@ -24,7 +24,6 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -33,12 +32,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Desktop queue authorization, local paper history and the real scheduler against a loopback subscription. */
+/** Single-click desktop queue starts, local paper history and the real scheduler against a loopback subscription. */
 @Timeout(100)
 final class StudioQueueJourneyTest {
     private static final String FIRST = "How many leaves can a binary tree of height seven have?";
@@ -48,14 +46,10 @@ final class StudioQueueJourneyTest {
             "gaps":["需要核对原文"],"data":{}}
             """;
 
-    private record Prompt(String title, String text, Consumer<String> accept) {
-        void approve() { accept.accept(text); }
-    }
     private record Call(String token, JsonNode body, CountDownLatch release) {}
 
     @TempDir Path home;
     private final ExecutorService requests = Executors.newVirtualThreadPerTaskExecutor();
-    private final ArrayDeque<Prompt> prompts = new ArrayDeque<>();
     private final List<Call> calls = new CopyOnWriteArrayList<>();
     private Path profile;
     private HttpServer server;
@@ -101,7 +95,7 @@ final class StudioQueueJourneyTest {
         advisor.login(owner);
         advisor.selectAccount(owner);
         room = new ResearchSession(home, profile, true, advisor);
-        room.editor = (title, text, accept) -> prompts.add(new Prompt(title, text, accept));
+        room.editor = (title, text, accept) -> fail("Unexpected prompt " + title);
         assertEquals(StudioSchedule.load(profile), room.schedule);
     }
 
@@ -161,15 +155,10 @@ final class StudioQueueJourneyTest {
         return JSON.createObjectNode().put("x", button.get("x").intValue()).put("y", button.get("y").intValue());
     }
 
-    private Prompt preview() {
-        return openPrompt("queue_start");
-    }
-
-    private Prompt openPrompt(String id) {
-        assertTrue(prompts.isEmpty());
-        assertTrue(room.input("ui_click", nativeButton(id)).path("ok").asBoolean(), () -> room.message);
-        assertEquals(1, prompts.size(), () -> room.message);
-        return prompts.remove();
+    private void start() {
+        assertTrue(room.input("ui_click", startButton()).path("ok").asBoolean(), () -> room.message);
+        assertFalse(room.approval.showing());
+        assertTrue(active(), () -> room.message);
     }
 
     private boolean active() {
@@ -237,51 +226,48 @@ final class StudioQueueJourneyTest {
         assertTrue(room.budget.report(id).contains("输入 112，输出 21"));
     }
 
-    @Test void codexPreviewDisclosesToolSharingWithoutDirectRequestCharges() throws Exception {
-        // Presence is enough for preview. Never approve the batch or launch this fixture.
+    @Test void codexStartsWithoutAFormAndChecksTheRuntimeAgainBeforeOpening() throws Exception {
         var bin = Files.createDirectories(home.resolve("runtime/codex/" + CodexAppServer.REQUIRED_VERSION + "/bin"));
         for (String name : List.of("codex", "codex.exe")) Files.writeString(bin.resolve(name), "offline fixture");
         room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.CODEX);
-        var prompt = preview();
-        assertTrue(prompt.text().contains("Codex"));
-        assertTrue(prompt.text().contains("工具结果会发送给模型"));
-        assertFalse(prompt.title().contains("直连"));
-        assertFalse(prompt.text().contains("直连"));
-        assertFalse(prompt.text().contains("每次回传工具结果另计一次请求"));
-        assertFalse(active());
-        assertTrue(calls.isEmpty());
-    }
-
-    @Test void onlyTheUnchangedNativePreviewAuthorizesOnePaperAtATime() throws Exception {
-        var at = startButton();
-        assertThrows(IllegalArgumentException.class, () -> press("queue_start"));
-        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
-        var cancelled = preview();
-        assertTrue(cancelled.title().contains("合成队列账号"));
-        assertTrue(cancelled.text().contains(StudioBudget.DIRECT_REVIEW));
-        for (String field : List.of(FIRST, SECOND, "gpt-6-astra", "xhigh", "Responses 直连",
-                "每步每组最多 1 轮", "第 4、6 步未通过且可修复时", "第 5 步已保存独立审稿表", "自动续组重新检索", "本组轮次用尽后自动续组，直至通过",
-                "必要时自动回第 4 步补验", "其他步骤达到本组轮次上限会停下", "续组不增加预算",
-                "预算不足、权限变化", "暂停后恢复或重启游戏须再次授权",
-                "当前用户权限读写文件", "向外站发送资料", "换号后可见本篇已有文件", "research-workspaces",
-                "主笔可在各篇独立的持久工作目录中读写文件", "执行 Shell 命令", "工具结果会发送给模型",
-                "每次回传工具结果另计一次请求", "盲核不使用本机工具", "独立审稿（含补审）交表后",
-                "同一版论文的两轮评分有分歧", "主笔会收到上轮审稿编号、分歧项的原分和依据", "两轮原分保留",
-                "独立审稿人不会收到上轮原分和评分依据")) {
-            assertTrue(cancelled.text().contains(field), field);
-        }
-        assertFalse(cancelled.text().contains("隔离副本"));
-        assertTrue(cancelled.text().indexOf("当前用户权限读写文件") < cancelled.text().indexOf("自动续组"));
-        assertTrue(cancelled.text().indexOf("自动续组") < cancelled.text().indexOf(FIRST));
-        assertTrue(cancelled.text().indexOf(FIRST) < cancelled.text().indexOf(SECOND));
-        var edited = preview();
-        edited.accept().accept(edited.text() + "改动");
+        start();
+        assertEquals(2, room.queue.approvedPapers().size());
+        for (String name : List.of("codex", "codex.exe")) Files.delete(bin.resolve(name));
         room.tick();
         assertFalse(active());
         assertTrue(room.notebook.store().list().isEmpty());
         assertTrue(calls.isEmpty());
+    }
 
-        preview().approve();
+    @Test void waitingForTheRoomBudgetDoesNotOpenOrSpendAndResumesWithoutAnotherClick() throws Exception {
+        var budget = room.budget;
+        budget.save(null, budget.template(null).replace("全室累计请求=不限", "全室累计请求=0"));
+        start();
+        room.tick();
+        assertTrue(active());
+        assertEquals("等待全室预算", room.queue.view().rows().getFirst().status());
+        assertTrue(calls.isEmpty());
+        assertTrue(room.notebook.store().list().isEmpty());
+        budget.save(null, budget.template(null).replace("全室累计请求=0", "全室累计请求=1"));
+        String first = pending(0, FIRST, SECOND);
+        calls.getFirst().release().countDown();
+        await(() -> room.delegatedPapers() == 0 && room.queue.view().rows().getLast().status().equals("等待全室预算"));
+        assertWaitingForPlayer(first);
+        assertEquals(1, calls.size());
+        assertEquals(1, room.notebook.store().list().size());
+        press("queue_pause");
+        assertFalse(active());
+    }
+
+    @Test void oneLocalStartRunsEachPaperOnceAsCapacityBecomesAvailable() throws Exception {
+        var at = startButton();
+        assertThrows(IllegalArgumentException.class, () -> press("queue_start"));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
+        room.tick();
+        assertFalse(active());
+        assertTrue(room.notebook.store().list().isEmpty());
+        assertTrue(calls.isEmpty());
+        start();
         String first = pending(0, FIRST, SECOND);
         assertTrue(active());
         calls.getFirst().release().countDown();
@@ -293,22 +279,19 @@ final class StudioQueueJourneyTest {
         await(() -> room.delegatedPapers() == 0);
         assertWaitingForPlayer(second);
         assertEquals(2, calls.size());
-        assertTrue(prompts.isEmpty());
+        assertFalse(room.approval.showing());
     }
 
-    @Test void unlimitedScheduleOpensBothApprovedPapersWhileTheFirstRequestIsPending() throws Exception {
+    @Test void unlimitedScheduleOpensBothSelectedPapersWhileTheFirstRequestIsPending() throws Exception {
         room.close();
         StudioSchedule.load(profile).save(profile, StudioSchedule.INITIAL.template());
         openRoom();
         press("pool");
         press("queue_open");
-        var approval = preview();
-        for (String expected : List.of("并行篇数不限", "每步轮次不限", "必要时自动回第 4 步补验", "预算不足、权限变化", FIRST, SECOND)) {
-            assertTrue(approval.text().contains(expected), expected);
-        }
-        assertFalse(approval.text().contains("本组轮次用尽"));
-        assertFalse(approval.text().contains("-1 轮"));
-        approval.approve();
+        room.tick();
+        assertFalse(active());
+        assertTrue(calls.isEmpty());
+        start();
         await(2, () -> calls.size() == 2);
         assertEquals(2, room.delegatedPapers());
         assertEquals(2, room.runningPapers());
@@ -329,9 +312,9 @@ final class StudioQueueJourneyTest {
         room = null;
     }
 
-    @Test void everyEligibleCardIncludingTheLastOf101AppearsInTheExactPreview() throws Exception {
+    @Test void everyEligibleCardIncludingTheLastOf101IsScheduledInOrder() throws Exception {
         // Seed the rest of the local test shelf in one write. The two manual cards above still
-        // exercise real input, and refresh, queue selection, preview and consent run unchanged.
+        // exercise real input, and refresh, queue selection and scheduling run unchanged.
         var file = profile.resolve("topics/pool.json");
         var state = (ObjectNode) JSON.readTree(file.toFile());
         var cards = state.withArray("cards");
@@ -346,37 +329,26 @@ final class StudioQueueJourneyTest {
         press("queue_add_all");
         var rows = room.queue.view().rows();
         assertEquals(101, rows.size());
-        var approval = preview();
-        assertTrue(approval.title().contains("101 篇"));
-        assertTrue(approval.text().contains("只委托下列 101 篇"));
-        assertEquals(101, approval.text().lines().filter(line -> line.startsWith("【第 ")).count());
-        int position = approval.text().indexOf("【第 101 篇】");
-        assertTrue(position > 0);
-        String last = approval.text().substring(position);
-        assertTrue(last.contains(rows.getLast().title()));
-        assertTrue(last.contains("How many vertices in graph 3?"));
-        approval.accept().accept(approval.text().substring(0, position));
-        assertFalse(active());
+        assertEquals("Synthetic graph 3", rows.getLast().title());
         assertTrue(Files.notExists(profile.resolve("send-accounts.json")));
-        preview().approve();
+        start();
         var papers = room.queue.approvedPapers();
         assertEquals(101, papers.size());
+        assertEquals(room.notebook.topics().cards().stream()
+                .filter(card -> card.title().equals(rows.getLast().title())).map(Notebook::paperId).findFirst().orElseThrow(),
+                papers.getLast());
         var bindings = JSON.readTree(profile.resolve("send-accounts.json").toFile());
         for (var paper : papers) assertEquals(owner.toString(), bindings.path(paper).textValue());
         assertTrue(calls.isEmpty());
     }
 
-    @Test void oneWithdrawnCardInvalidatesTheEntirePreviewBeforeAccountBinding() throws Exception {
-        var shown = preview();
+    @Test void oneWithdrawnCardIsSkippedBeforeAccountBinding() throws Exception {
         var other = new Notebook(home, profile).topics();
         var last = other.cards().stream().filter(card -> SECOND.equals(card.question())).findFirst().orElseThrow();
         other.trash(last.id());
-        shown.approve();
-        assertFalse(active());
-        assertTrue(Files.notExists(profile.resolve("send-accounts.json")));
-        var refreshed = preview();
-        assertTrue(refreshed.text().contains(FIRST));
-        assertFalse(refreshed.text().contains(SECOND));
+        start();
+        assertEquals(1, room.queue.approvedPapers().size());
+        assertNull(room.consent.binding(Notebook.paperId(last)));
         assertTrue(calls.isEmpty());
     }
 
@@ -388,17 +360,15 @@ final class StudioQueueJourneyTest {
         press("queue_refresh");
         press("queue_add_all");
         assertEquals(3, room.queue.size());
-        var shown = preview();
-        assertTrue(shown.text().contains(FIRST));
-        assertFalse(shown.text().contains(SECOND));
-        assertFalse(shown.text().contains(occupied.question()));
-        shown.approve();
+        start();
+        assertNull(room.consent.binding(Notebook.paperId(occupied)));
+        assertEquals(2, room.queue.view().rows().stream().filter(row -> row.status().equals("重复或待核对")).count());
         assertEquals(1, room.queue.approvedPapers().size());
         assertTrue(calls.isEmpty());
     }
 
     @Test void pausingBetweenLocalCreationAndHandoffNeverSendsTheNewPaper() throws Exception {
-        preview().approve();
+        start();
         room.tick(); // Starts the repository worker. Only a later frame can hand off the completed opening.
         assertTrue(active());
         assertEquals(0, room.delegatedPapers());
@@ -416,8 +386,8 @@ final class StudioQueueJourneyTest {
         assertEquals(ResearchRun.start(paper.id(), 1, 1), room.notebook.run(paper.id()).orElseThrow());
     }
 
-    @Test void aPausedOwnerCanRecoverAnUnopenedBatchOnlyByPreviewingItAgain() throws Exception {
-        preview().approve();
+    @Test void restoringAnOwnerDoesNotBeginAnUnopenedBatchUntilStartIsClicked() throws Exception {
+        start();
         room.close(); // The batch is bound but no opening worker was started.
         Path index = profile.resolve("send-accounts.json");
         byte[] original = Files.readAllBytes(index);
@@ -432,38 +402,29 @@ final class StudioQueueJourneyTest {
         assertTrue(room.advisor.usageLimited());
         assertEquals(StudioAccounts.usagePauseHint(true), room.message);
         assertEquals(owner, room.advisor.selectedAccount().orElseThrow());
-        assertTrue(prompts.isEmpty());
+        assertFalse(room.approval.showing());
         assertFalse(active());
 
         room.advisor.selectAccount(other);
         assertTrue(room.input("ui_click", startButton()).path("ok").asBoolean());
         assertTrue(room.message.contains("逐篇复核"));
-        assertTrue(prompts.isEmpty());
+        assertFalse(room.approval.showing());
         room.advisor.selectAccount(owner);
         room.advisor.resumeAfterUsageCheck(owner);
         room.tick();
         assertFalse(active());
-        assertTrue(preview().title().contains("合成队列账号"));
+        start();
         assertArrayEquals(original, Files.readAllBytes(index));
         assertTrue(calls.isEmpty());
         assertTrue(room.notebook.store().list().isEmpty());
     }
 
-    @Test void aNewAccountCannotInheritThePreviewOrTheConfirmedBatch() throws Exception {
+    @Test void aNewAccountCannotInheritTheScheduledBatch() throws Exception {
         var other = room.advisor.addAccount("另一合成账号");
         room.advisor.login(other);
-        var stale = preview();
+        start();
         room.advisor.moveAccount(other, 0);
         room.advisor.selectAccount(other);
-        stale.approve();
-        room.tick();
-        assertFalse(active());
-        assertTrue(Files.notExists(profile.resolve("send-accounts.json")));
-        var approved = preview();
-        assertTrue(approved.title().contains("另一合成账号"));
-        approved.approve();
-        assertTrue(active());
-        room.advisor.selectAccount(owner);
         room.tick();
         assertFalse(active());
         assertEquals(0, room.delegatedPapers());
@@ -471,9 +432,8 @@ final class StudioQueueJourneyTest {
         assertTrue(calls.isEmpty());
     }
 
-    @Test void aChangedSelectionInvalidatesBothAnOpenPreviewAndTheApprovedWaitingList() throws Exception {
-        var preview = preview();
-        assertTrue(preview.text().contains("内置公共规范"));
+    @Test void aChangedSelectionInvalidatesTheScheduledBatch() throws Exception {
+        start();
         var choice = new RuleSelection(home, profile);
         var library = Files.createDirectory(home.resolve("local-rules"));
         Files.writeString(library.resolve("rules.json"), """
@@ -482,22 +442,17 @@ final class StudioQueueJourneyTest {
         Files.writeString(library.resolve("MEMORY.md"), "Keep local.\nCheck all assumptions.");
         choice.choosePrivate(library);
         choice.approve(choice.preview("MEMORY.md", "2"));
-        preview.approve();
+        room.tick();
         assertFalse(active());
-        assertTrue(room.message.contains("重新核对"));
-        assertTrue(Files.notExists(profile.resolve("send-accounts.json")));
-        var approved = preview();
-        assertTrue(approved.text().contains("逐段核准"));
-        assertFalse(approved.text().contains(library.toString()));
-        assertFalse(approved.text().contains("Keep local."));
-        approved.approve();
-        assertTrue(active());
+        assertFalse(room.message.contains(library.toString()));
+        assertFalse(room.message.contains("Keep local."));
+        start();
         choice.revoke("MEMORY.md");
         choice.approve(choice.preview("MEMORY.md", "2"));
         room.tick();
         assertFalse(active());
-        assertTrue(room.message.contains("重新授权"));
-        preview().approve();
+        assertTrue(room.message.contains("重新开始"));
+        start();
         assertTrue(active());
         Files.writeString(library.resolve("MEMORY.md"), "Keep local.\nChanged opening policy.");
         room.tick();
@@ -507,7 +462,7 @@ final class StudioQueueJourneyTest {
     }
 
     @Test void aPolicyChangeDuringTheFirstRequestInvalidatesFurtherOpenings() throws Exception {
-        preview().approve();
+        start();
         String first = pending(0, FIRST, SECOND);
         Path root = home.resolve("math_research_public");
         var sent = new RuleLoader(root).snapshot(1, RuleLoader.Role.COORDINATOR);
@@ -530,23 +485,16 @@ final class StudioQueueJourneyTest {
         assertFalse(active());
         assertEquals(1, room.notebook.store().list().size());
 
-        // Clearing the blocker still leaves the exhausted group waiting for a separate decision.
+        // Browsing the interrupted paper cannot resubmit it or resume the rest of the batch.
         press("queue_paper_0");
-        press("research_record");
-        var decision = openPrompt("manual_review");
-        assertTrue(decision.text().contains("规范或核准范围已变化"));
-        assertFalse(decision.text().contains("尚未核对原始定理") || decision.text().contains("需要核对原文"));
-        decision.accept().accept(decision.text().replaceFirst("选择=", "选择=已解除"));
         room.tick();
-        var cleared = room.notebook.run(first).orElseThrow();
-        assertEquals(ResearchRun.Status.LIMIT, cleared.status());
-        assertEquals(1, cleared.used());
+        assertEquals(run, room.notebook.run(first).orElseThrow());
         assertFalse(room.researchInProgress());
         assertEquals(1, calls.size());
     }
 
     @Test void pausingTheQueueLeavesTheCurrentPaperRunningAndTheOtherCardUnopened() throws Exception {
-        preview().approve();
+        start();
         String first = pending(0, FIRST, SECOND);
         press("queue_pause");
         assertFalse(active());
@@ -558,8 +506,8 @@ final class StudioQueueJourneyTest {
         assertEquals(1, room.notebook.store().list().size());
     }
 
-    @Test void aRestartWithTheSameSignedInAccountNeverResumesThePendingGrant() throws Exception {
-        preview().approve();
+    @Test void aRestartWithTheSameSignedInAccountLeavesUnopenedCardsIdle() throws Exception {
+        start();
         pending(0, FIRST, SECOND);
         assertTrue(active());
         room.close();
@@ -575,6 +523,6 @@ final class StudioQueueJourneyTest {
         assertEquals(2, room.state().path("poolQueueSize").asInt());
         assertEquals(1, room.notebook.store().list().size());
         assertEquals(1, calls.size());
-        assertTrue(prompts.isEmpty());
+        assertFalse(room.approval.showing());
     }
 }

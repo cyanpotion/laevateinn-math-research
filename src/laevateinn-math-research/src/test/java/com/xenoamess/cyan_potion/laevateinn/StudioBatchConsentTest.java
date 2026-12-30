@@ -49,12 +49,8 @@ class StudioBatchConsentTest {
 
     private Path index() { return profile.resolve("send-accounts.json"); }
 
-    private Prompt batch(StudioConsent consent, Profile selected, List<String> scopes) throws IOException {
-        int before = dialogs.size();
-        consent.requestBatch(() -> List.of(selected), editor, notices::add, scopes, PAYLOAD,
-                value -> handoffs.add(selected.alias() + value));
-        assertEquals(before + 1, dialogs.size());
-        return dialogs.getLast();
+    private void batch(StudioConsent consent, Profile selected, List<String> scopes) throws IOException {
+        consent.bindBatch(scopes, selected, () -> List.of(selected), () -> handoffs.add(selected.alias()));
     }
 
     private Prompt single(StudioConsent consent, String scope, Profile selected) throws IOException {
@@ -62,7 +58,7 @@ class StudioBatchConsentTest {
         return dialogs.getLast();
     }
 
-    @Test void onlyCanonicalDistinctPaperIdsAndNonemptyPreviewsCanBeApproved() throws IOException {
+    @Test void onlyCanonicalDistinctPaperIdsCanBeScheduled() throws IOException {
         var consent = new StudioConsent(profile);
         var papers = IntStream.range(0, 101).mapToObj(i -> UUID.randomUUID().toString()).toList();
         var duplicateLast = new ArrayList<>(papers);
@@ -73,70 +69,48 @@ class StudioBatchConsentTest {
                 List.of("ABCD1234-ABCD-ABCD-ABCD-123456781234"), duplicateLast)) {
             assertThrows(IOException.class, () -> batch(consent, A, invalid));
         }
-        assertThrows(IOException.class,
-                () -> consent.requestBatch(() -> List.of(A), editor, notices::add, BOTH, "  ", handoffs::add));
-        assertTrue(dialogs.isEmpty());
+        assertTrue(handoffs.isEmpty());
         assertFalse(Files.exists(index()));
-        var dialog = batch(consent, A, papers);
-        assertTrue(dialog.title().contains("101 篇"));
-        dialog.confirm();
+        batch(consent, A, papers);
+        assertEquals(List.of(A.alias()), handoffs);
         var bound = JSON.readTree(index().toFile());
         assertEquals(101, bound.size());
         assertEquals(A.id().toString(), bound.path(papers.getLast()).textValue());
     }
 
-    @Test void previewPinsTheListAndDisplaysOnlyTheSelectedAliasCountAndOriginalPayload() throws IOException {
+    @Test void batchUsesTheOriginalIdsAndStoresNoAccountDetails() throws IOException {
         var consent = new StudioConsent(profile);
         var mutable = new ArrayList<>(BOTH);
-        var prompt = batch(consent, A, mutable);
-        assertTrue(prompt.title().contains(A.alias()));
-        assertTrue(prompt.title().contains("2 篇"));
-        assertFalse(prompt.title().contains("example.test"));
-        assertEquals(PAYLOAD, prompt.text());
-        assertFalse(Files.exists(index()));
-        mutable.clear();
-        mutable.add("topics");
-        prompt.confirm();
-        prompt.confirm();
-        assertEquals(List.of(A.alias() + PAYLOAD), handoffs);
+        consent.bindBatch(mutable, A, () -> {
+            mutable.clear();
+            mutable.add("topics");
+            return List.of(A);
+        }, () -> handoffs.add(A.alias()));
+        assertEquals(List.of(A.alias()), handoffs);
         var stored = JSON.readTree(index().toFile());
         assertEquals(2, stored.size());
         for (String key : BOTH) assertEquals(A.id().toString(), stored.path(key).textValue());
-        assertFalse(stored.toString().contains("Private") || stored.toString().contains(A.alias()));
-        batch(consent, A, BOTH).confirm();
+        assertFalse(stored.toString().contains("example.test") || stored.toString().contains(A.alias()));
+        batch(consent, A, BOTH);
         assertEquals(2, handoffs.size());
     }
 
-    @Test void editedOrSupersededDialogsCannotAuthorizeAnySubmission() throws IOException {
+    @Test void startingABatchInvalidatesAPreviousUnrelatedPreview() throws IOException {
         var consent = new StudioConsent(profile);
-        var edited = batch(consent, A, BOTH);
-        edited.action().accept(PAYLOAD.strip());
-        edited.confirm();
-        var oldBatch = batch(consent, A, BOTH);
         var oldSingle = single(consent, FIRST, A);
-        oldBatch.confirm();
-        var latest = batch(consent, A, BOTH);
+        batch(consent, A, BOTH);
         oldSingle.confirm();
-        assertTrue(handoffs.isEmpty());
-        assertFalse(Files.exists(index()));
-        latest.confirm();
-        assertEquals(List.of(A.alias() + PAYLOAD), handoffs);
+        assertEquals(List.of(A.alias()), handoffs);
     }
 
-    @Test void ambiguousRevokedPausedOrReauthenticatedRegistrationsNeverDelegate() throws IOException {
+    @Test void ambiguousRevokedPausedOrReauthenticatedRegistrationsNeverDelegate() {
         var consent = new StudioConsent(profile);
         var revoked = new Profile(A.id(), A.alias(), Optional.of(new Account("same@example.test", false)),
                 Optional.empty(), true, false);
-        for (var unavailable : List.of(List.<Profile>of(), List.of(A, B), List.of(revoked), List.of(PAUSED))) {
-            consent.requestBatch(() -> unavailable, editor, notices::add, BOTH, PAYLOAD, handoffs::add);
-        }
-        assertTrue(dialogs.isEmpty());
-        for (var replacement : List.of(B, PAUSED, revoked, account(A.id(), A.alias()))) {
-            var rows = new ArrayList<>(List.of(A));
-            consent.requestBatch(() -> rows, editor, notices::add, BOTH, PAYLOAD, handoffs::add);
-            rows.set(0, replacement);
-            dialogs.getLast().confirm();
-            assertTrue(notices.getLast().contains("重新预览"));
+        for (var unavailable : List.of(List.<Profile>of(), List.of(A, B), List.of(revoked), List.of(PAUSED),
+                List.of(B), List.of(account(A.id(), A.alias())))) {
+            assertThrows(IOException.class, () -> consent.bindBatch(BOTH, A,
+                    () -> unavailable, () -> handoffs.add(A.alias())));
         }
         assertTrue(handoffs.isEmpty());
         assertFalse(Files.exists(index()));
@@ -147,32 +121,39 @@ class StudioBatchConsentTest {
         single(consent, "topics", B).confirm();
         single(consent, FIRST, A).confirm();
         var before = Files.readString(index());
-        consent.requestBatch(() -> List.of(B), editor, notices::add, BOTH, PAYLOAD, handoffs::add);
+        var conflict = assertThrows(StudioConsent.Unavailable.class, () -> batch(consent, B, BOTH));
         assertEquals(2, dialogs.size());
-        assertTrue(notices.getLast().contains("逐篇"));
+        assertTrue(conflict.getMessage().contains("逐篇"));
         assertEquals(before, Files.readString(index()));
-        batch(consent, A, BOTH).confirm();
+        batch(consent, A, BOTH);
         var data = JSON.readTree(index().toFile());
         assertEquals(3, data.size());
         assertEquals(B.id().toString(), data.path("topics").textValue());
         for (String id : BOTH) assertEquals(A.id().toString(), data.path(id).textValue());
     }
 
+    private void attempt(CyclicBarrier barrier, Profile owner, List<String> ids) throws Exception {
+        barrier.await(5, TimeUnit.SECONDS);
+        try {
+            batch(new StudioConsent(profile), owner, ids);
+        } catch (StudioConsent.Unavailable conflict) {
+            notices.add(conflict.getMessage());
+        }
+    }
+
     @Test void simultaneousWindowsCanOnlyCommitOneOfTwoOverlappingBatches() throws Exception {
-        var left = batch(new StudioConsent(profile), A, BOTH);
         var third = UUID.randomUUID().toString();
-        var right = batch(new StudioConsent(profile), B, List.of(SECOND, third));
         var barrier = new CyclicBarrier(2);
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
-            var one = threads.submit(() -> { barrier.await(5, TimeUnit.SECONDS); left.confirm(); return null; });
-            var two = threads.submit(() -> { barrier.await(5, TimeUnit.SECONDS); right.confirm(); return null; });
+            var one = threads.submit(() -> { attempt(barrier, A, BOTH); return null; });
+            var two = threads.submit(() -> { attempt(barrier, B, List.of(SECOND, third)); return null; });
             one.get();
             two.get();
         }
         assertEquals(1, handoffs.size());
         assertTrue(notices.getLast().contains("逐篇"));
         var data = JSON.readTree(index().toFile());
-        var winner = handoffs.getFirst().equals(A.alias() + PAYLOAD) ? A : B;
+        var winner = handoffs.getFirst().equals(A.alias()) ? A : B;
         assertEquals(2, data.size());
         assertEquals(winner.id().toString(), data.path(SECOND).textValue());
         assertEquals(winner.id().toString(), data.path(winner == A ? FIRST : third).textValue());
@@ -187,25 +168,34 @@ class StudioBatchConsentTest {
                 throw new AssertionError(failure);
             }
         };
-        consent.requestBatch(duringWrite, editor, notices::add, BOTH, PAYLOAD, handoffs::add);
-        dialogs.getLast().confirm();
+        assertThrows(IOException.class, () -> consent.bindBatch(BOTH, A, duringWrite, () -> handoffs.add(A.alias())));
         assertFalse(Files.exists(index()));
         assertTrue(handoffs.isEmpty());
         single(consent, "topics", B).confirm();
         single(consent, FIRST, A).confirm();
         var original = Files.readString(index());
-        consent.requestBatch(duringWrite, editor, notices::add, BOTH, PAYLOAD, handoffs::add);
-        dialogs.getLast().confirm();
+        assertThrows(IOException.class, () -> consent.bindBatch(BOTH, A, duringWrite, () -> handoffs.add(A.alias())));
         assertEquals(original, Files.readString(index()));
         assertEquals(2, handoffs.size());
     }
 
+    @Test void changedSettingsAtHandoffRestoreEarlierBindings() throws IOException {
+        var consent = new StudioConsent(profile);
+        batch(consent, A, List.of(FIRST));
+        var before = Files.readString(index());
+        assertThrows(IOException.class, () -> consent.bindBatch(BOTH, A, () -> List.of(A), () -> {
+            assertEquals(A.id(), consent.binding(SECOND));
+            throw new IOException("Queue was reordered");
+        }));
+        assertEquals(before, Files.readString(index()));
+    }
+
     @Test void damagedStorageAndWriterLockFailureDoNotHandOffTheBatch() throws IOException {
         var consent = new StudioConsent(profile);
-        var pending = batch(consent, A, BOTH);
-        Files.createDirectory(profile.resolve("send-accounts.lock"));
-        assertThrows(IOException.class, pending::confirm);
+        Path lock = Files.createDirectory(profile.resolve("send-accounts.lock"));
+        assertThrows(IOException.class, () -> batch(consent, A, BOTH));
         assertFalse(Files.exists(index()));
+        Files.delete(lock);
         Files.writeString(index(), "{bad data}");
         assertThrows(IOException.class, () -> batch(consent, A, BOTH));
         assertEquals("{bad data}", Files.readString(index()));

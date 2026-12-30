@@ -21,7 +21,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
-/** Native confirmation for one transmission. The local index remembers only scope and registration IDs. */
+/** Bind research starts and confirm individual transmissions. Store only scope and registration IDs. */
 final class StudioConsent {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -106,7 +106,7 @@ final class StudioConsent {
             throws IOException {
         if (!StudioAccountActions.sameProfile(previewAccount(accounts.get()), target)
                 || !expected.equals(read()) || ticket.get() != approval) {
-            throw new IOException("论文关联或接手账号已变化，请重新预览。");
+            throw new Unavailable("论文关联或当前账号已变化，请重新核对。");
         }
     }
 
@@ -115,48 +115,50 @@ final class StudioConsent {
         void show(String title, String initial, ResearchSession.Edit accepted);
     }
 
-    // The caller derives the stable paper IDs from unopened cards and rechecks those cards at handoff.
-    void requestBatch(Supplier<List<Profile>> accounts, Dialog dialog, Consumer<String> status,
-                      List<String> scopes, String payload, ResearchSession.Edit onApproved) throws IOException {
-        long preview = ticket.incrementAndGet();
-        if (scopes == null || scopes.isEmpty() || payload == null || payload.isBlank()) {
-            throw new IOException("请核对待开题的论文清单及本次委托内容。");
-        }
-        var batch = new ArrayList<>(scopes);
+    void bind(String paperId, Profile selected, Supplier<List<Profile>> accounts, Transfer action) throws IOException {
+        bindScopes(List.of(paperScope(paperId)), selected, accounts, action);
+    }
+
+    // Queue entries always reference the canonical IDs derived from unopened cards.
+    void bindBatch(List<String> paperIds, Profile selected, Supplier<List<Profile>> accounts, Transfer action)
+            throws IOException {
+        if (paperIds == null || paperIds.isEmpty()) throw new IOException("请核对待开题的论文清单。");
+        var batch = new ArrayList<>(paperIds);
         if (batch.stream().anyMatch(id -> !paperId(id)) || batch.stream().distinct().count() != batch.size()) {
-            throw new IOException("批量委托的论文编号无效或重复。");
+            throw new IOException("队列中的论文编号无效或重复。");
         }
-        Profile selected = previewAccount(accounts.get(), status);
-        if (selected == null) return;
+        bindScopes(batch, selected, accounts, action);
+    }
+
+    // Only an explicit handoff may change a paper's owner. Recheck the login under the writer lock
+    // and undo any new bindings if the caller cannot schedule this exact selection.
+    private void bindScopes(List<String> keys, Profile selected, Supplier<List<Profile>> accounts, Transfer action)
+            throws IOException {
+        if (selected == null || selected.id() == null) throw new Unavailable("请先登录 ChatGPT 账号。");
+        long start = ticket.incrementAndGet();
         String owner = selected.id().toString();
-        if (!compatible(read(), batch, owner, status)) return;
-        String title = "仅本次 · 批量自动研究 " + batch.size() + " 篇 · 账号「" + selected.alias() + "」\n"
-                + StudioBudget.RESEARCH_COST;
-        dialog.show(title, payload, approved -> {
-            long confirmation = preview + 1;
-            if (!ticket.compareAndSet(preview, confirmation)) return;
-            if (!payload.equals(approved)) {
-                status.accept("批量委托内容已修改，请重新预览。未发送。");
-                return;
+        withIndex(index -> {
+            var next = index.deepCopy();
+            for (String key : keys) {
+                if (index.has(key) && !owner.equals(index.get(key).textValue())) {
+                    throw new Unavailable("论文已关联其他账号。请切回原账号，换号时请逐篇复核。");
+                }
+                next.put(key, owner);
             }
-            withIndex(index -> {
-                if (ticket.get() != confirmation || !compatible(index, batch, owner, status)
-                        || !sameLogin(accounts, selected, status)) return;
-                boolean changed = batch.stream().anyMatch(id -> !index.has(id));
-                if (changed) {
-                    var next = index.deepCopy();
-                    batch.forEach(id -> next.put(id, owner));
-                    save(next);
-                }
-                boolean accepted = false;
+            checkHandoff(start, selected, accounts, index);
+            boolean changed = !next.equals(index);
+            if (changed) save(next);
+            try {
+                checkHandoff(start, selected, accounts, next);
+                action.start();
+            } catch (IOException | RuntimeException | Error failure) {
                 try {
-                    accepted = sameLogin(accounts, selected, status)
-                            && ticket.compareAndSet(confirmation, confirmation + 1);
-                } finally {
-                    if (changed && !accepted) restore(index);
+                    if (changed && next.equals(read())) restore(index);
+                } catch (IOException rollback) {
+                    failure.addSuppressed(rollback);
                 }
-                if (accepted) onApproved.accept(payload);
-            });
+                throw failure;
+            }
         });
     }
 
@@ -167,16 +169,6 @@ final class StudioConsent {
         } catch (IllegalArgumentException invalid) {
             return false;
         }
-    }
-
-    private static boolean compatible(ObjectNode index, List<String> batch, String owner, Consumer<String> status) {
-        for (String id : batch) {
-            if (index.has(id) && !owner.equals(index.get(id).textValue())) {
-                status.accept("部分题卡已关联其他账号，未发送。换号请逐篇复核，在思维池点「写论文」，再到「研究记录 → 自动研究」确认。");
-                return false;
-            }
-        }
-        return true;
     }
 
     private static boolean sameLogin(Supplier<List<Profile>> accounts, Profile expected, Consumer<String> status) {
