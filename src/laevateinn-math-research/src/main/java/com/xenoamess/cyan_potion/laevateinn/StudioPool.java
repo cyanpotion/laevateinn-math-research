@@ -93,7 +93,9 @@ final class StudioPool {
                 else if (s.drawing() && s.drawWait.rechecking()) tip = "点上方「查看进度」，可以了解原题复核进展或阅读模型公开输出。";
                 else if (s.drawing()) tip = "抽卡正在后台进行。点上方「查看抽卡」，可以回到等待画面或阅读灵感实录。";
                 else if (!s.progress.isEmpty()) tip = "当前任务结束后，可以在上方选择目标张数。";
-                else tip = "登录授权后，在上方选择目标张数。确认资料后只请求一次。单抽和连抽都按实际合格数收录，可能超过目标，也可能一张都没有。";
+                else tip = "登录后选择张数，确认后一次抽取整批。\n"
+                        + "实际张数可能比目标多或少，也可能为零。\n"
+                        + "只有合格的选题会自动进入思维池。";
                 c.lines(tip, 347, 534, 454, 18, 3, GOLD);
             }
             c.text(s.trash ? "Tab   回到思维池" : "Ctrl + V   " + MANUAL_TOPIC + "        Tab   查看垃圾桶", 89, 670, 17, MUTED);
