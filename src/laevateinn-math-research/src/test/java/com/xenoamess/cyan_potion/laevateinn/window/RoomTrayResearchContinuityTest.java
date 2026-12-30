@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.base.GameWindow;
 import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
+import com.xenoamess.cyan_potion.laevateinn.ResponsesJourney;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
@@ -42,6 +43,7 @@ final class RoomTrayResearchContinuityTest {
 
     private static Notebook prepare(Path home) throws IOException {
         var profile = home.resolve("profile");
+        ResponsesJourney.selectDirect(profile);
         Files.writeString(Files.createDirectories(profile.resolve("studio")).resolve("room.txt"),
                 "触碰=关\n动态光照=关\n按时问候=关\n静音=开\n");
         var rules = Files.createDirectory(home.resolve("math_research_public"));
