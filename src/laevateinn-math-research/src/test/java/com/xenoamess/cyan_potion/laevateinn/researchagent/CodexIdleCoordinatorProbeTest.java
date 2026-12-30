@@ -7,7 +7,8 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexWebSearchProbeTest;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -17,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -35,7 +37,11 @@ class CodexIdleCoordinatorProbeTest {
         };
     }
 
-    @Test void lossDuringTheNextGrantLeavesExactlyOnePostPerClaim(@TempDir Path home) throws Exception {
+    enum Change { TRANSPORT_LOST, TOKEN_ROTATED }
+
+    @ParameterizedTest @EnumSource(Change.class)
+    void lossDuringTheNextGrantLeavesExactlyOnePostPerClaim(Change change, @TempDir Path home) throws Exception {
+        var currentToken = new AtomicBoolean(true);
         var prior = new ConcurrentLinkedQueue<String>();
         var current = new ConcurrentLinkedQueue<String>();
         var claims = new ArrayList<Path>();
@@ -51,14 +57,17 @@ class CodexIdleCoordinatorProbeTest {
                     try (var agent = new ResearchAgent(state, first, new RuleLoader(home), "gpt-6.3-astra", "medium",
                             directory -> {
                                 claims.add(directory);
-                                return new ResearchSession.Native(claims.size() == 1 ? old : fresh, () -> {}, () -> true);
+                                return claims.size() == 1
+                                        ? new ResearchSession.Native(old, () -> {}, () -> true, currentToken::get)
+                                        : new ResearchSession.Native(fresh, () -> {}, () -> true);
                             }, ignored -> releases.incrementAndGet())) {
                         var start = new Message("First rules.", "First question.");
                         var followUp = new Message("Next rules.", "Next question with approved context.");
                         assertEquals("First reply.", agent.executeCoordinatorTurn(first, start, WAIT, tools, () -> {}).text());
                         assertTrue(agent.canContinueCoordinator());
+                        Runnable check = change == Change.TRANSPORT_LOST ? old::close : () -> currentToken.set(false);
                         assertEquals("Next reply.",
-                                agent.executeCoordinatorTurn(next, followUp, WAIT, tools, old::close, true).text());
+                                agent.executeCoordinatorTurn(next, followUp, WAIT, tools, check, true).text());
                         assertFalse(old.connected());
                         assertTrue(agent.canContinueCoordinator());
                         assertEquals(0, releases.get());

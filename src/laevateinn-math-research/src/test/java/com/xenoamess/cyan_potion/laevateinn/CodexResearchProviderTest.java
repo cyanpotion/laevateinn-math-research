@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.codex.SyntheticCodexPipe;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -19,6 +20,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Result;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.IdleWriterProbe;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -34,6 +36,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -140,6 +143,57 @@ class CodexResearchProviderTest {
             assertThrows(Unavailable.class, () -> routes.open(coordinator("late")));
             assertThrows(Unavailable.class, () -> paper.open(coordinator("late")));
         }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void onlyAnExpiredIdleWriterNeedsAFreshProcessForTheNextApprovedTurn(boolean expired) throws Exception {
+        var owner = accounts.profiles().getFirst().id();
+        long grant = accounts.selectedGrantRevision();
+        var approval = new Control(() -> accounts.selectedGrantRevision() == grant, control.remaining());
+        var first = coordinator("Draft lemma 3");
+        var next = coordinator("Current draft: lemma 3\nReview: prove the missing implication");
+        var originalToken = new AtomicBoolean(true);
+        var pipes = new ArrayList<SyntheticCodexPipe>();
+        try (var paper = new CodexResearchProvider(request -> {
+            boolean initial = pipes.isEmpty();
+            assertEquals(initial ? first.id() : next.id(), request.id());
+            if (!initial) assertFalse(pipes.getFirst().isAlive());
+            var pipe = new SyntheticCodexPipe();
+            pipes.add(pipe);
+            return IdleWriterProbe.bind(home, accounts, owner, request, pipe, completed(initial ? "draft" : "revision"),
+                    initial ? originalToken::get : () -> true);
+        }, new NetworkProxy(home), true, true)) {
+            try (var turn = paper.open(first)) {
+                assertEquals("draft", turn.execute(approval).text());
+            }
+            var original = pipes.getFirst();
+            assertTrue(original.isAlive());
+            assertEquals(first.message().input(), original.sent(1).at("/params/input/0/text").textValue());
+            originalToken.set(!expired);
+            original.send(secondTurn(expired ? "stale" : "revision"));
+            try (var turn = paper.open(next)) {
+                assertEquals(new Result("revision", List.of(), 4, 2), turn.execute(approval));
+            }
+            assertEquals(!expired, original.isAlive());
+            if (expired) assertThrows(IndexOutOfBoundsException.class, () -> original.sent(2));
+            var current = pipes.getLast();
+            assertTrue(current.isAlive());
+            assertEquals("thread/start", current.sent(0).path("method").textValue());
+            int index = expired ? 1 : 2;
+            var frame = current.sent(index);
+            assertEquals("turn/start", frame.path("method").textValue());
+            assertEquals(next.message().instructions(),
+                    frame.at("/params/collaborationMode/settings/developer_instructions").textValue());
+            assertEquals(next.message().input(), frame.at("/params/input/0/text").textValue());
+            // The first request's claim must survive even a change of native process.
+            try (var replay = paper.open(first)) {
+                var refusal = assertThrows(Unavailable.class, () -> replay.execute(approval));
+                assertEquals(Delivery.UNKNOWN, refusal.delivery());
+            }
+            assertEquals(expired ? 2 : 1, pipes.size());
+            assertThrows(IndexOutOfBoundsException.class, () -> current.sent(index + 1));
+        }
+        assertFalse(pipes.getLast().isAlive());
     }
 
     @Test void paperDelegationsWithMatchingNativeIdsKeepTheirOwnThreads() throws Exception {

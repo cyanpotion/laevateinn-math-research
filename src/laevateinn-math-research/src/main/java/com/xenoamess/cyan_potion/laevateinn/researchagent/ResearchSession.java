@@ -36,6 +36,8 @@ interface ResearchSession extends AutoCloseable {
     /** Recheck the same local grant, without refreshing tokens or reusing a newer login. */
     boolean authorized();
     default boolean connected() { return true; }
+    /** Used only between completed turns. An active turn must still be able to receive its result. */
+    default boolean reusable() { return true; }
     default void enableChatCitations() {}
     default void enableStageReply() { }
     default void enableResearchTools(ResearchTools tools) throws IOException {
@@ -75,7 +77,7 @@ interface ResearchSession extends AutoCloseable {
     }
 
     static Function<CodexNetwork, Provider> authorized(ChatGptAuth auth, Path executable, boolean webSearch) {
-        return authorized(auth::account, auth::accessToken, executable, () -> {}, webSearch);
+        return authorized(auth::account, auth::accessToken, auth::tokenValidity, executable, () -> {}, webSearch);
     }
 
     static Function<CodexNetwork, Provider> authorized(ChatGptAccounts accounts, UUID owner, Path executable) {
@@ -87,7 +89,8 @@ interface ResearchSession extends AutoCloseable {
         return authorized(() -> accounts.profiles().stream()
                         .filter(p -> p.id().equals(owner) && p.selected() && !p.usageLimited())
                         .findFirst().flatMap(ChatGptAccounts.Profile::identity),
-                () -> accounts.accessToken(owner), executable, () -> accounts.markUsageLimited(owner), webSearch);
+                () -> accounts.accessToken(owner), issued -> accounts.tokenValidity(owner, issued),
+                executable, () -> accounts.markUsageLimited(owner), webSearch);
     }
 
     @FunctionalInterface
@@ -96,16 +99,19 @@ interface ResearchSession extends AutoCloseable {
     }
 
     private static Function<CodexNetwork, Provider> authorized(Supplier<Optional<ChatGptAuth.Account>> current,
-                                                                TokenSource source, Path executable, UsageStop stop,
+                                                                TokenSource source, Function<String, BooleanSupplier> validity,
+                                                                Path executable, UsageStop stop,
                                                                 boolean webSearch) {
         // Queued papers retain the login approved for them, even if the same registration signs in again.
         var approved = current.get().orElse(null);
         return network -> () -> {
             var grant = grant(() -> current.get().filter(login -> login == approved));
             String token = source.accessToken();
+            var reusableToken = validity.apply(token);
             return directory -> {
                 if (!grant.getAsBoolean()) throw new IOException("本次研究的 ChatGPT 授权已失效。");
-                return new Native(CodexAppServer.open(executable, directory, token, network, webSearch), stop, grant);
+                return new Native(CodexAppServer.open(executable, directory, token, network, webSearch),
+                        stop, grant, reusableToken);
             };
         };
     }
@@ -122,7 +128,14 @@ interface ResearchSession extends AutoCloseable {
         void mark() throws IOException;
     }
 
-    record Native(CodexAppServer server, UsageStop usageStop, BooleanSupplier grant) implements ResearchSession {
+    record Native(CodexAppServer server, UsageStop usageStop, BooleanSupplier grant,
+                  BooleanSupplier reusableToken) implements ResearchSession {
+        Native(CodexAppServer server, UsageStop usageStop, BooleanSupplier grant) {
+            this(server, usageStop, grant, () -> true);
+        }
+
+        @Override public boolean reusable() { return reusableToken.getAsBoolean(); }
+
         @Override public boolean authorized() {
             return grant.getAsBoolean();
         }

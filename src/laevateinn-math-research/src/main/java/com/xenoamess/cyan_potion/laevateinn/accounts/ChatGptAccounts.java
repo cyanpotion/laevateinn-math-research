@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /**
@@ -85,6 +86,7 @@ public final class ChatGptAccounts {
         Account login() throws IOException, InterruptedException;
         default Account login(Browser browser) throws IOException, InterruptedException { return login(); }
         String accessToken() throws IOException, InterruptedException;
+        default BooleanSupplier tokenValidity(String issued) { return () -> false; }
         boolean logout();
         default boolean restore() { return false; }
         default boolean restoreBusy() { return false; }
@@ -107,6 +109,10 @@ public final class ChatGptAccounts {
 
         public String accessToken() throws IOException, InterruptedException {
             return auth.accessToken();
+        }
+
+        @Override public BooleanSupplier tokenValidity(String issued) {
+            return auth.tokenValidity(issued);
         }
 
         public boolean logout() {
@@ -372,6 +378,11 @@ public final class ChatGptAccounts {
     /** Only dispatch for the explicitly selected task owner. Recheck after a possible token refresh. */
     public String accessToken(UUID taskOwner) throws IOException, InterruptedException {
         return token(taskOwner, null);
+    }
+
+    /** Local lifetime check for an idle Codex process. It does not authorize a task. */
+    public synchronized BooleanSupplier tokenValidity(UUID owner, String issued) {
+        return slot(owner).session.tokenValidity(issued);
     }
 
     /** A read-only catalog/meter preflight uses a specific grant without selecting it for tasks. */

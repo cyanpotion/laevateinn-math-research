@@ -497,6 +497,7 @@ class ChatGptAuthTest {
         assertFalse(failure.getMessage().contains("identity-only"));
         assertNotSame(original, auth.account().orElseThrow());
         assertFalse(auth.account().orElseThrow().planEnabled());
+        assertFalse(auth.tokenValidity("identity-only").getAsBoolean());
         assertThrows(IOException.class, auth::accessToken);
         assertEquals(2, grants.size());
         tokenFailure = null;
@@ -535,14 +536,69 @@ class ChatGptAuthTest {
     }
 
     @Test
+    void tokenValidityIsBoundToTheLoginThatIssuedTheToken() throws Exception {
+        var beforeLogin = auth.tokenValidity("first-access");
+        auth.login();
+        var issued = auth.accessToken();
+        int before = requests.get();
+        var valid = auth.tokenValidity(issued);
+        assertTrue(valid.getAsBoolean());
+        assertFalse(beforeLogin.getAsBoolean());
+        assertFalse(auth.tokenValidity(null).getAsBoolean());
+        assertFalse(auth.tokenValidity("wrong-access").getAsBoolean());
+        assertEquals(before, requests.get());
+
+        assertTrue(auth.logout());
+        assertFalse(valid.getAsBoolean());
+        auth.login();
+        var reissued = auth.accessToken();
+        assertEquals(issued, reissued, "The fixture deliberately repeats the same token text");
+        assertFalse(valid.getAsBoolean());
+        var fresh = auth.tokenValidity(reissued);
+        assertTrue(fresh.getAsBoolean());
+        auth.disconnect();
+        assertFalse(fresh.getAsBoolean());
+    }
+
+    @Test
+    void tokenValidityRejectsRenewableTokensInsideTheLastMinuteWithoutRefreshing() throws Exception {
+        lifetime = 30;
+        var account = auth.login();
+        tokenFailure = Map.of("token_type", "Bearer", "expires_in", 59,
+                "access_token", "new-access", "refresh_token", "short-refresh");
+        var issued = auth.accessToken();
+        assertEquals(2, grants.size());
+        int before = requests.get();
+        var expiring = auth.tokenValidity(issued);
+        assertFalse(expiring.getAsBoolean());
+        assertFalse(expiring.getAsBoolean());
+        assertEquals(before, requests.get());
+
+        tokenFailure = null;
+        var renewed = auth.accessToken();
+        assertEquals(3, grants.size());
+        assertEquals("short-refresh", grants.getLast().get("refresh_token"));
+        assertSame(account, auth.account().orElseThrow());
+        assertEquals(issued, renewed, "The fixture rotates the grant but repeats the access token text");
+        assertFalse(expiring.getAsBoolean());
+        assertTrue(auth.tokenValidity(renewed).getAsBoolean());
+    }
+
+    @Test
     void accessOnlyLogoutClearsLocalSessionWithoutClaimingRemoteRevocation() throws Exception {
         issueRefreshToken = false;
         lifetime = 30;
         assertTrue(auth.login().planEnabled());
-        assertEquals("first-access", auth.accessToken());
+        var issued = auth.accessToken();
+        assertEquals("first-access", issued);
+        int before = requests.get();
+        var valid = auth.tokenValidity(issued);
+        assertTrue(valid.getAsBoolean());
+        assertEquals(before, requests.get());
         assertEquals(1, grants.size());
 
         assertFalse(auth.logout());
+        assertFalse(valid.getAsBoolean());
         assertNull(revoked);
         assertTrue(auth.account().isEmpty());
         assertThrows(IOException.class, auth::accessToken);

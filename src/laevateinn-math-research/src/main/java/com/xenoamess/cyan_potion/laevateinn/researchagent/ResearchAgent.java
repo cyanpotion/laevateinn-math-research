@@ -377,7 +377,8 @@ public final class ResearchAgent implements AutoCloseable {
             opened = session;
         }
         try {
-            return opened.connected() && opened.authorized() && stage == idle && !cancelRequested;
+            return opened.connected() && opened.authorized() && opened.reusable()
+                    && stage == idle && !cancelRequested;
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -841,13 +842,21 @@ public final class ResearchAgent implements AutoCloseable {
         try {
             if (opened == null) opened = openSession(directory, instructions, round);
             checkRequestGrant(opened, round);
+            // A concurrent catalog refresh may rotate the token while we check the new grant.
+            // No turn/start has been written yet. Keep the claim and use its complete input.
+            boolean borrowed = round.borrowedCoordinator;
+            if (borrowed && !opened.reusable()) {
+                opened = replaceIdleCoordinator(opened, directory, instructions, round);
+                checkRequestGrant(opened, round);
+                borrowed = false;
+            }
             attempted = true;
             round.delivery = Delivery.UNKNOWN;
             if (round.coordinatorRequest != null) {
                 try {
                     opened.startCoordinatorTurn(instructions, text, effort, round.tools);
                 } catch (CodexExchangeException failure) {
-                    if (!round.borrowedCoordinator || failure.completedTool()
+                    if (!borrowed || failure.completedTool()
                             || failure.stage() != CodexExchangeException.Stage.BEFORE_WRITE
                             || failure.reason() != CodexExchangeException.Reason.DISCONNECTED) throw failure;
                     // The old transport confirmed no write. A failure on the fresh one must escape.

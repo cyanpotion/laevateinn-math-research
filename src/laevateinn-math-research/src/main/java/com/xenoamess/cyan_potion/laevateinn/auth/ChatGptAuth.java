@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 /**
  * A local ChatGPT registration. Only the renewable grant may survive an interactive desktop session.
@@ -73,7 +74,15 @@ public final class ChatGptAuth {
     private record Registration(String host, String client, String subjectHash) {}
 
     private record Session(Account account, String client, Set<String> scopes, String access, String refresh,
-                           Instant expiry) {
+                           Instant expiry, Object generation) {
+        Session(Account account, String client, Set<String> scopes, String access, String refresh, Instant expiry) {
+            this(account, client, scopes, access, refresh, expiry, new Object());
+        }
+
+        boolean needsRenewal(Instant now) {
+            return refresh == null ? !expiry.isAfter(now) : expiry.isBefore(now.plusSeconds(60));
+        }
+
         @Override
         public String toString() {
             return "ChatGPT session";
@@ -303,16 +312,28 @@ public final class ChatGptAuth {
         }
     }
 
+    /**
+     * An idle native process cannot replace its launch environment. The check keeps only
+     * a generation marker, never the issued token or its refresh grant. No I/O or renewal.
+     */
+    public BooleanSupplier tokenValidity(String issued) {
+        var original = session;
+        if (original == null || issued == null || !issued.equals(original.access()) || !original.account().planEnabled())
+            return () -> false;
+        Object generation = original.generation();
+        return () -> {
+            var live = session;
+            return live != null && live.generation() == generation && !live.needsRenewal(Instant.now());
+        };
+    }
+
     /** Returns a bearer token only for a plan-enabled account. Never log or persist it. */
     public synchronized String accessToken() throws IOException, InterruptedException {
         if (session == null || !session.account().planEnabled()) {
             throw new IOException("请先登录并授权使用 ChatGPT 方案。");
         }
-        if (session.expiry().isBefore(Instant.now().plusSeconds(60))) {
+        if (session.needsRenewal(Instant.now())) {
             if (session.refresh() == null) {
-                if (session.expiry().isAfter(Instant.now())) {
-                    return session.access();
-                }
                 session = null;
                 releaseVault();
                 throw new OpenAiOidc.InvalidGrant();
