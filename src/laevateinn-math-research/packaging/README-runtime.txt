@@ -232,7 +232,7 @@ SHA256SUMS 列出初始文件摘要，licenses/dependencies.tsv 索引随包依�
 内的 META-INF/LICENSE，版权声明见同一 JAR 内的 META-INF/NOTICE。
 随附第三方组件各自适用其原有许可。
 Cyan Potion 许可见 licenses/cyan_potion/LICENSE。
-游戏源码 https://github.com/xenoamess-s-civilization/xenoamess-s-civilization
+游戏源码见同批 Laevateinn-game-sources.zip，获取方式见下文「游戏和第三方源码附包」。
 窗口与音频使用 LWJGL 3.4.3 原生库。各组件的许可和来源见 licenses/lwjgl/SOURCES.md。
 本游戏使用 OpenAL Soft 1.25.2。GNU Library General Public License 第 2 版原文、
 LWJGL-CI 源码归档及替换说明见 licenses/lwjgl/openal/ 下的 COPYING 和 NOTICE.md。
@@ -256,9 +256,10 @@ runtime/codex/{codex}/codex-resources/voice/sources.json。
 
 图标在发行目录的 resources/www/icon/icon.png。更早的演示项目也用过这张图，作者和最初来源未知。
 
-要逐件核对制作记录和成品 SHA-256，请在同批 SOURCE-MATERIALS.md 或发布页查找「游戏提交」，
-在上方游戏源码仓库切换到该提交，打开 src/laevateinn-math-research/docs/asset-provenance.md。
-若只看到开发版号或引擎提交，请向提供方索取这批游戏的提交号。
+要核对画面、图标和声音的制作记录与 SHA-256，请解压同批 Laevateinn-game-sources.zip，
+打开 src/laevateinn-math-research/docs/asset-provenance.md。无需登录 GitHub。
+也可在仓库 https://github.com/xenoamess-s-civilization/xenoamess-s-civilization 可访问时，
+按同批 SOURCE-MATERIALS.md 的「游戏提交」查看上述路径。
 
 游戏和第三方源码附包
 
