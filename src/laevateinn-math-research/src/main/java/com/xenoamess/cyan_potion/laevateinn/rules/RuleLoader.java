@@ -161,7 +161,10 @@ public final class RuleLoader {
         Objects.requireNonNull(role);
         Snapshot result;
         if (selection == null) {
-            result = stable(() -> new Read().snapshot(task, role));
+            // Reuse only pure text processing during this load. Each scan still discovers
+            // paths, reads and hashes fresh bytes, and checks the current approvals.
+            var parsed = new HashMap<Document, Parsed>();
+            result = stable(() -> new Read(parsed).snapshot(task, role));
         } else {
             var state = selection.state();
             RuleLoader active = state.root() == null ? new RuleLoader(root)
@@ -191,7 +194,7 @@ public final class RuleLoader {
         require(file != null && !TOOLS.contains(file), "请选择允许核准的规范文档。");
         var loader = privateLibrary(root, Map.of());
         if (!DISCOVERED.contains(file)) loader.validatePath(file);
-        var read = loader.new Read();
+        var read = loader.new Read(Map.of());
         String source = read.read(file);
         if (file.endsWith(".json")) RuleManifest.validatePolicy(source, file);
         var manifest = isPrompt(file) ? read.manifest("6") : null;
@@ -232,8 +235,9 @@ public final class RuleLoader {
 
     private Object directoryKey() throws IOException {
         try {
-            require(RecoveryFiles.attributes(root).isDirectory(), "研究规范目录不可用");
-            return RecoveryFiles.fileKey(root);
+            var directory = RecoveryFiles.inspect(root);
+            require(directory.attributes().isDirectory(), "研究规范目录不可用");
+            return directory.key();
         } catch (IOException unavailable) {
             throw new IOException("研究规范目录不可用或发生重定向，请核对所选目录及读取权限。");
         }
@@ -253,11 +257,16 @@ public final class RuleLoader {
     }
 
     private final class Read {
+        private final Map<Document, Parsed> parsed;
         private final Map<String, String> hashes = new LinkedHashMap<>();
         private final Map<String, String> contents = new LinkedHashMap<>();
         private final Map<String, List<String>> selected = new HashMap<>();
         private final Map<Path, String> publicPaths = new HashMap<>();
         private int bytes;
+
+        Read(Map<Document, Parsed> parsed) {
+            this.parsed = parsed;
+        }
 
         // One spelling per public file across both roles, using the local file system's case rules.
         // Private consent always requires the exact relative path the player approved.
@@ -280,16 +289,17 @@ public final class RuleLoader {
 
         Snapshot snapshot(String task, Role role) throws IOException {
             boolean bundled = approvals == null;
+            RuleManifest manifest = manifest(task);
             String text;
             if (bundled && task.equals("6")) {
                 // Both roles must pin the same public dependencies, including links unique to
                 // one prompt. Each traversal owns its own documents and instruction hierarchy.
-                String coordinator = new View(this).text(task, Role.COORDINATOR);
-                String independent = new View(this).text(task, Role.INDEPENDENT);
+                String coordinator = new View(this).text(task, Role.COORDINATOR, manifest);
+                String independent = new View(this).text(task, Role.INDEPENDENT, manifest);
                 text = role == Role.COORDINATOR ? coordinator : independent;
             } else {
                 // Never read a second role's private excerpts on behalf of the selected role.
-                text = new View(this).text(task, role);
+                text = new View(this).text(task, role, manifest);
             }
             var version = new StringBuilder(bundled ? "public/" : "private/").append(task);
             hashes.forEach((file, hash) -> version.append('\n').append(file).append('=').append(hash));
@@ -322,6 +332,27 @@ public final class RuleLoader {
         }
     }
 
+    // An anchor can resolve reference definitions outside its own section. Include the
+    // entire role-visible source as well as the selected text in the lookup.
+    private record Document(String path, String section, String source) {
+        Parsed parse(boolean bundled) throws IOException {
+            String body = section;
+            if (path.endsWith(".md") && !isPrompt(path)) {
+                // Remove only the role selector. Shared requirements can share its line.
+                body = ROLE_LINK.matcher(body).replaceAll("");
+            }
+            require(!body.isBlank(), path + " 缺少有效内容");
+            if (bundled) RuleMarkdown.checkPublic(body);
+            // The package index links to every task, optional releases and an identity template.
+            if (!path.endsWith(".md") || Path.of(path).equals(Path.of("README.md"))) {
+                return new Parsed(body, List.of());
+            }
+            return new Parsed(body, List.copyOf(new RuleMarkdown(path, body).links(source)));
+        }
+    }
+
+    private record Parsed(String body, List<String> links) {}
+
     private final class View {
         private final Map<String, String> sources = new LinkedHashMap<>();
         private final Map<String, String> documents = new LinkedHashMap<>();
@@ -334,9 +365,8 @@ public final class RuleLoader {
             this.library = library;
         }
 
-        String text(String task, Role role) throws IOException {
+        String text(String task, Role role, RuleManifest manifest) throws IOException {
             boolean bundled = approvals == null;
-            RuleManifest manifest = library.manifest(task);
             pending.addAll(manifest.files());
             var text = new StringBuilder(role == Role.INDEPENDENT
                     ? "本次为独立只读复核。只返回报告，不改文件、不派发任务、不查阅历史判断。\n"
@@ -404,19 +434,14 @@ public final class RuleLoader {
         }
 
         private void add(String reference, String path, String body) throws IOException {
-            // Discovered AGENTS files enter here too. Keep each role's prompt section intact.
-            if (path.endsWith(".md") && !isPrompt(path)) {
-                // Remove the role selector only. Shared requirements and other dependencies can share its line.
-                body = ROLE_LINK.matcher(body).replaceAll("");
+            var document = new Document(path, body, sources.get(path));
+            Parsed parsed = library.parsed.get(document);
+            if (parsed == null) {
+                parsed = document.parse(approvals == null);
+                if (approvals == null) library.parsed.put(document, parsed);
             }
-            require(!body.isBlank(), path + " 缺少有效内容");
-            if (approvals == null) RuleMarkdown.checkPublic(body);
-            documents.put(reference, body);
-            // The package index links to every task, optional releases and an identity template.
-            if (!path.endsWith(".md") || Path.of(path).equals(Path.of("README.md"))) {
-                return;
-            }
-            for (String target : new RuleMarkdown(path, body).links(sources.get(path))) {
+            documents.put(reference, parsed.body());
+            for (String target : parsed.links()) {
                 String[] parts = target.split("#", 2);
                 require(!parts[0].startsWith("/") && parts[0].matches("[\\p{L}\\p{N}_./ -]*"),
                         path + " 包含无效相对路径");
