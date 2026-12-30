@@ -435,6 +435,9 @@ public final class TopicDraw {
 
     private static Result result(Batch batch, String status) {
         if (batch.cutoff().isBlank()) return new Result(batch, "本次没有完整审核记录。" + status);
+        if (batch.pendingCount() == 1 && batch.issues().equals(List.of("T1 " + TopicRecheck.MISSING_VISIT))) {
+            status = "来源网址缺少本轮打开记录，仍需核查。" + status;
+        }
         return new Result(batch, "实际收录 " + batch.cards().size() + " 张。" + status);
     }
 

@@ -14,6 +14,9 @@ import java.util.regex.Pattern;
 
 /** Revisit a single unresolved question. The existing draw ID and the follow-up ID stay distinct. */
 final class TopicRecheck {
+    static final String MISSING_VISIT = "来源网址缺少本轮打开记录";
+    static final String CHECK_SOURCE = "上次缺少来源网址的打开记录。请打开原文，逐项核对后填写实际访问的网址。";
+
     private TopicRecheck() {}
 
     static String prompt(String requestId, Card card) throws IOException {
@@ -30,6 +33,9 @@ final class TopicRecheck {
                 说明上次疑点解决到了哪一步。按主问判断覆盖范围，单列特例和附问的结论与剩余缺口。
                 只返回一个对象，含 cutoff（实际截止日 YYYY-MM-DD）和 candidates（恰一项）。
                 title、question、field 逐字照录，source 写支持本次判定且本轮实际打开的原文完整 URL，不加说明。
+                用网页工具明确打开拟填入 source 的网址。仅出现在检索结果或引用列表里，不算打开原文。
+                若读的是作者稿或预印本，source 填实际打开的版本，期刊链接和版本差异另写在 evidence。
+                若无法读到支持结论的原文，保留 uncertain，并在 condition 中说明还缺什么。
                 若后作已解决原猜想，source 填后作链接，在 evidence 和 freeze 中写明同一版本的链接、定理和覆盖范围。
                 对照多篇文献判重时，在 freeze 明确列出实际解决主问的原文网址。
                 evidence 写页码或定理位置、后作 URL、已核范围、具体推导与差异，记录验算和更正。未查到不能冒充已排除。

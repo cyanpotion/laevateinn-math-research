@@ -155,7 +155,12 @@ class TopicRecheckTest {
         var original = seed();
         var card = original.discards().getFirst();
         var cited = new Sources(List.of(SOURCE + "-other", SOURCE + "?id=2"), List.of(SOURCE));
-        var first = confirmed(preview(card, reply(row("clear", FOUND)), cited), cited);
+        var draw = preview(card, reply(row("clear", FOUND)), cited);
+        assertTrue(draw.preview().contains("检索结果或引用列表"));
+        assertTrue(draw.preview().contains("实际打开的版本"));
+        var first = confirmed(draw, cited);
+        assertTrue(first.selectionSummary().contains("来源网址缺少本轮打开记录"));
+        assertFalse(first.selectionSummary().contains("重合情况待核"));
         assertTrue(first.cards().isEmpty());
         assertEquals(1, first.pendingCount());
         var stillPending = first.discards().getFirst();
@@ -165,7 +170,12 @@ class TopicRecheckTest {
         assertEquals(List.of(stillPending), pool().discards());
         assertThrows(IOException.class, () -> preview(card, reply(row("clear", FOUND)), VISITED));
         String openIssue = "正文只给出偶数阶的推导，附录仍待核对。";
-        var second = confirmed(preview(stillPending, reply(row("uncertain", openIssue)), VISITED), VISITED);
+        var followUp = preview(stillPending, reply(row("uncertain", openIssue)), VISITED);
+        assertTrue(stillPending.condition().startsWith("上次缺少来源网址的打开记录"));
+        assertTrue(followUp.preview().contains(stillPending.condition()));
+        assertTrue(followUp.preview().contains(SOURCE));
+        var second = confirmed(followUp, VISITED);
+        assertFalse(second.discards().getFirst().condition().contains("上次缺少来源网址的打开记录"));
         assertEquals(1, second.pendingCount());
         var latest = second.discards().getFirst();
         assertEquals(List.of(latest), pool().discards());

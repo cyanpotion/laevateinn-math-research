@@ -803,14 +803,15 @@ public final class TopicPool {
             if (pending != null && !withheld.isEmpty()) {
                 var face = withheld.getFirst();
                 String note = face.reason();
-                if (unverifiedClearance) {
-                    note += "\n本轮未取得与原文链接匹配的打开记录。";
+                String condition = face.condition();
+                if (unverifiedClearance && face.pendingReview()) {
+                    condition = TopicRecheck.CHECK_SOURCE + condition;
                     var row = rows.getFirst();
                     String missing = missingReviewData(row, grades.get(row.key()).grade());
                     if (missing != null) note += "\n" + missing;
                 }
                 withheld = List.of(new Card(pending.id(), face.title(), face.question(), face.field(), face.source(),
-                        face.grade(), false, false, "", face.evidence(), note, face.condition(), id));
+                        face.grade(), false, false, "", face.evidence(), note, condition, id));
             }
             Batch batch = new Batch(id, count, focus, cutoff, candidates.size(), accepted, issues, report,
                     weightSnapshot, targets, withheld);
@@ -842,8 +843,8 @@ public final class TopicPool {
             String question = detail(item, "question", "");
             if (key(title).isBlank() || key(question).isBlank()) continue;
             String reason = issue;
-            boolean unresolved = unscoredPending.contains(n);
-            if (unresolved) reason += "\n与前作的重合情况待核";
+            boolean unresolved = unscoredPending.contains(n) || issue.equals("T" + n + " " + TopicRecheck.MISSING_VISIT);
+            if (unscoredPending.contains(n)) reason += "\n与前作的重合情况待核";
             String freeze = freezeReasons.getOrDefault("T" + n, detail(item, "freeze", ""));
             if (!freeze.isEmpty()) reason += "\n冻结理由　" + freeze;
             String review = detail(item, "reason", "");
@@ -896,7 +897,8 @@ public final class TopicPool {
         }
         if (row.overlap().equals("duplicate")) return "与前作重复";
         // Missing review data must not make an unresolved question rescuable as an F card.
-        if (row.overlap().equals("uncertain") || unverifiedClearance) return "与前作的重合情况待核";
+        if (unverifiedClearance) return TopicRecheck.MISSING_VISIT;
+        if (row.overlap().equals("uncertain")) return "与前作的重合情况待核";
         String missing = missingReviewData(row, grade);
         if (missing != null) return missing;
         if (title.isBlank() || question.isBlank()) return "缺少有效题名或问题";
