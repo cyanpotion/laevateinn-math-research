@@ -75,7 +75,7 @@ final class StudioChatAttachmentsTest {
         String proof = "Proof. The path has $n-1$ edges.";
         book.store().saveDraft(id, 0, ArticleSource.write("A path", proof), null);
         book.store().saveDraft(id, 1, "Newer working copy", null);
-        click("library", "book_0", "older");
+        click("library", "book_0", "paper_tools", "manuscript", "older");
         assertEquals("讲解这版稿件", StudioCanvas.chatLabel(room));
         click("chat");
         assertEquals(MANUSCRIPT, attachments.origin());
@@ -91,7 +91,7 @@ final class StudioChatAttachmentsTest {
         assertTrue(prompt.contains(proof));
         assertFalse(prompt.contains("Newer working copy"));
         assertFalse(room.state().toString().contains(proof));
-        click("chat_close", "newer", "chat");
+        click("chat_close", "paper_tools", "newer", "chat");
         assertEquals("Newer working copy", attachments.automatic().text(1));
         assertEquals("A path\n\n" + proof, first.text(1));
         click("chat_attachments", "chat_attach_0");
