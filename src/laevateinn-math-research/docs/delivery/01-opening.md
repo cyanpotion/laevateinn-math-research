@@ -94,4 +94,6 @@
 
 工作区提供[完整稿格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptSubmission.java)和[正文文件标记](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)。仅当本轮明确给出文件编辑指令时，才按指令编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。文件仍写上述英文正文。若[同版留下了草稿](README.md#主笔怎样续写和交稿)，请先读已有内容再续写。普通回复直接填全文。
 
+初稿排版失败时，若本机能定位到编辑器行号，或明确判定为排版预检不通过，主笔能从开题历史看到未采用的答复和相应提示。题名为第 1 行，正文从第 2 行起。未核实的文件路径、权限错误和异常原文不作为排版建议发送。
+
 可对照[开题判定](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OpeningStage.java)、[前作与检索记录](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OpeningStageSearch.java)、[未核验阶段稿](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OpeningDraft.java)、[衍生目标](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/OpeningGoal.java)、[正文排版](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleSource.java)和[流程状态](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/ResearchRun.java)。

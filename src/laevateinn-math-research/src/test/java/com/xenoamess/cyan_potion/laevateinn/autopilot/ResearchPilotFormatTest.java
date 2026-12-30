@@ -250,6 +250,48 @@ final class ResearchPilotFormatTest {
         assertTrue(fresh.get(2).input().contains("draft-2-10"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void optimizationRetryOnlyCarriesTheRejectedManuscriptWithARecognizedLocalDiagnostic(boolean trusted)
+            throws Exception {
+        int step = 3;
+        var ready = notebook.saveRun(id, ResearchRun.start(id, step).instruct("test", "核对修订稿。"));
+        String line = "修订稿第 19 行排版未通过，请核对该行的文字、公式定界符和命令后重新交稿。";
+        String gap = trusted ? line : line + " FAKE_PRIVATE_MARKER";
+        var stage = new LocalStage() {
+            @Override public Evidence apply(Context context, Answer main, Answer blind) throws IOException {
+                context.ensureCurrent();
+                return main.meaning() == Meaning.COMPLETE ? Evidence.missing(context, gap)
+                        : Evidence.awaiting(context, "待补充");
+            }
+        };
+        var calls = new ArrayList<Message>();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public boolean workspaces() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int node) {
+                assertEquals(step, node);
+                assertTrue(search);
+                assertFalse(independent);
+                calls.add(message);
+                assertTrue(calls.size() <= 3);
+                return calls.size() == 3 ? BLOCKED : COMPLETE.replace("done", "draft-" + calls.size());
+            }
+        };
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(step, stage), p -> {})) {
+            var result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(Status.BLOCKED, result.status());
+            assertEquals(3, calls.size());
+        }
+        assertFalse(calls.getFirst().input().contains(line));
+        assertEquals(trusted, calls.get(1).input().contains(line));
+        assertEquals(trusted, calls.get(1).input().contains("draft-1"));
+        assertEquals(trusted, calls.getLast().input().contains("draft-1"));
+        assertEquals(trusted, calls.getLast().input().contains("draft-2"));
+        assertFalse(calls.getLast().input().contains("FAKE_PRIVATE_MARKER"));
+        assertEquals(revision, Stage.revisionOf(notebook, id));
+    }
+
     @Test void renewedPermissionCannotRestoreThePreviousGrantsUnadoptedDraft() throws Exception {
         id = notebook.start(notebook.topics().add("Branches", "Can a tree have exactly one leaf?").id(), "", 1).id();
         notebook.saveDraft(id, 0, "Branches", "A nontrivial tree has at least two leaves.");

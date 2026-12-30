@@ -1263,7 +1263,6 @@ public final class ResearchPilot implements AutoCloseable {
                         && fixed.value().answer().meaning() == StepReport.Meaning.BLOCKED
                         && !StageReply.requestedHold(original.text());
                 response = repairOnlyBlock ? fixed.value().pendingResearch() : fixed.value();
-                if (!repairOnlyBlock) grant.formatRetry = null;
                 raw = repaired(original, fixed.text());
             } catch (FormatRepair.Exhausted failure) {
                 return correction(grant, ctx, request, failure.last, failure.getMessage(), raw.searchSources());
@@ -1328,6 +1327,15 @@ public final class ResearchPilot implements AutoCloseable {
             String repairAdvice = "仅修正格式时工具不可用。请在正常研究轮继续核查，若确需玩家处理，请说明具体障碍。";
             if (resumeTools && (run.step() < 4 || run.step() == 7)) {
                 rememberDraft(grant, run, safeDraft(original.text()), repairAdvice);
+            } else if (run.step() == 3 && !held && !evidence.requiresPlayer() && evidence.receipts().isEmpty()
+                    && evidence.gaps().size() == 1 && ReviewStage.referenceCorrectionNotice(evidence.gaps().getFirst())
+                    && ctx.revision().equals(evidence.revision()) && grant.active() && !ctx.heldReplyOnly()) {
+                // Preserve the actual rejected delivery (including workspace markers), never
+                // raw compiler messages or file paths. FormatRetry checks the next dispatch.
+                ctx.ensureCurrent();
+                rememberDraft(grant, run, safeDraft(raw.text()), evidence.gaps().getFirst());
+            } else {
+                grant.formatRetry = null;
             }
             if (!held && run.step() >= 4 && run.step() <= 6) {
                 // The first page must include the author's concrete next steps even if the local
