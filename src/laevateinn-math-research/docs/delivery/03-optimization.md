@@ -147,4 +147,6 @@
 
 工作区提供[完整稿格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptSubmission.java)和[正文文件标记](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)。仅当本轮明确提供编辑指令且确有新稿时，才在工作区编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。续写前先核对[同版留下的修改](README.md#主笔怎样续写和交稿)和本轮正式稿。保留原稿的同版复核仍直接填写原正文。
 
+修订稿通过交付格式检查后仍需实际编译。本机能定位排版行错或预检问题时，保留当前正式稿，自动在第 3 步继续。同一授权下，稿件、研究规范和玩家指令均未变化时，主笔能看到此前未采用的交付和对应的修正提示。通过工作区交稿时，先读留下的正文和本轮正式稿。不会把任意异常文字、编译器路径或原始日志拼进请求。缺少排版程序、无法确认存档成功等本机故障需先处理，待修稿保存情况以研究记录为准。
+
 可对照[优化派发与归档](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStage.java)、[修订与停止条件](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageProposal.java)、[检索对照](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageSearchReport.java)、[首投核对](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalStage.java)和[步骤回执](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)。
