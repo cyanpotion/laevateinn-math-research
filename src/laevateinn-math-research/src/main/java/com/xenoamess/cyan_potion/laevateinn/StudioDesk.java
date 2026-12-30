@@ -186,7 +186,7 @@ final class StudioDesk {
         c.button("note", "插入指令", 764, 578, 180, 52, true, true);
         String previous;
         if (run.step() == 5 || run.step() == 6) {
-            if (run.step() == 5) activity = reviewActivity(run, activity);
+            activity = reviewActivity(run, activity);
             previous = reviewProgress(run, edition);
         } else {
             previous = proofProgress(run);
@@ -228,11 +228,12 @@ final class StudioDesk {
 
     // Activity arrives separately from the checkpoint. A stale message may still describe proof work.
     static String reviewActivity(ResearchRun run, String activity) {
-        if (run.step() != 5 || run.status() != ResearchRun.Status.PENDING
+        if ((run.step() != 5 && run.step() != 6) || run.status() != ResearchRun.Status.PENDING
                 && run.status() != ResearchRun.Status.READY) return "";
-        String turn = "第 5 步 · 第 " + run.group() + " 组 · 第 " + (run.used() + 1) + " 轮 · ";
+        String turn = "第 " + run.step() + " 步 · 第 " + run.group() + " 组 · 第 " + (run.used() + 1) + " 轮 · ";
         if (!activity.startsWith(turn)) return run.pending() == null ? "等待调度" : "等待本轮活动更新";
-        if (run.pending() == null) return turn + "准备审稿";
+        if (run.pending() == null) return turn + (run.step() == 5 ? "准备审稿" : "准备核验");
+        if (run.step() == 6) return activity;
         return switch (activity.substring(turn.length())) {
             case "独立只读复核与公开检索" -> turn + "独审进行中 · 只读复核与公开检索";
             case "主笔复核审稿意见" -> turn + "主笔正在复核审稿意见";

@@ -217,6 +217,19 @@ final class StudioDeskReviewProgressTest {
                 .withInstructionReceipt(first.pending(), unanswered).extend());
     }
 
+    @Test void citationActivityOnlyDescribesThisTurnAfterARevisedProof() {
+        var ready = ResearchRun.start("paper", 6, 1);
+        var sent = dispatch(ready);
+        String turn = "第 6 步 · 第 1 组 · 第 1 轮 · ";
+        assertEquals("等待本轮活动更新", StudioDesk.reviewActivity(sent, TURN + "主笔复核审稿意见"));
+        assertEquals("等待本轮活动更新", StudioDesk.reviewActivity(sent, turn.replace("1 轮", "2 轮") + "引用盲核"));
+        assertEquals(turn + "准备核验", StudioDesk.reviewActivity(ready, turn + "引用盲核"));
+        for (String phase : List.of("新版补审 · 独立审稿与检索", "引用初核 · 主笔逐条查证",
+                "引用盲核 · 独立查证原文", "引用对照 · 主笔核对两份表")) {
+            assertEquals(turn + phase, StudioDesk.reviewActivity(sent, turn + phase));
+        }
+    }
+
     @Test void activitiesFollowTheCurrentReservationWithoutInventingTheReviewersRole() {
         var ready = reviewed(receipt(Check.REVIEW));
         var sent = ready.dispatch(EDITION, "rules");

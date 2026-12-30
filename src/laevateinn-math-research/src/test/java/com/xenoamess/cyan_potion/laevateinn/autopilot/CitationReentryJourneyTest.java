@@ -151,6 +151,10 @@ final class CitationReentryJourneyTest {
                     6, new ReferenceStage(), 7, new LessonsStage()), progress::accept)) {
                 done = progress.await(pilot.start(ready, 70, Stage.revisionOf(book, id), channel), afterInitial);
             }
+            assertEquals(List.of("新版补审 · 独立审稿与检索", "新版补审 · 主笔复核审稿意见",
+                    "新版补审 · 独立审稿与检索", "新版补审 · 主笔复核审稿意见",
+                    "引用初核 · 主笔逐条查证", "引用盲核 · 独立查证原文", "引用对照 · 主笔核对两份表"),
+                    progress.afterRevision);
             sources.verify();
             assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
             verifyReopened(new Notebook(home, profile), profile, done, afterInitial);
@@ -179,9 +183,15 @@ final class CitationReentryJourneyTest {
     private static final class JourneyProgress {
         private final LinkedBlockingQueue<Optional<Round>> changes = new LinkedBlockingQueue<>();
         private volatile Round current;
+        private boolean revised;
+        private final List<String> afterRevision = new ArrayList<>();
 
         void accept(ResearchPilot.Progress event) {
             var next = new Round(event.step(), event.group(), event.attempt());
+            if (next.equals(new Round(4, 1, 2))) revised = true;
+            if (revised && next.step() == 6 && (event.activity().startsWith("新版补审 · ")
+                    || event.activity().startsWith("引用初核 · ") || event.activity().startsWith("引用盲核 · ")
+                    || event.activity().startsWith("引用对照 · "))) afterRevision.add(event.activity());
             if (next.equals(current)) return;
             current = next;
             changes.add(Optional.of(next));

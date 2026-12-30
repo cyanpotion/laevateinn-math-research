@@ -1012,7 +1012,8 @@ public final class ResearchPilot implements AutoCloseable {
                     }
                 }
                 if (second == null) {
-                    update(ctx, "独立只读复核与公开检索");
+                    update(ctx, policies.supplementary() ? "新版补审 · 独立审稿与检索"
+                            : stage instanceof ReferenceStage ? "引用盲核 · 独立查证原文" : "独立只读复核与公开检索");
                     UUID request = calls.independent();
                     check(ctx, round, grant, policies);
                     Instant started = Instant.now();
@@ -1134,7 +1135,10 @@ public final class ResearchPilot implements AutoCloseable {
             // shares step five's optional lookup, while both independent readers still search.
             boolean search = run.step() == 1 || run.step() == 2 || run.step() == 3
                     || run.step() == 6 && !policies.supplementary();
-            update(ctx, search ? "研究与公开检索" : scorecard ? "主笔复核审稿意见" : "正在研究");
+            if (policies.supplementary()) update(ctx, "新版补审 · 主笔复核审稿意见");
+            else if (stage instanceof ReferenceStage)
+                update(ctx, second == null ? "引用初核 · 主笔逐条查证" : "引用对照 · 主笔核对两份表");
+            else update(ctx, search ? "研究与公开检索" : scorecard ? "主笔复核审稿意见" : "正在研究");
             var request = coordinator.request;
             check(ctx, round, grant, policies);
             Instant started = Instant.now();
