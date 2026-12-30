@@ -373,7 +373,7 @@ final class StudioTimeline {
             case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
             case QUARANTINE -> "版本或指令已变，隔离旧提案";
             case RETRY -> {
-                String failure = ResearchPilot.localFailure(event);
+                String failure = StudioReview.retryNotice(event);
                 if (!failure.isEmpty()) yield failure;
                 yield event.report() != null && event.report().localRetryOnly()
                         ? "本机检查未通过，本轮结果未采纳"
@@ -415,11 +415,15 @@ final class StudioTimeline {
         };
     }
 
-    private record GapSummary(int count, List<String> checks) {}
+    private record GapSummary(int count, List<String> checks, String proof) {
+        GapSummary(int count, List<String> checks) { this(count, checks, ""); }
+    }
 
     private static GapSummary summary(ResearchRun.Event event) {
         var report = event.report();
         if (report == null) return new GapSummary(event.gaps().size(), List.of());
+        String proof = StudioReview.proofRetry(event);
+        if (!proof.isEmpty()) return new GapSummary(1, List.of(), proof);
         var checks = StudioReview.localChecks(event);
         if (!ResearchPilot.localFailure(event).isEmpty()) {
             // The local check stopped before the reply could be judged. Keep the recorded count.
@@ -446,6 +450,10 @@ final class StudioTimeline {
     }
 
     private static void appendGaps(StringBuilder text, GapSummary gaps) {
+        if (!gaps.proof().isEmpty()) {
+            text.append("\n    · ").append(gaps.proof()).append(StudioReview.PROOF_PENDING);
+            return;
+        }
         int shown = 0;
         for (String gap : gaps.checks()) {
             String label = GAP_LABELS.get(gap);

@@ -130,6 +130,11 @@ final class StudioStepChecklist {
 
     private static void appendGaps(StringBuilder out, ResearchRun.Event decision, List<String> gaps, String label) {
         if (gaps.isEmpty()) return;
+        String proof = StudioReview.proofRetry(decision);
+        if (!proof.isEmpty() && gaps.equals(decision.gaps())) {
+            out.append("\n  ").append(proof).append(StudioReview.PROOF_PENDING);
+            return;
+        }
         out.append("\n  ").append(label);
         if (decision == null || decision.action() != ResearchRun.Action.RETRY
                 && decision.action() != ResearchRun.Action.BLOCK) return;

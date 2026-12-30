@@ -112,6 +112,7 @@ final class StudioReview {
             String review = reviewNotice(latest);
             String transport = transportNotice(run);
             if (!transport.isEmpty()) text.append("# 本步未验证。").append(transport).append("。\n");
+            else if (!proofRetry(latest).isEmpty()) text.append("# ").append(PROOF_PENDING).append('\n');
             else if (!review.isEmpty()) text.append("# ").append(review).append("。待核记录可能重叠，不能据此计算论文错误数。\n");
             else text.append("# 本步未验证，还有 ").append(run.gaps().size()).append(" 项待核对。\n");
         }
@@ -763,7 +764,7 @@ final class StudioReview {
     }
 
     static ResearchRun.Event recentReview(ResearchRun run) {
-        if ((run.step() != 5 && run.step() != 6) || run.gaps().isEmpty()) return null;
+        if (run.step() < 4 || run.step() > 6 || run.gaps().isEmpty()) return null;
         for (var event : run.history().reversed()) {
             if (event.step() != run.step() || !event.gaps().equals(run.gaps())) return null;
             switch (event.action()) {
@@ -779,11 +780,27 @@ final class StudioReview {
         return null;
     }
 
+    static final String PROOF_PENDING = "第 4 步尚未通过，本轮未取得完整验收回执。";
+
+    // A local failure gives a location only. Only a recorded objection establishes prior local success.
+    static String proofRetry(ResearchRun.Event event) {
+        if (event == null || event.step() != 4 || event.action() != ResearchRun.Action.RETRY
+                || event.attempt() == null || event.report() == null || event.attempt().step() != 4
+                || event.attempt().group() != event.group()
+                || !event.attempt().revision().equals(event.report().revision())) return "";
+        String failure = ResearchPilot.localFailure(event);
+        return failure.isEmpty() ? ProofStage.previousOpinion(event.report()).replace("上轮", "该轮") : failure;
+    }
+
+    static String retryNotice(ResearchRun.Event event) {
+        return event.step() == 4 ? proofRetry(event) : ResearchPilot.localFailure(event);
+    }
+
     private static String roundResult(ResearchRun.Event event) {
         var report = event.report();
         if (report == null) return "缺少本轮报告，请核对研究记录";
         if (ResearchPilot.missingSourceRetry(event)) return "缺少可核对的网页检索来源，意见未采用";
-        String failure = ResearchPilot.localFailure(event);
+        String failure = retryNotice(event);
         if (!failure.isEmpty()) return failure;
         String verdict = switch (report.meaning()) {
             case COMPLETE -> "答复称已完成，验收条件不足";
@@ -857,7 +874,7 @@ final class StudioReview {
                 text.append("# 稿件或规范已变化，上轮证据需重新核对。\n");
                 return;
             }
-            String failure = ResearchPilot.localFailure(event);
+            String failure = retryNotice(event);
             if (!failure.isEmpty()) {
                 // The current group already shows this diagnosis in its list of attempts.
                 if (event.group() != run.group()) text.append("# 上轮记录 · ").append(failure).append('\n');
