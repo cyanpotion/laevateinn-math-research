@@ -33,6 +33,8 @@ JBIG2 = "jbig2-imageio-3.0.3.jar"
 JBIG2_SHA256 = "c80110fda57128563d3d0656bff78da8bf35a934cf54edfa10e8b76fc6389929"
 ZXING = "core-3.5.1.jar"
 ZXING_LICENSE_SHA256 = "88077f197552f77cf89f8af63b587d4cba3f0cc8311d2731ca1b91e1c7ebcc08"
+AUTOLINK = "autolink-0.11.0.jar"
+AUTOLINK_LICENSE_SHA256 = "2d7b0f54def673747d75e8399c26f313ac1ee3e00dc86d2c488ebd0b790bb022"
 MAIN = "com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays"
 FONT = "engine/cyan_potion/resources/www/fonts/" + prepare_font.NAME
 WORKSPACE_FONT = "engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"
@@ -106,7 +108,7 @@ def digest(file):
 
 LWJGL_INDEX = "licenses/lwjgl/SOURCES.json"
 LWJGL_SHA256 = "9616da16e09004368edb9bceaa25f1d0b4de704733049351be7fedc308e197da"
-SUPPLEMENTAL_SHA256 = "c23371e787eeef1fa1f5cdd2f783eac6814706f8ca466993f6e1caf617cc34c5"
+SUPPLEMENTAL_SHA256 = "3815263dabf24ea898cc2e34a5c416a609c48924a08237cc2f9118c1c1f2b1d3"
 OPENAL_SOURCE = "OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz"
 OPENAL_CACHE = prepare_font.ROOT / "runtimes/openal-soft-1.25.2" / OPENAL_SOURCE
 
@@ -411,6 +413,8 @@ def dependency_notices(stage, artifacts):
                 raise ValueError(f"Empty dependency notice: {license_file}")
         if name == ZXING and digest(target / license_file) != ZXING_LICENSE_SHA256:
             raise ValueError("Unexpected ZXing NOTICE or LICENSE.")
+        if name == AUTOLINK and digest(target / license_file) != AUTOLINK_LICENSE_SHA256:
+            raise ValueError("Unexpected autolink LICENSE.")
         files = [license_file, sources.name, "SOURCES.md", "SOURCES.tsv"]
         if name == "commonx-0.13.1.jar":
             for java, expected in COMMONX_JAVA9.items():
@@ -454,7 +458,9 @@ def supplemental_notices(stage, licenses):
             prefix = jar.lower().rsplit("-", 1)[0] + "-"
             # These sibling artifacts do not bundle the same third-party components.
             siblings = {"pdfbox-io-3.0.8.jar", "groovy-jsr223-4.0.33.jar"}
-            matches = [name for name in licenses if name.lower().startswith(prefix) and name not in siblings]
+            # CommonMark's core and reviewed extensions share the commonmark- prefix.
+            matches = [name for name in licenses if name.lower().startswith(prefix)
+                       and name not in siblings and (name == jar or name not in record["jars"])]
             if matches != [jar] or digest(stage / "lib" / jar) != expected:
                 raise ValueError(f"Missing or changed supplemental dependency: {jar}")
             if not set(record["existing"]).issubset(licenses[jar].split(", ")):
@@ -554,6 +560,8 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
     # ZXing Core contains no standalone notice. Its binary and source digests are checked in dependency_notices.
     if ZXING not in supplemental:
         raise ValueError(f"Expected ZXing {ZXING}. Rebuild target/runtime-classpath.txt with runtime dependencies.")
+    if AUTOLINK not in supplemental:
+        raise ValueError(f"Missing {AUTOLINK}. Rebuild target/runtime-classpath.txt with runtime dependencies.")
     for artifact in ("base", "engine-mcp"):
         if f"{artifact}-{version}.jar".lower() not in seen:
             raise ValueError("Game and Cyan Potion jars must come from the same build version.")

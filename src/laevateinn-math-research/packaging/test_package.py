@@ -888,7 +888,8 @@ class PackageTest(unittest.TestCase):
     def test_supplemental_notices_are_pinned_and_in_both_release_inventories(self):
         source = package.HERE / "supplemental-licenses"
         catalog = json.loads((source / "SOURCES.json").read_bytes())
-        self.assertEqual({"groovy", "jbig2", "joml", "jxinput", "stax2-api", "unicode", "woodstox-core"}, set(catalog))
+        self.assertEqual({"commonmark", "groovy", "jbig2", "joml", "jxinput", "stax2-api", "unicode", "woodstox-core"},
+                         set(catalog))
         prefix = "licenses/supplemental/"
         expected = {prefix + "SOURCES.json": package.SUPPLEMENTAL_SHA256}
         siblings = ("pdfbox-io-3.0.8.jar", "groovy-jsr223-4.0.33.jar")
@@ -896,6 +897,7 @@ class PackageTest(unittest.TestCase):
         locations = {jar: package.license_locations(Path(jar), embedded) for jar in siblings}
         for artifact, record in catalog.items():
             entries = {
+                "commonmark": ["META-INF/LICENSE.txt"],
                 "groovy": [*embedded, "META-INF/licenses/antlr4-license.txt", "META-INF/licenses/asm-license.txt"],
                 "jbig2": embedded, "joml": [], "jxinput": [], "unicode": embedded,
             }.get(artifact, ["META-INF/LICENSE"])
@@ -950,7 +952,8 @@ class PackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing or changed supplemental dependency"):
             package.supplemental_notices(altered, locations)
 
-        for extra in ("groovy-4.0.34.jar", "jxinput-1.0.2.jar", "jbig2-imageio-3.0.4.jar"):
+        for extra in ("commonmark-0.23.0.jar", "commonmark-ext-task-list-items-0.23.0.jar",
+                      "groovy-4.0.34.jar", "jxinput-1.0.2.jar", "jbig2-imageio-3.0.4.jar"):
             with self.assertRaisesRegex(ValueError, "Missing or changed supplemental dependency"):
                 stage_notices(self.root / extra, {**locations, extra: "jar!/META-INF/LICENSE"})
 

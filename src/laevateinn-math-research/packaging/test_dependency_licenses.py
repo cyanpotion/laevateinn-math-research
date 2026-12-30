@@ -43,6 +43,7 @@ class DependencyLicenseTest(unittest.TestCase):
 
     def test_source_coordinates_and_notices(self):
         markers = {
+            "autolink": ("The MIT License (MIT)", "Copyright (c) 2015 Robin Stocker"),
             "commonx": ('"CLASSPATH" EXCEPTION TO THE GPL', "Version 2, June 1991"),
             "core": ("NOTICES FOR BARCODE4J", "Copyright 2002-2010 Jeremias Märki", "Apache License",
                      "Version 2.0, January 2004", "jai-imageio"),
@@ -82,6 +83,31 @@ class DependencyLicenseTest(unittest.TestCase):
                         self.assertIn(marker, text)
         self.assertCountEqual(markers.keys(), artifacts)
         self.assertEqual({p.name for p in DIRECTORY.glob("*.txt")}, notices)
+
+    def test_commonmark_extensions_and_autolink_match_the_release_catalogs(self):
+        pom = ElementTree.parse(package.GAME / "pom.xml")
+        dependencies = {(d.findtext("{*}groupId"), d.findtext("{*}artifactId")): d.findtext("{*}version")
+                        for d in pom.findall("./{*}dependencies/{*}dependency")
+                        if d.findtext("{*}scope", "compile") == "compile"}
+        version = pom.findtext("./{*}properties/{*}commonmark.version")
+        self.assertEqual("0.24.0", version)
+        names = {"commonmark", "commonmark-ext-gfm-tables", "commonmark-ext-gfm-strikethrough",
+                 "commonmark-ext-autolink", "commonmark-ext-task-list-items"}
+        for name in names:
+            self.assertEqual("${commonmark.version}", dependencies["org.commonmark", name])
+        source = package.HERE / "supplemental-licenses"
+        group = json.loads((source / "SOURCES.json").read_bytes())["commonmark"]
+        self.assertEqual({f"{name}-{version}.jar" for name in names}, set(group["jars"]))
+        self.assertEqual(["jar!/META-INF/LICENSE.txt"], group["existing"])
+        self.assertIn("Copyright (c) 2015, Robin Stocker", (source / "commonmark/LICENSE.txt").read_text("utf-8"))
+        self.assertIn("Copyright (c) 2015, Atlassian Pty Ltd", (source / "commonmark/PROVENANCE.txt").read_text("utf-8"))
+        autolink = dependencies["org.nibor.autolink", "autolink"]
+        self.assertEqual(package.AUTOLINK, f"autolink-{autolink}.jar")
+        with (DIRECTORY / "SOURCES.tsv").open(encoding="utf-8", newline="") as table:
+            row = next(row for row in csv.DictReader(table, delimiter="\t") if row["jar"] == package.AUTOLINK)
+        self.assertEqual("https://repo.maven.apache.org/maven2/org/nibor/autolink/autolink/0.11.0/autolink-0.11.0-sources.jar",
+                         row["source_url"])
+        self.assertEqual(package.AUTOLINK_LICENSE_SHA256, package.digest(DIRECTORY / row["license"]))
 
     def test_zxing_version_and_unmodified_release_notices(self):
         pom = ElementTree.parse(package.GAME / "pom.xml")

@@ -1,4 +1,5 @@
 jar	sha256	source_sha256	source_url	license
+autolink-0.11.0.jar	39c6588948ab31b98ab1fea4a6abab37243f387cb48cb50ae599410effb70038	08db5e7510f752de55fd91c05e7a3199f6789633dc423ce313bd3f71eebdf9cf	https://repo.maven.apache.org/maven2/org/nibor/autolink/autolink/0.11.0/autolink-0.11.0-sources.jar	autolink-LICENSE.txt
 commonx-0.13.1.jar	743da653359d479d7bf92c5d357a856db2b7e8792a60789608f4ad44404abf3d	519b8ea721e015521b11dccdfab9575ed19c4591622a855303e01e329430e484	https://repo.maven.apache.org/maven2/com/xenoamess/commonx/0.13.1/commonx-0.13.1-sources.jar	commonx-LICENSE.txt
 core-3.5.1.jar	1ba7c0fbb6c267e2fb74e1497d855adae633ccc98edc8c75163aa64bc08e3059	57cd4543bfb94f301800b8b28d37b91194fa38ee3d87c10d412d49d522a37965	https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.1/core-3.5.1-sources.jar	zxing-core-LICENSE.txt
 dom4j-2.1.3.jar	549f3007c6290f6a901e57d1d331b4ed0e6bf7384f78bf10316ffceeca834de6	ef7d0edcaddc940b2845eba2d9aef9e4ac6749ff8f86ee7ceb62e17f90aceac7	https://repo.maven.apache.org/maven2/org/dom4j/dom4j/2.1.3/dom4j-2.1.3-sources.jar	dom4j-LICENSE.txt

@@ -1,0 +1,47 @@
+CommonMark Java 0.24.0
+======================
+
+These five JARs implement Markdown parsing, tables, strikethrough,
+automatic links and task list items in the desktop release.
+
+Project release tag: commonmark-parent-0.24.0
+https://github.com/commonmark/commonmark-java/tree/9a395abec74f96b48cfd45f681507b72dc31d9c4
+https://repo.maven.apache.org/maven2/org/commonmark/commonmark-parent/0.24.0/commonmark-parent-0.24.0.pom
+
+The project and the five modules carry BSD-2-Clause terms with different
+copyright lines. Both notices are preserved.
+
+Project LICENSE.txt (this directory)
+Copyright (c) 2015, Robin Stocker
+https://raw.githubusercontent.com/commonmark/commonmark-java/9a395abec74f96b48cfd45f681507b72dc31d9c4/LICENSE.txt
+SHA-256 db0ca9fbe898f07ba8a637e6f7b53ce7f8669c67673a8edcf30562e62935e8bb
+
+META-INF/LICENSE.txt (inside each unmodified JAR)
+Copyright (c) 2015, Atlassian Pty Ltd
+SHA-256 11cfcf6da0142fb1971c1f40f5924ddded14454e2793d7f1dd87c9f4abe42dfd
+
+Runtime JARs
+------------
+
+lib/commonmark-ext-autolink-0.24.0.jar
+https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-autolink/0.24.0/commonmark-ext-autolink-0.24.0.jar
+SHA-256 013ba4f3ba4850a1de35935d1501587c518f764331d279805da33473e79f5f33
+
+lib/commonmark-ext-gfm-strikethrough-0.24.0.jar
+https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-gfm-strikethrough/0.24.0/commonmark-ext-gfm-strikethrough-0.24.0.jar
+SHA-256 7385cb637f04dc4cbda4ddca9c2fcd2af7ac536a50e4c8d2c77f4748bb14bf41
+
+lib/commonmark-ext-gfm-tables-0.24.0.jar
+https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-gfm-tables/0.24.0/commonmark-ext-gfm-tables-0.24.0.jar
+SHA-256 b54dc332f931e6d07c2766144c087b08f3693677e368151a67020b4e95bb4b99
+
+lib/commonmark-ext-task-list-items-0.24.0.jar
+https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-task-list-items/0.24.0/commonmark-ext-task-list-items-0.24.0.jar
+SHA-256 9705b53140c68f63136f183e6c90c834e376ae0780e84800f9ec2ea49ecab984
+
+lib/commonmark-0.24.0.jar
+https://repo.maven.apache.org/maven2/org/commonmark/commonmark/0.24.0/commonmark-0.24.0.jar
+SHA-256 679338e0b7fc15c02d275d598654b01a149893bc28a87992e90123c8d06af25b
+
+The autolink extension also uses org.nibor.autolink:autolink:0.11.0.
+See licenses/dependencies/SOURCES.md and autolink-LICENSE.txt.

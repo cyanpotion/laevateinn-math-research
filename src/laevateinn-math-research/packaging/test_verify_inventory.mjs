@@ -35,6 +35,19 @@ test('requires the indexed license and sources even when omitted from disk and S
 const lwjglIndex = 'licenses/lwjgl/SOURCES.json';
 const catalogBytes = await readFile(new URL(lwjglIndex, import.meta.url));
 const lwjgl = JSON.parse(catalogBytes);
+const dependencyTable = 'licenses/dependencies/SOURCES.tsv';
+const dependencyCatalog = await readFile(new URL(dependencyTable, import.meta.url), 'utf8');
+
+async function externalFiles(jar) {
+  const [, binaryHash, sourceHash, url, license] = dependencyCatalog.split(/\r?\n/)
+    .find(line => line.startsWith(jar + '\t')).split('\t');
+  const text = 'licenses/dependencies/' + license;
+  const licenseHash = createHash('sha256').update(await readFile(new URL(text, import.meta.url))).digest('hex');
+  return [['lib/' + jar, binaryHash], ['licenses/dependencies/' + url.split('/').at(-1), sourceHash], [text, licenseHash]];
+}
+
+const autolinkFiles = await externalFiles('autolink-0.11.0.jar');
+const externalRows = entries => entries.map(([name, hash]) => hash + '  ' + name + '\n').join('');
 const extra = 'lib/sample.jar';
 const journalRules = ['math_research_public/docs/research/JOURNAL_POOL.md',
   'math_research_public/docs/research/TOPIC_SELECTION.md'];
@@ -158,11 +171,13 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
     const catalog = 'licenses/supplemental/SOURCES.json';
-    assert.deepEqual(Object.keys(supplemental).sort(), ['groovy', 'jbig2', 'joml', 'jxinput', 'stax2-api', 'unicode', 'woodstox-core']);
+    assert.deepEqual(Object.keys(supplemental).sort(),
+      ['commonmark', 'groovy', 'jbig2', 'joml', 'jxinput', 'stax2-api', 'unicode', 'woodstox-core']);
     assert.deepEqual(Object.keys(supplemental.unicode.jars).sort(), ['fontbox-3.0.8.jar', 'pdfbox-3.0.8.jar']);
     const records = Object.entries(supplemental).flatMap(([name, group]) =>
       Object.entries(group.jars).map(([jar, sha256]) => [name, { ...group, jar, sha256 }]));
     const manifest = sums + row('lib/pdfbox-io-3.0.8.jar') + '\n' + row('lib/groovy-jsr223-4.0.33.jar') + '\n'
+      + externalRows(autolinkFiles)
       + records.map(([, { jar, sha256 }]) => sha256 + '  lib/' + jar + '\n').join('');
     const reject = async (text, error) => {
       await writeFile(join(source, 'SHA256SUMS'), text);
@@ -170,6 +185,8 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     };
     // A complete manifest reaches the disk check without needing the runtime binaries.
     await reject(manifest, /Missing release file/);
+    await reject(manifest.replace(externalRows(autolinkFiles), ''), /Missing required release file: lib\/autolink-/);
+    await reject(manifest + row('lib/commonmark-ext-task-list-items-0.23.0.jar'), /Unreviewed supplemental dependency/);
     for (const jar of ['joml-0.0.jar', 'groovy-4.0.34.jar', 'JXInput-1.0.2.jar', 'jbig2-imageio-3.0.4.jar']) {
       await reject(manifest + row('lib/' + jar), /Unreviewed supplemental dependency/);
     }
@@ -200,19 +217,14 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     }
   });
 
-  test(platform + ' pins ZXing Core, its sources and both upstream texts', async t => {
+  for (const [component, entries, other] of [
+    ['ZXing', await externalFiles('core-3.5.1.jar'), 'lib/core-3.5.0.jar'],
+    ['autolink', autolinkFiles, 'lib/autolink-0.10.0.jar'],
+  ]) test(platform + ' pins ' + component + ', sources and upstream notices', async t => {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
-    const table = 'licenses/dependencies/SOURCES.tsv';
-    const catalog = await readFile(new URL(table, import.meta.url), 'utf8');
-    const [jar, binaryHash, sourceHash, url, license] = catalog.split(/\r?\n/)
-      .find(line => line.startsWith('core-3.5.1.jar\t')).split('\t');
-    const binary = 'lib/' + jar;
-    const sources = 'licenses/dependencies/' + url.split('/').at(-1);
-    const text = 'licenses/dependencies/' + license;
-    const licenseHash = createHash('sha256').update(await readFile(new URL(text, import.meta.url))).digest('hex');
-    const entries = [[binary, binaryHash], [sources, sourceHash], [text, licenseHash]];
-    const manifest = sums + entries.map(([name, hash]) => hash + '  ' + name + '\n').join('');
+    const [[binary], [sources], [text]] = entries;
+    const manifest = sums + externalRows(entries);
     const reject = async (input, error) => {
       await writeFile(join(source, 'SHA256SUMS'), input);
       await assert.rejects(verifyInventory(source, platform), error);
@@ -220,17 +232,18 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     await reject(manifest, /Missing release file/);
     for (const [name, hash] of entries) {
       await reject(manifest.replace(hash + '  ' + name + '\n', ''), { message: 'Missing required release file: ' + name });
-      await reject(manifest.replace(hash + '  ' + name, row(name)), /Changed ZXing file/);
-      await assert.rejects(verifyInventory(source, platform, true), /Changed ZXing file/);
+      const changed = new RegExp('Changed ' + component + ' file');
+      await reject(manifest.replace(hash + '  ' + name, row(name)), changed);
+      await assert.rejects(verifyInventory(source, platform, true), changed);
     }
-    await reject(manifest + row('lib/core-3.5.0.jar'), /Unreviewed ZXing file/);
-    const notices = [text, sources, 'licenses/dependencies/SOURCES.md', table];
+    await reject(manifest + row(other), new RegExp('Unreviewed ' + component + ' file'));
+    const notices = [text, sources, 'licenses/dependencies/SOURCES.md', dependencyTable];
     const inventory = new Set([binary, ...notices]);
     const index = paths => 'jar\tlicense or notice\n' + binary + '\t' + paths.join(', ') + '\n';
     checkDependencyInventory(index(notices), inventory);
     for (const missing of notices) {
       assert.throws(() => checkDependencyInventory(index(notices.filter(name => name !== missing)), inventory),
-        { message: 'Missing ZXing dependency notice: ' + missing });
+        { message: 'Missing ' + component + ' dependency notice: ' + missing });
     }
   });
 

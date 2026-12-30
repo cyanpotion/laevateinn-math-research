@@ -23,7 +23,7 @@ for (const group of Object.values(lwjgl.notices)) {
   for (const [path, record] of Object.entries(group)) lwjglFiles.set(path, record.sha256);
 }
 const supplementalIndex = 'licenses/supplemental/SOURCES.json';
-const supplementalSha256 = 'c23371e787eeef1fa1f5cdd2f783eac6814706f8ca466993f6e1caf617cc34c5';
+const supplementalSha256 = '3815263dabf24ea898cc2e34a5c416a609c48924a08237cc2f9118c1c1f2b1d3';
 const supplementalBytes = await readFile(new URL('supplemental-licenses/SOURCES.json', import.meta.url));
 assert.equal(createHash('sha256').update(supplementalBytes).digest('hex'), supplementalSha256,
   'Unexpected supplemental license catalog');
@@ -68,6 +68,14 @@ const zxingFiles = new Map([
   [zxingJar, '1ba7c0fbb6c267e2fb74e1497d855adae633ccc98edc8c75163aa64bc08e3059'],
   [zxingSource, '57cd4543bfb94f301800b8b28d37b91194fa38ee3d87c10d412d49d522a37965'],
   [zxingLicense, '88077f197552f77cf89f8af63b587d4cba3f0cc8311d2731ca1b91e1c7ebcc08'],
+]);
+const autolinkJar = 'lib/autolink-0.11.0.jar';
+const autolinkSource = 'licenses/dependencies/autolink-0.11.0-sources.jar';
+const autolinkLicense = 'licenses/dependencies/autolink-LICENSE.txt';
+const autolinkFiles = new Map([
+  [autolinkJar, '39c6588948ab31b98ab1fea4a6abab37243f387cb48cb50ae599410effb70038'],
+  [autolinkSource, '08db5e7510f752de55fd91c05e7a3199f6789633dc423ce313bd3f71eebdf9cf'],
+  [autolinkLicense, '2d7b0f54def673747d75e8399c26f313ac1ee3e00dc86d2c488ebd0b790bb022'],
 ]);
 // package.py adds these notices to both platforms independently of the official runtime archive.
 const codexRustNotices = ['RUST-NOTICES.txt', 'RUST-SOURCES.tsv', 'GIT-SOURCES.tsv'];
@@ -209,6 +217,13 @@ function parseInventory(text, platform, legacy) {
       assert.ok(zxingFiles.has(name), 'Unreviewed ZXing file: ' + name);
       assert.equal(hash, zxingFiles.get(name), 'Changed ZXing file: ' + name);
     }
+    if (!legacy && (key.startsWith('lib/base-') || key.startsWith('lib/commonmark-') || autolinkFiles.has(name))) {
+      for (const path of autolinkFiles.keys()) required.add(path);
+    }
+    if (!legacy && /^(?:lib|licenses\/dependencies)\/autolink-/i.test(name)) {
+      assert.ok(autolinkFiles.has(name), 'Unreviewed autolink file: ' + name);
+      assert.equal(hash, autolinkFiles.get(name), 'Changed autolink file: ' + name);
+    }
     if (!legacy && name.startsWith('lib/')) {
       if (!siblings.has(name) && supplementalPrefixes.some(prefix => key.startsWith(prefix))) {
         assert.ok(supplementalJars.has(name), 'Unreviewed supplemental dependency: ' + name);
@@ -280,6 +295,11 @@ export function checkDependencyInventory(index, inventory, legacy = false) {
     const fields = row.split('\t');
     assert.ok(fields.length === 2 && fields[1] && jars.delete(fields[0]), 'Unexpected dependency index entry');
     const locations = fields[1].split(', ');
+    if (fields[0] === autolinkJar) {
+      for (const notice of [autolinkSource, autolinkLicense, 'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv']) {
+        assert.ok(locations.includes(notice), 'Missing autolink dependency notice: ' + notice);
+      }
+    }
     if (fields[0] === zxingJar) {
       for (const notice of [zxingSource, zxingLicense, 'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv']) {
         assert.ok(locations.includes(notice), 'Missing ZXing dependency notice: ' + notice);
