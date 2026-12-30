@@ -176,9 +176,16 @@ public final class ResearchSupplement {
     public String sha256() { return sha256; }
     public String description() { return description; }
 
-    private static void check(String text) throws IOException {
+    static void check(String text) throws IOException {
         OutboundMaterial.check(text, true);
         if (PRIVATE.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)).find()) throw new IOException();
+    }
+
+    static String checkName(String name) throws IOException {
+        String normalized = Normalizer.normalize(name, Normalizer.Form.NFKC);
+        if (INVALID_NAME.matcher(normalized).find()) throw new IOException();
+        check(name);
+        return normalized;
     }
 
     private static void addData(Map<String, byte[]> files, List<Path> data, Path collection,
@@ -187,10 +194,7 @@ public final class ResearchSupplement {
         for (Path item : data) {
             Path file = item.toAbsolutePath();
             String name = file.getFileName().toString();
-            String normalized = Normalizer.normalize(name, Normalizer.Form.NFKC);
-            if (INVALID_NAME.matcher(normalized).find() || name.getBytes(UTF_8).length > 255
-                    || !names.add(normalized)) throw new IOException();
-            check(name);
+            if (name.getBytes(UTF_8).length > 255 || !names.add(checkName(name))) throw new IOException();
             // Working trees also hold private workflow, chat and audit records.
             if (file.startsWith(collection)) {
                 var relative = collection.relativize(file);
@@ -201,7 +205,7 @@ public final class ResearchSupplement {
             // The embedded PDF has binary streams. Bind the structural check to the exact
             // selected bytes, even if the file is changed before the archive is inspected.
             if (RebuiltAttachment.recognizes(bytes)) rebuilds.put(file, digest(bytes));
-            else check(new String(bytes, UTF_8));
+            else SupplementArchive.check(name, bytes);
             files.put("data/" + name, bytes);
         }
     }
