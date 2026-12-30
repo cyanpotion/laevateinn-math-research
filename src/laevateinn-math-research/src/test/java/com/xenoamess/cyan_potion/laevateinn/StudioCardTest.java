@@ -249,6 +249,7 @@ class StudioCardTest {
             assertEquals("DESK", session.state().get("screen").asText());
             String original = session.paper.id();
             press(session, "pool");
+            press(session, "deck_row_0");
             press(session, "card_detail");
             press(session, "start");
             assertEquals(original, session.paper.id());

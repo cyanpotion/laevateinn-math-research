@@ -46,10 +46,18 @@ final class StudioCommandsTest {
             session.execute("press", JSON.createObjectNode().put("id", "pool"));
             var pool = session.state();
             assertEquals("POOL", pool.path("screen").asText());
+            assertTrue(pool.required("deckOpen").asBoolean());
+            assertEquals(0, pool.required("deckCount").asInt());
+            for (String id : List.of("deck_open", "deck_draw", "draw_pool_back", "deck_row_", "card_detail", "card_close")) {
+                assertTrue(commands.get("press").contains(id), id);
+            }
+            assertFalse(commands.get("press").contains("deck_back"));
             assertFalse(pool.path("trash").booleanValue());
             assertTrue(commands.get("add_topic").contains("state.screen=" + pool.get("screen").asText()));
             assertTrue(commands.get("add_topic").contains("state.trash=" + pool.get("trash").asBoolean()));
             session.execute("add_topic", topic);
+            assertFalse(session.state().required("deckOpen").asBoolean());
+            assertEquals("Test topic", session.cards.get(session.selected).title());
             session.execute("press", JSON.createObjectNode().put("id", "start"));
             var desk = session.state();
             assertEquals(0, desk.get("edition").intValue());
@@ -237,8 +245,9 @@ final class StudioCommandsTest {
     @Test void keyAndControlNamesAreExact() {
         var arg = JSON.createObjectNode();
         var keys = schema("ui_key", "key").get("enum");
-        assertEquals(34, keys.size());
-        for (String key : List.of("HOME", "END", "PAGE_UP", "PAGE_DOWN")) {
+        assertEquals(36, keys.size());
+        for (String key : List.of("HOME", "END", "PAGE_UP", "PAGE_DOWN", "ZOOM_IN", "ZOOM_OUT")) {
+            assertTrue(keys.valueStream().anyMatch(it -> key.equals(it.asText())), key);
             StudioCommands.check("ui_key", arg.put("key", key));
         }
         for (JsonNode key : keys) StudioCommands.check("ui_key", arg.set("key", key));

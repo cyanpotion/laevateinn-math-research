@@ -224,6 +224,7 @@ final class StudioCanvas {
                 s.story.paint(this, s.paper != null);
             } else {
                 if (s.screen == ResearchSession.Screen.ROOM) room(s, now);
+                else if (s.drawPoolOpen()) StudioDrawBanner.paint(this, s);
                 else interior(s);
                 navigation(s);
                 dialogue(s);

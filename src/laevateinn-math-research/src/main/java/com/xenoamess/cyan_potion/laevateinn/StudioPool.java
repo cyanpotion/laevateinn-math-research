@@ -41,6 +41,12 @@ final class StudioPool {
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
+        if (s.deckOpen()) {
+            String progress = s.hasDrawResult() ? "查看结果" : s.drawing()
+                    ? s.drawWait.rechecking() ? "查看进度" : "查看抽卡" : "";
+            StudioDeckView.paint(c, s.deck, s.cardSkin, s.progress.isEmpty() && !s.drawing(), progress);
+            return;
+        }
         var queue = s.queue.view();
         if (queue != null) {
             StudioQueueView.paint(c, queue);
@@ -52,6 +58,7 @@ final class StudioPool {
             String title = s.discardCount == 0 ? "未入池题目" : pending == 0 ? "F 废牌"
                     : rejected == 0 ? "待核题目" : "待核题目与 F 废牌";
             c.title(title, 87, 143, 34, INK);
+            c.button("deck_open", "牌库", 568, 110, 103, 40, true, false);
             c.button("discard_view", "回到思维池", 682, 110, 153, 40, false, false);
             String split = pending > 0 && rejected > 0 ? "   ·   待核 " + pending + " 张   ·   F 废牌 " + rejected + " 张" : "";
             c.text("共 " + s.cards.size() + " 张" + split, 89, 183, 18, MUTED);
@@ -192,8 +199,10 @@ final class StudioPool {
         boolean filtered = s.topicFilter.active();
         String count = (filtered ? "匹配 " + s.cards.size() + " 张，共 " : "共 ") + s.poolTotal + " 张";
         if (filtered && s.poolTotal > 9) count = s.cards.size() + " / " + s.poolTotal + " 张";
-        c.text((s.trash ? "垃圾桶" : "选题簿") + "   ·   " + count, 89, 183,
-                filtered || s.poolTotal > 999 ? 15 : 18, filtered ? GOLD : MUTED);
+        c.button("deck_open", "牌库", 87, 159, 86, 34, true, false);
+        if (filtered) count = s.cards.size() + " / " + s.poolTotal + " 张";
+        if (s.trash) count = "垃圾桶 · " + count;
+        excerpt(c.g, count, 183, 183, s.trash ? 214 : 97, 16, 1, filtered ? GOLD : MUTED, false);
         if (!s.trash) {
             String label = discardLabel(s.discardCount, s.pendingReviewCount);
             c.button("discard_view", c.width(label, 12) > 93 ? "待核 / F 废牌" : label,
@@ -225,22 +234,12 @@ final class StudioPool {
             c.lines(status, 223, twoLines ? 229 : 242, 454, 17, 2, INK);
             c.button("draw_view", result ? "查看结果" : recheck ? "查看进度" : "查看抽卡", 698, 214, 121, 43, true, true);
         } else {
+            c.title("选题卡池", 108, 244, 22, INK);
+            c.text("综合池与八个主题池", 221, 242, 17, MUTED);
             if (s.progress.isEmpty() && s.canReadDrawTranscript()) {
-                c.title("联网抽卡", 108, 229, 21, INK);
-                c.text("数学大类二区至四区", 108, 253, 15, MUTED);
-                c.button("draw_transcript", "回看实录", 260, 214, 124, 43, false, true);
-            } else {
-                c.title("联网抽卡", 108, 244, 22, INK);
-                c.text("数学大类二区至四区", 223, 242, 17, MUTED);
+                c.button("draw_transcript", "回看实录", 506, 214, 124, 43, false, true);
             }
-            if (s.progress.isEmpty()) {
-                c.button("draw_1", "单抽", 399, 214, 96, 43, true, true);
-                c.button("draw_10", "十连", 507, 214, 96, 43, true, true);
-                c.button("draw_30", "三十连", 615, 214, 96, 43, true, true);
-                c.button("draw_100", "一百连", 723, 214, 96, 43, true, true);
-            } else {
-                c.lines(s.progress, 453, 242, 362, 17, 1, INK);
-            }
+            c.button("deck_draw", "前往抽卡", 645, 214, 174, 43, true, false);
         }
     }
 

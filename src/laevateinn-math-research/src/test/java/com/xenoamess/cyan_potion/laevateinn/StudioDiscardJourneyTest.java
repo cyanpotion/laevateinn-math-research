@@ -42,9 +42,20 @@ class StudioDiscardJourneyTest {
         }
     }
 
+    private static void deckTab(ResearchSession room, String tab, int count) {
+        var state = room.state();
+        assertEquals("POOL", state.required("screen").asText());
+        assertTrue(state.required("deckOpen").asBoolean());
+        assertEquals(tab, state.required("deckTab").asText());
+        assertEquals(count, state.required("deckCount").asInt());
+        if (count == 0) unavailable(room, "deck_row_0");
+        unavailable(room, "card_detail", "discard_rescue", "start", "queue_add", "trash", "restore");
+    }
+
     private static void discardList(ResearchSession room, int count) {
         var state = room.state();
         assertEquals("POOL", state.path("screen").asText());
+        assertFalse(state.required("deckOpen").asBoolean());
         assertTrue(state.get("discards").booleanValue());
         assertFalse(state.get("trash").booleanValue());
         assertEquals(count, state.get("cards").intValue());
@@ -60,12 +71,24 @@ class StudioDiscardJourneyTest {
     @Test void emptyDiscardListHasNoCardActionsAndReturnsToThePool(@TempDir Path home) throws Exception {
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             press(room, "pool");
+            click(room, "deck_tab_f");
+            deckTab(room, "F", 0);
+            click(room, "deck_tab_pool");
+            deckTab(room, "POOL", 0);
+            assertTrue(room.notebook.topics().cards().isEmpty());
+
+            // An empty deck has no row. Enter the single-card view with a local topic.
+            assertTrue(room.execute("add_topic", JSON.createObjectNode().put("title", "Trees")
+                    .put("question", "How many trees?")).path("ok").asBoolean());
+            var cards = room.notebook.topics().cards();
+            assertEquals(1, cards.size());
             click(room, "discard_view");
             discardList(room, 0);
             unavailable(room, "card_detail", "discard_rescue");
             click(room, "discard_view");
             assertFalse(room.state().get("discards").booleanValue());
-            assertTrue(room.notebook.topics().cards().isEmpty());
+            assertEquals(cards, room.notebook.topics().cards());
+            assertEquals(cards.getFirst(), room.cards.get(room.selected));
             assertEquals(0, room.state().get("papers").intValue());
         }
     }
@@ -78,8 +101,11 @@ class StudioDiscardJourneyTest {
         assertEquals(1, batch.cards().size());
         try (var room = new ResearchSession(home, profile, false)) {
             press(room, "pool");
-            click(room, "discard_view");
+            click(room, "deck_tab_f");
+            deckTab(room, "F", 1);
+            click(room, "deck_row_0");
             discardList(room, 1);
+            assertEquals(rejected, room.cards.get(room.selected));
             assertEquals("F", room.state().get("badge").asText());
             press(room, "card_detail");
             assertEquals("CARD", room.state().get("screen").asText());
@@ -87,6 +113,11 @@ class StudioDiscardJourneyTest {
             unavailable(room, "start", "queue_add");
             press(room, "card_close");
             discardList(room, 1);
+            click(room, "deck_open");
+            deckTab(room, "F", 1);
+            click(room, "deck_row_0");
+            discardList(room, 1);
+            assertEquals(rejected, room.cards.get(room.selected));
             assertEquals(batch.cards(), pool.cards());
 
             press(room, "card_detail");
@@ -97,6 +128,17 @@ class StudioDiscardJourneyTest {
             assertEquals(2, pool.cards().size());
             click(room, "discard_view");
             assertFalse(room.state().get("discards").booleanValue());
+            click(room, "deck_open");
+            click(room, "deck_tab_f");
+            deckTab(room, "F", 0);
+            click(room, "deck_tab_pending");
+            deckTab(room, "PENDING", 0);
+            click(room, "deck_tab_trash");
+            deckTab(room, "TRASH", 0);
+            click(room, "deck_tab_pool");
+            deckTab(room, "POOL", 2);
+            click(room, "deck_row_0");
+            assertEquals(rejected, room.cards.get(room.selected));
             assertTrue(room.execute("filter_topics", JSON.createObjectNode().put("conditions", "评级=F"))
                     .path("ok").asBoolean());
             assertTrue(room.state().get("poolFiltered").booleanValue());

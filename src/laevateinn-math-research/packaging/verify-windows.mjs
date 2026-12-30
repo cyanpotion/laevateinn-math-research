@@ -293,17 +293,48 @@ async function checkSkinGallery(client, cards, preview, view = 'a', capture) {
   return tiles;
 }
 
+async function checkDeck(client, count, tab = 'ALL') {
+  const state = await client.state();
+  assert.equal(state.screen, 'POOL');
+  assert.equal(state.deckOpen, true);
+  assert.equal(state.drawPoolOpen, false);
+  assert.equal(state.deckTab, tab);
+  assert.equal(state.deckCount, count);
+  assert.equal(state.deckPage, 1);
+  assert.equal(state.deckFiltered, false);
+  assert.equal(state.controls.filter(c => c.id.startsWith('deck_row_')).length, count);
+  assert.ok(!state.controls.some(c => c.id === 'weights' || /^draw_\d+$/.test(c.id)));
+  return state;
+}
+
+async function checkDrawPage(client) {
+  await checkDeck(client, 0);
+  await press(client, 'deck_draw');
+  const draw = await client.state();
+  assert.equal(draw.screen, 'POOL');
+  assert.equal(draw.drawPoolOpen, true);
+  assert.equal(draw.drawPool, 'MIXED');
+  assert.equal(draw.deckOpen, false);
+  for (const id of ['draw_1', 'draw_10', 'draw_30', 'draw_100', 'weights']) {
+    await rejectDesktopAction(client, draw, id);
+  }
+  await client.screenshot(join(run, 'draw-pool.png'));
+  await press(client, 'draw_pool_back');
+  const deck = await checkDeck(client, 0);
+  assert.equal(deck.drawing, false);
+  assert.equal(deck.revealing, false);
+}
+
 async function checkSkinCancellation(client) {
   await press(client, 'card_skins');
   await checkSkinGallery(client, 0, 'campus', 'a', 'all');
   await press(client, 'skin_pick_orbit');
   await checkSkinGallery(client, 0, 'orbit');
   await press(client, 'skin_cancel');
-  const pool = await client.state();
-  assert.equal(pool.screen, 'POOL');
+  const pool = await checkDeck(client, 0);
   assert.equal(pool.cardSkin, 'campus');
   assert.equal(pool.cards, 0);
-  assert.equal(pool.controls.find(c => c.id === 'discard_view')?.nativeOnly, false);
+  assert.equal(pool.controls.find(c => c.id === 'deck_tab_f')?.nativeOnly, false);
   assert.equal(pool.skinPreview, undefined);
   assert.equal(pool.skinView, undefined);
   await assert.rejects(readFile(join(profile, 'studio', 'card-skin.txt')), { code: 'ENOENT' });
@@ -326,20 +357,20 @@ async function applyFoldedSkin(client) {
 }
 
 async function checkEmptyDiscards(client) {
-  await click(client, 'discard_view');
-  const empty = await client.state();
-  assert.equal(empty.screen, 'POOL');
-  assert.equal(empty.discards, true);
+  await checkDeck(client, 1);
+  await click(client, 'deck_tab_f');
+  const empty = await checkDeck(client, 0, 'F');
   assert.equal(empty.trash, false);
   assert.equal(empty.cardSkin, 'folded');
-  assert.equal(empty.poolTotal, 0);
-  assert.equal(empty.cards, 0);
-  assert.equal(empty.badge, undefined);
+  assert.equal(empty.cards, 1);
+  assert.equal(empty.badge, 'X');
   for (const id of ['discard_rescue', 'start', 'card_detail']) {
     assert.ok(!empty.controls.some(c => c.id === id), id + ' available for an empty discard list');
   }
   await client.screenshot(join(run, 'discard-empty.png'));
-  await click(client, 'discard_view');
+  await click(client, 'deck_tab_pool');
+  await checkDeck(client, 1, 'POOL');
+  await press(client, 'deck_row_0');
   // checkManualCard verifies the original card and skin immediately after returning.
 }
 
@@ -347,6 +378,8 @@ async function checkManualCard(client, tag, papers) {
   async function check(screen) {
     const state = await client.state();
     assert.equal(state.screen, screen);
+    assert.equal(state.deckOpen, false);
+    assert.equal(state.drawPoolOpen, false);
     assert.equal(state.discards, false);
     assert.equal(state.trash, false);
     assert.equal(state.badge, 'X');
@@ -435,8 +468,11 @@ async function firstVisit(client, state) {
   assert.equal((await client.state()).screen, 'RESOURCES');
   await client.screenshot(join(run, 'resources.png'));
   await press(client, 'pool');
+  await checkDrawPage(client);
   await checkSkinCancellation(client);
   assert.equal((await client.command('add_topic', { title: '棋盘上的三行', question: '每行四格，共有几格？' })).ok, true);
+  assert.equal((await client.state()).deckOpen, false);
+  await press(client, 'deck_open');
   await applyFoldedSkin(client);
   await checkEmptyDiscards(client);
   await checkManualCard(client, 'first', 0);
@@ -455,9 +491,10 @@ async function firstVisit(client, state) {
     'press calendar_all', 'press calendar_summary', 'press calendar_back', 'press calendar_today', 'press report_close',
     'press settings', 'press network', 'press network_back', 'press accounts', 'press settings',
     'press more', 'press resources', 'press resource_refresh', 'press pool',
-    'press card_skins', 'press skin_pick_orbit', 'press skin_cancel', 'add_topic',
+    'press deck_draw', 'press draw_pool_back',
+    'press card_skins', 'press skin_pick_orbit', 'press skin_cancel', 'add_topic', 'press deck_open',
     'press card_skins', 'press skin_pick_folded', 'press skin_view_x', 'ui_click', // F preview
-    'press skin_view_back', 'press skin_apply', 'ui_click', 'ui_click', // enter and leave the empty F list
+    'press skin_view_back', 'press skin_apply', 'ui_click', 'ui_click', 'press deck_row_0', // F list to admitted card
     'press card_detail', 'press card_close', 'press start', 'save_draft', 'press step_rules',
     'press report_close', 'press research_record', 'press timeline',
     ...Array(pages - 1).fill('press report_next'), 'press report_close', 'press desk',
@@ -486,10 +523,12 @@ async function restart(client, state) {
   checkResearchDesk(await client.state());
   await client.screenshot(join(run, 'reopened.png'));
   assert.equal((await client.command('ui_key', { key: 'ALT+2' })).ok, true);
+  await checkDeck(client, 1);
+  await press(client, 'deck_row_0');
   await checkManualCard(client, 'restart', 1);
   await press(client, 'start');
   checkResearchDesk(await client.state());
-  const events = ['key F3', 'press book_0', 'key ALT+2', 'press card_detail', 'press card_close', 'press start'];
+  const events = ['key F3', 'press book_0', 'key ALT+2', 'press deck_row_0', 'press card_detail', 'press card_close', 'press start'];
   await checkEvents(client, events);
   console.log(basename(source), headless ? 'headless' : 'native', 'restart MCP events:', events.length);
 }

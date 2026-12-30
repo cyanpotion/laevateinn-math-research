@@ -93,7 +93,9 @@ async function exercise(client, state, tag) {
     const { screen, cards, trash, papers, kind, step, status, versions, edition, page, pages } = state;
     const { chatTurns, chatContext, chatSessions, chatHistory, chatAutoSearch, chatSearching } = state;
     const { badge, cardSkin, skinPreview, skinView } = state;
+    const { deckOpen, deckTab, deckCount, deckFiltered, drawPoolOpen, drawPool } = state;
     transitions.push({ tag, command, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages,
+      deckOpen, deckTab, deckCount, deckFiltered, drawPoolOpen, drawPool,
       chatTurns, chatContext, chatSessions, chatHistory, chatAutoSearch, chatSearching, badge, cardSkin, skinPreview, skinView });
   }
   function click(id, expected) {
@@ -215,13 +217,15 @@ async function exercise(client, state, tag) {
     }
   }
   const reopened = { screen: 'DESK', kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
+  const deck = { screen: 'POOL', deckOpen: true, drawPoolOpen: false, deckTab: 'ALL', deckPage: 1 };
+  const single = { screen: 'POOL', deckOpen: false, drawPoolOpen: false, badge: 'X', cards: 1, selected: 0 };
   // Narrow offline acceptance path. A handwritten topic never requests a draw or a model response.
   if (executionOnly) {
     const desk = { ...reopened, versions: 1, edition: 1, drawing: false, autoResearch: false };
     if (tag === 'studio') {
-      await click('pool', { screen: 'POOL', cards: 0, papers: 0 });
+      await click('pool', { ...deck, deckCount: 0, cards: 0, papers: 0 });
       await act('add_topic', { title, question: 'How many seats are there in the first n rows?' },
-        { cards: 1, badge: 'X' });
+        single);
       await click('start', { screen: 'DESK', status: 'READY', kind: 'NOTES', versions: 0, papers: 1 });
       await act('save_draft', { title, body: first }, desk);
       await click('settings', { screen: 'SETTINGS' });
@@ -252,11 +256,13 @@ async function exercise(client, state, tag) {
     await click('book_0', reopened);
     await key('RIGHT', { page: 2, edition: 2 });
     await capture('08-reloaded-page');
-    await key('ALT+2', { screen: 'POOL', cards: 1, badge: 'X', cardSkin: 'ink' });
-    assert.ok(visible('discard_view'), 'Missing F discard view after reopening the pool');
+    await key('ALT+2', { ...deck, deckCount: 1, cards: 1, badge: 'X', cardSkin: 'ink' });
+    await click('deck_tab_pool', { ...deck, deckTab: 'POOL', deckCount: 1 });
+    await click('deck_row_0', { ...single, papers: 1, cardSkin: 'ink' });
     await capture('08a-reloaded-card');
+    await press('deck_open', { deckOpen: true, deckCount: 1 });
     await press('card_skins', { screen: 'CARD_SKINS', cardSkin: 'ink', skinPreview: 'ink', skinView: 'a' });
-    await click('skin_cancel', { screen: 'POOL', cards: 1, badge: 'X', papers: 1, cardSkin: 'ink' });
+    await click('skin_cancel', { screen: 'POOL', deckOpen: true, cards: 1, badge: 'X', papers: 1, cardSkin: 'ink' });
     await click('queue_open', { poolQueueOpen: true, poolQueueSize: 1, poolQueueActive: false });
     await capture('09-queue-reopened');
     await click('queue_paper_0', reopened);
@@ -346,11 +352,21 @@ async function exercise(client, state, tag) {
   await rejectDesktopActions('keymap');
   assert.equal(state.shortcuts.F2, 'pool');
   assert.equal(state.shortcuts['ALT+2'], 'pool');
-  await key('F2', { screen: 'POOL' });
-  assert.ok(visible('discard_view'), 'Missing F discard view in the empty pool');
+  await key('F2', { ...deck, deckCount: 0, deckFiltered: false });
+  await click('deck_tab_f', { ...deck, deckTab: 'F', deckCount: 0 });
+  assert.ok(!visible('deck_row_0'), 'Empty discard group has a selectable row');
+  await click('deck_tab_all', { ...deck, deckCount: 0 });
   const draws = ['draw_1', 'draw_10', 'draw_30', 'draw_100'];
-  await rejectDesktopActions(...draws);
-  await click('reveal_replay', { screen: 'POOL', cards: 0, revealing: false });
+  assert.ok(!draws.some(visible) && !visible('weights'), 'Draw controls outside the draw page');
+  await capture('01b-deck');
+  await click('deck_draw', { screen: 'POOL', drawPoolOpen: true, drawPool: 'MIXED', deckOpen: false });
+  await capture('01b-draw');
+  await key('RIGHT', { drawPoolOpen: true, drawPool: 'ALGEBRA', drawing: false });
+  await key('LEFT', { drawPoolOpen: true, drawPool: 'MIXED', drawing: false });
+  await rejectDesktopPressAndClick(...draws, 'weights');
+  expect({ drawPoolOpen: true, drawPool: 'MIXED', drawing: false, revealing: false });
+  await click('draw_pool_back', { ...deck, cards: 0, revealing: false });
+  await click('reveal_replay', { ...deck, cards: 0, revealing: false });
   passed(runtime + ' 1, 10, 30 and 100 draws require desktop consent and leave no offline reveal');
   const skins = ['campus', 'orbit', 'paper', 'print', 'ink', 'glass', 'folded', 'plan', 'crystal', 'chalk'];
   const views = ['a', 'b', 'c', 'd', 'f', 'x', 'back'];
@@ -367,13 +383,13 @@ async function exercise(client, state, tag) {
     if (skinView === 'f') await capture('01b-skin-f');
   }
   await capture('01b-skin-backs');
-  await key('ESCAPE', { screen: 'POOL', cardSkin: 'campus', cards: 0, papers: 0 });
+  await key('ESCAPE', { ...deck, cardSkin: 'campus', cards: 0, papers: 0 });
   assert.ok(!('skinPreview' in state) && !('skinView' in state));
   await press('card_skins', { ...gallery, skinPreview: 'campus', skinView: 'a' });
   await key('LEFT', { ...gallery, skinPreview: 'chalk' });
   await key('UP', { ...gallery, skinPreview: 'ink' });
   await key('TAB', { ...gallery, skinPreview: 'ink', skinView: 'b' });
-  await key('ENTER', { screen: 'POOL', cardSkin: 'ink', cards: 0, papers: 0 });
+  await key('ENTER', { ...deck, cardSkin: 'ink', cards: 0, papers: 0 });
   passed(runtime + ' ten card skins, seven sample views, cancellation and keyboard selection without creating cards');
   await key('F1', { screen: 'ROOM' });
   await click('more', { screen: 'MORE' });
@@ -429,22 +445,28 @@ async function exercise(client, state, tag) {
   await click('face', { screen: 'ROOM' });
   assert.equal(state.expression, 'PUZZLED');
   await capture('02-greeting');
-  await click('pool', { screen: 'POOL', trash: false });
+  await click('pool', { ...deck, trash: false, deckCount: 0 });
   await rejectDesktopActions('chat');
   const { x, y, nativeOnly } = control('add');
   assert.equal(nativeOnly, true);
   for (const [command, args] of [['press', { id: 'add' }], ['ui_click', { x, y }], ['ui_key', { key: 'CTRL+V' }]]) {
     await assert.rejects(client.command(command, args), /Research room action unavailable/);
     state = await client.state();
-    expect({ screen: 'POOL', cards: 0, busy: false, shellEnabled: false });
+    expect({ ...deck, cards: 0, busy: false, shellEnabled: false });
   }
   passed(runtime + ' MCP discovery, four room interactions and rejection of desktop-only input');
 
-  const handwritten = { screen: 'POOL', cards: 1, badge: 'X', cardSkin: 'ink' };
+  const handwritten = { ...single, cardSkin: 'ink' };
   await act('add_topic', { title: '三角形座位表', question: '第 n 排有 n 个座位，前 n 排共有多少座位？' },
     { ...handwritten, trash: false });
   assert.ok(visible('discard_view'), 'Missing F discard view with a handwritten card');
   await capture('03-pool');
+  await click('deck_open', { ...deck, deckCount: 1, deckFiltered: false });
+  await act('filter_topics', { conditions: '评级=A' },
+    { ...deck, deckCount: 0, deckFiltered: true, cards: 1, poolFiltered: false });
+  assert.ok(!visible('deck_row_0'));
+  await click('deck_clear', { ...deck, deckCount: 1, deckFiltered: false });
+  await click('deck_row_0', { ...handwritten, trash: false });
   await act('filter_topics', { conditions: '评级=A' },
     { screen: 'POOL', cards: 0, poolTotal: 1, poolFiltered: true });
   await capture('03b-filter-empty');
@@ -458,7 +480,9 @@ async function exercise(client, state, tag) {
   await click('card_close', { screen: 'POOL', cards: 1, selected: 0 });
   await click('queue_add', { poolQueueSize: 1, poolQueueActive: false, papers: 0 });
   await click('trash', { trash: false, cards: 0, badge: undefined, cardSkin: 'ink', poolQueueSize: 0 });
-  await press('trash_view', { ...handwritten, trash: true });
+  await press('deck_open', { ...deck, deckCount: 1 });
+  await click('deck_tab_trash', { ...deck, deckTab: 'TRASH', deckCount: 1 });
+  await click('deck_row_0', { ...handwritten, trash: true });
   assert.ok(!draws.some(visible), 'Draw controls in trash');
   await capture('03d-trash');
   await click('restore', { trash: true, cards: 0, badge: undefined, cardSkin: 'ink' });

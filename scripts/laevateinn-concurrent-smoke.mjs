@@ -118,23 +118,34 @@ async function room({ name, directory }) {
     expect({ cards: restart ? count : 0, papers: restart ? count : 0 });
     if (!restart) {
       for (let i = 0; i < count; i++) {
-        await press('pool', { screen: 'POOL' });
+        await press('pool', { screen: 'POOL', deckOpen: true, deckCount: i, deckTab: 'ALL' });
         const topic = { title: '三角形座位表', question: question(i + 3) };
         // Exercise identical card titles first. Keep all manuscript titles identical even
         // on builds where the pool requires distinct display labels for distinct questions.
-        const expected = { cards: i + 1, selected: 0 };
+        const expected = { screen: 'POOL', deckOpen: false, cards: i + 1, selected: 0, badge: 'X' };
         try {
           await act('add_topic', topic, expected);
         } catch (error) {
           if (!i || !/Research room action unavailable/.test(error.message)) throw error;
           state = await client.state();
-          expect({ cards: i, papers: i, screen: 'POOL' });
+          expect({ cards: i, papers: i, screen: 'POOL', deckOpen: true, deckCount: i });
           summary.sameTitleRejected++;
           summary.rejected++;
           topic.title += ' 第' + (i + 3) + '排';
           await act('add_topic', topic, expected);
         }
         await reject('add_topic', topic);
+        if (i + 1 === count) {
+          // Page two contains the oldest linked card. Return to the newest card before opening the last paper.
+          await press('deck_open', { deckOpen: true, deckCount: count, deckPage: 1, deckPages: 2 });
+          await press('deck_next', { deckPage: 2 });
+          await press('deck_row_0', { ...expected, selected: count - 1 });
+          assert.ok(!visible('trash'), 'Linked card offered for deletion');
+          await press('deck_open', { deckOpen: true, deckPage: 2 });
+          await press('deck_prev', { deckPage: 1 });
+          await press('deck_row_0', expected);
+          assert.ok(visible('trash'), 'Newest card already linked');
+        }
         await press('start', { screen: 'DESK', papers: i + 1, versions: 0, step: 1 });
       }
       // The shelf orders directories by ID. Bind each slot to its original question, never by title.
@@ -246,7 +257,9 @@ async function sharedCollection(directory) {
     assert.equal(state.papers, 0);
     assert.equal(state.cards, 0);
     await a.command('press', { id: 'pool' });
+    assert.equal((await a.state()).deckOpen, true);
     await a.command('add_topic', { title: '共享座位表', question: '前四排分别有一至四个座位，共有多少座位？' });
+    assert.equal((await a.state()).deckOpen, false);
     await a.command('press', { id: 'start' });
     await save(a, 1);
     const pool = await readJson(resolve(aDir, 'profile/topics/pool.json'));

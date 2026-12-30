@@ -42,6 +42,9 @@ final class StudioCommands {
                     new Field("key", type("string").set("enum", JSON.valueToTree(KEYS)),
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),
             new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. "
+                    + "From pool, browse the complete card list. From a card, deck_open returns to that list. deck_tab_all, deck_tab_pool, deck_tab_pending, deck_tab_f, deck_tab_trash select a section. "
+                    + "Use deck_prev, deck_next, deck_row_0..5, card_detail and card_close. Use deck_draw, draw_pool_prev, draw_pool_next, draw_pool_character and draw_pool_back. Check drawPoolOpen, drawPool and drawSubject. Draw requests require the desktop. filter_topics applies to this list while open, deck_clear clears it. "
+                    + "Check deckOpen, deckPage (one-based), deckPages, deckCount, deckTab and deckFiltered. "
                     + "In CAREER, career_basics, career_research and career_results select achievement pages. "
                     + "In DAILY, post opens POST, moment opens a bookmark in REPORT and calendar opens REPORT. "
                     + "Room settings and reminder edits are desktop-only. calendar_prev, calendar_next and calendar_today navigate. "
@@ -80,15 +83,15 @@ final class StudioCommands {
                     + "Press card_skins to preview. In CARD_SKINS "
                     + "use skin_pick_<key>, skin_view_<a|b|c|d|f|x|back>, skin_apply or skin_cancel. "
                     + "Check state.cardSkin, skinPreview and skinView.", text("id", 40, ID)),
-            new Spec("add_topic", "Add a handwritten question with state.screen=POOL, state.discards=false, state.trash=false, "
+            new Spec("add_topic", "Add a handwritten question with state.screen=POOL, state.drawPoolOpen=false, state.discards=false, state.trash=false, "
                     + "state.poolQueueOpen=false and state.revealing=false. "
                     + "Length limits apply before trimming both fields." + TEST_DATA,
                     text("title", 240, TEXT), text("question", 8192, TEXT)),
-            new Spec("filter_topics", "Filter local cards in state.screen=POOL with state.discards=false, state.poolQueueOpen=false "
+            new Spec("filter_topics", "Filter local cards in state.screen=POOL with state.drawPoolOpen=false, state.discards=false, state.poolQueueOpen=false "
                     + "and state.revealing=false. One condition per line: "
                     + "关键词=text, 领域=field, 评级=A/B/C/D/F/待评/冻结, 来源=手录/抽取, 批次=batch prefix, "
                     + "复评=是/否, 开题=是/否. Read state.cards, state.poolTotal and state.poolFiltered. "
-                    + "Press clear_topic_filter to reset." + TEST_DATA, text("conditions", 4096, TEXT)),
+                    + "When deckOpen, read deckCount and deckFiltered and use deck_clear. Otherwise press clear_topic_filter to reset." + TEST_DATA, text("conditions", 4096, TEXT)),
             new Spec("save_draft", "Archive local notes and a plain-text PDF preview without compiling TeX."
                     + EDITABLE + " Requires state.busy=false, state.formalArticle=false and no pending request."
                     + " Only the title is trimmed after validation." + TEST_DATA,
