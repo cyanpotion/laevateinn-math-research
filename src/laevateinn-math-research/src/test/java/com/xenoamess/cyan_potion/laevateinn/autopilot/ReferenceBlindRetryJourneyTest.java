@@ -1,0 +1,214 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.AuditJourneyTest.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+final class ReferenceBlindRetryJourneyTest {
+    private static final String SEALED = "初核独有的版本比对";
+    private static final String OLD = "退回表独有的判断";
+    private static final String BLIND_GAP = "独审仍缺勘误通知";
+    private static final String MAIN_GAP = "主笔还要对照出版方记录";
+    private static final String ISSUE = "I1-R1-PENDING";
+    private static final JsonMapper JSON = new JsonMapper();
+    @TempDir Path home;
+    private Path profile;
+    private Notebook book;
+    private String id, revision, rules;
+    private final ReferenceStage stage = new ReferenceStage();
+
+    private Stage.Context reserve(ResearchRun run) throws IOException {
+        var pending = book.saveRun(id, run.dispatch(revision, rules, ResearchRun.CallIds.random()));
+        return new Stage.Context(book, home, profile, pending, 1, 70, revision);
+    }
+
+    private static Stage.Answer reader(Stage.Context context, ObjectNode data, boolean blind, Meaning meaning) {
+        var calls = context.run().pending().calls();
+        var start = Instant.EPOCH.plusSeconds(context.run().pending().number() * 5L + (blind ? 0 : 2));
+        return new Stage.Answer(data, (blind ? calls.independent() : calls.coordinator()).toString(),
+                true, start, start.plusMillis(1), blind, meaning, List.of(ORIGIN));
+    }
+
+    private ResearchRun finish(Stage.Context context, Stage.Evidence checked, List<String> gaps) throws IOException {
+        var unresolved = new ArrayList<>(gaps);
+        unresolved.addAll(checked.gaps());
+        if (!gaps.isEmpty()) unresolved.add(ResearchPilot.INDEPENDENT_INCOMPLETE);
+        var report = new StepReport(revision, "本轮尚未查清。", Meaning.INCOMPLETE, "", unresolved,
+                checked.receipts(), unresolved.size() - gaps.size());
+        return book.saveRun(id, context.run().finish(context.run().pending().id(), report));
+    }
+
+    private ResearchRun incomplete(Meaning comparisonStatus) throws Exception {
+        assumeTrue(TexCompiler.available());
+        copyRules(home, 6);
+        profile = home.resolve("profile");
+        book = new Notebook(home, profile);
+        id = book.start(book.topics().add("Trees", "Is a tree connected?").id(), "", 4).id();
+        book.saveArticle(id, 0, "Trees", FIRST + "\n" + SECOND + "\n# References\n[1] " + CITATION + " " + ORIGIN);
+        registerSource(book, id, 1, home, profile);
+        revision = Stage.revisionOf(book, id);
+        rules = book.rules().snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+        var run = afterProofSkip(id, revision, 4);
+        while (run.status() == ResearchRun.Status.READY) {
+            run = run.dispatch(revision, "legacy");
+            run = run.finish(run.pending().id(), StepReport.unverified(revision, "未审阅"));
+        }
+        var first = reserve(run.skip());
+        var sealed = stage.apply(first, reader(first, audit(SEALED, ORIGIN), false, Meaning.INCOMPLETE), null);
+        assertTrue(sealed.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL));
+        var second = reserve(finish(first, sealed, List.of()));
+        var data = audit(OLD, ORIGIN);
+        data.withArray("pending").add("R1");
+        var comparison = compare();
+        comparison.withArray("pending").add("R1");
+        var failure = stage.apply(second, reader(second, comparison, false, comparisonStatus),
+                reader(second, data, true, Meaning.INCOMPLETE));
+        assertEquals(List.of(Check.COMMIT), failure.receipts().stream().map(StepReport.Receipt::check).toList(),
+                failure.gaps()::toString);
+        return finish(second, failure, List.of(MAIN_GAP, BLIND_GAP));
+    }
+
+    @Test void incompleteReadersCannotReplaceTheSealedTableOrTeachTheNextBlindReader() throws Exception {
+        var ready = incomplete(Meaning.INCOMPLETE);
+        book = new Notebook(home, profile);
+        assertEquals(ready, book.run(id).orElseThrow());
+        var readers = new ArrayList<UUID>();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                String input = message.input();
+                if (step == 7) {
+                    var code = Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
+                    assertTrue(code.find());
+                    return """
+                            {"status":"COMPLETE","summary":"已完成","quote":"已完成","gaps":[],
+                             "data":{"selfCheck":{"evidence":true,"scope":true,"nextAction":true},"binding":"%s",
+                             "anchor":"%s","judgment":"起初以为所有树都含至少一条边。",
+                             "discovery":"单顶点树没有边，必须区分顶点数量。","scope":"适用于允许单顶点的有限树。",
+                             "nextCheck":"先核对单顶点的边界情形。"}}
+                            """.formatted(code.group(1), SECOND);
+                }
+                assertEquals(6, step);
+                var pending = book.run(id).orElseThrow().pending();
+                int turn = pending.number();
+                if (!search) {
+                    assertEquals(4, turn);
+                    assertTrue(independent);
+                    assertTrue(input.contains(SEALED) && input.contains(ISSUE));
+                    assertFalse(input.contains(OLD));
+                    return ReferenceVerdictTest.pass(input);
+                }
+                if (independent) {
+                    assertEquals(pending.calls().independent(), request);
+                    readers.add(request);
+                    for (String hidden : List.of(SEALED, ISSUE, MAIN_GAP, BLIND_GAP, OLD, "后续缺口"))
+                        assertFalse((message.instructions() + input).contains(hidden), hidden);
+                    if (turn == 3) return incompleteReply(audit(OLD, ORIGIN), BLIND_GAP + "，后续缺口");
+                    return completeReply(audit("新盲核核实定义。", ORIGIN), "本版独立盲核已完成。");
+                }
+                assertTrue(input.contains(SEALED) && input.contains(ISSUE), "Must compare against the sealed initial");
+                assertTrue(input.contains(MAIN_GAP) && input.contains(BLIND_GAP));
+                if (turn == 3) return incompleteReply(compare(), MAIN_GAP + "，后续缺口");
+                assertTrue(input.contains("后续缺口"));
+                assertFalse(input.contains(OLD));
+                var decision = compare();
+                decision.withArray("rechecks").addObject().put("id", ISSUE).put("now", "R1")
+                        .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS")
+                        .put("basis", "核对出版方勘误通知与登记原文，定义未变。");
+                return completeReply(decision, "本版全篇参考文献及引用均已核验完成，无遗留问题。");
+            }
+        };
+        ResearchRun done;
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(6, stage, 7, new LessonsStage()), e -> {})) {
+            done = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(180, TimeUnit.SECONDS);
+        }
+        assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
+        assertEquals(2, readers.stream().distinct().count());
+        var rounds = done.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();
+        assertEquals(4, rounds.size());
+        var reopened = new Notebook(home, profile);
+        var result = ReferenceStage.verifiedPublication(reopened, id, rounds.getLast());
+        assertEquals(rounds.getFirst().attempt().id(), result.comparison().path("initialAttempt").asText());
+        assertEquals(readers.getLast().toString(), result.comparison().at("/blind/session").asText());
+        assertTrue(result.seal().toString().contains(SEALED));
+        assertFalse(result.comparison().toString().contains(OLD));
+    }
+
+    @Test void staleInstructionsRulesOrOriginalsCannotResumeTheBlindRound() throws Exception {
+        var ready = incomplete(Meaning.INCOMPLETE);
+        var edited = ready.instruct("recheck", "从头复点全部引文");
+        assertFalse(stage.needsIndependent(new Stage.Context(book, home, profile, edited, 1, 70, revision)));
+        var retry = reserve(ready);
+        assertTrue(stage.needsIndependent(retry));
+        String path = book.rules().snapshot(6, RuleLoader.Role.COORDINATOR).paths().iterator().next();
+        var policy = home.resolve("math_research_public").resolve(path);
+        String bundled = Files.readString(policy);
+        Files.writeString(policy, bundled + "\n修订本轮核验规范。\n");
+        assertThrows(IOException.class, () -> stage.needsIndependent(retry));
+        Files.writeString(policy, bundled);
+        assertTrue(stage.needsIndependent(retry));
+        Files.write(home.resolve("local-source.pdf"), PaperPdf.draft("Trees", QUOTE + " in a revised version."));
+        assertFalse(stage.needsIndependent(retry));
+        assertFalse(stage.context(retry).contains(SEALED));
+        assertTrue(stage.context(retry).contains(ISSUE));
+    }
+
+    @Test void aCoordinatorClaimingCompletionCannotTurnAnUnfinishedBlindAuditIntoARetryLink() throws Exception {
+        var ready = incomplete(Meaning.COMPLETE);
+        var context = reserve(ready);
+        assertFalse(stage.needsIndependent(context));
+        String hint = stage.context(context);
+        assertFalse(hint.contains(SEALED));
+        assertTrue(hint.contains(ISSUE));
+    }
+
+    @Test void unsafeGapsAreWithheldWithoutDroppingTheOtherFindings() {
+        var calls = ResearchRun.CallIds.random();
+        var attempt = new ResearchRun.Attempt("local-attempt", 6, 1, 2, "edition", "policy", 0, calls);
+        String hint = ReferenceStage.retryGaps(List.of(MAIN_GAP, "会话号=synthetic-marker", BLIND_GAP,
+                "上次检索 " + calls.independent(), "上轮 " + attempt.id()), attempt);
+        assertTrue(hint.contains(MAIN_GAP) && hint.contains(BLIND_GAP));
+        assertFalse(hint.contains("synthetic-marker"));
+        assertFalse(hint.contains(calls.independent().toString()));
+        assertFalse(hint.contains(attempt.id()));
+        assertTrue(hint.contains("已隐藏"));
+    }
+
+    private static String incompleteReply(ObjectNode data, String gap) {
+        var result = JSON.createObjectNode().put("status", "INCOMPLETE").put("summary", gap).put("quote", gap);
+        result.putArray("gaps").add(gap);
+        return result.set("data", data).toString();
+    }
+
+    private static String completeReply(ObjectNode data, String summary) {
+        var result = JSON.createObjectNode().put("status", "COMPLETE").put("summary", summary).put("quote", summary);
+        result.putArray("gaps");
+        return result.set("data", data).toString();
+    }
+}

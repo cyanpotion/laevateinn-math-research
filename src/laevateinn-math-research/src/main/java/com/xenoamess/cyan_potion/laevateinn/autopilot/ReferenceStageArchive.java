@@ -29,6 +29,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class ReferenceStageArchive {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String LOCAL = "reference-audit-git";
+    private static final String RETRY = "unfinishedBlind";
+    static final String BLIND_GAP = "独立盲核未明确完成，请重新全量核对本版。";
 
     private ReferenceStageArchive() {}
 
@@ -38,6 +40,7 @@ final class ReferenceStageArchive {
         static Previous retry(Set<String> issues, String followUp) {
             return new Previous(null, "", "", "", JSON.createObjectNode(), issues, followUp);
         }
+        @Override public String toString() { return "Previous[private]"; }
     }
 
     static ObjectNode packet(Context c, Answer main, Answer blind, Set<String> issues) {
@@ -176,12 +179,101 @@ final class ReferenceStageArchive {
         return previous(c, null);
     }
 
+    // A failed comparison never supplies any part of a new table. This local link can only
+    // identify the earlier initial receipt. Older packets without a link remain diagnostic.
+    static void linkIncomplete(Previous previous, ObjectNode packet) throws IOException {
+        if (previous.initial() != null && unfinished(packet)) {
+            packet.putObject(RETRY).put("attempt", previous.attempt()).put("initial", previous.digest())
+                    .put("pages", digest(previous.pages()));
+        }
+    }
+
+    private static boolean unfinished(JsonNode packet) {
+        return "INCOMPLETE".equals(packet.at("/blind/meaning").textValue())
+                && "INCOMPLETE".equals(packet.at("/coordinator/meaning").textValue())
+                && packet.at("/blind/searched").asBoolean() && packet.at("/coordinator/searched").asBoolean()
+                && packet.at("/blind/blindReadOnly").asBoolean() && !packet.at("/coordinator/blindReadOnly").asBoolean(true)
+                && "audit".equals(packet.at("/blind/data/mode").textValue())
+                && "compare".equals(packet.at("/coordinator/data/mode").textValue())
+                && !ReferenceOmissions.reported((ObjectNode) packet)
+                && !packet.has("revised") && !packet.has("sealed") && !packet.has("initialAttempt")
+                && !packet.has("sourceGaps") && !packet.has("sourcePages");
+    }
+
+    record Seal(ResearchRun.Event event, JsonNode packet, Set<String> outstanding) {
+        @Override public String toString() { return "Seal[private]"; }
+    }
+
+    static boolean uninterrupted(ResearchRun.Event event) {
+        return event.step() == 6 && switch (event.action()) {
+            case DISPATCH, EXTEND, PAUSE, STOP, RESUME -> true;
+            default -> false;
+        };
+    }
+
+    /** The live retry and the cold publication check must accept exactly the same intervening reports. */
+    static Seal retained(Notebook notebook, ResearchRun run, ResearchRun.Event latest, String revision,
+                         int instructions) throws IOException {
+        var rules = latest.attempt().rulesVersion();
+        JsonNode last = null;
+        Set<String> outstanding = null;
+        for (int i = run.history().lastIndexOf(latest); i >= 0; i--) {
+            var event = run.history().get(i);
+            if (event.step() != 6) return null;
+            if (event.report() == null) {
+                if (!uninterrupted(event)) return null;
+                continue;
+            }
+            var attempt = event.attempt();
+            if (attempt == null || attempt.calls() == null || event.action() != ResearchRun.Action.RETRY
+                    || !revision.equals(attempt.revision()) || !revision.equals(event.report().revision())
+                    || !rules.equals(attempt.rulesVersion()) || instructions != attempt.instructionCount()) return null;
+            if (ResearchPilot.missingSourceRetry(event, revision)) continue;
+            if (!recorded(event)) return null;
+            var receipts = event.report().receipts();
+            var packet = load(notebook, run.id(), attempt, receipts, revision);
+            var issues = ReferenceStageIssues.stored(packet.path("issues"));
+            if (last == null) last = packet;
+            if (!last.path("manifest").equals(packet.path("manifest"))
+                    || !last.path("pdf").equals(packet.path("pdf"))
+                    || outstanding != null && !outstanding.containsAll(issues)
+                    || !attempt.calls().coordinator().toString().equals(packet.at("/coordinator/session").textValue()))
+                return null;
+            outstanding = issues;
+            if (packet.path("sealed").asBoolean()) {
+                var original = packet.path("coordinator");
+                var answer = restore(original);
+                if (!answer.searched() || answer.blindReadOnly()
+                        || answer.meaning() != Meaning.COMPLETE && answer.meaning() != Meaning.INCOMPLETE
+                        || packet.has("issuesBeforeSeal")
+                        && !issues.containsAll(ReferenceStageIssues.stored(packet.path("issuesBeforeSeal")))) return null;
+                var hash = digest(original);
+                var link = last.path(RETRY);
+                if (!attempt.id().equals(link.path("attempt").textValue())
+                        || !hash.equals(link.path("initial").textValue())
+                        || !digest(packet.path("sourcePages")).equals(link.path("pages").textValue())
+                        || !receipts.contains(new Receipt(Check.INITIAL, revision, attempt.calls().coordinator().toString(),
+                                "sha256:" + hash)) || receipts.size() != 2) return null;
+                return new Seal(event, packet, ReferenceStageIssues.stored(last.path("issues")));
+            }
+            if (!unfinished(packet) || !BLIND_GAP.equals(packet.path("gap").textValue())
+                    || !packet.has(RETRY) || !last.path(RETRY).equals(packet.path(RETRY))
+                    || receipts.size() != 1 || event.report().meaning() != Meaning.INCOMPLETE
+                    || !event.report().localGaps().equals(List.of(BLIND_GAP, ResearchPilot.INDEPENDENT_INCOMPLETE))
+                    || !attempt.calls().independent().toString().equals(packet.at("/blind/session").textValue()))
+                return null;
+        }
+        return null;
+    }
+
     static Previous previous(Context c, ReferenceStageInventory checked) throws IOException {
         String policy = currentAuditRules(c);
         boolean fresh = true;
+        boolean canRetain = true;
         boolean reopened = false;
         boolean crossingProof = false;
         for (var event : c.run().history().reversed()) {
+            if (event.report() == null && !uninterrupted(event)) canRetain = false;
             if (event.action() == ResearchRun.Action.DERIVE) break;
             if (event.action() == ResearchRun.Action.REAUDIT) {
                 if (crossingProof) break;
@@ -245,6 +337,17 @@ final class ReferenceStageArchive {
                 return Previous.empty(issues);
             }
             if (!packet.path("sealed").asBoolean()) {
+                if (canRetain && packet.has(RETRY)) {
+                    var seal = retained(c.notebook(), c.run(), event, c.revision(), c.run().instructions().size());
+                    if (seal != null) {
+                        var frozen = seal.packet();
+                        var initial = frozen.path("coordinator");
+                        var previous = new Previous(restore(initial), seal.event().attempt().id(),
+                                frozen.path("manifest").asText(), digest(initial), frozen.path("sourcePages"), issues,
+                                ReferenceStage.retryGaps(event.report().unresolved(), seal.event().attempt(), event.attempt()));
+                        if (ReferenceStage.currentInitial(c, previous, checked, frozen.path("pdf").textValue())) return previous;
+                    }
+                }
                 return Previous.retry(issues, ReferenceStageIssues.followUp(packet, event.report()));
             }
             if (checked != null) require(checked.pdfHash().equals(packet.path("pdf").textValue()),
