@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.*;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
@@ -45,7 +46,7 @@ class ProofRestartReuseTest {
     private int trials;
     private final List<String> checks = new ArrayList<>();
 
-    enum Restart { REJECTED, RECONCILED, CHANGED_SOLUTION, EDIT_DURING_OPINION_SAVE }
+    enum Restart { REJECTED, RECONCILED, CHANGED_SOLUTION, EDIT_DURING_OPINION_SAVE, HISTORY_FAILURE }
 
     private enum Milestone { WRITTEN, VERIFIED, READER, FINISHED }
     private final LinkedBlockingQueue<Milestone> milestones = new LinkedBlockingQueue<>();
@@ -108,6 +109,7 @@ class ProofRestartReuseTest {
             }
             @Override public void remember(int step, UUID request, String current, String text, String evidence)
                     throws IOException {
+                if (!resumed && restart == Restart.HISTORY_FAILURE) throw new IOException("synthetic history failure");
                 StageHistory.append(profile, id, step, "fixture", "CODEX", request.toString(), current, text, evidence);
                 if (resumed && restart == Restart.EDIT_DURING_OPINION_SAVE && readers.contains(request)) {
                     var solution = book.store().open(id).directory().resolve("lean/Solution.lean");
@@ -160,9 +162,10 @@ class ProofRestartReuseTest {
                 })) {
             // Each phase persists real paper history. Bound stalls between expected callbacks
             // so retries and incidental progress messages cannot keep a stuck pilot alive.
-            var expected = !resumed || restart == Restart.CHANGED_SOLUTION
-                    ? List.of(Milestone.WRITTEN, Milestone.VERIFIED, Milestone.READER, Milestone.FINISHED)
-                    : List.of(Milestone.WRITTEN, Milestone.READER, Milestone.FINISHED);
+            var expected = new ArrayList<>(List.of(Milestone.WRITTEN));
+            if (!resumed || restart == Restart.CHANGED_SOLUTION) expected.add(Milestone.VERIFIED);
+            if (resumed || restart != Restart.HISTORY_FAILURE) expected.add(Milestone.READER);
+            expected.add(Milestone.FINISHED);
             var done = pilot.start(ready, 70, revision, channel).toCompletableFuture();
             done.whenComplete((result, failure) -> milestones.add(Milestone.FINISHED));
             for (var next : expected) {
@@ -189,7 +192,8 @@ class ProofRestartReuseTest {
         revision = Stage.revisionOf(book, id);
         var ready = book.saveRun(id, ResearchRun.start(id, 4, 1).instruct("all", "逐项核对全文结论。"));
         var first = run(ready, restart, false);
-        assertEquals(1, readers.size());
+        boolean local = restart == Restart.HISTORY_FAILURE;
+        assertEquals(local ? 0 : 1, readers.size());
         assertEquals(1, sessions.size());
         assertEquals(1, trials);
         var original = pin(first);
@@ -200,18 +204,27 @@ class ProofRestartReuseTest {
             assertEquals(ResearchRun.Status.UNKNOWN, saved.status());
             saved = book.saveRun(id, saved.interrupted(saved.pending().id(), "确认结果丢失"));
         }
-        assertEquals(ResearchRun.Status.BLOCKED, saved.status());
-        assertEquals(ResearchRun.Action.INTERRUPT, saved.history().getLast().action());
-        assertNull(saved.history().getLast().report());
+        if (local) {
+            assertEquals(ResearchRun.Status.LIMIT, saved.status());
+            var retry = saved.history().getLast();
+            assertEquals(ResearchRun.Action.RETRY, retry.action());
+            assertTrue(retry.report().receipts().isEmpty());
+            assertFalse(ResearchPilot.localFailure(retry).isEmpty());
+            checkLocalRetryBoundaries(ready, retry, original);
+        } else {
+            assertEquals(ResearchRun.Status.BLOCKED, saved.status());
+            assertEquals(ResearchRun.Action.INTERRUPT, saved.history().getLast().action());
+            assertNull(saved.history().getLast().report());
+        }
         assertEquals(1, saved.used());
         assertArrayEquals(original, pin(saved));
-        var next = book.saveRun(id, saved.recover().extend());
+        var next = book.saveRun(id, (local ? saved : saved.recover()).extend());
         var finished = run(next, restart, true);
         assertEquals(2, writers.size());
-        assertEquals(2, readers.size());
+        assertEquals(local ? 1 : 2, readers.size());
         var unique = new HashSet<>(writers);
         unique.addAll(readers);
-        assertEquals(4, unique.size());
+        assertEquals(local ? 3 : 4, unique.size());
         if (restart == Restart.EDIT_DURING_OPINION_SAVE) {
             assertEquals(1, sessions.size());
             assertEquals(1, trials);
@@ -222,7 +235,8 @@ class ProofRestartReuseTest {
             return;
         }
         assertEquals(5, finished.step(), finished.gaps()::toString);
-        var passed = finished.history().stream().filter(e -> e.step() == 4 && e.report() != null).toList();
+        var passed = finished.history().stream().filter(e -> e.step() == 4 && e.report() != null)
+                .skip(local ? 1 : 0).toList();
         assertEquals(1, passed.size());
         assertEquals(ResearchRun.Action.PASS, passed.getFirst().action());
         var report = passed.getFirst().report();
@@ -240,5 +254,42 @@ class ProofRestartReuseTest {
         assertEquals(sessions.size(), trials);
         String fresh = "本机核验第 1 版的 1 项数学结论";
         assertEquals(List.of(fresh, sessions.size() == 2 ? fresh : "沿用第 1 版核验记录，正在独立复核全文和证明"), checks);
+    }
+
+    private void checkLocalRetryBoundaries(ResearchRun ready, ResearchRun.Event retry, byte[] pin) throws Exception {
+        String policy = retry.attempt().rulesVersion();
+        var first = ready.dispatch(revision, policy);
+        var legacy = StepReport.unverified(revision, "本轮答复或本机证据未能完整核对。");
+        var pending = first.finish(first.pending().id(), legacy).extend().dispatch(revision, policy);
+        var data = JSON.createObjectNode().set("claims", JSON.readTree(DRAFT.claims()));
+        var now = java.time.Instant.now();
+        var answer = new Stage.Answer(data, "fresh", false, now, now, false, StepReport.Meaning.COMPLETE,
+                List.of(), new ProofSources(DRAFT.challenge(), DRAFT.solution(), DRAFT.claims()));
+        var context = new Stage.Context(book, HOME, profile, pending, 1, 70, revision);
+        assertEquals(2, ProofStage.recoveredChecks(context, answer).size());
+        for (var other : List.of(StepReport.unverified(revision, legacy.reply() + "extra"),
+                StepReport.localRetry(revision, "本机处理答复时未能完成检查。"),
+                StepReport.localRetry(revision, "未完成证明。"))) {
+            var next = first.finish(first.pending().id(), other).extend().dispatch(revision, policy);
+            var refused = new Stage.Context(book, HOME, profile, next, 1, 70, revision);
+            assertTrue(ProofStage.recoveredChecks(refused, answer).isEmpty());
+        }
+        String file = key(context) + ".json";
+        var forged = JSON.readValue(pin, ObjectNode.class).put("session", UUID.randomUUID().toString());
+        ProfileFiles.write(profile, "proof-checks", file, JSON.writeValueAsBytes(forged));
+        assertTrue(ProofStage.recoveredChecks(context, answer).isEmpty());
+
+        // A different encoding still verifies, but has never been archived by the game.
+        var altered = JSON.readValue(pin, ObjectNode.class);
+        var artifacts = book.store().open(id).directory().resolve("research/proofs");
+        byte[] replay = Files.readAllBytes(artifacts.resolve(altered.get("replay").textValue() + ".json"));
+        byte[] copy = java.util.Arrays.copyOf(replay, replay.length + 1);
+        copy[replay.length] = ' ';
+        Files.write(artifacts.resolve(hash(copy) + ".json"), copy, java.nio.file.StandardOpenOption.CREATE_NEW);
+        altered.put("replay", hash(copy));
+        ProfileFiles.write(profile, "proof-checks", file, JSON.writeValueAsBytes(altered));
+        assertTrue(ProofStage.current(context));
+        assertTrue(ProofStage.recoveredChecks(context, answer).isEmpty());
+        ProfileFiles.write(profile, "proof-checks", file, pin);
     }
 }

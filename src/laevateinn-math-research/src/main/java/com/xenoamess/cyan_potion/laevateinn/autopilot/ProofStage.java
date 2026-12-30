@@ -511,7 +511,7 @@ public final class ProofStage implements Stage {
                 link.source(), report.localGaps().getFirst()));
     }
 
-    // An interrupted or disputed opinion can outlive its in-memory grant. Recover only a local result,
+    // An interrupted or disputed opinion, or a failed history save, can outlive its grant. Recover only a local result,
     // never the old author response, authorization, or model decision. The new submission
     // must describe the installed proof, including the exact source bytes and claim order.
     static List<StepReport.Receipt> recoveredChecks(Context c, Answer next) throws IOException {
@@ -533,9 +533,14 @@ public final class ProofStage implements Stage {
                     || !previous.revision().equals(pending.revision()) || !c.revision().equals(pending.revision())
                     || !previous.rulesVersion().equals(pending.rulesVersion())
                     || previous.instructionCount() != pending.instructionCount()) break;
-            var checked = currentResult(c);
+            // A local failure has no opinion link. Even the old generic notice is only a reason
+            // to look for a verified pair. Both artifacts must still match their Git commits.
+            boolean local = event.action() == ResearchRun.Action.RETRY && (ResearchPilot.afterLocalVerification(event)
+                    || StepReport.unverified(c.revision(), "本轮答复或本机证据未能完整核对。").equals(event.report()));
+            var checked = currentResult(c, local);
             if (checked.isEmpty() || !pending.rulesVersion().equals(rules(c))) break;
-            if (event.action() == ResearchRun.Action.RETRY && !matchesObjection(c, event, checked.get().receipts())) break;
+            if (event.action() == ResearchRun.Action.RETRY && !local
+                    && !matchesObjection(c, event, checked.get().receipts())) break;
             var installed = review(c).filter(ClaimDesk::automatic);
             if (installed.isEmpty() || !installed.get().rows().equals(candidates(c, next.data().get("claims")))) break;
             var store = c.notebook().store();
@@ -1097,7 +1102,13 @@ public final class ProofStage implements Stage {
     }
 
     private static byte[] load(Context c, String digest) throws IOException {
-        var file = c.notebook().store().readEvidence(c.id(), path(digest)).orElseThrow(IOException::new);
+        return load(c, digest, false);
+    }
+
+    private static byte[] load(Context c, String digest, boolean committed) throws IOException {
+        var store = c.notebook().store();
+        var file = (committed ? store.readCommittedEvidence(c.id(), path(digest))
+                : store.readEvidence(c.id(), path(digest))).orElseThrow(IOException::new);
         if (!hash(file).equals(digest)) throw new IOException("本地核验回执已变化。");
         return file;
     }
@@ -1205,6 +1216,10 @@ public final class ProofStage implements Stage {
 
     /** Revalidate the same pinned receipts for consumers that also need the underlying proof files. */
     public static Optional<Formalization.Result> currentResult(Context c) {
+        return currentResult(c, false);
+    }
+
+    private static Optional<Formalization.Result> currentResult(Context c, boolean committed) {
         if (c.edition() < 1) return Optional.empty();
         try {
             if (!c.revision().equals(c.currentRevision())) return Optional.empty();
@@ -1216,10 +1231,12 @@ public final class ProofStage implements Stage {
             var approved = review(c);
             if (approved.isEmpty() || !pin.review().equals(hash(JSON.writeValueAsBytes(approved.get())))) return Optional.empty();
             var inventory = read(c, approved.get(), pin.session(), false);
-            if (!inventory.equals(JSON.readValue(load(c, pin.inventory()), Formalization.Inventory.class))) {
+            byte[] frozen = load(c, pin.inventory(), committed);
+            if (!inventory.equals(JSON.readValue(frozen, Formalization.Inventory.class))) {
                 return Optional.empty();
             }
-            var checked = verify(c, pin);
+            var checked = Formalization.verify(c.notebook().store().open(c.id()).directory(), c.revision(),
+                    pin.session(), frozen, load(c, pin.replay(), committed));
             return checked.passed() && c.revision().equals(c.currentRevision()) && pin.policy().equals(rules(c))
                     ? Optional.of(checked) : Optional.empty();
         } catch (IllegalArgumentException | IOException damaged) {
