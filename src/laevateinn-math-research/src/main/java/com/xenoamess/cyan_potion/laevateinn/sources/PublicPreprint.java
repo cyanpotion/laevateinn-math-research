@@ -1,6 +1,10 @@
 package com.xenoamess.cyan_potion.laevateinn.sources;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicTransfer.Media;
 import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
@@ -45,18 +49,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 /** Anonymous access to selected public originals. No registration or citation verdict. */
 public final class PublicPreprint {
-    private static final int PDF_LIMIT = 32 << 20;
-    private static final int ABSTRACT_LIMIT = 1 << 20;
+    private static final int HEADING_LIMIT = 1 << 20;
     private static final Duration TIMEOUT = Duration.ofSeconds(45);
     private static final String UNAVAILABLE = "未能取得可核对的公开原件。";
     private static final String INVALID = "无法确认 arXiv 原文及其确切版本。";
@@ -64,21 +63,35 @@ public final class PublicPreprint {
 
     public enum Failure { TIMEOUT, CONNECTION, HTTP_STATUS, RESPONSE_FORMAT, DOCUMENT }
 
-    /** Only a fixed classification and local message cross the download boundary. */
+    /** Only local classifications, measurements and messages cross the download boundary. */
     public static final class FetchException extends IOException {
         @Serial private static final long serialVersionUID = 1L;
         private final Failure failure;
+        private final long transferredBytes;
+        private final long elapsedMillis;
 
         FetchException(Failure failure) {
             this(failure, failure == Failure.DOCUMENT ? INVALID : UNAVAILABLE);
         }
 
         private FetchException(Failure failure, String message) {
+            this(failure, message, 0, 0);
+        }
+
+        private FetchException(Failure failure, String message, long transferredBytes, long elapsedMillis) {
             super(message, null);
             this.failure = failure;
+            this.transferredBytes = transferredBytes;
+            this.elapsedMillis = elapsedMillis;
+        }
+
+        FetchException measured(long bytes, long started) {
+            return new FetchException(failure, getMessage(), bytes, (System.nanoTime() - started) / 1_000_000);
         }
 
         public Failure failure() { return failure; }
+        public long transferredBytes() { return transferredBytes; }
+        public long elapsedMillis() { return elapsedMillis; }
     }
 
     // https://info.arxiv.org/help/arxiv_identifier.html and https://info.arxiv.org/help/doi.html
@@ -119,22 +132,25 @@ public final class PublicPreprint {
 
     /** Recognition only. This never opens a connection. */
     public static boolean supports(String origin) {
-        return target(origin).isPresent() || DmtcsArticle.parse(origin).isPresent();
+        return target(origin).isPresent() || DmtcsArticle.parse(origin).isPresent()
+                || PublicAddress.publication(origin).isPresent();
     }
 
     public static String provider(String origin) {
         if (target(origin).isPresent()) return "arXiv";
-        return DmtcsArticle.parse(origin).isPresent() ? "DMTCS" : "";
+        if (DmtcsArticle.parse(origin).isPresent()) return "DMTCS";
+        return PublicAddress.publication(origin).isPresent() ? "公开网站" : "";
     }
 
     /** Aliases and different revisions of one paper share an identity for local removal decisions. */
     static Optional<String> identity(String origin) {
-        if (origin == null || origin.length() > 180) return Optional.empty();
+        if (origin == null) return Optional.empty();
         // Older manual registrations can veto a download without authorizing any additional routes.
         String local = origin.replaceFirst("(?i)^https://www\\.arxiv\\.org/", "https://arxiv.org/")
                 .replaceFirst("(?i)^https://dx\\.doi\\.org/", "https://doi.org/");
         return target(local).or(() -> target("arXiv:" + local)).map(Target::id)
-                .or(() -> DmtcsArticle.parse(local).map(article -> "dmtcs." + article.id()));
+                .or(() -> DmtcsArticle.parse(local).map(article -> "dmtcs." + article.id()))
+                .or(() -> PublicAddress.publication(local).map(URI::toString));
     }
 
     private final String version;
@@ -152,55 +168,78 @@ public final class PublicPreprint {
     Receipt receipt() { return receipt; }
 
     boolean matches(String origin) {
-        if (DmtcsArticle.parse(origin).isPresent())
-            return receipt != null && receipt.matches(origin, version, SourceDesk.hash(pdf));
-        return target(origin).filter(t -> t.suffix.isEmpty() ? receipt == null && version.startsWith(t.id + "v")
+        if (receipt != null) return receipt.matches(origin, version, SourceDesk.hash(pdf));
+        return target(origin).filter(t -> t.suffix.isEmpty() ? version.startsWith(t.id + "v")
                 : version.equals(t.version())).isPresent();
     }
 
-    /** Only fixed official routes can issue a receipt binding PDF bytes to their public metadata. */
-    record Receipt(String version, String title, String pdfSha256, String abstractSha256) {
+    /** Keep old official receipts byte-compatible. A generic snapshot attests only to its route and exact bytes. */
+    record Receipt(String version, String title, String pdfSha256, String abstractSha256,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) @JsonSetter(nulls = Nulls.SET) List<String> route) {
+        Receipt(String version, String title, String pdfSha256, String abstractSha256) {
+            this(version, title, pdfSha256, abstractSha256, null);
+        }
+
         boolean matches(String origin, String registered, String digest) {
-            return version.equals(registered) && pdfSha256.equals(digest) && !title.isBlank()
+            if (!version.equals(registered) || !pdfSha256.equals(digest)) return false;
+            if (route != null) {
+                if (route.isEmpty() || route.stream().anyMatch(hop -> PublicAddress.parse(hop).isEmpty())) return false;
+                if (version.startsWith("sha256-")) {
+                    return version.equals("sha256-" + digest) && title.isEmpty()
+                            && (abstractSha256.isEmpty() || abstractSha256.matches("[0-9a-f]{64}"))
+                            && PublicAddress.publication(origin).map(URI::toString).filter(route.getFirst()::equals).isPresent();
+                }
+                var official = target(origin).map(Target::uri).or(() -> DmtcsArticle.parse(origin).map(DmtcsArticle::pdfUri));
+                if (official.map(URI::toString).filter(route.getFirst()::equals).isEmpty()) return false;
+                if (title.isEmpty() && abstractSha256.isEmpty()) {
+                    return target(origin).filter(t -> t.suffix.isEmpty() ? version.startsWith(t.id + "v")
+                            : t.version().equals(version)).isPresent();
+                }
+            }
+            return !title.isBlank()
                     && abstractSha256.matches("[0-9a-f]{64}")
                     && (target(origin).filter(t -> !t.suffix.isEmpty() && t.version().equals(version)).isPresent()
                     || DmtcsArticle.parse(origin).filter(article -> article.acceptsVersion(version)).isPresent());
         }
     }
 
-    /** Full identifier including the actual version, even for a DOI or unversioned citation. */
+    /** An official version identifier, or the exact content fingerprint for a public snapshot. */
     public String version() { return version; }
     public int pages() { return pages; }
     public byte[] pdf() { return pdf.clone(); }
     @Override public String toString() { return "PublicPreprint[local PDF]"; }
 
-    // arxiv.org/robots.txt asks general clients to space requests by 15 seconds across workers.
-    private static final ReentrantLock ACCESS = new ReentrantLock();
-    private static long nextAccess = System.nanoTime();
-
-    /** Only the identifier enters the fixed PDF and abstract URLs. A null proxy selects a direct connection. */
+    /** A null proxy selects a direct connection. Share only identical downloads on the same route. */
     public static Optional<PublicPreprint> fetch(String origin, ProxySelector proxy, BooleanSupplier active)
             throws IOException, InterruptedException {
-        if (!supports(origin)) return Optional.empty();
-        check(active);
-        while (!ACCESS.tryLock(200, TimeUnit.MILLISECONDS)) check(active);
+        var uri = target(origin).map(Target::uri).or(() -> DmtcsArticle.parse(origin).map(DmtcsArticle::pdfUri))
+                .or(() -> PublicAddress.publication(origin));
+        if (uri.isEmpty()) return Optional.empty();
+        return PublicDownloads.share(uri.get().toString(), proxy, active, () -> download(origin, proxy, active));
+    }
+
+    private static Optional<PublicPreprint> download(String origin, ProxySelector proxy, BooleanSupplier active)
+            throws IOException, InterruptedException {
         try {
             check(active);
             var tls = SSLContext.getInstance("TLS");
             tls.init(new KeyManager[0], null, null);
-            var client = HttpClient.newBuilder().sslContext(tls).connectTimeout(Duration.ofSeconds(8))
+            var client = HttpClient.newBuilder().sslContext(tls).connectTimeout(TIMEOUT)
                     .proxy(proxy == null ? HttpClient.Builder.NO_PROXY : proxy)
                     .followRedirects(HttpClient.Redirect.NEVER).build();
             try {
                 return fetch(origin, active, (request, handler) -> {
-                    long wait;
-                    while ((wait = nextAccess - System.nanoTime()) > 0) {
-                        check(active);
-                        TimeUnit.NANOSECONDS.sleep(Math.min(wait, TimeUnit.MILLISECONDS.toNanos(200)));
+                    PublicDownloads.await(request.uri(), active);
+                    try {
+                        PublicAddress.checkNetwork(request.uri());
+                    } catch (IOException unavailable) {
+                        throw new FetchException(Failure.CONNECTION);
                     }
                     check(active);
-                    nextAccess = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-                    return client.sendAsync(request, handler);
+                    return client.sendAsync(request, info -> {
+                        PublicDownloads.observe(request.uri(), info.statusCode(), info.headers());
+                        return handler.apply(info);
+                    });
                 }, TIMEOUT);
             } finally {
                 client.shutdownNow();
@@ -208,18 +247,16 @@ public final class PublicPreprint {
         } catch (GeneralSecurityException | RuntimeException failure) {
             check(active);
             throw new FetchException(transportFailure(failure, Failure.CONNECTION));
-        } finally {
-            ACCESS.unlock();
         }
     }
 
     @FunctionalInterface
     interface Sender {
         CompletableFuture<HttpResponse<byte[]>> send(HttpRequest request, HttpResponse.BodyHandler<byte[]> handler)
-                throws InterruptedException;
+                throws IOException, InterruptedException;
     }
 
-    private static void check(BooleanSupplier active) throws InterruptedException {
+    static void check(BooleanSupplier active) throws InterruptedException {
         if (Thread.currentThread().isInterrupted() || !active.getAsBoolean()) throw new InterruptedException(CANCELLED);
     }
 
@@ -244,13 +281,13 @@ public final class PublicPreprint {
         if (journal.isPresent()) {
             var article = journal.get();
             try {
-                var record = get(article.metadataUri(), Media.JSON, active, sender, timeout);
+                var record = new PublicTransfer(active, sender, timeout).get(article.metadataUri(), Media.JSON);
                 var info = document("无法确认 DMTCS 文章、发表状态及其 HAL 版本。", () -> article.read(record.body()));
-                var response = get(article.pdfUri(), Media.PDF, active, sender, timeout);
+                var response = new PublicTransfer(active, sender, timeout).get(article.pdfUri(), Media.PDF);
                 int pages = document("无法确认 DMTCS 原件的首页题名及正文。",
                         () -> DmtcsPdf.verify(info.title(), response.body()));
                 var receipt = new Receipt(info.version(), info.title(), SourceDesk.hash(response.body()),
-                        SourceDesk.hash(record.body()));
+                        SourceDesk.hash(record.body()), response.route().size() == 1 ? null : response.route());
                 return Optional.of(new PublicPreprint(new Inspection(info.version(), response.body().clone(),
                         pages, info.title()), receipt));
             } finally {
@@ -258,42 +295,54 @@ public final class PublicPreprint {
             }
         }
         var target = target(origin);
-        if (target.isEmpty()) return Optional.empty();
+        if (target.isEmpty()) return fetchArticle(origin, active, sender, timeout);
         var expected = target.get();
-        var response = get(expected.uri(), Media.PDF, active, sender, timeout);
+        var response = new PublicTransfer(active, sender, timeout).get(expected.uri(), Media.PDF);
         try {
-            boolean pinned = pinnedResponse(expected, response.headers());
+            boolean pinned = expected.uri().getHost().equals(response.uri().getHost())
+                    && pinnedResponse(expected, response.headers());
             var checked = document(INVALID, () -> inspect(expected, response.body(), pinned));
-            if (checked.heading == null) return Optional.of(new PublicPreprint(checked, null));
-            var summary = get(expected.summary(), Media.HTML, active, sender, timeout);
+            var route = response.route().size() == 1 ? null : response.route();
+            if (checked.heading == null) {
+                var receipt = route == null ? null : new Receipt(checked.version, "", SourceDesk.hash(checked.pdf), "", route);
+                return Optional.of(new PublicPreprint(checked, receipt));
+            }
+            var summary = new PublicTransfer(active, sender, timeout).get(expected.summary(), Media.HTML);
             String title = document(INVALID, () -> AbstractPage.confirm(expected, checked.heading, summary.body()));
             var receipt = new Receipt(expected.version(), title,
-                    SourceDesk.hash(checked.pdf), SourceDesk.hash(summary.body()));
+                    SourceDesk.hash(checked.pdf), SourceDesk.hash(summary.body()), route);
             return Optional.of(new PublicPreprint(checked, receipt));
         } finally {
             check(active);
         }
     }
 
-    private enum Media {
-        PDF("application/pdf", PDF_LIMIT), HTML("text/html", ABSTRACT_LIMIT), JSON("application/json", ABSTRACT_LIMIT);
-
-        final String accept;
-        final int limit;
-
-        Media(String accept, int limit) {
-            this.accept = accept;
-            this.limit = limit;
-        }
-
-        boolean matches(String type) {
-            if (this == HTML) return "text/html; charset=utf-8".equalsIgnoreCase(type);
-            return accept.equalsIgnoreCase(type)
-                    || this == JSON && type.matches("(?i)application/json; *charset=utf-8");
+    private static Optional<PublicPreprint> fetchArticle(String origin, BooleanSupplier active, Sender sender, Duration timeout)
+            throws IOException, InterruptedException {
+        var address = PublicAddress.publication(origin);
+        if (address.isEmpty()) return Optional.empty();
+        var transfer = new PublicTransfer(active, sender, timeout);
+        try {
+            var first = transfer.get(address.get(), Media.ARTICLE);
+            var pdf = first;
+            if (first.html()) {
+                URI link = document("未在公开页面找到可核对的原文。", () -> PublicArticlePage.download(first.uri(), first.body()));
+                pdf = transfer.get(link, Media.ARTICLE);
+                if (pdf.html()) throw new FetchException(Failure.RESPONSE_FORMAT);
+            }
+            byte[] bytes = pdf.body().clone();
+            int pages = document("公开原文未通过 PDF 文件检查。",
+                    () -> PaperPdf.readBook(bytes, doc -> doc.getNumberOfPages()));
+            String digest = SourceDesk.hash(bytes);
+            String version = "sha256-" + digest;
+            var receipt = new Receipt(version, "", digest, first.html() ? SourceDesk.hash(first.body()) : "", pdf.route());
+            return Optional.of(new PublicPreprint(new Inspection(version, bytes, pages, null), receipt));
+        } finally {
+            check(active);
         }
     }
 
-    private static Failure transportFailure(Throwable failure, Failure stage) {
+    static Failure transportFailure(Throwable failure, Failure stage) {
         if (stage == Failure.HTTP_STATUS) return stage;
         var seen = new IdentityHashMap<Throwable, Boolean>();
         for (var cause = failure; cause != null && seen.put(cause, true) == null; cause = cause.getCause()) {
@@ -302,68 +351,6 @@ public final class PublicPreprint {
             if (cause instanceof EOFException || cause instanceof ProtocolException) stage = Failure.RESPONSE_FORMAT;
         }
         return stage;
-    }
-
-    private static HttpResponse<byte[]> get(URI uri, Media media, BooleanSupplier active,
-                                            Sender sender, Duration timeout) throws IOException, InterruptedException {
-        var builder = HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", media.accept)
-                .header("User-Agent", "Laevateinn/1.0 (citation lookup)");
-        if (media == Media.JSON) builder.header("Accept-Encoding", "identity");
-        var request = builder.GET().build();
-        int limit = media.limit;
-        var limited = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), limit);
-        check(active);
-        HttpResponse<byte[]> response;
-        // A body handler may fail on a different thread before sendAsync yields any response.
-        // Once headers arrive, a failed or truncated body belongs to the response stage.
-        var stage = new AtomicReference<>(Failure.CONNECTION);
-        try {
-            var future = sender.send(request, info -> {
-                int status = info.statusCode();
-                stage.set(status == 200 ? Failure.RESPONSE_FORMAT : Failure.HTTP_STATUS);
-                if (!accept(status, info.headers(), media)) throw new IllegalArgumentException();
-                return limited.apply(info);
-            });
-            try {
-                long deadline = System.nanoTime() + timeout.toNanos();
-                while (true) {
-                    check(active);
-                    long left = deadline - System.nanoTime();
-                    if (left <= 0) throw new FetchException(Failure.TIMEOUT);
-                    try {
-                        response = future.get(Math.min(left, TimeUnit.MILLISECONDS.toNanos(200)), TimeUnit.NANOSECONDS);
-                        break;
-                    } catch (TimeoutException waiting) {
-                        // Check revocation even if the server stops sending the response body.
-                    }
-                }
-            } finally {
-                if (!future.isDone()) future.cancel(true);
-            }
-            check(active);
-            stage.set(Failure.RESPONSE_FORMAT);
-            if (response.statusCode() != 200) throw new FetchException(Failure.HTTP_STATUS);
-            if (!uri.equals(response.uri()) || response.previousResponse().isPresent()
-                    || !accept(response.statusCode(), response.headers(), media)
-                    || response.body().length > limit
-                    || response.headers().firstValueAsLong("Content-Length").orElse(response.body().length)
-                    != response.body().length) throw new FetchException(Failure.RESPONSE_FORMAT);
-        } catch (InterruptedException cancelled) {
-            throw new InterruptedException(CANCELLED);
-        } catch (ExecutionException | RuntimeException failure) {
-            check(active);
-            throw new FetchException(transportFailure(failure, stage.get()));
-        }
-        return response;
-    }
-
-    private static boolean accept(int status, HttpHeaders headers, Media media) {
-        var types = headers.allValues("Content-Type");
-        var sizes = headers.allValues("Content-Length");
-        return status == 200 && types.size() == 1 && media.matches(types.getFirst())
-                && headers.allValues("Content-Encoding").isEmpty() && headers.allValues("Content-Range").isEmpty()
-                && headers.allValues("Location").isEmpty() && (sizes.isEmpty() || sizes.size() == 1
-                && sizes.getFirst().matches("[1-9][0-9]{0,7}") && Integer.parseInt(sizes.getFirst()) <= media.limit);
     }
 
     // A filename alone cannot establish the version. A missing, malformed or duplicate header
@@ -452,24 +439,30 @@ public final class PublicPreprint {
 
     /** Recheck a managed snapshot with its persisted receipt. Never mints a fresh download. */
     static boolean verifyCached(String origin, String version, int pages, byte[] pdf, Receipt receipt) throws IOException {
+        if (PublicAddress.publication(origin).isPresent()) {
+            return receipt != null && receipt.matches(origin, version, SourceDesk.hash(pdf))
+                    && pages == PaperPdf.readBook(pdf, doc -> doc.getNumberOfPages());
+        }
         if (DmtcsArticle.parse(origin).isPresent()) {
             return receipt != null && receipt.matches(origin, version, SourceDesk.hash(pdf))
                     && pages == DmtcsPdf.verify(receipt.title, pdf);
         }
         var expected = target(origin).orElseThrow(() -> new IOException(INVALID));
-        var checked = inspect(expected, pdf, receipt != null);
+        boolean pinned = receipt != null && !receipt.title.isEmpty();
+        var checked = inspect(expected, pdf, pinned);
         return pages == checked.pages && version.equals(checked.version) && (receipt == null
-                || receipt.matches(origin, version, SourceDesk.hash(checked.pdf)) && sameTitle(receipt.title, checked.heading));
+                || receipt.matches(origin, version, SourceDesk.hash(checked.pdf))
+                && (!pinned || sameTitle(receipt.title, checked.heading)));
     }
 
     private record Inspection(String version, byte[] pdf, int pages, String heading) { }
 
     private static Inspection inspect(Target expected, byte[] pdf, boolean pinned) throws IOException {
-        if (pdf == null || pdf.length > PDF_LIMIT) throw new IOException(INVALID);
+        if (pdf == null || pdf.length > PaperPdf.bookByteBudget()) throw new IOException(INVALID);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(CANCELLED);
         byte[] snapshot = pdf.clone();
         try {
-            return PaperPdf.readSource(snapshot, document -> {
+            return PaperPdf.readBook(snapshot, document -> {
                 var reader = new Stamp(pinned);
                 reader.writeText(document, Writer.nullWriter());
                 if (!reader.body) throw new IOException();
@@ -550,7 +543,7 @@ public final class PublicPreprint {
         private void heading(TextPosition glyph, String text) {
             if (text.isBlank() && heading.isEmpty()) return;
             if (heading.isEmpty()) size = glyph.getFontSizeInPt();
-            boolean overflow = text.length() >= ABSTRACT_LIMIT - heading.length();
+            boolean overflow = text.length() >= HEADING_LIMIT - heading.length();
             if (size != glyph.getFontSizeInPt() || overflow) {
                 collect = false;
                 // A change of size within the same line could truncate the title.

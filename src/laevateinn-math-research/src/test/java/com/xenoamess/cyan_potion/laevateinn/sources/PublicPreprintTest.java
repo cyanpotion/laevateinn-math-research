@@ -306,7 +306,7 @@ public final class PublicPreprintTest {
                 new Reply(request, URI.create(URL), 200, HTML, PAGE.getBytes(UTF_8)))));
         assertThrows(IOException.class, () -> pinnedFetch(pdf, (request, _) -> CompletableFuture.completedFuture(
                 new Reply(request, request.uri(), 302, HTML, PAGE.getBytes(UTF_8)))));
-        assertThrows(IOException.class, () -> pinnedFetch(pdf, summaryPage(PAGE + " ".repeat(1 << 20))));
+        assertEquals(PIN, pinnedFetch(pdf, summaryPage(PAGE + " ".repeat(1 << 20))).version());
     }
 
     @Test void revocationAlsoCancelsTheIndependentAbstractRequest() throws Exception {
@@ -385,7 +385,8 @@ public final class PublicPreprintTest {
                 @Override public void request(long n) { }
                 @Override public void cancel() { cancelled.set(true); }
             });
-            subscriber.onNext(Collections.nCopies(33, ByteBuffer.allocate(1 << 20)));
+            int aboveBudget = PaperPdf.bookByteBudget() / (1 << 20) + 1;
+            subscriber.onNext(Collections.nCopies(aboveBudget, ByteBuffer.allocate(1 << 20)));
             subscriber.onComplete();
             return subscriber.getBody().toCompletableFuture().thenApply(_ -> reply);
         }, TIMEOUT));

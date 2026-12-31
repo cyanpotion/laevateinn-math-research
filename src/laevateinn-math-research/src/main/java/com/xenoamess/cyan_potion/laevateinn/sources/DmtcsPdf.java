@@ -41,7 +41,7 @@ final class DmtcsPdf extends PDFTextStripper {
     static int verify(String title, byte[] pdf) throws IOException {
         if (title == null || title.isBlank()) throw new IOException(INVALID);
         try {
-            return PaperPdf.readSource(pdf, document -> {
+            return PaperPdf.readBook(pdf, document -> {
                 var reader = new DmtcsPdf();
                 reader.writeText(document, Writer.nullWriter());
                 reader.finishLine();
