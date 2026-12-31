@@ -199,6 +199,73 @@ final class StudioChatTransportTest {
         assertFalse(first.isAlive());
     }
 
+    @Test void onlySettingsInEffectAtSendDecideWhetherToReuseOrRestoreTheConversation() throws Exception {
+        var chat = room.chat;
+        var dialogue = chat.dialogue;
+        dialogue.choice(CHOICE);
+        chat.press(room, "chat_search");
+        assertFalse(dialogue.autoSearch());
+        followUp("第一问");
+        var original = codex.pipe;
+
+        // Changing a selection and reverting it before sending should cost no thread restart.
+        chat.press(room, "chat_search");
+        chat.press(room, "chat_search");
+        dialogue.choice(new Advisor.Choice("gpt-5.4", "high"), true);
+        dialogue.choice(CHOICE, true);
+        original.send("{\"id\":3,\"result\":{\"turn\":{\"id\":\"B\"}}}\n"
+                + codex.events.replace("\"A\"", "\"B\""));
+        followUp("第二问");
+        assertSame(original, codex.pipe);
+        assertEquals("turn/start", original.sent(2).path("method").asText());
+
+        chat.press(room, "chat_search");
+        assertTrue(dialogue.autoSearch());
+        followUp("重新检索");
+        assertFalse(original.isAlive());
+        var searching = codex.pipe;
+        assertEquals(Advisor.CHAT_SEARCH, searching.sent(0).at("/params/baseInstructions").asText());
+        assertRestored("第一问", ANSWER, "第二问", ANSWER);
+
+        dialogue.choice(new Advisor.Choice("chosen", "xhigh"), true);
+        followUp("换个强度");
+        assertFalse(searching.isAlive());
+        assertEquals("xhigh", codex.pipe.sent(2).at("/params/effort").asText());
+        assertRestored("第一问", ANSWER, "第二问", ANSWER, "重新检索", ANSWER);
+
+        assertTrue(dialogue.completed(room, dialogue.begin(room, "隔离本轮"), "password: hidden"));
+        assertTrue(dialogue.context().isEmpty());
+        chat.press(room, "chat_search");
+        followUp("缺口后的新问题");
+        assertEquals("turn/start", codex.pipe.sent(1).path("method").asText());
+        assertEquals("缺口后的新问题", codex.pipe.sent(1).at("/params/input/0/text").asText());
+        assertEquals(1, dialogue.context().size());
+    }
+
+    private void followUp(String question) throws Exception {
+        var dialogue = room.chat.dialogue;
+        assertFalse(dialogue.needsConsent(room));
+        var ticket = dialogue.begin(room, question);
+        room.chat.approved = new StudioChatTransport.Approval(StudioConsent.previewAccount(room.advisor.profiles()),
+                room.execution.mode(CHAT), dialogue.autoSearch(), dialogue.current());
+        codex.historyReply = dialogue.context().isEmpty() ? null : HISTORY_ACK;
+        var result = StudioChatTransport.send(room, owner, dialogue.context(), question, dialogue.choice(),
+                preview::append, launcher(dialogue.autoSearch()));
+        assertTrue(dialogue.completed(room, ticket, result.text(), result.searchSources()));
+        room.chat.approved = null;
+    }
+
+    private void assertRestored(String... expected) throws IOException {
+        var injection = codex.pipe.sent(1);
+        assertEquals("thread/inject_items", injection.path("method").asText());
+        var items = injection.at("/params/items");
+        assertEquals(expected.length, items.size());
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(i % 2 == 0 ? "user" : "assistant", items.get(i).path("role").asText());
+            assertEquals(expected[i], items.get(i).at("/content/0/text").asText());
+        }
+    }
+
     @Test void anotherConversationCannotBorrowAThreadWithIdenticalText() throws Exception {
         approve();
         assertEquals(ANSWER, send(List.of()));

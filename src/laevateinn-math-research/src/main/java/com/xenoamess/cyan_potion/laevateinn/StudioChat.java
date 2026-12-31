@@ -440,7 +440,9 @@ final class StudioChat {
             case "chat_history_next" -> moveHistory(GLFW_KEY_PAGE_DOWN);
             case "chat_context" -> { dialogue.toggleHistory(); conversation.discard(); }
             case "chat_search" -> {
-                if (!busy() && !history) { dialogue.toggleSearch(); conversation.discard(); }
+                // The next send checks search, model, effort and the approved history together.
+                // Keep an idle thread available if the player switches back before sending.
+                if (!busy() && !history) dialogue.toggleSearch();
             }
             case "chat_temporary" -> { if (!busy() && !history) dialogue.toggleTemporary(); }
             case "chat_send" -> send(s);
