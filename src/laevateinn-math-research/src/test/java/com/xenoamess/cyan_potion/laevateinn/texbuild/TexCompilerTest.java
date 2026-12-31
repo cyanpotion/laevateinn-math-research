@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -279,6 +280,82 @@ class TexCompilerTest {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test void newOutputRenewsTheIdleBudgetButRewritingTheSameBytesDoesNot(@TempDir Path work) throws Exception {
+        long idle = TimeUnit.SECONDS.toNanos(45);
+        var progress = new TexCompiler.Progress(idle);
+        long now = 0;
+        for (String artifact : List.of("main.log", "main.fls", "main.pdf")) {
+            now += idle - 1;
+            assertEquals(1, progress.remaining(now));
+            Files.writeString(work.resolve(artifact), "data");
+            progress.observe(work, now);
+            assertEquals(idle, progress.remaining(now));
+        }
+        Files.writeString(work.resolve("main.log"), "data");
+        progress.observe(work, now + 1);
+        assertEquals(idle - 1, progress.remaining(now + 1));
+        long stalled = now + idle;
+        assertThrows(IOException.class, () -> progress.remaining(stalled));
+    }
+
+    private static Process exited(Path work, boolean success) throws IOException, InterruptedException {
+        var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Duser.home=" + work, "-Djava.io.tmpdir=" + work, success ? "-version" : "--invalid-tex-test-option")
+                .directory(work.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        assertEquals(success, child.waitFor() == 0);
+        return child;
+    }
+
+    @Test void timeoutAndMissingDependencyTryFreshRootsAndKeepOnlySafeDiagnostics(@TempDir Path dir)
+            throws Exception {
+        var engines = List.of(TexInstallation.release(dir.resolve("first")),
+                TexInstallation.release(dir.resolve("second")), TexInstallation.release(dir.resolve("third")),
+                TexInstallation.release(dir.resolve("unused")));
+        var workspaces = new ArrayList<Path>();
+        var error = assertThrows(IOException.class, () -> TexCompiler.withInstallations(engines, (engine, work) -> {
+            assertTrue(workspaces.stream().allMatch(previous -> Files.notExists(previous)));
+            assertFalse(workspaces.contains(work));
+            workspaces.add(work);
+            Files.writeString(work.resolve("main.pdf"), "invalid partial output");
+            if (engine.equals(engines.getFirst())) {
+                TexCompiler.awaitCompletion(exited(work, true), work, System.nanoTime() - 1);
+            }
+            String message = engine.equals(engines.get(1)) ? "LaTeX Error: File 'private.sty' not found."
+                    : "Double superscript.";
+            Files.writeString(work.resolve("main.log"), "This is pdfTeX\nmain.tex:14: " + message
+                    + "\nl.14 Private source\n");
+            TexCompiler.awaitCompletion(exited(work, false), work, System.nanoTime() + TimeUnit.SECONDS.toNanos(45));
+            return fail("An unsuccessful attempt must not yield a PDF");
+        }));
+        assertEquals(3, workspaces.size());
+        assertTrue(workspaces.stream().allMatch(previous -> Files.notExists(previous)));
+        assertFalse(error instanceof TexCompiler.Unavailable);
+        assertTrue(error.getMessage().contains("编译进度超时"));
+        assertTrue(error.getMessage().contains("缺少排版依赖"));
+        assertTrue(error.getMessage().contains("退出码 1"));
+        assertFalse(error.getMessage().contains("private.sty"));
+        assertFalse(error.getMessage().contains("Private source"));
+        assertNull(error.getCause());
+    }
+
+    @Test void interruptionAndUnverifiedArtifactsNeverTriggerFallback(@TempDir Path dir) {
+        var engines = List.of(TexInstallation.release(dir.resolve("one")), TexInstallation.release(dir.resolve("two")));
+        assertThrows(InterruptedException.class, () -> TexCompiler.withInstallations(engines, (engine, work) -> {
+            assertEquals(engines.getFirst(), engine);
+            throw new InterruptedException();
+        }));
+        var failed = assertThrows(IOException.class, () -> TexCompiler.withInstallations(engines, (engine, work) -> {
+            assertEquals(engines.getFirst(), engine);
+            Files.writeString(work.resolve("main.log"), "This is pdfTeX\nrestricted \\write18 enabled.\n");
+            TexCompiler.verifyBuild(work, engine);
+            return fail("An unsafe build was accepted");
+        }));
+        assertFalse(failed instanceof TexCompiler.Unavailable);
+        assertThrows(TexCompiler.Unavailable.class, () -> TexCompiler.withInstallations(List.of(),
+                (engine, work) -> fail("An unavailable installation was used")));
     }
 
     @Test void recorderRejectsExternalIoEvenWhenExitCodeWasZero(@TempDir Path dir) throws Exception {

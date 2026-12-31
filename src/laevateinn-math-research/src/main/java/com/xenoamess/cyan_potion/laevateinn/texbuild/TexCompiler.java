@@ -15,6 +15,8 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.StringJoiner;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -39,8 +41,13 @@ public final class TexCompiler {
     private static final String INVALID_SIGNED =
             "请使用本程序生成的匿名原稿和已选择的英文署名，检查特殊字符、命令和路径。";
     private static final String FAILED = "本机排版未通过，请检查公式、宏包、字体及临时目录权限。";
+    private static final long IDLE_NANOS = TimeUnit.SECONDS.toNanos(45);
+    private static final long LOG_LIMIT = 4L << 20;
     private static final Pattern FILE_ERROR = Pattern.compile("(?m)^(?:\\.[/\\\\])?main\\.tex:([1-9][0-9]{0,6}): ");
     private static final Pattern LINE_CONTEXT = Pattern.compile("(?m)^l\\.([1-9][0-9]{0,6})(?:\\h|$)");
+    private static final Pattern MISSING_DEPENDENCY = Pattern.compile(
+            "(?m)^(?:! |(?:\\.[/\\\\])?main\\.tex:[1-9][0-9]{0,6}: )"
+                    + "(?:LaTeX Error: File [^\r\n]+ not found\\.|Font [^\r\n]+ not loadable: Metric \\(TFM\\) file not found)");
 
     private TexCompiler() { }
 
@@ -172,30 +179,73 @@ public final class TexCompiler {
         return compileValidated(signedSource(canonicalArticle, selected));
     }
 
+    @FunctionalInterface
+    interface Attempt {
+        Result build(TexInstallation installation, Path work) throws IOException, InterruptedException;
+    }
+
+    // Only internally classified failures can trigger another launch. Never retain the native exception.
+    private static final class AttemptFailure extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+        final boolean retry;
+        final int line;
+
+        AttemptFailure(String reason, boolean retry, int line) {
+            super(reason);
+            this.retry = retry;
+            this.line = line;
+        }
+    }
+
     private static Result compileValidated(String canonical) throws IOException, InterruptedException {
+        return withInstallations(TexInstallation.discover(), (installation, work) -> build(installation, work, canonical));
+    }
+
+    static Result withInstallations(List<TexInstallation> installations, Attempt attempt)
+            throws IOException, InterruptedException {
+        if (installations.isEmpty()) throw new Unavailable();
+        var failures = new StringJoiner("；");
         try {
-            TexInstallation installation = TexInstallation.find();
             Path temp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath();
             if (temp.toString().startsWith("\\\\")) throw new IOException(FAILED);
-            Path work = Files.createTempDirectory(temp.toRealPath(), "laevateinn-tex-");
-            try {
-                return build(installation, work, canonical);
-            } finally {
-                remove(work);
+            for (var installation : installations) {
+                if (Thread.interrupted()) throw new InterruptedException();
+                Path work = Files.createTempDirectory(temp.toRealPath(), "laevateinn-tex-");
+                Result result;
+                try {
+                    result = attempt.build(installation, work);
+                } catch (AttemptFailure failed) {
+                    String detail = installation.name() + " " + failed.getMessage();
+                    failures.add(detail);
+                    // Keep failed attempts separate from the successful edition's strict, replayable receipt.
+                    System.getLogger(TexCompiler.class.getName()).log(System.Logger.Level.WARNING, detail);
+                    if (!failed.retry) break;
+                    continue;
+                } finally {
+                    remove(work);
+                }
+                if (Thread.interrupted()) throw new InterruptedException();
+                return result;
             }
         } catch (ArticleSource.LineError known) {
             throw known;
         } catch (IOException | RuntimeException | OutOfMemoryError | StackOverflowError failure) {
             if (Thread.interrupted()) throw new InterruptedException();
-            if (failure instanceof Unavailable unavailable) throw unavailable;
             // Native diagnostics may contain local identity, absolute paths or manuscript content.
-            throw new IOException(FAILED);
+            failures.add("未能核对本机排版过程或产物");
         }
+        if (Thread.interrupted()) throw new InterruptedException();
+        throw new IOException(FAILED + failures + "。");
     }
 
     private static Result build(TexInstallation installation, Path work, String canonical)
             throws IOException, InterruptedException {
-        var builder = installation.prepare(work);
+        ProcessBuilder builder;
+        try {
+            builder = installation.prepare(work);
+        } catch (IOException environment) {
+            throw new AttemptFailure("无法准备编译环境", true, 0);
+        }
         // Keep the exact v1 manuscript in main.tex: old receipts and reproducible archives hash its
         // bytes. Both engines accept this fixed startup sequence. No manuscript text enters argv.
         if (canonical.contains("\\$") && !canonical.contains(ROMAN_DOLLAR)) {
@@ -205,18 +255,25 @@ public final class TexCompiler {
         var bytes = canonical.getBytes(UTF_8);
         Files.write(work.resolve("main.tex"), bytes, CREATE_NEW);
         if (Thread.interrupted()) throw new InterruptedException();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
-        Process process = builder.start();
+        Process process;
         try {
-            awaitCompletion(process, work, deadline);
-        } catch (IOException failure) {
-            if (!process.isAlive() && process.exitValue() == 1) {
-                int line = errorLine(read(work.resolve("main.log")));
-                if (line > 0) throw ArticleSource.compilerError(canonical, line).orElseThrow(() -> failure);
+            process = builder.start();
+        } catch (IOException unavailable) {
+            throw new AttemptFailure("编译器未能启动", true, 0);
+        }
+        try {
+            awaitCompletion(process, work, System.nanoTime() + IDLE_NANOS);
+        } catch (AttemptFailure failure) {
+            if (failure.line > 0) {
+                throw ArticleSource.compilerError(canonical, failure.line).orElseThrow(() -> failure);
             }
             throw failure;
         }
-        verifyBuild(work, installation);
+        try {
+            verifyBuild(work, installation);
+        } catch (IOException invalid) {
+            throw new AttemptFailure("编译日志或文件访问记录未通过核验", false, 0);
+        }
         var raw = RecoveryFiles.read(work.resolve("main.pdf"));
         PaperPdf.validateCompiled(raw);
         byte[] pdf = CompiledPdf.finish(raw);
@@ -237,30 +294,73 @@ public final class TexCompiler {
         return Integer.parseInt(file.group(1));
     }
 
+    static final class Progress {
+        private long deadline;
+        private long mostOutput;
+
+        Progress(long deadline) {
+            this.deadline = deadline;
+        }
+
+        long remaining(long now) throws IOException {
+            long remaining = deadline - now;
+            if (remaining <= 0) throw new AttemptFailure("编译进度超时", true, 0);
+            return remaining;
+        }
+
+        void observe(Path work, long now) throws IOException {
+            // Only new bytes from this attempt extend its idle budget. Repeated touches do not.
+            long output = size(work.resolve("main.log"), LOG_LIMIT) + size(work.resolve("main.fls"), LOG_LIMIT)
+                    + size(work.resolve("main.pdf"), Math.min(Integer.MAX_VALUE, Runtime.getRuntime().maxMemory()));
+            if (output > mostOutput) {
+                mostOutput = output;
+                deadline = now + IDLE_NANOS;
+            }
+        }
+    }
+
     static void awaitCompletion(Process process, Path work, long deadline) throws IOException, InterruptedException {
         try {
             process.getOutputStream().close();
+            var progress = new Progress(deadline);
             while (true) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) throw new IOException(FAILED);
+                long remaining = progress.remaining(System.nanoTime());
                 boolean exited = process.waitFor(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100)),
                         TimeUnit.NANOSECONDS);
                 // A timed wait can return success after the deadline, including after a scheduling delay.
-                if (System.nanoTime() - deadline >= 0) throw new IOException(FAILED);
+                long now = System.nanoTime();
+                progress.remaining(now);
                 if (exited) break;
-                if (process.descendants().anyMatch(child -> !consoleHost(child) && child.isAlive())
-                        || overLimit(work.resolve("main.log"), 4L << 20)
-                        || overLimit(work.resolve("main.pdf"), Math.min(Integer.MAX_VALUE, Runtime.getRuntime().maxMemory()))) {
-                    throw new IOException(FAILED);
+                if (process.descendants().anyMatch(child -> !consoleHost(child) && child.isAlive())) {
+                    throw new AttemptFailure("检测到意外子进程", false, 0);
                 }
+                progress.observe(work, now);
             }
-            if (process.exitValue() != 0) throw new IOException(FAILED);
+            int code = process.exitValue();
+            if (code != 0) throw exitFailure(work.resolve("main.log"), code);
         } finally {
             if (process.isAlive()) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+                if (!process.destroyForcibly().waitFor(5, TimeUnit.SECONDS)) throw new IOException(FAILED);
             }
         }
+    }
+
+    private static AttemptFailure exitFailure(Path log, int code) throws IOException {
+        String status = "退出码 " + code;
+        if (Files.notExists(log, NOFOLLOW_LINKS)) return new AttemptFailure(status + "，未生成日志", true, 0);
+        String text;
+        try {
+            text = read(log);
+        } catch (IOException invalid) {
+            return new AttemptFailure(status + "，无法核对编译日志", false, 0);
+        }
+        if (text.startsWith("This is pdfTeX") && !text.contains("\\write18 enabled")
+                && MISSING_DEPENDENCY.matcher(text).find()) {
+            return new AttemptFailure(status + "，缺少排版依赖", true, 0);
+        }
+        int line = code == 1 ? errorLine(text) : 0;
+        return new AttemptFailure(status, false, line);
     }
 
     // Windows can attach its own console host even with all streams redirected.
@@ -270,14 +370,17 @@ public final class TexCompiler {
                 .map(Path::of).filter(Path.of(windows, "System32", "conhost.exe")::equals).isPresent();
     }
 
-    private static boolean overLimit(Path file, long limit) throws IOException {
-        return Files.exists(file, NOFOLLOW_LINKS) && (!Files.isRegularFile(file, NOFOLLOW_LINKS)
-                || Files.size(file) > limit);
+    private static long size(Path file, long limit) throws IOException {
+        if (Files.notExists(file, NOFOLLOW_LINKS)) return 0;
+        if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) throw new IOException(FAILED);
+        long bytes = Files.size(file);
+        if (bytes > limit) throw new AttemptFailure("编译产物过大", false, 0);
+        return bytes;
     }
 
     private static String read(Path file) throws IOException {
         if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || !file.toRealPath().equals(file)
-                || Files.size(file) > (4L << 20)) throw new IOException(FAILED);
+                || Files.size(file) > LOG_LIMIT) throw new IOException(FAILED);
         return Files.readString(file, UTF_8);
     }
 
