@@ -21,7 +21,7 @@ class ReferenceIssueOriginsTest {
             OldSentence [1]. Another result [2].
             A query [3]. An unchanged source [4].
             # References
-            [1] OldDescription. 2022. https://example.org/tree
+            [1] OldDescription. 2022. doi:10.1234/trees. https://example.org/tree
             [2] Trees. 2024. https://arxiv.org/abs/2401.12345v1
             [3] Notes. 2025. https://example.org/notes?private
             [4] Graphs. 2025. https://example.org/graph
@@ -32,7 +32,7 @@ class ReferenceIssueOriginsTest {
             # References
             [1] Report. 2024. https://example.org/report
             [2] Graphs. 2025. https://example.org/graph
-            [3] Trees. 2023. https://example.org/tree
+            [3] Trees. 2023. https://example.org/tree https://example.org/final
             [4] Trees. 2024. https://arxiv.org/abs/2401.12345v2
             [5] Notes. 2025. https://example.org/notes?private
             """;
@@ -74,6 +74,8 @@ class ReferenceIssueOriginsTest {
         assertEquals(ISSUES, previous.issues());
         assertEquals(Map.of("I1-C1-EDIT", "R3", "I1-C1-PENDING", "R3", "I1-R1-PENDING", "R3",
                 "I1-C4-PENDING", "R2"), ReferenceIssueOrigins.sameSources(now, current, ISSUES));
+        var split = ReferenceStageInventory.forRevision(CURRENT.replace("Report. 2024.", "Report. 2024. doi:10.1234/trees."));
+        assertEquals(Map.of("I1-C4-PENDING", "R2"), ReferenceIssueOrigins.sameSources(now, split, ISSUES));
         String hints = ReferenceIssueOrigins.hints(now, ISSUES);
         assertTrue(hints.contains("未确认"));
         assertTrue(hints.contains("I1-C4-PENDING（原R4，L2）→ 本版 R2"));

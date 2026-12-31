@@ -28,7 +28,7 @@ final class ReferenceIssueOrigins {
         if (current == null) return "";
         var matches = match(c, current, editions);
         if (matches.isEmpty()) return "";
-        var text = new StringBuilder("\n以下旧问题的同源候选均未确认。只按两版书目网址逐字相同列出，"
+        var text = new StringBuilder("\n以下旧问题的同源候选均未确认。只按两版书目网址（含 DOI 解析网址）逐字相同列出，"
                 + "请逐项核对原文和主张，注意拆分、合并与换源。未列出的旧问题仍须复查。");
         var works = new HashSet<String>();
         matches.forEach((issue, row) -> {
@@ -98,8 +98,9 @@ final class ReferenceIssueOrigins {
         }
         var byOrigin = new HashMap<String, String>();
         for (int i = 0; i < current.origins().size(); i++) {
-            String origin = current.origins().get(i);
-            if (ReferenceStageInventory.publicPointer(origin)) byOrigin.put(origin, current.works().get(i).id());
+            for (String origin : current.candidates(i)) {
+                if (ReferenceStageInventory.publicPointer(origin)) byOrigin.put(origin, current.works().get(i).id());
+            }
         }
         var matches = new TreeMap<String, Match>();
         for (var item : editions.entrySet()) {
@@ -111,8 +112,15 @@ final class ReferenceIssueOrigins {
                 if (site == null) continue;
                 int number = Integer.parseInt(subject.substring(1));
                 if (subject.startsWith("C")) number = old.uses().get(number - 1).number();
-                String work = byOrigin.get(old.origins().get(number - 1));
-                if (work != null) matches.put(issue, new Match("R" + number, site.line(), work));
+                // An old row split across several works has no unique suggested transfer.
+                var candidates = new HashSet<String>();
+                for (String origin : old.candidates(number - 1)) {
+                    String work = byOrigin.get(origin);
+                    if (work != null) candidates.add(work);
+                }
+                if (candidates.size() == 1) {
+                    matches.put(issue, new Match("R" + number, site.line(), candidates.iterator().next()));
+                }
             }
         }
         return matches;

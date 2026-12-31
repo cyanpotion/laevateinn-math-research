@@ -45,6 +45,10 @@ public record BibliographySources(String description, List<String> candidates, L
             end = source.end();
             String token = unpunctuated(source.group());
             if (token.startsWith("10.")) {
+                if (token.contains("?") || token.contains("#") || token.contains("@")
+                        || ResponsesClient.publicPage(RESOLVER + token).isEmpty()) {
+                    throw new IOException("请核对书目中的 DOI，去除查询参数、账号和私人标识。");
+                }
                 add(ids, token);
                 continue;
             }

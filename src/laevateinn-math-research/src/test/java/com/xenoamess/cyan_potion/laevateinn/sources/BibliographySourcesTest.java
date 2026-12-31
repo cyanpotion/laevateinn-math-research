@@ -33,6 +33,9 @@ class BibliographySourcesTest {
         assertTrue(row.dois().isEmpty());
         assertEquals(3, row.candidates().size());
         assertFalse(row.toString().contains("10.1234"));
+        for (String bad : List.of("10.1234/p?sig=private", "10.1234/p#private", "10.1234/user@example.org")) {
+            assertThrows(IOException.class, () -> BibliographySources.parse("Trees. 2025. " + bad + " https://example.org/a"));
+        }
     }
 
     @Test void everyExplicitUrlMustBeHttpsWithoutAccountInformation() {
