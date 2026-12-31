@@ -46,7 +46,7 @@ F1 到 F4 或 Alt+1 到 Alt+4 依次打开研究室、思维池、论文书架�
 | --- | --- | --- |
 | [切换论文目录](library.md#复制论文库与切换目录)或[导入旧稿](getting-started.md#批量导入旧稿) | 选择目录 | 切换时选论文库本身，导入旧稿时选包含 `papers/` 的旧工作区 |
 | [复制论文库](library.md#复制论文库与切换目录)或[准备投稿包](submission.md#按收件人整理投稿材料) | 选择父目录 | 游戏建议新子目录名，重名时从「论文库副本 2」或「投稿包 2」起顺延。可以改名。复制后另行确认才会切换论文库 |
-| [导出论文工程](paper-project.md) | 保存ZIP | 为本篇在论文库和玩家档案外指定新文件。核对版本数、文件数、压缩前大小和私人资料提示 |
+| [导出论文工程](paper-project.md) | 保存ZIP | 为本篇在论文库和玩家档案外指定新文件。核对私人资料范围和位置。研究中会等本轮保存后导出 |
 | [导出原稿快照或重建脱敏包](reproduction.md) | 保存ZIP | 指定新文件。原稿快照只替换首行路径，保留第二行的材料选项 |
 | [独立复编](reproduction.md) | 选择ZIP | 选已有脱敏包，核对整包摘要 |
 | [登记资料](sources-desktop.md#登记一份前作) | 选择PDF | 只替换 `PDF=` 后的路径，保留其他栏 |
@@ -66,7 +66,7 @@ F1 到 F4 或 Alt+1 到 Alt+4 依次打开研究室、思维池、论文书架�
 - **研究对话。** 左侧按时间显示题面、研究活动、指令和结果。向上滚动查看旧消息，点「回到最新」跟随进度。点右侧节点定位到相应步骤。点「收起节点」可加宽对话，点「显示节点」恢复。查看节点不会派发请求。
 - **论文 PDF。** 未生成稿件时显示「还没有生成 PDF」。有稿后用滚轮上下阅读，左右键翻页，Ctrl+滚轮缩放。「适宽」和「整页」可调整显示比例。看到「第 3 版可读」这类提示时，可继续看当前版，或用「上一版」「下一版」切换。按 Esc 回到对话。
 - **引用与插话。** 点「引用本页提问」或「引用本段提问」，回到本篇对话核对版本和页码，写好要求再发送。只想看讲解时，请用独立的讲解入口。
-- **版本与工具。** 在「研究记录」查看本步规范、优化目标、研究历程和待处理事项。展开节点图时，右下角也可进入「研究记录」。手动编辑、排版和只读讨论从「稿件操作」进入。
+- **版本与工具。** 在「研究记录」查看本步规范、优化目标、研究历程和待处理事项。点「返回稿件」或按 Esc 回到刚才的对话或阅读位置。展开节点图时，右下角也可进入「研究记录」。手动编辑、排版和只读讨论从「稿件操作」进入。
 
 ### 自己写稿或问莱雯婷
 
@@ -234,7 +234,7 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 | `add_topic` | 在牌库或普通单卡页用 `title` 和 `question` 手录题卡，保存后进入新卡的单卡页。`state.drawPoolOpen`、`state.discards`、`state.trash`、`state.poolQueueOpen` 和 `state.revealing` 均须为假 |
 | `press` 的队列按钮 | 用 `queue_open` 打开队列。从牌库进入时，`queue_add_all` 加入当前分类和筛选下跨页匹配的可入队题卡。从普通单卡页进入时，沿用选题簿筛选，也可在单卡页用 `queue_add` 逐张加入。队列里还可用 `queue_refresh`、`queue_prev`、`queue_next`、`queue_back`、`queue_pause` 和当页的 `queue_paper_0` 至 `queue_paper_4`。检查 `poolQueueSize`、`poolQueueOpen` 和 `poolQueueActive`，最后一项指仍在等待开题或建库。编辑和启动队列（`queue_start`）仅限本机桌面操作 |
 | `press` 浏览书架 | 用 `library` 打开 `LIBRARY`，从 `state.controls` 选择当前页的封面，如 `book_0`。`import`（导入文档）、`import_legacy`（导入旧稿）和打开论文后的 `paper_rename`（改名）均为 `nativeOnly`，只能在本机窗口操作 |
-| `press` 打开论文 | 远程 `start` 只在本机建档或打开已有论文。`paper_tools` 打开版本与工具，`research_record` 打开研究记录，`manuscript` 进入稿件操作，`manuscript_back` 回到对话。研究对话和稿件操作的页面均为 `DESK`，用 `state.deskConversation` 区分 |
+| `press` 打开论文 | 远程 `start` 只在本机建档或打开已有论文。`paper_tools` 打开版本与工具，`research_record` 打开研究记录，`manuscript` 进入稿件操作，`manuscript_back` 从工具页返回原稿视图，从手动操作页回到对话。研究对话和稿件操作的页面均为 `DESK`，用 `state.deskConversation` 区分 |
 | `press` 查看研究进度 | 用 `desk_graph` 展开或收起节点图，`desk_step_0` 至 `desk_step_7` 选择节点。查看 `state.deskStep`，实际研究步骤 `state.step` 不变。`desk_latest` 回到最新消息。启动研究、继续、重试、处理决定和发送对话指令需在本机操作 |
 | `press` 查看论文 PDF | `reader` 在初稿生成前也可进入 `READER`，核对 `state.deskPdf=true`。`older` 和 `newer` 切换可读版本，`reader_whole` 显示整页，`reader_close` 返回研究对话。请以 `state.controls` 中的可用按钮为准 |
 | `filter_topics` | 用 `conditions` 传入[筛选表单](thought-pool.md#筛选题卡)，多项用换行分隔。牌库内只更新牌库筛选，读 `deckFiltered` 和 `deckCount`，用 `deck_clear` 清空。选题簿或垃圾桶的单卡页读 `poolFiltered`、匹配数 `cards` 和筛选前总数 `poolTotal`，用 `clear_topic_filter` 清空。抽卡页、未入池单卡页、队列和揭牌期间不能筛选 |

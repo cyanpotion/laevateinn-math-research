@@ -39,7 +39,7 @@
 - 普通命令、交互命令和补丁试编各自按退出状态和可回传的输出留档。游戏不另记命令行、会话编号或键盘输入，程序自己打印的内容仍可能出现。被屏蔽的原文不写入记录。强制中止、退出前断电、目录不可写时记录可能缺失，游戏不会为了补日志重跑命令。旧包没有保存的输出无法补录。
 - 这些文件可被主笔修改，不作为正式证明或引用核验凭据。独立审稿的阅读工具只开放本轮核准的材料。需要别人复算时，把脚本和依据单独写入相应交付材料。
 - 同篇用文件锁避免两个游戏进程同时写入。不同论文可以并行。结束一轮会收回本轮命令会话，保留目录。外部编辑器不受游戏文件锁约束。
-- 正式稿、验收证据和已保存的研究指令随论文库保存。进度条目和插话时间在本篇 `private/desk/`，逐次研究对话在 `private/conversation/`。玩家档案另存可恢复任务信息（`desk-resume`）。未发送的草稿仅在本次游戏中按篇保留。Git 不涵盖工作目录和对话，要交接本篇可[导出论文工程](paper-project.md)。
+- 正式稿、验收证据和已保存的研究指令随论文库保存。进度条目和插话时间在本篇 `private/desk/`，逐次研究对话在 `private/conversation/`。本篇已发送的附件快照随私人论文工程保存到 `private/attachments/`。主笔可在当前研究目标内按组、按页调阅。独立审阅、盲核、补证和终判不开放这个工具。玩家档案另存可恢复任务信息（`desk-resume`）。未发送的草稿仅在本次游戏中按篇保留。Git 不涵盖工作目录和对话，要交接本篇可[导出论文工程](paper-project.md)。
 
 ## 主笔能接触什么
 
@@ -67,9 +67,9 @@
 | 研究对话 | `state.deskConversation=true` 时，`desk_graph` 收放节点图，`desk_step_0` 至 `desk_step_7` 定位记录。查看节点改变 `deskStep`，不会改变实际步骤 `step`。用 `desk_latest` 或 End 回到最新，`deskStep` 恢复为 `-1` |
 | 引用核验等待玩家 | `state.deskReferenceChoice` 为真时，`desk_reference_retry`、`desk_reference_next` 和 `desk_send` 仅供桌面玩家操作。远程指令不能替玩家选择或解除等待 |
 | PDF 和版本 | `reader` 切到 `state.deskPdf=true` 的阅读页，无稿件时 `pages=0`。用 `reader_fit` 适宽、`reader_whole` 看整页、`older` 和 `newer` 切换可读版本、`reader_close` 回对话。通过 `paper_tools` → `manuscript` 查看稿件操作，`manuscript_back` 返回对话 |
-| 本篇插话和调度 | 研究对话的输入、引用、移除引用、发送、暂停、继续、重试和核对原请求只接受桌面输入。远程 `ui_key` 的 Enter 不能提交玩家草稿。单独的 `instruct` 命令仅在本篇未运行自动研究、处于可编辑的最新笔记且研究尚未结束时记录本地指令。它不会立即发送，之后开始本篇研究时可能带上这些指令 |
+| 本篇插话和调度 | 研究对话的输入、引用、移除引用、添加附件、粘贴截图、预览和移除附件、发送、暂停、继续、重试和核对原请求只接受桌面输入。远程 `ui_key` 的 Enter 不能提交玩家草稿。单独的 `instruct` 命令仅在本篇未运行自动研究、处于可编辑的最新笔记且研究尚未结束时记录本地指令。它不会立即发送，之后开始本篇研究时可能带上这些指令 |
 
-状态不含研究对话正文。在研究对话页，已登录、存在输入草稿或引用、已有指令或进度记录时，MCP 截图会遮挡页面。**不要把截图遮罩当作所有页面的隐私保护。** 其他页面可能显示题目、稿件或 PDF，成功的自动化事件也会保留命令参数。验收请使用独立档案和虚构材料。
+状态不含研究对话正文。在研究对话页，已登录、存在输入草稿、附件或引用、打开附件面板、已有指令或进度记录时，MCP 截图会遮挡页面。**不要把截图遮罩当作所有页面的隐私保护。** 其他页面可能显示题目、稿件或 PDF，成功的自动化事件也会保留命令参数。验收请使用独立档案和虚构材料。
 
 相关无窗口测试覆盖[命令发现与导航](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioCommandsTest.java)、[本篇草稿和回执](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioDeskConversationTest.java)、[跨版阅读](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioDeskReadingTest.java)以及[重启接续与未结请求](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioDeskRestartTest.java)。
 

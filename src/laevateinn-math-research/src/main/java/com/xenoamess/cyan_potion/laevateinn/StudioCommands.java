@@ -38,8 +38,10 @@ final class StudioCommands {
             + "reader_whole fits the page. older and newer switch readable editions. reader_close returns to the conversation. "
             + "paper_tools opens version tools and research_record opens research history. "
             + "From PAPER_TOOLS, manuscript opens manual tools (DESK, state.deskConversation=false). "
-            + "manuscript_back returns to the conversation. edit, compile_article, discuss and codex require desktop input. "
+            + "manuscript_back in tools restores the original paper view, in manual mode returns to the conversation. edit, compile_article, discuss and codex require desktop input. "
             + "Desktop-only desk controls include desk_input, desk_uncite, desk_send, desk_cite, "
+            + "desk_attach, desk_files and desk_attach_* (add, inspect, remove and clear paper attachments), "
+            + "project_zip, project_status, project_dismiss (private ZIP export and status), "
             + "desk_resume, desk_retry, desk_receipt, desk_decide, auto_start and pause. "
             + "When state.deskReferenceChoice=true, only the player can use desk_reference_retry to retry, "
             + "desk_reference_next to proceed with unverified citations or desk_send to give new instructions.";

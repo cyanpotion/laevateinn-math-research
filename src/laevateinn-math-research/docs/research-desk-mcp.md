@@ -22,10 +22,12 @@
 | 回看对话 | `desk_toggle_<行索引>` 展开或收起长内容，`desk_reply_<行索引>` 定位对应回应，`desk_latest` 回到最新进度 |
 | 切换视图 | `reader` 打开论文 PDF，`desk_version_<版号>` 打开指定版本，`reader_close` 回到本篇对话 |
 | 阅读版本 | `reader_whole` 显示整页，`reader_fit` 适宽，`older` 和 `newer` 切换有 PDF 的版本。检查 `edition`、`page`、`readZoom` 和 `readOffset` |
-| 查看工具与记录 | `paper_tools` 打开「版本与工具」，`research_record` 打开研究记录。菜单中的 `timeline` 查看历程，`diff` 对比前版 |
+| 查看工具与记录 | `paper_tools` 打开「版本与工具」，`research_record` 打开研究记录。`manuscript_back` 或 Esc 返回进入工具前的对话或 PDF。`timeline` 查看历程，`diff` 对比前版 |
 | 查看稿件操作 | 在 `PAPER_TOOLS` 中按 `manuscript` 进入稿件操作页，核对 `screen=DESK`、`deskConversation=false`。用 `manuscript_back` 返回研究对话。编辑、正式排版和讨论控件 `edit`、`compile_article`、`discuss`、`codex` 仅限桌面 |
 
 行索引和版号以当前控件为准，例如 `desk_toggle_12` 和 `desk_version_2`。对话中也可以用 `ui_key` 发送 `UP`、`DOWN` 小步滚动，`PAGE_UP`、`PAGE_DOWN` 大步滚动，或用 `END` 回到最新进度。例如 `{"name":"ui_key","arguments":{"key":"END"}}`。
+
+研究桌的附件操作仅限本机玩家。`desk_attach` 打开本篇附件，`desk_files` 多选文件，`desk_attach_view_<行>` 查看，`desk_attach_<行>` 移除。`desk_attach_prev`、`desk_attach_next` 翻页，`desk_attach_back` 返回清单，`desk_attach_clear` 清空，`desk_attach_done` 关闭。`project_zip` 导出私人论文工程，`project_status` 查看本机保存位置，`project_dismiss` 收起提示，不取消导出。自动化不能替玩家发送附件、读取剪贴板或导出文件。
 
 研究桌的输入、引用和发送控件 `desk_input`、`desk_uncite`、`desk_send`、`desk_cite` 只接受桌面输入。研究对话上的 `auto_start`、`pause`、`desk_resume`、`desk_retry`、`desk_receipt` 和 `desk_decide` 也限桌面操作。等待核验决定时，玩家可用 `desk_reference_retry` 再试一次、用 `desk_reference_next` 保留未核记录进入第 7 步，或在原输入框发出自己的做法。按钮不会发送输入框里的草稿。两项选择和发送均限本机。独立「研究记录」页的 `pause`、`resume` 以该页的 `nativeOnly` 标记为准。既有 `instruct` 命令可在未自动研究的可写最新笔记上保存本地指令，调用本身不会发送请求。
 

@@ -106,6 +106,7 @@ final class StudioCommandsTest {
                 "state.deskStep", "desk_graph", "desk_step_0..7", "desk_latest", "desk_toggle_<row>", "desk_reply_<row>",
                 "desk_version_<edition>", "paper_tools", "manuscript", "manuscript_back", "research_record", "reader_close", "reader_whole", "older",
                 "newer", "desk_input", "desk_uncite", "desk_send", "desk_cite", "desk_resume", "desk_retry",
+                "desk_attach", "desk_files", "project_zip", "project_status", "project_dismiss",
                 "desk_receipt", "desk_decide", "auto_start", "pause")) {
             assertTrue(press.contains(term), term);
         }
