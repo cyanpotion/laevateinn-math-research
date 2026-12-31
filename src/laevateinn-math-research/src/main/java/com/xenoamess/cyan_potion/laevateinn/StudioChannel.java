@@ -722,7 +722,8 @@ final class StudioChannel implements ResearchPilot.Channel {
                                 () -> approvedRoute.equals(network.setting()) &&
                                         canUseMaterials(revision, review != null && review.hasProof(), step, request, false), citation);
                         tools = tools.withPublicationUpdates(updates);
-                        instructions = withPublicationLookup(instructions, citation, search);
+                        instructions = withPublicationLookup(instructions,
+                                citation ? PublicationTask.CITATION : PublicationTask.REVIEW, search);
                     }
                     sending = true;
                     response = sendObserved(request, instructions, search, false, step, tools, updates);
@@ -779,12 +780,19 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     private boolean canUseMaterials(String revision, boolean proof, int step, UUID request, boolean independent) {
+        return canUseMaterials(revision, proof, step, request, independent, null);
+    }
+
+    private boolean canUseMaterials(String revision, boolean proof, int step, UUID request, boolean independent,
+                                    UUID decision) {
         if (!(step == 5 || step == 6) || !valid()) return false;
         try {
             var run = room.notebook.run(id).orElseThrow(IOException::new);
             var pending = run.pending();
             if (run.step() != step || run.status() != ResearchRun.Status.PENDING || pending == null
                     || pending.calls() == null || proof && run.skipped().contains(4)) return false;
+            if (decision != null && (decision.equals(pending.calls().independent())
+                    || decision.equals(pending.calls().coordinator()))) return false;
             return request.equals(independent ? pending.calls().independent() : pending.calls().coordinator())
                     && pending.revision().equals(revision)
                     && revision.equals(Stage.revisionOf(room.notebook, id));
@@ -832,8 +840,10 @@ final class StudioChannel implements ResearchPilot.Channel {
         ReviewCheckpoint.clear(profile, id, owner.id().toString(), mode.name(), step, basis, request);
     }
 
-    private static Message withPublicationLookup(Message message, boolean citation, WebSearch search) {
-        String resolution = citation ? """
+    private enum PublicationTask { REVIEW, CITATION, DECISION }
+
+    private static Message withPublicationLookup(Message message, PublicationTask task, WebSearch search) {
+        String resolution = task != PublicationTask.REVIEW ? """
 
                 请用 research_tools.publication_updates 逐项查本版提供的 DOI。工具还会用公开标识向 doi.org 请求跳转地址。
                 doiRedirect 列出解析时间、状态码和首次跳转目标，未取得时为 null。请把它与登记、刊方和实际引用的版本交叉核对。
@@ -855,19 +865,38 @@ final class StudioChannel implements ResearchPilot.Channel {
                 未发现通知不能声称出版方保证有效。仍有疑点时，保留待核编号并说明下一步要找的具体证据。
                 这些记录不能代替引用原文或第 6 步的独立核验。
                 """ + (search == WebSearch.REQUIRED ? "本轮仍须使用 web_search 检索并核对相关公开来源。" : "")
-                + (citation ? "请在 basis 中说明证据和局限。"
-                        : "返回的 url 可原样用于 sourceUrls。"), message.input());
+                + switch (task) {
+                    case REVIEW -> "返回的 url 可原样用于 sourceUrls。";
+                    case CITATION -> "请在 basis 中说明证据和局限。";
+                    case DECISION -> "source 必须是本轮实际查到的完整 URL，请原样填写。查无依据时按终判要求处理，不得编造网址。";
+                }, message.input());
     }
 
     @Override public ResearchPilot.Response blindReferences(UUID request, Message message, String revision)
             throws IOException, InterruptedException {
-        BooleanSupplier activeReview = () -> firstStep <= 6 && canUseMaterials(revision, false, 6, request, true);
+        return independentPublication(request, message, revision, null);
+    }
+
+    @Override public ResearchPilot.Response publicationDecision(UUID request, Message message, String revision,
+                                                                UUID blindRequest)
+            throws IOException, InterruptedException {
+        if (request == null || blindRequest == null) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        return independentPublication(blindRequest, message, revision, request);
+    }
+
+    private ResearchPilot.Response independentPublication(UUID blindRequest, Message message, String revision,
+                                                          UUID decision) throws IOException, InterruptedException {
+        // The decision shares the blind reader's authorization, never its budget receipt or saved conversation.
+        BooleanSupplier activeReview = () -> firstStep <= 6
+                && canUseMaterials(revision, false, 6, blindRequest, true, decision);
         if (!activeReview.getAsBoolean()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         // Neither the writer's documents nor their prior lookups belong to this independent request.
         var updates = new PublicationUpdates(new PublicLiteratureService(network),
                 () -> approvedRoute.equals(network.setting()), true);
         var tools = ResearchTools.citationReview(updates, activeReview);
-        var reply = sendObserved(request, withPublicationLookup(message, true, WebSearch.REQUIRED),
+        var task = decision == null ? PublicationTask.CITATION : PublicationTask.DECISION;
+        var instructions = withPublicationLookup(message, task, WebSearch.REQUIRED);
+        var reply = sendObserved(decision == null ? blindRequest : decision, instructions,
                 WebSearch.REQUIRED, true, 6, tools, updates);
         // deliver() already required search evidence from this reviewer before any DOI URLs are appended.
         return new ResearchPilot.Response(reply.text(), updates.includeIn(reply.searchSources()));

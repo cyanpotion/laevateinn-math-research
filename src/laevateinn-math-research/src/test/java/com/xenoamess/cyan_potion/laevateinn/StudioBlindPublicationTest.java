@@ -37,17 +37,19 @@ class StudioBlindPublicationTest {
     private static final String SOURCE = "https://example.test/independent";
     private static final String INITIAL = "Initial table only";
     private static final String INITIAL_SOURCE = "https://example.test/coordinator-only";
+    private static final String PRIOR_BLIND = "Private instructions for the first reader";
     // The malformed DOI is rejected locally before any public metadata lookup.
     private static final ResponsesJourney.Call DOI = new ResponsesJourney.Call("publication_updates",
             Map.of("doi", "invalid"), text -> assertTrue(text.contains("仅填写") && text.contains("DOI")));
 
     private enum Role {
-        BLIND, MISSING_SEARCH, SCORE, SUPPLEMENT, REPAIR, OPINION;
+        BLIND, MISSING_SEARCH, DECISION, MISSING_DECISION_SEARCH, SCORE, SUPPLEMENT, REPAIR, OPINION;
 
-        boolean citation() { return this == BLIND || this == MISSING_SEARCH; }
+        boolean decision() { return this == DECISION || this == MISSING_DECISION_SEARCH; }
+        boolean citation() { return this == BLIND || this == MISSING_SEARCH || decision(); }
         boolean review() { return this == SCORE || this == SUPPLEMENT; }
         boolean search() { return citation() || review(); }
-        boolean page() { return search() && this != MISSING_SEARCH; }
+        boolean page() { return search() && this != MISSING_SEARCH && this != MISSING_DECISION_SEARCH; }
         boolean independent() { return this != REPAIR; }
     }
 
@@ -89,6 +91,24 @@ class StudioBlindPublicationTest {
                 var history = channel.previousAttempts(step);
                 assertTrue(history.contains(INITIAL) && history.contains(INITIAL_SOURCE));
                 var message = new Message("Review this edition.", "Frozen article.");
+                var decision = UUID.randomUUID();
+                if (role.decision()) {
+                    for (var reserved : List.of(calls.independent(), calls.coordinator())) {
+                        assertEquals(ResearchPilot.Delivery.REJECTED, assertThrows(ResearchPilot.Unavailable.class,
+                                () -> channel.publicationDecision(reserved, message, revision, calls.independent())).delivery());
+                    }
+                    assertEquals(ResearchPilot.Delivery.REJECTED, assertThrows(ResearchPilot.Unavailable.class,
+                            () -> channel.publicationDecision(decision, message, revision, calls.coordinator())).delivery());
+                    assertEquals(ResearchPilot.Delivery.REJECTED, assertThrows(ResearchPilot.Unavailable.class,
+                            () -> channel.publicationDecision(decision, message, "old", calls.independent())).delivery());
+                    assertTrue(posts.isEmpty() && codex.pipe == null && BudgetLog.load(profile).receipts().isEmpty());
+                    assertTrue(ProjectConversation.files(book.store().open(id)).isEmpty());
+                }
+                if (role == Role.DECISION) {
+                    var blind = channel.blindReferences(calls.independent(), new Message(PRIOR_BLIND, "Paper."), revision);
+                    assertEquals(List.of(SOURCE), blind.searchSources());
+                    posts.clear();
+                }
                 if (role == Role.BLIND || role == Role.SCORE) {
                     assertEquals(ResearchPilot.Delivery.REJECTED, assertThrows(ResearchPilot.Unavailable.class,
                             () -> channel.blindReferences(calls.coordinator(), message, revision)).delivery());
@@ -97,15 +117,19 @@ class StudioBlindPublicationTest {
                                     role == Role.SCORE ? revision : "old")).delivery());
                     assertTrue(posts.isEmpty() && codex.pipe == null && BudgetLog.load(profile).receipts().isEmpty());
                 }
-                if (role == Role.MISSING_SEARCH) {
+                if (role == Role.MISSING_SEARCH || role == Role.MISSING_DECISION_SEARCH) {
                     var missing = assertThrows(ResearchPilot.Unavailable.class,
-                            () -> channel.blindReferences(calls.independent(), message, revision));
+                            () -> {
+                                if (role.decision()) channel.publicationDecision(decision, message, revision, calls.independent());
+                                else channel.blindReferences(calls.independent(), message, revision);
+                            });
                     assertEquals(ResearchPilot.Delivery.ACCEPTED, missing.delivery());
                     assertEquals(harness == Harness.DIRECT ? ResearchPilot.Unavailable.Issue.SEARCH_UNVERIFIED
                             : ResearchPilot.Unavailable.Issue.NO_SOURCE, missing.issue());
                 } else {
                     var response = switch (role) {
                         case BLIND -> channel.blindReferences(calls.independent(), message, revision);
+                        case DECISION -> channel.publicationDecision(decision, message, revision, calls.independent());
                         case SCORE, SUPPLEMENT -> channel.reviewObserved(calls.independent(), message, step,
                                 new ReviewMaterials(revision, Map.of("article.txt", "Frozen article."), "Read only."));
                         case REPAIR, OPINION ->
@@ -117,8 +141,27 @@ class StudioBlindPublicationTest {
                 }
                 if (harness == Harness.DIRECT) checkDirect(role);
                 else checkCodex(role);
-                assertEquals(harness == Harness.DIRECT && role.citation() ? 2 : 1,
-                        BudgetLog.load(profile).receipts().size());
+                var receipts = BudgetLog.load(profile).receipts();
+                int perTurn = harness == Harness.DIRECT && role.citation() ? 2 : 1;
+                int turns = role == Role.DECISION ? 2 : 1;
+                assertEquals(perTurn * turns, receipts.size());
+                if (role.decision()) {
+                    var expected = BudgetLog.request(owner, id, 6, true, "chosen", decision);
+                    assertEquals(expected, receipts.get(receipts.size() - perTurn).request());
+                    var paper = book.store().open(id);
+                    var files = ProjectConversation.files(paper);
+                    assertEquals(turns, files.size());
+                    if (turns == 2) {
+                        assertEquals(calls.independent().toString(), receipts.getFirst().request().requestId());
+                        assertEquals(calls.independent().toString(), ProjectConversation.read(paper, files.getFirst()).requestId());
+                    }
+                    var saved = ProjectConversation.read(paper, files.getLast());
+                    assertEquals(decision.toString(), saved.requestId());
+                    assertEquals("INDEPENDENT", saved.role());
+                    assertEquals(6, saved.step());
+                    assertEquals(role.page() ? List.of(SOURCE) : List.of(), saved.sources());
+                    assertEquals(calls, book.run(id).orElseThrow().pending().calls());
+                }
             }
         } finally {
             http.stop(0);
@@ -176,6 +219,7 @@ class StudioBlindPublicationTest {
         assertEquals(role.citation() ? 2 : 1, posts.size());
         for (var body : posts) {
             assertIsolated(body.toString());
+            checkPublicationFields(body.path("instructions").asText(), role);
             assertEquals(role.citation(), body.path("instructions").asText().contains("检索同刊通知"));
             assertEquals(role.search() ? 2 : 0, body.path("tools").size());
             if (role.search()) {
@@ -201,6 +245,7 @@ class StudioBlindPublicationTest {
         assertEquals(role.search(), thread.at("/params/experimentalRawEvents").asBoolean());
         assertIsolated(thread.toString());
         assertIsolated(codex.pipe.sent(1).toString());
+        checkPublicationFields(thread.toString() + codex.pipe.sent(1), role);
         assertEquals(role.citation(), (thread.toString() + codex.pipe.sent(1)).contains("检索同刊通知"));
         var tools = thread.at("/params/dynamicTools");
         assertEquals(role.search() ? 1 : 0, tools.size());
@@ -213,7 +258,12 @@ class StudioBlindPublicationTest {
     }
 
     private static void assertIsolated(String message) {
-        assertFalse(message.contains(INITIAL) || message.contains(INITIAL_SOURCE));
+        assertFalse(message.contains(INITIAL) || message.contains(INITIAL_SOURCE) || message.contains(PRIOR_BLIND));
+    }
+
+    private static void checkPublicationFields(String instructions, Role role) {
+        assertEquals(role.decision(), instructions.contains("source 必须是本轮实际查到的完整 URL"));
+        assertEquals(role.citation() && !role.decision(), instructions.contains("请在 basis 中说明证据和局限"));
     }
 
     private static void checkNamespace(JsonNode namespace, Role role, String schema) {
