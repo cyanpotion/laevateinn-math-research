@@ -11,6 +11,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
@@ -134,6 +135,9 @@ final class StudioConversationContinuityTest {
             click("chat_attachments", "chat_attach_0", "chat_attach_done");
             assertTrue(files.documents().isEmpty());
             click("chat_send");
+            assertTrue(sent.isEmpty());
+            click("approval_confirm");
+            assertFalse(room.approval.showing());
             await(() -> !room.chat.partial.isEmpty() || !room.chat.busy());
             assertEquals("临时预览", room.chat.partial.toString());
             room.chatText("切换后继续");
@@ -196,6 +200,25 @@ final class StudioConversationContinuityTest {
             await(() -> !room.chat.busy());
             check(4, b, "discussion", "medium",
                     "原题", "答复1", "切换后继续", "答复2", "再问一次", "答复3", "回到原题");
+
+            // The new account can send a newly chosen file without replaying the other conversation.
+            click("chat_new");
+            var note = Files.writeString(home.resolve("notes.txt"), "乙的新笔记");
+            var fresh = room.chat.attachments();
+            fresh.chooser = reply -> reply.complete(List.of(note), "");
+            click("chat_attachments", "chat_files");
+            await(() -> !fresh.busy());
+            click("chat_attach_done");
+            room.chatText("读这份笔记");
+            click("chat_send");
+            assertFalse(room.approval.showing());
+            await(() -> !room.chat.busy());
+            assertEquals(5, sent.size());
+            assertEquals("Bearer synthetic-" + b, sent.getLast().account());
+            var input = sent.getLast().body().required("input");
+            assertEquals(1, input.size());
+            assertTrue(input.toString().contains("乙的新笔记"));
+            assertFalse(input.toString().contains("切换后继续"));
         } finally {
             release.complete(null);
             server.stop(0);

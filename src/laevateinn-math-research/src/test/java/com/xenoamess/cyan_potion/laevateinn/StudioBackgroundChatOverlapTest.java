@@ -195,6 +195,7 @@ final class StudioBackgroundChatOverlapTest {
         room.chatText(FOCUS);
         click("form_confirm");
         assertTrue(calls.isEmpty());
+        assertNull(control("approval_next"));
         click("approval_confirm");
         click("draw_live");
         var waiting = room.drawWait;
@@ -216,6 +217,7 @@ final class StudioBackgroundChatOverlapTest {
         assertTrue(room.state().required("chatAutoSearch").asBoolean());
         room.chatText(QUESTION);
         click("chat_send");
+        assertFalse(room.approval.showing());
         await(() -> PREFIX.contentEquals(room.chat.partial));
         assertEquals(2, calls.size());
         for (var call : calls) assertEquals("Bearer synthetic-" + owner, call.authorization());

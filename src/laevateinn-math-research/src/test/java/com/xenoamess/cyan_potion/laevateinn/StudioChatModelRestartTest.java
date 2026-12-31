@@ -31,6 +31,7 @@ final class StudioChatModelRestartTest {
     private final List<Request> requests = new CopyOnWriteArrayList<>();
 
     @BeforeEach void start() throws Exception {
+        StudioUsageNotice.remember(profile());
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/", exchange -> {
             try (exchange) {
@@ -88,6 +89,7 @@ final class StudioChatModelRestartTest {
 
     private void send(ResearchSession room, String question, boolean preview) throws Exception {
         int before = requests.size();
+        assertEquals(preview, room.chat.dialogue.needsConsent(room));
         room.chatText(question);
         click(room, "chat_send");
         if (preview) {
@@ -133,6 +135,14 @@ final class StudioChatModelRestartTest {
                      {"role":"user","content":"换号追问"},{"role":"assistant","content":"回答2"},
                      {"role":"user","content":"再次追问"}]
                     """), requests.getLast().body().path("input"));
+        }
+        try (var room = open("甲")) {
+            restore(room);
+            send(room, "同一账号继续", false);
+            var input = requests.getLast().body().path("input");
+            assertEquals(7, input.size());
+            assertEquals("换号追问", input.at("/2/content").asText());
+            assertEquals("回答3", input.at("/5/content").asText());
         }
     }
 

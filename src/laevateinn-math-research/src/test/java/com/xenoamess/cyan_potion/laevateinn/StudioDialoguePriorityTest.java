@@ -110,8 +110,15 @@ final class StudioDialoguePriorityTest {
     }
 
     private void send(String text) throws InterruptedException {
+        boolean first = calls.isEmpty();
         room.chatText(text);
         room.chatKey(GLFW_KEY_ENTER, 0);
+        if (first) {
+            assertFalse(room.chat.busy());
+            assertTrue(calls.isEmpty());
+            click("approval_confirm");
+        }
+        assertFalse(room.approval.showing());
         assertTrue(room.chat.busy(), () -> room.chat.hint);
         await(() -> !room.chat.busy());
     }

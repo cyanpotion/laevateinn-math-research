@@ -155,10 +155,15 @@ final class StudioDrawPdfOverlapTest {
     @ParameterizedTest @EnumSource(First.class)
     void backgroundResultWaitsForTheReaderToReturnToThePool(First first) throws Exception {
         String existing = first == First.DRAW ? importPdf() : null;
+        assertFalse(StudioUsageNotice.known(room.profile));
         click("pool", "deck_draw", "draw_1", "form_confirm");
         assertTrue(room.approval.showing());
+        assertFalse(room.state().path("controls").valueStream()
+                .anyMatch(button -> "approval_next".equals(button.path("id").asText())));
         assertEquals(0, posts.get());
         click("approval_confirm");
+        assertFalse(room.approval.showing());
+        assertTrue(StudioUsageNotice.known(room.profile));
         await(request::isDone);
         var sent = request.join();
         assertEquals("required", sent.body().path("tool_choice").textValue());

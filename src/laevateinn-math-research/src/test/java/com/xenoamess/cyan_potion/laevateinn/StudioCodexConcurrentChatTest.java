@@ -171,7 +171,8 @@ final class StudioCodexConcurrentChatTest {
             click("chat_example_0");
             String example = chat.input.text();
             assertTrue(example.contains("题面"));
-            click("chat_send", "approval_confirm");
+            click("chat_send");
+            assertFalse(room.approval.showing());
             var request = post(plainPosts, topic);
             String body = request.body().toString();
             assertTrue(request.question().at("/0/text").asText().endsWith(example));

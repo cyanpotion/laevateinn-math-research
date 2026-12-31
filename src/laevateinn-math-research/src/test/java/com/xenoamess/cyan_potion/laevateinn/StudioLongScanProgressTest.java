@@ -44,6 +44,7 @@ final class StudioLongScanProgressTest {
         var file = scan(home.resolve("notes.pdf"));
         var installed = SinglePaperSteeringJourneyTest.install(home);
         var profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         var accounts = SyntheticAccounts.open(profile);
         var owner = accounts.add("合成账号");
         accounts.login(owner);
@@ -76,8 +77,7 @@ final class StudioLongScanProgressTest {
         assertTrue(pdf.text(PAGES).isBlank());
         room.chatText(QUESTION);
         click("chat_send");
-        assertTrue(room.approval.showing());
-        click("approval_confirm");
+        assertFalse(room.approval.showing());
         try (var first = post(reader)) {
             var body = JSON.readTree(first.getRequestBody());
             assertTrue(body.path("tools").toString().contains("read_attachment"));

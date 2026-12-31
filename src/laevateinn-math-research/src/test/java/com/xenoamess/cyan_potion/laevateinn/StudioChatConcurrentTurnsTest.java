@@ -161,10 +161,23 @@ final class StudioChatConcurrentTurnsTest {
         }
         room.chatText(turn.question());
         click("chat_send");
-        if (note != null) {
+        if (turn == A) {
             assertTrue(room.approval.showing(), room.chat.hint);
+            assertFalse(room.chat.busy());
+            assertTrue(requests.isEmpty());
+            assertEquals(List.of("approval_cancel", "approval_confirm"), room.state().path("controls").valueStream()
+                    .map(c -> c.path("id").asText()).filter(id -> id.startsWith("approval_")).sorted().toList());
+            if (note != null) {
+                click("approval_cancel");
+                assertFalse(StudioUsageNotice.known(room.profile));
+                assertDraft(turn.question(), note);
+                assertTrue(requests.isEmpty());
+                click("chat_send");
+            }
             click("approval_confirm");
+            assertTrue(StudioUsageNotice.known(room.profile));
         }
+        assertFalse(room.approval.showing());
         assertTrue(room.chat.busy(), room.chat.hint);
         await(() -> !room.chat.partial.isEmpty() || !room.chat.busy());
         assertTrue(room.chat.busy(), room.chat.hint);
