@@ -44,7 +44,7 @@ final class StudioAutoStartTest {
     private static final String DRAFT = "A singleton tree has no edges.";
     private static final String STEER = "请补查只有两个顶点的情形。";
     private static final String BLOCKED = """
-            {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{}}
+            {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{"playerDecision":"PRIVATE_SCOPE"}}
             """;
     private record Prompt(String title, String text, Consumer<String> accept) {}
     private record Request(String authorization, JsonNode body) {
@@ -528,6 +528,19 @@ final class StudioAutoStartTest {
         assertTrue(shown("desk_retry"));
         press("research_record");
         assertTrue(shown("manual_review"));
+    }
+
+    @Test void answeringAPlayerChoiceContinuesThisPaperWithoutASecondClick() throws Exception {
+        start();
+        var waiting = settle(Status.BLOCKED);
+        assertTrue(com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.awaitingChoice(waiting));
+        press("desk");
+        instruct(STEER);
+        var next = settle(Status.BLOCKED);
+        assertEquals(2, next.used());
+        assertEquals(2, calls.size());
+        assertTrue(calls.getLast().input().contains(STEER));
+        assertEquals(1, next.instructions().size());
     }
 
     @Test void approvedRoundDisplaysProgressThenStopsOnThePersistedBlocker() throws Exception {

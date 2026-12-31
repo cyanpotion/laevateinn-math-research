@@ -27,7 +27,7 @@ class JournalRepairSearchTest {
     private static final String REPAIR = "https://synthetic.invalid/format";
     private static final String FRESH = "https://synthetic.invalid/rechecked";
     private static final String BLOCKED = """
-            {"status":"BLOCKED","summary":"仍需核对费用。","quote":"仍需核对费用。","gaps":["核对费用"],"data":{}}
+            {"status":"BLOCKED","summary":"仍需核对费用。","quote":"仍需核对费用。","gaps":["是否允许新增费用？"],"data":{"playerDecision":"COST"}}
             """;
 
     private static String survey(String journal, String page, boolean missingFee) {

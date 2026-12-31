@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import java.awt.Color;
@@ -134,7 +135,8 @@ final class StudioConversationDesk implements AutoCloseable {
         c.g.setColor(RULE);
         c.g.drawLine(66, 167, 1375, 167);
         boolean live = s.automating() && !StudioResearch.currentActivity(s.run, s.automationLine()).isEmpty();
-        String state = StudioResources.status(s.run, live);
+        boolean choice = ResearchPilot.awaitingChoice(s.run);
+        String state = choice ? "等你选择" : StudioResources.status(s.run, live);
         c.title("第 " + s.run.step() + " 步  ·  " + state, 69, 201, 21, INK);
         String info = !v.notice.isBlank() ? v.notice : s.automationLine();
         if (info.isBlank()) info = StudioReview.interruptionNotice(s.run);
@@ -151,6 +153,7 @@ final class StudioConversationDesk implements AutoCloseable {
         v.feed.paint(c, v.rows(s), 68, 215, width, edit ? 488 : 625);
         if (edit) {
             String hint = v.events.failed() ? "本机进度记录写入失败，离开前请检查存档。"
+                    : choice ? "在这里回答，发送后会按你的选择继续研究。"
                     : !s.automating() ? "插话保存在本篇，研究继续时送达。"
                     : "使用所选账号和本篇工作目录，插话只影响本篇。";
             v.composer.paint(c, 68, 715, width, 145, focused, true, hint);

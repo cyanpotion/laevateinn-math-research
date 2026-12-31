@@ -274,7 +274,7 @@ final class RoomTrayResearchContinuityTest {
 
     private void proposal(HttpExchange exchange) throws IOException {
         proposal(exchange, waiting, release, """
-                {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{}}
+                {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{"playerDecision":"PRIVATE_SCOPE"}}
                 """);
     }
 

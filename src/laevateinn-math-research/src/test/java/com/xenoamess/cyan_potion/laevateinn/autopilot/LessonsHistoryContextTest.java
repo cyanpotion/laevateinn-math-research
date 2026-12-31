@@ -64,7 +64,7 @@ class LessonsHistoryContextTest {
                 assertFalse(search || independent);
                 assertTrue(sent.compareAndSet(null, message));
                 return """
-                        {"status":"BLOCKED","summary":"缺少依据","quote":"缺少依据","gaps":[],"data":{}}
+                        {"status":"BLOCKED","summary":"缺少依据","quote":"缺少依据","gaps":["是否允许补充私人笔记？"],"data":{"playerDecision":"PRIVATE_SCOPE"}}
                         """;
             }
         };

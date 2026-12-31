@@ -47,7 +47,7 @@ class ConcurrentPaperRunTest {
             assertEquals(2, requests.size());
             return """
                     {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。",
-                     "gaps":["请补充原始资料"],"data":{}}
+                     "gaps":["请补充原始资料"],"data":{"playerDecision":"PRIVATE_SCOPE"}}
                     """;
         }
     }

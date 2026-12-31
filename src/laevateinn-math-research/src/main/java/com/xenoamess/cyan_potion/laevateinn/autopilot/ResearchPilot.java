@@ -770,6 +770,24 @@ public final class ResearchPilot implements AutoCloseable {
         }
     }
 
+    private static final String PLAYER_CHOICE = "本篇需要你选择，已保留当前版本。";
+
+    /** Only a locally classified decision may resume when the player responds on the desk. */
+    public static boolean awaitingChoice(ResearchRun run) {
+        if (run == null || run.status() != ResearchRun.Status.BLOCKED || run.history().isEmpty()) return false;
+        var event = run.history().getLast();
+        return event.action() == ResearchRun.Action.BLOCK && event.report() != null
+                && event.report().localGaps().contains(PLAYER_CHOICE);
+    }
+
+    private static boolean needsPlayer(StageReply reply) {
+        if (reply.gaps().isEmpty() || reply.gaps().getFirst().isBlank()) return false;
+        return switch (reply.data().path("playerDecision").asText("").strip().toUpperCase(java.util.Locale.ROOT)) {
+            case "TARGET", "VENUE", "AUTHORSHIP", "PRIVATE_SCOPE", "COST", "PUBLICATION" -> true;
+            default -> false;
+        };
+    }
+
     private static boolean standard(Stage stage) {
         return stage instanceof OpeningStage || stage instanceof JournalStage || stage instanceof OptimizeStage
                 || stage instanceof ProofStage || stage instanceof ReviewStage || stage instanceof ReferenceStage
@@ -952,6 +970,16 @@ public final class ResearchPilot implements AutoCloseable {
         }
         String contract = proofFiles ? ProofStage.sourceFormat()
                 : references == null ? stage.format(context, blind) : references.contract();
+        if (!blind && standard(stage)) contract += """
+
+                默认自行处理本篇可恢复的工作。检索落空、工具暂时失败、证明未完成、还需改稿或复核时填 INCOMPLETE，
+                保留已核材料，说明具体缺口和下一种办法，不要让玩家代查、手动改稿或重新确认继续。
+                只有必须由玩家作决定时才填 BLOCKED。在 summary 和 gaps 第一项写清要决定的问题和可选方案，
+                在 data.playerDecision 填一项：TARGET（改变题意）、VENUE（指定期刊冲突或没有合适路线）、
+                AUTHORSHIP（作者或署名）、PRIVATE_SCOPE（新增私人材料或接收方）、COST（额外付费）、
+                PUBLICATION（对外提交）。无需对外操作即可推进时先完成本机工作，勿将未来投稿义务当作当前阻碍。
+                发现前作覆盖仍按 COLLISION 规则报告。不得执行未获准的外发或付款。
+                """;
         if (!blind && prior != null && (stage instanceof ReviewStage || stage instanceof ReferenceStage)
                 && !ReviewSourceEvidence.checkedPages(prior.answer().searchSources()).isEmpty()) {
             contract += "\n本次独立报告已有网页检索记录。历史中的检索失败不适用于这份报告。"
@@ -1326,6 +1354,8 @@ public final class ResearchPilot implements AutoCloseable {
             }
             Received response;
             boolean repairOnlyBlock;
+            boolean playerChoice;
+            boolean recoverableBlock;
             var absentSources = new java.util.HashMap<String, ReferenceStageSources.Missing>();
             Response original = raw;
             try {
@@ -1374,7 +1404,14 @@ public final class ResearchPilot implements AutoCloseable {
                 repairOnlyBlock = fixed.corrections() > 0
                         && fixed.value().answer().meaning() == StepReport.Meaning.BLOCKED
                         && !StageReply.requestedHold(original.text());
-                response = repairOnlyBlock ? fixed.value().pendingResearch() : fixed.value();
+                var delivered = fixed.value();
+                boolean blocked = !repairOnlyBlock && standard(stage)
+                        && delivered.answer().meaning() == StepReport.Meaning.BLOCKED;
+                playerChoice = blocked && needsPlayer(delivered.parsed());
+                // A failed derivation already has its own documented A/C choice.
+                recoverableBlock = blocked && !playerChoice && !(stage instanceof OpeningStage
+                        && run.history().stream().anyMatch(event -> event.action() == ResearchRun.Action.DERIVE));
+                response = repairOnlyBlock || recoverableBlock ? delivered.pendingResearch() : delivered;
                 raw = repaired(original, fixed.text());
             } catch (FormatRepair.Exhausted failure) {
                 return correction(grant, ctx, request, failure.last, failure.getMessage(), original);
@@ -1417,6 +1454,9 @@ public final class ResearchPilot implements AutoCloseable {
             Stage.Evidence evidence;
             if (held) {
                 evidence = Stage.Evidence.awaiting(ctx, HELD_REPLY);
+            } else if (playerChoice) {
+                // A request for a choice grants no permission and adopts no proposed edits.
+                evidence = Stage.Evidence.awaiting(ctx, PLAYER_CHOICE);
             } else if (trial != null && trial.ran() && !trial.clean()) {
                 // A broken draft must stay editable, without locking the player into approval.
                 evidence = Stage.Evidence.missing(ctx, "解答未通过隔离试编。请按本机诊断继续修正并重新检查全文。");
@@ -1569,6 +1609,10 @@ public final class ResearchPilot implements AutoCloseable {
                     ? response.answer().meaning() : parsed.meaning();
             // A format-only reply cannot establish which tools are available in a normal turn.
             // Keep the actual gaps. A full turn can confirm a genuine blocker.
+            if (recoverableBlock && !evidence.requiresPlayer()) {
+                meaning = StepReport.Meaning.INCOMPLETE;
+                gaps.add("本篇仍可自主推进。保留已核结果，换一种办法补齐上述缺口。");
+            }
             if (resumeTools) {
                 meaning = StepReport.Meaning.INCOMPLETE;
                 gaps.add(repairAdvice);

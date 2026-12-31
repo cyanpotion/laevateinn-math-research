@@ -59,7 +59,7 @@ class JournalChoiceConflictTest {
                 assertEquals(1, ++optimizations);
                 assertTrue(message.input().contains("Example 1"));
                 return """
-                        {"status":"BLOCKED","summary":"测试在优化阶段停止。","quote":"测试在优化阶段停止。","gaps":["合成样本"],"data":{}}
+                        {"status":"BLOCKED","summary":"测试在优化阶段停止。","quote":"测试在优化阶段停止。","gaps":["是否变更研究方向？"],"data":{"playerDecision":"TARGET"}}
                         """;
             }
         };

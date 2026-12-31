@@ -31,6 +31,10 @@ final class OpeningRepairSearchTest {
             {"status":"BLOCKED","summary":"暂时无法核对前作。","quote":"暂时无法核对前作。",
              "gaps":["%s"],"data":{}}
             """.formatted(CHECK);
+    private static final String CHOICE = """
+            {"status":"BLOCKED","summary":"两种定义会得到不同题目。","quote":"两种定义会得到不同题目。",
+             "gaps":["目标是否包含退化路径？"],"data":{"playerDecision":"TARGET"}}
+            """;
     private static final String BAD_URL = """
             {"status":"COMPLETE","summary":"初稿已写完。","quote":"初稿已写完。","gaps":[],
              "data":{"title":"Path lengths","body":"A candidate manuscript.",
@@ -122,15 +126,26 @@ final class OpeningRepairSearchTest {
         assertEquals(StepReport.Check.OVERLAP, run.history().getLast().report().receipts().getFirst().check());
     }
 
-    @Test void anOriginalBlockStillStopsTheOpening() throws Exception {
-        var run = run(false, BLOCKED);
+    @Test void missingPublicEvidenceIsRetriedBeforeARealChoice() throws Exception {
+        var run = run(false, BLOCKED, CHOICE);
+        assertEquals(List.of(true, true), searches);
+        var retry = run.history().get(1);
+        assertEquals(Action.RETRY, retry.action());
+        assertEquals(StepReport.Meaning.INCOMPLETE, retry.report().meaning());
+        assertTrue(retry.report().unresolved().contains(CHECK));
+        assertEquals(Status.BLOCKED, run.status());
+        assertTrue(run.gaps().contains("目标是否包含退化路径？"));
+    }
+
+    @Test void aDecisionOnTheResearchTargetStopsBeforeAnyEditing() throws Exception {
+        var run = run(false, CHOICE);
         assertEquals(List.of(true), searches);
         assertEquals(Action.BLOCK, run.history().getLast().action());
         assertEquals(Status.BLOCKED, run.status());
     }
 
     @Test void aBlockConfirmedWithSearchAvailableEndsTheRetry() throws Exception {
-        var run = run(false, BAD_URL, BLOCKED, BLOCKED);
+        var run = run(false, BAD_URL, BLOCKED, CHOICE);
         assertEquals(List.of(true, false, true), searches);
         assertEquals(List.of(Action.DISPATCH, Action.RETRY, Action.DISPATCH, Action.BLOCK),
                 run.history().stream().map(ResearchRun.Event::action).toList());
@@ -138,7 +153,7 @@ final class OpeningRepairSearchTest {
     }
 
     @Test void repairingAMissingQuoteDoesNotEraseAnExplicitOriginalBlock() throws Exception {
-        var run = run(false, BLOCKED.replace("\"quote\":\"暂时无法核对前作。\",", ""), BLOCKED);
+        var run = run(false, CHOICE.replace("\"quote\":\"两种定义会得到不同题目。\",", ""), CHOICE);
         assertEquals(List.of(true, false), searches);
         assertEquals(Action.BLOCK, run.history().getLast().action());
         assertEquals(Status.BLOCKED, run.status());

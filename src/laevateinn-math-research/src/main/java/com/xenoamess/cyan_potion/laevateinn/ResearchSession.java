@@ -2244,6 +2244,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (!StudioConversationDesk.editable(this)) return;
         var view = conversation.current(this);
         if (!view.composer.hasContent()) return;
+        boolean answering = false;
         var at = java.time.Instant.now();
         try {
             String text = view.composer.text();
@@ -2252,6 +2253,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             else {
                 // The previous turn may have committed between drawing this frame and pressing Enter.
                 var latest = notebook.run(paper.id()).orElseThrow(IOException::new);
+                answering = latest.equals(run) && ResearchPilot.awaitingChoice(latest) && progress.isEmpty();
                 checkpoint(latest.instruct(UUID.randomUUID().toString(), text));
             }
         } catch (IOException | RuntimeException unavailable) {
@@ -2268,6 +2270,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             deskTimes = StudioDeskTimes.read(profile, collection, paper.id());
         } catch (IOException unavailable) {
             view.notice = "插话已保存，时间记录写入失败。";
+        }
+        // Re-enter through the normal account, scope, version and budget checks.
+        if (answering) {
+            try {
+                authorizeResearch();
+            } catch (IOException | IllegalStateException unavailable) {
+                view.notice = "回答已保存，请检查本篇研究状态。";
+            }
         }
     }
 

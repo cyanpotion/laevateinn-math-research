@@ -46,7 +46,7 @@ final class StudioDrawResearchOverlapTest {
              "points":[4,4,4,4,4,4,4,4]}]}
             """.formatted(TITLE);
     private static final String OPENING = """
-            {"status":"BLOCKED","summary":"原文尚待核对。","quote":"原文尚待核对。","gaps":["复查树的原始定义"],"data":{}}
+            {"status":"BLOCKED","summary":"原文尚待核对。","quote":"原文尚待核对。","gaps":["复查树的原始定义"],"data":{"playerDecision":"TARGET"}}
             """;
     private enum First { DRAW, RESEARCH }
     private record Call(String authorization, JsonNode body) {
@@ -117,6 +117,8 @@ final class StudioDrawResearchOverlapTest {
             output.addObject().put("type", "web_search_call").put("status", "completed")
                     .putObject("action").put("type", "search").putArray("sources")
                     .addObject().put("type", "url").put("url", "https://example.invalid/" + (draw ? "cube" : "tree"));
+            if (draw) output.addObject().put("type", "web_search_call").put("status", "completed")
+                    .putObject("action").put("type", "open_page").put("url", "https://example.invalid/cube");
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                     .putArray("content").addObject().put("type", "output_text").put("text", text);
             exchange.getResponseBody().write(("data: " + delta + "\n\ndata: " + done + "\n\n").getBytes(UTF_8));

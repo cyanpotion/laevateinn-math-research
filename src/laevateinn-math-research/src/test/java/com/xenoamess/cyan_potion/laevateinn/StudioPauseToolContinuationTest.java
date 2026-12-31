@@ -64,7 +64,7 @@ final class StudioPauseToolContinuationTest {
                         .addObject().put("type", "url").put("url", "https://math.example.test/tree");
                 output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                         .putArray("content").addObject().put("type", "output_text").put("text", """
-                                {"status":"BLOCKED","summary":"缺少原文。","quote":"缺少原文。","gaps":["核对原文"],"data":{}}
+                                {"status":"BLOCKED","summary":"缺少原文。","quote":"缺少原文。","gaps":["核对原文"],"data":{"playerDecision":"PRIVATE_SCOPE"}}
                                 """);
             }
             byte[] body = ("data: " + event + "\n\n").getBytes(UTF_8);
