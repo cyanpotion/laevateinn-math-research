@@ -179,14 +179,13 @@ final class StudioZenodoConversationRecoveryTest {
         click(room, "preprint_ask");
         room.chatText(question);
         click(room, "form_confirm");
-        assertTrue(room.approval.showing(), room.message);
-        while (room.state().path("controls").valueStream()
-                .noneMatch(c -> "approval_confirm".equals(c.path("id").asText()))) {
-            Thread.sleep(5);
-            room.tick();
+        if (before.isEmpty()) {
+            assertTrue(room.approval.showing(), room.message);
+            assertNull(sent.get());
+            click(room, "approval_confirm");
         }
-        assertNull(sent.get());
-        click(room, "approval_confirm");
+        assertFalse(room.approval.showing(), room.message);
+        assertTrue(StudioUsageNotice.known(room.profile));
         var prompt = sent.get();
         assertNotNull(prompt, room.message);
         assertTrue(prompt.endsWith(question));

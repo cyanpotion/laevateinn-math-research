@@ -52,9 +52,17 @@ final class StudioReadingOcrTest {
     }
 
     @Test @Timeout(60)
-    void previewKeepsPagePixelsLocalAndReturnsToTheRecognizedRows(@TempDir Path home) throws Exception {
+    void translationKeepsPagePixelsLocalAndReturnsToTheRecognizedRows(@TempDir Path home) throws Exception {
         var bytes = LocalPageOcrTest.book(null, "There are two paths. x + y = 23.");
-        assumeFalse(ReadingPassages.companion(bytes).passages().isEmpty(), "System OCR unavailable");
+        var passages = ReadingPassages.companion(bytes).passages();
+        assumeFalse(passages.isEmpty(), "System OCR unavailable");
+        var passage = passages.getFirst();
+        var message = StudioReadingChannel.message(StudioReading.translationPrompt(passage));
+        assertTrue(message.instructions().contains("第 2 页") && message.instructions().contains("本机识别")
+                && message.instructions().contains("未经核对"));
+        assertEquals(JSON.createObjectNode().put("original", passage.text()), JSON.readTree(message.input()));
+        assertTrue(message.input().contains("paths"));
+        assertFalse(message.instructions().contains(passage.scan().position()));
         Path profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         try (var room = new ResearchSession(home, profile, false, advisor)) {
@@ -74,14 +82,9 @@ final class StudioReadingOcrTest {
             room.reading.press(room, "reading_translate");
             settle(room);
             assertTrue(room.approval.showing(), room.message);
-            var panel = StudioApproval.class.getDeclaredField("panel");
-            panel.setAccessible(true);
-            var payload = StudioApprovalPanel.class.getDeclaredField("payload");
-            payload.setAccessible(true);
-            var review = (String) payload.get(panel.get(room.approval));
-            assertTrue(review.contains("第 2 页") && review.contains("本机识别") && review.contains("未经核对"));
-            assertTrue(review.contains("paths") && review.contains("纵向") && !review.contains("base64"));
+            assertFalse(room.state().toString().contains("paths"));
             room.approval.press(room, "approval_cancel");
+            assertFalse(StudioUsageNotice.known(profile));
             room.reading.press(room, "reading_pdf");
             assertNull(room.reading);
             assertEquals(1, room.page);

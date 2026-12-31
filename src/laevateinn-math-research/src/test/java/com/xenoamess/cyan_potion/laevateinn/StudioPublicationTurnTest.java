@@ -141,8 +141,11 @@ class StudioPublicationTurnTest {
             assertTrue(visible(s, "form_confirm"));
             click(s, "form_confirm");
             until(s, () -> s.progress.isEmpty());
+            assertFalse(visible(s, "approval_next"));
+            assertFalse(visible(s, "approval_back"));
             click(s, "approval_cancel");
             assertEquals(0, calls.get());
+            assertFalse(StudioUsageNotice.known(s.profile));
 
             click(s, ask);
             s.chatKey(GLFW_KEY_END, GLFW_MOD_CONTROL);
@@ -154,6 +157,7 @@ class StudioPublicationTurnTest {
             click(s, "approval_confirm");
             until(s, () -> s.progress.isEmpty());
             assertEquals(1, calls.get());
+            assertTrue(StudioUsageNotice.known(s.profile));
             var log = s.submissionOpen() ? new StudioSubmissionThread(s).history() : new StudioPreprintThread(s).history();
             assertEquals(List.of("PLAYER", "CODEX"), log.entries().stream().map(SubmissionHistory.Entry::kind).toList());
             assertEquals(question + addition, log.entries().getFirst().text());
@@ -215,7 +219,7 @@ class StudioPublicationTurnTest {
         }
     }
 
-    @Test void finishingWhileTypingRequiresFreshPreviewAndReviewingDraftNeverPublishes() throws Exception {
+    @Test void finishingWhileTypingStartsOneFollowUpAndReviewingDraftNeverPublishes() throws Exception {
         try (var s = room()) {
             var stop = new CountDownLatch(1);
             var calls = new AtomicInteger();
@@ -231,16 +235,19 @@ class StudioPublicationTurnTest {
             stop.countDown();
             until(s, () -> s.progress.isEmpty());
             click(s, "form_confirm");
-            until(s, () -> s.approval.showing() || s.progress.isEmpty());
-            click(s, "approval_cancel");
-            assertEquals(1, calls.get());
+            until(s, () -> s.progress.isEmpty());
+            assertFalse(s.approval.showing());
+            assertEquals(2, calls.get());
             click(s, "preprint_draft");
             until(s, () -> s.progress.isEmpty());
             assertTrue(s.form.showing());
             click(s, "form_cancel");
             assertFalse(PreprintDesk.template(s.notebook, s.paper.id(), 1, home, s.profile).contains("摘要=Two vertices."));
             assertFalse(Files.exists(s.profile.resolve("publications")));
-            assertEquals(2, new StudioPreprintThread(s).history().size());
+            var entries = new StudioPreprintThread(s).history().entries();
+            assertEquals(List.of("PLAYER", "CODEX", "PLAYER", "CODEX"),
+                    entries.stream().map(SubmissionHistory.Entry::kind).toList());
+            assertEquals("补充边的数量。", entries.get(2).text());
             click(s, "report_close");
             assertNull(s.preprint);
         }

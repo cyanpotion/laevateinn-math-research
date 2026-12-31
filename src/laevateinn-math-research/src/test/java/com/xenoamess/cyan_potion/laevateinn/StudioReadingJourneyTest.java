@@ -195,7 +195,7 @@ final class StudioReadingJourneyTest {
         }
     }
 
-    @Test void bothTranslationScopesRequireLocalApprovalAndCancellationCostsNothing() throws Exception {
+    @Test void cancellingTheUsageNoticeKeepsBothTranslationScopesUnsentAndUnacknowledged() throws Exception {
         Path profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         try (var room = new ResearchSession(home, profile, false, advisor)) {
@@ -219,9 +219,12 @@ final class StudioReadingJourneyTest {
                 click(room, id);
                 assertTrue(room.approval.showing(), () -> room.message);
                 assertPrivate(room, mask);
+                assertNull(control(room, "approval_next"));
+                assertNull(control(room, "approval_back"));
                 desktopOnly(room, "approval_confirm");
                 click(room, "approval_cancel");
                 assertFalse(room.approval.showing());
+                assertFalse(StudioUsageNotice.known(profile));
                 assertTrue(BudgetLog.load(profile).receipts().isEmpty());
                 assertFalse(room.researchInProgress());
             }

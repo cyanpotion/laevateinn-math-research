@@ -175,7 +175,7 @@ final class StudioReadingCancellationTest {
         assertTrue(room.message.contains("已保存 3 / 3 段。其中补译 2 段"), () -> room.message);
     }
 
-    @Test void repeatedFailureLeavesOnlyThatGapAndFreshApprovalSkipsCachedTranslations() throws Exception {
+    @Test void retryAfterUsageConfirmationSkipsCachedTranslationsWithoutAnotherNotice() throws Exception {
         replies = List.of("PRIVATE", GOOD, GOOD, "PRIVATE");
         preview();
         click("approval_confirm");
@@ -185,9 +185,10 @@ final class StudioReadingCancellationTest {
         assertTrue(room.message.contains("已保存 2 / 3 段。仍有 1 段"), () -> room.message);
         assertTrue(room.message.contains("第 1 页第 1 段"), () -> room.message);
         assertFalse(room.message.contains("PRIVATE"));
-        preview();
-        click("approval_confirm");
+        assertTrue(StudioUsageNotice.known(room.profile));
+        click("reading_all");
         settle();
+        assertFalse(room.approval.showing());
         assertEquals(5, sent.size());
         assertEquals(TEXT.getFirst(), sent.getLast());
         assertEquals("例子", archive().get(1, 1, TEXT.getFirst()).translation());
@@ -248,7 +249,7 @@ final class StudioReadingCancellationTest {
         assertEquals("例子", saved.get(3, 1, TEXT.getLast()).translation());
     }
 
-    @Test void cancellingDuringASendKeepsOnlySavedPassagesAndResumesAfterFreshApproval() throws Exception {
+    @Test void cancellingDuringASendKeepsOnlySavedPassagesAndResumesWithoutAnotherNotice() throws Exception {
         hold = 2;
         preview();
         assertTrue(sent.isEmpty());
@@ -263,21 +264,24 @@ final class StudioReadingCancellationTest {
         assertEquals("例子", before.get(1, 1, TEXT.getFirst()).translation());
         assertNull(before.get(2, 1, TEXT.get(1)));
         assertNull(before.get(3, 1, TEXT.getLast()));
-        preview();
-        assertEquals(2, sent.size());
-        click("approval_confirm");
+        click("reading_all");
         settle();
+        assertFalse(room.approval.showing());
         assertEquals(List.of(TEXT.getFirst(), TEXT.get(1), TEXT.get(1), TEXT.getLast()), sent);
         assertEquals("核对", archive().get(3, 1, TEXT.getLast()).note());
         assertEquals(4, BudgetLog.load(room.profile).receipts().size());
     }
 
-    @Test void changingModelOrReplacingContentBeforeConfirmationPreventsAnyDispatch() throws Exception {
+    @Test void changingModelBeforeConfirmationPreventsAnyDispatch() throws Exception {
         preview();
         room.advisor.select("chosen", "low");
         click("approval_confirm");
         settle();
         assertTrue(sent.isEmpty());
+        assertTrue(BudgetLog.load(room.profile).receipts().isEmpty());
+    }
+
+    @Test void replacingContentBeforeConfirmationPreventsAnyDispatch() throws Exception {
         preview();
         Path file = room.paper.versions().getFirst().pdf().orElseThrow();
         byte[] bytes = Files.readAllBytes(file);

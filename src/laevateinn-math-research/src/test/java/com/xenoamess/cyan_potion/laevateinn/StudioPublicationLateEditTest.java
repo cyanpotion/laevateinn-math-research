@@ -45,7 +45,7 @@ class StudioPublicationLateEditTest {
         }
     }
 
-    @Test void cancellingAfterSteeringClosesPreservesTheUnsentEditForFreshApproval(@TempDir Path home)
+    @Test void aConfirmedLateEditRunsOnceAfterTheCancelledTurnIsRecorded(@TempDir Path home)
             throws Exception {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.nativeEditor();
@@ -78,12 +78,11 @@ class StudioPublicationLateEditTest {
             assertFalse(s.approval.showing());
             click(s, "cancel");
             settle(s);
-            assertEquals(1, calls.size());
+            assertFalse(s.approval.showing());
             var entries = new StudioSubmissionThread(s).history().entries();
-            assertEquals(List.of("PLAYER", "INTERRUPTED"), entries.stream().map(SubmissionHistory.Entry::kind).toList());
-            assertTrue(s.approval.showing(), s.message);
-            click(s, "approval_confirm");
-            settle(s);
+            assertEquals(List.of("PLAYER", "INTERRUPTED", "PLAYER", "CODEX"),
+                    entries.stream().map(SubmissionHistory.Entry::kind).toList());
+            assertEquals(edit, entries.get(2).text());
             assertEquals(2, calls.size());
             assertTrue(calls.getLast().contains("INTERRUPTED"));
             assertTrue(calls.getLast().endsWith("\n作者本轮说\n" + edit));

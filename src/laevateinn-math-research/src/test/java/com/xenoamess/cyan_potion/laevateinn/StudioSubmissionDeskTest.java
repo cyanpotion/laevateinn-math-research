@@ -159,6 +159,7 @@ class StudioSubmissionDeskTest {
 
     @Test void websiteConsentUsesReadOnlyPreviewWithNoAutomaticApprovalOrDoubleClick() throws Exception {
         try (var s = room()) {
+            StudioUsageNotice.remember(s.profile);
             click(s, "help_submit");
             String action = "第 1 版 · journal.example\n上传本版归档原件 main.pdf";
             var approvals = new java.util.ArrayList<String>();

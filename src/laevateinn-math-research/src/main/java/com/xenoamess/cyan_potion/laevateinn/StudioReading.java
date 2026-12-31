@@ -256,7 +256,7 @@ final class StudioReading {
         };
     }
 
-    // The exact prompts are prepared once from the same immutable passages shown for approval.
+    // Freeze the selected passages before the first-use notice, including each local correction's revision.
     private record Submission(int at, String prompt, String revision) {
         @Override public String toString() { return "Submission[private reading aid]"; }
     }
@@ -278,63 +278,52 @@ final class StudioReading {
         });
     }
 
+    static String translationPrompt(Passage p) {
+        var prompt = StudioTranslation.prompt(p.page(), p.part(), p.text());
+        return p.scan() == null ? prompt
+                : "本段为本机识别的扫描文字，未经核对。保留公式，疑似识别错误请在 note 中单列。\n" + prompt;
+    }
+
     private Runnable prepare(ResearchSession s, int selected, boolean all) throws IOException, InterruptedException {
         var pending = new ArrayList<Submission>();
-        var material = new StringBuilder();
         int excluded = 0;
         for (int i = all ? 0 : selected; i < (all ? parts.size() : selected + 1); i++) {
             if (cancelled || Thread.interrupted()) throw new InterruptedException();
             var prior = entries[i];
             if (all && prior != null) continue;
-            var p = parts.get(i);
             try {
-                var prompt = StudioTranslation.prompt(p.page(), p.part(), p.text());
-                if (p.scan() != null) {
-                    prompt = "本段为本机识别的扫描文字，未经核对。保留公式，疑似识别错误请在 note 中单列。\n" + prompt;
-                }
+                var prompt = translationPrompt(parts.get(i));
                 pending.add(new Submission(i, prompt, prior == null ? "" : prior.revision()));
             } catch (IllegalArgumentException unsafe) {
                 excluded++;
-                continue;
             }
-            material.append("第 ").append(p.page()).append(" 页 · 第 ").append(p.part()).append(" 段");
-            if (p.scan() != null) {
-                material.append(" · 本机识别，未经核对（").append(p.scan().position()).append("）")
-                        .append("\n仅发送下方识别文字，页图和位置留在本机。请核对公式、私人信息和误识别。");
-            }
-            material.append("\n").append(p.text()).append("\n\n");
         }
         if (pending.isEmpty()) {
             return message(s, selected, excluded == 0 ? "可读段落均有译文。"
                     : "余下原文可能含身份或私人信息，只能在本机查看和编辑。");
         }
         check(s, selected);
-        var channel = StudioReadingChannel.preview(s);
-        String title = "第 " + visit.edition + " 版 · " + pending.size() + " 段，按段发起请求 · " + channel.description();
-        String notice = "请确认有权发送以下文字。仅请求中文翻译及讲解，不发送手改译文、批注或 PDF。"
-                + "请核对排版、公式及可能的署名。中途停止会保留已保存的段落。\n"
-                + (excluded == 0 ? "" : "已排除 " + excluded + " 段可能含私人信息的文字。\n")
-                + (document.ocrUnavailablePages().isEmpty() ? "" : "本机文字识别不可用的页码 " + document.ocrUnavailablePages() + "\n")
-                + (document.unreadablePages().isEmpty() ? "" : "未提取文字的页码 " + document.unreadablePages() + "\n");
-        String payload = notice + "\n" + material;
+        String skipped = excluded == 0 ? "" : "已排除 " + excluded + " 段可能含私人信息的文字。";
         var batch = List.copyOf(pending);
+        var channel = StudioReadingChannel.preview(s);
         return () -> {
             if (cancelled || !stillReading(s, selected) || s.approval.showing()) {
                 if (cancelled && stillReading(s, selected)) s.message = "已取消本机伴读预览，未发送。";
                 channel.close();
                 return;
             }
-            s.approval.review(all ? "翻译全文" : "翻译本段", title, payload, false, ignored -> {
+            s.approval.usage(() -> {
                 if (cancelled || !stillReading(s, selected) || !s.progress.isEmpty()) {
                     channel.close();
                     return;
                 }
-                translate(s, selected, channel, batch);
-            });
+                translate(s, selected, channel, batch, skipped);
+            }, channel::close);
         };
     }
 
-    private void translate(ResearchSession s, int selected, StudioReadingChannel channel, List<Submission> batch) {
+    private void translate(ResearchSession s, int selected, StudioReadingChannel channel, List<Submission> batch,
+                           String skipped) {
         active = channel;
         s.async("正在翻译第 1 / " + batch.size() + " 段…", () -> {
             int count = 0;
@@ -395,7 +384,7 @@ final class StudioReading {
             } catch (IOException | RuntimeException failure) {
                 status = "未取得完整译注或无法保存，请核对原稿、预算、网络和档案。未重发。";
             }
-            String total = "已保存 " + count + " / " + batch.size() + " 段。"
+            String total = skipped + "已保存 " + count + " / " + batch.size() + " 段。"
                     + (repaired == 0 ? "" : "其中补译 " + repaired + " 段。");
             boolean updated = count > 0;
             String result = status;

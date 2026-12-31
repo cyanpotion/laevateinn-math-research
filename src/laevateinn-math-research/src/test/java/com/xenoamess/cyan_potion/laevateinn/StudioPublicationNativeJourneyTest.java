@@ -138,14 +138,16 @@ class StudioPublicationNativeJourneyTest {
                     return model.send(instructions, prompt, delta, fixture);
                 }, model::canSteer, model::steer);
             };
+            boolean firstUse = history(s, desk).isEmpty();
             click(s, desk == Desk.JOURNAL ? "submit_ask" : "preprint_ask");
             type(s, question);
-            await(s, () -> s.progress.isEmpty());
-            assertTrue(s.approval.showing(), s.message);
-            await(s, () -> button(s, "approval_confirm") != null);
-            assertNull(approved.get());
-            assertTrue(posts.isEmpty());
-            click(s, "approval_confirm");
+            await(s, () -> s.publicationTurn != null || s.progress.isEmpty());
+            assertEquals(firstUse, s.approval.showing(), s.message);
+            if (firstUse) {
+                assertNull(approved.get());
+                assertTrue(posts.isEmpty());
+                click(s, "approval_confirm");
+            }
             try (var first = posts.poll(10, TimeUnit.SECONDS)) {
                 assertNotNull(first, s.message);
                 var request = JSON.readTree(first.getRequestBody());
