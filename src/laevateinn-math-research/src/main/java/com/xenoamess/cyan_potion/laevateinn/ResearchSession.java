@@ -225,6 +225,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (advisor.selectedAccount().filter(owner::equals).isEmpty()) return "等待原账号恢复后开题。";
             return automationStatus.getOrDefault(paper.id(), "正在核对开题预算。");
         }
+        if (paper != null && pilot != null && pilot.waitingToRetry(paper.id()))
+            return "连续几轮仍有缺口，稍后自动再试。插话可提前继续。";
         return paper == null ? "" : automationStatus.getOrDefault(paper.id(), "");
     }
 

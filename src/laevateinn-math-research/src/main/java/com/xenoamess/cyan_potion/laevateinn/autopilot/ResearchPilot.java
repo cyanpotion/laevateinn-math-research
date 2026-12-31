@@ -527,7 +527,7 @@ public final class ResearchPilot implements AutoCloseable {
         this.progress = progress;
         rules = RuleLoader.selected(home, profile);
         instructions = new ResearchInstructions(rules);
-        scheduler = new ResearchScheduler(notebook, capacity, this::prepare);
+        scheduler = new ResearchScheduler(notebook, capacity, this::prepare, ResearchPilot::retrySeconds);
     }
 
     public synchronized CompletionStage<ResearchRun> start(ResearchRun expected, int target, String revision,
@@ -564,6 +564,7 @@ public final class ResearchPilot implements AutoCloseable {
     public void capacity(int count) { scheduler.capacity(count); }
 
     public boolean active(String id) { return grants.containsKey(id); }
+    public boolean waitingToRetry(String id) { return scheduler.waitingToRetry(id); }
 
     /** Acknowledged steers in this paper's active coordinator turn. Settled receipts belong to the journal. */
     public Set<UUID> confirmedInstructions(String paperId) {
@@ -768,6 +769,33 @@ public final class ResearchPilot implements AutoCloseable {
                     answer.searchSources(), answer.sources(), answer.reviewDigest(), false);
             return new Received(parsed, pending, locations);
         }
+    }
+
+    static final String AUTO_RETRY = "本篇仍可自主推进。保留已核结果，换一种办法补齐上述缺口。";
+
+    /** Slow only a streak of locally reclassified holds for the same unchanged inputs. */
+    static long retrySeconds(ResearchRun run) {
+        int repeated = 0;
+        ResearchRun.Attempt first = null;
+        for (var event : run.history().reversed()) {
+            if (event.step() != run.step()) break;
+            if (event.action() == ResearchRun.Action.DISPATCH) continue;
+            var attempt = event.attempt();
+            var report = event.report();
+            if (event.action() != ResearchRun.Action.RETRY || attempt == null || report == null
+                    || !report.localGaps().contains(AUTO_RETRY)
+                    || !report.revision().equals(attempt.revision())) break;
+            if (first == null) first = attempt;
+            if (!attempt.revision().equals(first.revision()) || !attempt.rulesVersion().equals(first.rulesVersion())
+                    || attempt.instructionCount() != first.instructionCount()) break;
+            if (++repeated == 5) return 900;
+        }
+        return switch (repeated) {
+            case 2 -> 15;
+            case 3 -> 60;
+            case 4 -> 300;
+            default -> 0;
+        };
     }
 
     private static final String PLAYER_CHOICE = "本篇需要你选择，已保留当前版本。";
@@ -1611,7 +1639,7 @@ public final class ResearchPilot implements AutoCloseable {
             // Keep the actual gaps. A full turn can confirm a genuine blocker.
             if (recoverableBlock && !evidence.requiresPlayer()) {
                 meaning = StepReport.Meaning.INCOMPLETE;
-                gaps.add("本篇仍可自主推进。保留已核结果，换一种办法补齐上述缺口。");
+                gaps.add(AUTO_RETRY);
             }
             if (resumeTools) {
                 meaning = StepReport.Meaning.INCOMPLETE;

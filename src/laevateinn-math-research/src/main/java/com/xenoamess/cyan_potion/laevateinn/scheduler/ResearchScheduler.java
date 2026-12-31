@@ -25,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.function.ToLongFunction;
 import java.util.function.UnaryOperator;
 
 /**
@@ -188,6 +189,7 @@ public final class ResearchScheduler implements AutoCloseable {
     private static long sequence;
     private final Checkpoints checkpoints;
     private final Planner planner;
+    private final ToLongFunction<ResearchRun> retrySeconds;
     // Admit turns under CLAIMS. Only admitted turns need virtual threads, regardless of the configured limit.
     private final ArrayDeque<Turn> pending = new ArrayDeque<>();
     private final ExecutorService workers;
@@ -216,6 +218,15 @@ public final class ResearchScheduler implements AutoCloseable {
         Job predecessor;
         final ArrayList<Turn> successors = new ArrayList<>();
         boolean recheck;
+        Thread timer;
+        int newInstructions;
+
+        void cancelTimer() {
+            if (timer != null) {
+                timer.interrupt();
+                timer = null;
+            }
+        }
         long requestedAt = ++sequence;
         final Set<Object> withdrawnKeys = new HashSet<>();
         volatile boolean withdrawn;
@@ -243,7 +254,16 @@ public final class ResearchScheduler implements AutoCloseable {
         this(new Local(Objects.requireNonNull(notebook)), capacity, planner);
     }
 
+    public ResearchScheduler(Notebook notebook, int capacity, Planner planner, ToLongFunction<ResearchRun> retrySeconds) {
+        this(new Local(Objects.requireNonNull(notebook)), capacity, planner, retrySeconds);
+    }
+
     ResearchScheduler(Checkpoints checkpoints, int capacity, Planner planner) {
+        this(checkpoints, capacity, planner, run -> 0);
+    }
+
+    ResearchScheduler(Checkpoints checkpoints, int capacity, Planner planner, ToLongFunction<ResearchRun> retrySeconds) {
+        this.retrySeconds = Objects.requireNonNull(retrySeconds);
         this.checkpoints = Objects.requireNonNull(checkpoints);
         this.planner = Objects.requireNonNull(planner);
         this.capacity = checkedCapacity(capacity);
@@ -316,6 +336,20 @@ public final class ResearchScheduler implements AutoCloseable {
         if (resolve) key = checkpoints.key(paperId);
         if (closed) throw new IllegalStateException("调度器已关闭");
         var next = checkpoints.update(paperId, action);
+        if (next.status() == Status.READY && !next.history().isEmpty()
+                && next.history().getLast().action() == ResearchRun.Action.INSTRUCT) {
+            int instructions = next.instructions().size();
+            synchronized (CLAIMS) {
+                var job = scheduled.get(paperId);
+                if (!closed && job != null && !job.withdrawn && job.requestedAt <= before) {
+                    job.newInstructions = Math.max(job.newInstructions, instructions);
+                    if (job.timer != null) {
+                        job.cancelTimer();
+                        enqueue(new Turn(this, paperId, job));
+                    }
+                }
+            }
+        }
         // A queued stop must not run later just because the player cleared the hold.
         // A fresh schedule during the write is a separate decision. Never detach it.
         if (next.status() == Status.PAUSED || next.status() == Status.STOPPED) {
@@ -332,7 +366,10 @@ public final class ResearchScheduler implements AutoCloseable {
                         // A new schedule can race the checkpoint write. It may keep the job,
                         // but cannot authorize a tool or reconnect from an earlier dispatch.
                         owner.withdrawnThrough = Math.max(owner.withdrawnThrough, before);
-                        if (owner.requestedAt <= before) owner.withdrawn = true;
+                        if (owner.requestedAt <= before) {
+                            owner.withdrawn = true;
+                            if (owner.timer != null) owner.timer.interrupt();
+                        }
                     }
                 }
                 job = scheduled.get(paperId);
@@ -361,7 +398,7 @@ public final class ResearchScheduler implements AutoCloseable {
     }
 
     private boolean detach(String id, Job job) {
-        if (job.predecessor == null && !pending.remove(new Turn(this, id, job))) return false;
+        if (job.timer == null && job.predecessor == null && !pending.remove(new Turn(this, id, job))) return false;
         release(id, job);
         return true;
     }
@@ -408,11 +445,39 @@ public final class ResearchScheduler implements AutoCloseable {
         return false;
     }
 
+    /** Remain delegated, without occupying a worker, a pending request or an extra budget slot. */
+    public boolean waitingToRetry(String id) {
+        synchronized (CLAIMS) {
+            var job = scheduled.get(id);
+            return job != null && job.timer != null;
+        }
+    }
+
+    private void defer(Turn turn, long seconds) {
+        var job = turn.job();
+        job.timer = Thread.ofVirtual().name("research-backoff").start(() -> {
+            try {
+                TimeUnit.SECONDS.sleep(seconds);
+            } catch (InterruptedException wake) {
+                // A new instruction, shutdown or withdrawal can wake a waiting job early.
+            }
+            synchronized (CLAIMS) {
+                if (closed || job.timer != Thread.currentThread()) return;
+                job.timer = null;
+                enqueue(turn);
+            }
+        });
+    }
+
     private void turn(String id, Job job) {
         ResearchRun state;
+        long delay;
+        int instructions;
         try {
             if (job.key == null && !claim(id, job)) return;
             state = execute(id, job);
+            delay = state.status() == Status.READY ? retrySeconds.applyAsLong(state) : 0;
+            instructions = delay > 0 ? state.instructions().size() : 0;
         } catch (Exception | Error failure) {
             synchronized (CLAIMS) {
                 release(id, job);
@@ -428,8 +493,10 @@ public final class ResearchScheduler implements AutoCloseable {
                     || state.history().getLast().action() != ResearchRun.Action.RECOVER);
             if (!closed && !job.withdrawn && (ready || job.recheck)) {
                 // Place a continuation behind other papers already waiting for a slot.
+                var turn = new Turn(this, id, job);
+                if (delay > 0 && !job.recheck && job.newInstructions <= instructions) defer(turn, delay);
+                else pending.addLast(turn);
                 job.recheck = false;
-                pending.addLast(new Turn(this, id, job));
                 return;
             }
             release(id, job);
@@ -445,6 +512,7 @@ public final class ResearchScheduler implements AutoCloseable {
 
     private void release(String id, Job job) {
         job.withdrawn = true;
+        job.cancelTimer();
         leaveWaiting(id, job);
         scheduled.remove(id, job);
         CLAIMS.remove(job.key, job);
@@ -528,7 +596,7 @@ public final class ResearchScheduler implements AutoCloseable {
             waiting.addAll(pending);
             pending.clear();
             scheduled.forEach((id, job) -> {
-                if (job.predecessor != null) waiting.add(new Turn(this, id, job));
+                if (job.timer != null || job.predecessor != null) waiting.add(new Turn(this, id, job));
             });
             for (Turn turn : waiting) {
                 release(turn.id(), turn.job());
