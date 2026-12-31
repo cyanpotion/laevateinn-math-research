@@ -83,7 +83,7 @@
 | [第 4 步本机形式化](local-proof-checks.md#游戏第-4-步实测) | 旧版人工核定样例模拟玩家确认两项声明，再用 Windows 原生 Lean 4.37.1 与 Comparator 重放和比对。两个目标均通过，重开可回读同版回执。另测修改证明或回执后原记录失效，十轮到限后人工跳过的项目没有通过回执 | 本次原生运行未隔离，本机通过回执有效，无需 WSL。未用真实论文或 Palomar 官方服务核验。当前[自动研究](automatic-research.md#第-4-步需要你做什么)可自动启用符合条件的候选 |
 | [发布预检](preprints-desktop.md)与[回执恢复](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioPreprintRecoveryJourneyTest.java) | 检查文件、版本、令牌作用域和发布状态。`d46680804` 模拟发布响应丢失后，重开书架只读核对原记录，找回 DOI 并阻止重复提交。另测[沙盒回执](../src/test/java/com/xenoamess/cyan_potion/laevateinn/SandboxCareerFlowTest.java)不会计入期刊录用或解锁成就 | 本机模拟服务，未向 Zenodo 沙盒或生产环境实发 |
 
-Lean 4.37.1 是本次测试版本。玩家可自行选择 Lean，新论文默认跟随最新正式版。受限原生核对与隔离核对采用相同的本机通过标准。真实订阅下的整篇研究、真实论文的证明核对、期刊投稿及公开发布均未验收。开发版可继续本机试用，首版验收尚未完成。
+Lean 4.37.1 是本次测试版本。玩家可自行选择 Lean，新论文默认跟随最新正式版。受限原生核对与隔离核对采用相同的本机通过标准。12 月 30 日已用真实订阅完成[单次委托、证明核对、上架与重开](harness-comparison.md#第-7-步上架与冷重开)。12 月 31 日的[新稿跨版恢复](harness-comparison.md#12-月-31-日删除分布题的空库复测)另记。游戏内上架只把研究成果存入本机书架。此次核验没有向期刊投稿或向外部平台发布论文。
 
 ## 2026 年 12 月 27 日的候选包
 
