@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStage;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.sources.BibliographySources;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
@@ -19,6 +20,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -28,7 +30,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.regex.Pattern;
@@ -75,7 +79,8 @@ final class StudioSearchHistory {
             String result = prefix + "第 1 步 · 开题与前作对照\n" + section(notebook, run, start, current, 1)
                     + "\n\n第 2 步 · 选刊来源对照\n" + section(notebook, run, start, current, 2)
                     + "\n\n第 3 步 · 优化来源对照\n" + section(notebook, run, start, current, 3)
-                    + "\n\n网址比对忽略查询参数和片段。页面列入清单不等于核实全文、期刊政策或录用估计。"
+                    + "\n\n新记录保留公开文献参数和定位，隐藏私人查询。旧记录沿用当时的网址比对方式。"
+                    + "页面列入清单不等于核实全文、期刊政策或录用估计。"
                     + "无匹配也不能据此判断是否撞题，请核对原文的假设、结论与适用范围。";
             require(notebook.run(id).filter(run::equals).isPresent()
                     && store.open(id).versions().size() == current);
@@ -176,18 +181,36 @@ final class StudioSearchHistory {
         return edition;
     }
 
+    private static Optional<String> archivedPage(String link, boolean legacy) {
+        var page = ResponsesClient.publicPage(link);
+        return legacy ? page.map(address -> address.split("[?#]", 2)[0]) : page;
+    }
+
     static String opening(byte[] bytes, boolean overlap, boolean passed) throws IOException {
         var lines = lines(bytes);
         require(lines.next().equals("# 检索与前作对照"));
         var out = new StringBuilder("检索日期 ").append(LocalDate.parse(value(lines, "检索日期 ")));
-        for (String field : List.of("已查渠道 ", "检索词与别名 ", "未查渠道与风险 ")) {
-            out.append('\n').append(field).append(text(value(lines, field)));
-        }
         String line = lines.next();
+        String scope = "检索范围（客户端回传） ";
+        boolean scoped = line.startsWith(scope);
+        String domains = scoped ? line.substring(scope.length()) : "";
+        if (scoped) line = lines.next();
+        if (!scoped || line.equals("主笔补充记录")) {
+            if (scoped) line = lines.next();
+            for (String field : List.of("已查渠道 ", "检索词与别名 ", "未查渠道与风险 ")) {
+                if (scoped && !line.startsWith(field)) continue;
+                require(line.startsWith(field) && line.length() > field.length());
+                out.append('\n').append(field).append(text(line.substring(field.length())));
+                line = lines.next();
+            }
+        }
         boolean indexed = line.equals("## 本轮检索页来源（客户端回传）");
-        var pages = new HashMap<String, Integer>();
+        boolean legacy = true;
+        var pages = new LinkedHashMap<String, Integer>();
         if (indexed) {
-            require(lines.next().startsWith("按去除查询参数和片段的公开网址比对。"));
+            String policy = lines.next();
+            legacy = policy.startsWith("按去除查询参数和片段的公开网址比对。");
+            require(legacy || policy.startsWith("网址比对保留公开文献参数和定位，隐藏私人查询。"));
             line = lines.next();
             boolean noPages = line.equals("无可用回传");
             if (noPages) line = lines.next();
@@ -200,12 +223,23 @@ final class StudioSearchHistory {
                 int index = pages.size() + 1;
                 String prefix = "检索页 " + index + "  ";
                 require(line.startsWith(prefix) && (!truncated || index <= 128));
-                String page = ResponsesClient.publicPage(line.substring(prefix.length())).orElseThrow(IOException::new);
+                String page = archivedPage(line.substring(prefix.length()), legacy).orElseThrow(IOException::new);
                 require(pages.putIfAbsent(page, index) == null);
                 out.append('\n').append(prefix).append(safe(page));
                 line = lines.next();
             }
-            require(noPages == pages.isEmpty() && line.startsWith("以下前作信息与比较来自模型答复"));
+            require(noPages == pages.isEmpty());
+            if (scoped) {
+                String verified = pages.isEmpty() ? "无可用回传" : String.join("、", pages.keySet().stream()
+                        .map(page -> URI.create(page).getHost()).distinct().toList());
+                require(domains.equals(verified));
+                out.append('\n').append(scope).append(safe(verified));
+            }
+            if (line.equals("主笔在本轮检索范围内未发现匹配前作。检索有局限，不能据此断言首创。")) {
+                require(scoped && !overlap && !pages.isEmpty() && !lines.hasNext());
+                return out.append('\n').append(line).toString();
+            }
+            require(line.startsWith("以下前作信息与比较来自模型答复"));
         } else {
             require(line.startsWith("以下对照来自本轮联网检索答复"));
             out.append("\n旧记录未附检索页。");
@@ -222,15 +256,19 @@ final class StudioSearchHistory {
                 break;
             }
             require(line.startsWith("## [" + (++number) + "] "));
-            int space = line.lastIndexOf(' ');
-            String reference = line.substring(line.indexOf("] ") + 2, space);
-            String page = ResponsesClient.publicPage(line.substring(space + 1)).orElseThrow(IOException::new);
-            Integer index = pages.get(page);
+            var work = BibliographySources.parse(line.substring(line.indexOf("] ") + 2));
+            var links = new StringJoiner("\n");
+            Integer index = null;
+            for (String link : work.candidates()) {
+                String page = archivedPage(link, legacy).orElseThrow(IOException::new);
+                if (index == null) index = pages.get(page);
+                links.add(safe(page));
+            }
             String status = index != null ? "匹配（检索页 " + index + "）" : pages.isEmpty() ? "无可用回传" : "无匹配";
             if (indexed) require(value(lines, "检索页对照 ").equals(status));
             if (index == null) missing.add("[" + number + "]");
-            out.append("\n\n[").append(number).append("] ").append(text(reference))
-                    .append('\n').append(safe(page)).append("\n检索页对照 ").append(status);
+            out.append("\n\n[").append(number).append("] ").append(text(work.description()))
+                    .append('\n').append(links).append("\n检索页对照 ").append(status);
             for (String field : List.of("原文定位 ", "假设 ", "结论 ", "覆盖关系 ", "与目标的比较 ")) {
                 String detail = value(lines, field);
                 if (field.equals("覆盖关系 ")) {
@@ -289,6 +327,7 @@ final class StudioSearchHistory {
         var pending = new StringJoiner("、");
         var rows = new StringBuilder();
         String heading = lines.next();
+        boolean legacy = heading.startsWith("网址比对忽略查询参数和片段。");
         while (!heading.startsWith("## 第 ")) heading = lines.next();
         for (int i = 0; i < routes.size(); i++) {
             var route = routes.get(i);
@@ -316,7 +355,7 @@ final class StudioSearchHistory {
             for (String field : SOURCES) {
                 require(route.path(field).isTextual() || route.path(field).isMissingNode() && missing.contains(field));
                 String source = route.path(field).asText().split("\\|", 2)[0].strip();
-                var page = ResponsesClient.publicPage(source);
+                var page = archivedPage(source, legacy);
                 String link = page.map(url -> "`" + url + "`").orElse("未显示");
                 String state = value(lines, "| " + field + " | " + link + " | ");
                 if (page.isEmpty()) {

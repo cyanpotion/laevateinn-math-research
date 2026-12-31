@@ -142,15 +142,16 @@ final class OpeningStageTest {
         var receipt = evidence.receipts().getFirst();
         assertEquals(Check.OVERLAP, receipt.check());
         var report = boundComparison(c, evidence, Check.OVERLAP);
-        assertTrue(report.contains("检索页 1  https://example.org/paths\n检索页 2  https://example.org/extra\n"));
-        assertTrue(report.contains("检索页 3  https://example.org/" + "x".repeat(5000) + "\n"));
-        assertFalse(report.contains("检索页 4"));
-        assertTrue(report.contains("检索页对照 匹配（检索页 1）"));
+        assertTrue(report.contains("检索页 1  https://example.org/paths#p2\n检索页 2  https://example.org/paths\n"));
+        assertTrue(report.contains("检索页 3  https://example.org/extra\n"));
+        assertTrue(report.contains("检索页 4  https://example.org/" + "x".repeat(5000) + "\n"));
+        assertFalse(report.contains("检索页 5"));
+        assertTrue(report.contains("检索页对照 匹配（检索页 2）"));
         assertTrue(report.contains("检索页对照 无匹配"));
         assertTrue(report.contains("未匹配编号 [2]"));
         assertTrue(report.contains("不等于已核实全文"));
         assertTrue(report.contains("不能据此判断是否撞题"));
-        for (String hidden : List.of("redacted", "duplicate", "#p2", "spoof.org")) {
+        for (String hidden : List.of("redacted", "duplicate", "spoof.org")) {
             assertFalse(report.contains(hidden));
         }
         assertEquals(ResearchRun.Status.COLLISION, settled(c, evidence, Meaning.COLLISION).status());
@@ -170,7 +171,8 @@ final class OpeningStageTest {
         assertTrue(all.report().contains("检索页对照 匹配（检索页 129）"));
         assertTrue(all.report().contains("未匹配编号 无"));
         var match = OpeningStageSearch.parse(data, date, List.of("https://example.org/paths?ref=sample#page-1"));
-        assertTrue(match.report().contains("未匹配编号 无"));
+        assertTrue(match.report().contains("检索页 1  https://example.org/paths#page-1\n"));
+        assertTrue(match.report().contains("未匹配编号 [1]"));
         assertEquals(none.references(), all.references());
         assertEquals(none.references(), match.references());
         assertEquals("# References\n[1] A. Example, Counting edges on paths (2024). https://example.org/paths",
@@ -215,9 +217,10 @@ final class OpeningStageTest {
         assertFalse(search.covered());
         assertEquals("# References", search.references());
         assertTrue(search.report().contains("检索日期 2026-12-29\n检索范围（客户端回传） index.example.org、journal.example.org\n"));
-        assertTrue(search.report().contains("检索页 3  https://journal.example.org/search\n"));
+        assertTrue(search.report().contains("检索页 2  https://index.example.org/paths#p2\n"));
+        assertTrue(search.report().contains("检索页 4  https://journal.example.org/search\n"));
         assertTrue(search.report().contains("未发现匹配前作"));
-        for (String hidden : List.of("1999", "spoof", "hidden", "检索页 4", "检索词与别名", "## [")) {
+        for (String hidden : List.of("1999", "spoof", "hidden", "检索页 5", "检索词与别名", "## [")) {
             assertFalse(search.report().contains(hidden), hidden);
         }
         ManuscriptSubmission.validate(1, data);

@@ -107,13 +107,13 @@ final class CodexWebEvidenceTest {
     @Test void eitherOrderMatchesOnThePublicPageAndPreservesFirstSeenOrder() {
         observe(START, start("one"));
         observe(START, start("two"));
-        observe(RAW, raw("two", SECOND));
+        observe(RAW, raw("two", SECOND + "#abstract"));
         observe(UI, ui("two", SECOND + "#abstract"));
         observe(UI, ui("one", "HTTPS://Papers.Example.Test:443/first?q=test"));
         observe(RAW, raw("one", FIRST));
         page("duplicate", FIRST + "#another");
         observe(SNAPSHOT, ui("one", FIRST));
-        assertEquals(List.of(FIRST, SECOND), evidence.pages(0, sequence + 1));
+        assertEquals(List.of(FIRST, SECOND + "#abstract"), evidence.pages(0, sequence + 1));
     }
 
     @Test void bothConfirmationsMustBeAfterTheSameStartAndBeforeTheAnswer() {
@@ -245,7 +245,9 @@ final class CodexWebEvidenceTest {
         opened.withObject("/action").put("status", "completed");
         observe(RAW, opened);
         observe(UI, ui("open", FIRST));
-        assertEquals(List.of(FIRST), evidence.pages(0, ++sequence));
+        assertTrue(evidence.pages(0, ++sequence).isEmpty(), "The UI did not confirm the requested version");
+        page("same-version", FIRST + "?version=2");
+        assertEquals(List.of(FIRST + "?version=2"), evidence.pages(0, ++sequence));
         assertTrue(evidence.chatOpenedPages(0, sequence).isEmpty());
     }
 
@@ -292,6 +294,7 @@ final class CodexWebEvidenceTest {
             assertEquals("verified", result.text());
             assertEquals(pages.size(), Collections.frequency(progress.phases, Phase.SEARCHING));
             assertEquals(pages.size(), Collections.frequency(progress.phases, Phase.SEARCHED));
+            pages.add(pages.getLast() + "#abstract");
             pages.add(SECOND);
             assertEquals(pages, result.searchSources());
         }

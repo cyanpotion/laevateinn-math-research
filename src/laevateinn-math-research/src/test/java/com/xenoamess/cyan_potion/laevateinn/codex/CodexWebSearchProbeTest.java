@@ -127,7 +127,7 @@ public final class CodexWebSearchProbeTest {
         var chat = run(root.resolve("chat"), true, List.of(attempt));
         assertTrue(chat.successful());
         assertEquals(ANSWER, chat.text());
-        assertEquals(List.of(CITED), chat.searchSources());
+        assertEquals(List.of(CITED + "#section-1"), chat.searchSources());
 
         var research = run(root.resolve("research"), List.of(attempt));
         assertTrue(research.successful());
@@ -141,7 +141,7 @@ public final class CodexWebSearchProbeTest {
         var chat = run(root, true, List.of(new Attempt(false, "Previous", OPEN),
                 new Attempt(true, ANSWER, CITED, new Call("failed", OPEN.action()), FIND, query)), opened);
         assertTrue(chat.successful());
-        assertEquals(List.of(FOUND, QUERY, CITED), chat.searchSources());
+        assertEquals(List.of(FOUND, QUERY + "?id=5", CITED), chat.searchSources());
         assertEquals(List.of(FOUND), opened);
     }
 

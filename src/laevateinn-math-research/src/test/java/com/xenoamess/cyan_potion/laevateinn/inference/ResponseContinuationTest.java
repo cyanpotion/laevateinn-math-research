@@ -40,6 +40,10 @@ class ResponseContinuationTest {
         }
         action.put("url", "https://example.org/paper/512#abstract");
         continuation.observeSearch(item);
+        for (String term : new String[]{"draft", "unpublished"}) {
+            action.put("url", "https://example.org/paper/512?q=" + term + "&page=2#page=4");
+            continuation.observeSearch(item);
+        }
         action.put("url", "https://example.org/private?token=redacted");
         continuation.observeSearch(item);
         var request = JsonNodeFactory.instance.objectNode();
@@ -48,8 +52,11 @@ class ResponseContinuationTest {
         var pages = input.required(1).required("content").textValue().lines()
                 .filter(line -> line.startsWith("https://")).toList();
         assertFalse(input.at("/2/content").textValue().contains("你本人在本轮生成"));
-        assertEquals(513, pages.size());
-        assertEquals("https://example.org/paper/512", pages.getLast());
+        assertEquals(515, pages.size());
+        assertEquals("https://example.org/paper/512#abstract", pages.get(513));
+        assertEquals("https://example.org/paper/512?page=2#page=4", pages.getLast());
+        assertFalse(input.toString().contains("unpublished"));
+        assertFalse(input.toString().contains("redacted"));
         assertEquals(1, request.required("input").size());
     }
 }

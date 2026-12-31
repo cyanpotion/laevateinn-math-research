@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
@@ -62,6 +63,7 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
     private static final Pattern HIDDEN = Pattern.compile("[\\p{Cs}\\p{Cf}\\p{Cc}&&[^\\t\\r\\n]]");
     private static final Pattern ESCAPE = Pattern.compile("\\\\(u[0-9a-fA-F]{4}|[\"\\\\/bfnrt])");
     private static final Pattern NESTED_UNICODE = Pattern.compile("\\\\u[0-9a-fA-F]{4}");
+    private static final Pattern REPAIR_LINK = Pattern.compile("(?i)https?://[^\\s\"<>]++");
     private static final Pattern UNSAFE = Pattern.compile(
             "(?i)(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{6,}"
             + "|(?<![\\w-])eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
@@ -341,6 +343,17 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
         String decoded = match.appendTail(inspected).toString();
         if (NESTED_UNICODE.matcher(decoded).find()) throw new Invalid("含多层转义，请直接填写原文。");
         checkedText(decoded);
+        // The draft itself can repeat a rejected sourceUrls entry. Replaying a correction sends the
+        // original bytes, so removing a private parameter only from the tool receipt is insufficient.
+        var links = REPAIR_LINK.matcher(decoded);
+        while (links.find()) {
+            String link = links.group();
+            if (!link.contains("?") && !link.contains("#")) continue;
+            int end = link.length();
+            while (end > 0 && ".,;:)]}，。；）".indexOf(link.charAt(end - 1)) >= 0) end--;
+            if (ResponsesClient.exactPublicPage(link.substring(0, end)).isEmpty())
+                throw new Invalid("上轮答复含无法确认可公开的网址参数或定位，已隐藏原文。");
+        }
         try {
             // An opening JSON quote can conceal a local path or author label from a line-anchored check.
             OutboundMaterial.check(decoded.replace('"', '\n'), true);

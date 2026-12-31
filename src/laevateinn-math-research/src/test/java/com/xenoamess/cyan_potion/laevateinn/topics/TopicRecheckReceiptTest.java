@@ -40,8 +40,9 @@ class TopicRecheckReceiptTest {
 
     @Test void queryPortPathCaseAndEscapedSeparatorsRemainSignificant() {
         var sources = new Sources(List.of(OPENED), List.of());
-        for (String other : List.of(OPENED + "?id=2", OPENED.replace(".org/", ".org:8443/"),
-                OPENED.replace("/A", "/a"), OPENED.replace("%2F", "/"))) {
+        String canonical = ResponsesClient.publicPage(PAGE).orElseThrow();
+        for (String other : List.of(canonical + "?id=2", canonical.replace(".org/", ".org:8443/"),
+                canonical.replace("/A", "/a"), canonical.replace("%2F", "/"))) {
             assertFalse(TopicRecheck.opened(review(other, false), sources), other);
             assertFalse(TopicRecheck.supportsExclusion(ORIGINAL, review(other, true), sources), other);
         }

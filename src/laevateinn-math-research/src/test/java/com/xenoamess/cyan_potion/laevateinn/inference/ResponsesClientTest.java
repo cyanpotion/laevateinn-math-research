@@ -767,6 +767,37 @@ class ResponsesClientTest {
     }
 
     @Test
+    void literaturePagesKeepOnlyPublicIdentifiersAndRecognizableLocations() {
+        String base = "https://example.test/lookup";
+        for (String suffix : List.of("?id=42#page=5", "?doi=10.1234%2FGraph.17#theorem-2.1", "#section-3",
+                "?arxiv=2401.12345v3#S4.SS2.Thm1", "?q=doi%3A10.1234%2FGraph", "?pmid=1234567#abstract",
+                "?volume=9&issue=2&page=15#page=3&zoom=125", "?articleId=9&format=pdf#lemma-3")) {
+            assertEquals(base + suffix, ResponsesClient.publicPage(base + suffix).orElseThrow(), suffix);
+            assertEquals(base + suffix, ResponsesClient.exactPublicPage(base + suffix).orElseThrow(), suffix);
+        }
+        String mixed = base + "?page=18&q=private+draft&utm_source=fixture#fig-2";
+        assertEquals(base + "?page=18#fig-2", ResponsesClient.publicPage(mixed).orElseThrow());
+        assertTrue(ResponsesClient.exactPublicPage(mixed).isEmpty());
+        for (String suffix : List.of("?q=unpublished+manuscript", "?q=doi%3A10.1234%2Fprivate-note",
+                "?id=15%26name%3Dhidden", "?id%3D42", "?doi=10.1234%2F%2574oken", "#page=9%0Aprivate", "#:~:text=private")) {
+            assertEquals(base, ResponsesClient.publicPage(base + suffix).orElseThrow(), suffix);
+            assertTrue(ResponsesClient.exactPublicPage(base + suffix).isEmpty());
+        }
+        for (String suffix : List.of("?id=1&signature=hidden", "?id=1&%61ccess_token=hidden",
+                "?article=42#session=hidden", "?id=2&manuscriptId=42", "/login?id=23", "/drafts?id=23",
+                "/private/3", "/draft/4", "/submission?id=47"))
+            assertTrue(ResponsesClient.publicPage(base + suffix).isEmpty(), suffix);
+    }
+
+    @Test void distinctPublicPaperIdsAndPhysicalPagesSurviveStreamedCitations() throws Exception {
+        String base = "https://journal.test/article?id=";
+        String output = search(base + "3#page=1", base + "4", base + "3&login=hidden",
+                base + "3&utm_source=hidden#page=1") + "," + cited("final_answer", base + "3#page=2");
+        replies.add(new Reply(200, completed(output)));
+        assertEquals(List.of(base + "3#page=1", base + "4", base + "3#page=2"), round().searchSources());
+    }
+
+    @Test
     void longPathsKeepTheirFullEscapesAndLateSecretsNeverBecomePublicPages() {
         String base = "https://example.test/";
         String unicode = "文".repeat(250);

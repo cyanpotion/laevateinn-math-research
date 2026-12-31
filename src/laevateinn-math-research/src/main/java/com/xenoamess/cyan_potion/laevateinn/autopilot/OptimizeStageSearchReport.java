@@ -164,7 +164,8 @@ final class OptimizeStageSearchReport {
             out.append("    主线收束依据　").append(text(current.closure().reason()))
                     .append("\n    剩余风险　").append(text(current.closure().risks())).append('\n');
         }
-        out.append("\n## 引用页面对照\n\n忽略查询参数与片段。匹配仅说明本轮检索元数据列出该页面，不能证实政策、论文结论或估计。")
+        out.append("\n## 引用页面对照\n\n网址比对保留公开文献参数和定位，隐藏私人查询。")
+                .append("匹配仅说明本轮检索元数据列出该页面，不能证实政策、论文结论或估计。")
                 .append("未匹配也不能断定未检索。\n\n");
         if (!report.links.isEmpty()) {
             out.append("| 资料 | 公开页面 | 本轮检索元数据 |\n| --- | --- | --- |\n");

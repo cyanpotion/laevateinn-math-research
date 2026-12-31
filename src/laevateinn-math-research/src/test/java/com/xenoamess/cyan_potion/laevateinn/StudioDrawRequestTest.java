@@ -58,8 +58,8 @@ final class StudioDrawRequestTest {
         request.drawSources(List.of("https://example.org/replaced"), List.of());
         request.finish();
         request.drawSources(List.of(), List.of("https://example.org/late"));
-        assertEquals(List.of("https://example.org/open"), request.searchSources());
-        assertEquals(List.of("https://example.org/cited"), request.searchReferences());
+        assertEquals(List.of("https://example.org/open#p7", "https://example.org/open"), request.searchSources());
+        assertEquals(List.of("https://example.org/cited#p2"), request.searchReferences());
         assertThrows(UnsupportedOperationException.class, () -> request.searchSources().clear());
         assertEquals(List.of(Phase.CONNECTING), events);
         assertEquals(List.of(id.toString(), "DIRECT", "1", "", "", "-1", "", ""), fields());
@@ -102,6 +102,7 @@ final class StudioDrawRequestTest {
         request.drawSources(opened, raw);
         request.finish();
         assertEquals(opened, request.searchSources());
+        cited.add(cited.getLast() + "#abstract");
         assertEquals(cited, request.searchReferences());
     }
 

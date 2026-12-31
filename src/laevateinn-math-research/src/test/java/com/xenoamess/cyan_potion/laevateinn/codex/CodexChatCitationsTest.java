@@ -31,7 +31,7 @@ final class CodexChatCitationsTest {
         item.removeAll();
         String answer = "answer\n数学 🧮 ";
         var pages = citations.pages("a", answer, 9);
-        assertEquals(List.of(FIRST, SECOND), pages);
+        assertEquals(List.of(FIRST, SECOND + "#abstract"), pages);
         assertThrows(UnsupportedOperationException.class, () -> pages.add("extra"));
         assertTrue(citations.pages("A", answer, 9).isEmpty());
         assertTrue(citations.pages("a", answer.strip(), 9).isEmpty());

@@ -244,7 +244,8 @@ public final class ReviewStage implements Stage {
                 证明对应关系用 proofTargets 数组，列出实际核过的本版 claims.json 中的 target 声明名，
                 excerpt 摘自其中一项的 lines 或 evidenceLine 对应正文行。核对题面、解答和 execution.json 后，
                 在 change 说明各声明如何回答该意见，区分实际覆盖与抽核。未取得本版证明材料不能使用。
-                外部查证用 sourceUrls 数组，仅填主笔本轮亲自检索核对的公开 HTTPS 页面，不带查询参数和片段。
+                外部查证用 sourceUrls 数组，仅填主笔本轮亲自检索核对的公开 HTTPS 页面。
+                保留决定文献和位置的公开编号、DOI、页码和章节锚点，不带私人检索词、签名、登录或跟踪参数。
                 excerpt 定位本版被核对的陈述或书目。change 写明具体出处、所核内容及其支持范围。
                 只见检索摘要、未核原文或无法确认更正与撤稿情况时，保留待核。第 6 步仍须独立验收引用。
                 before、proofTargets、sourceUrls 最多选一种。需要修改正文的意见必须走正文差异核对，

@@ -197,6 +197,24 @@ class StudioSearchHistoryTest {
         assertFalse(view.contains("viewer@"));
     }
 
+    @Test void publicDocumentLocatorsAndNoMatchSurviveHistoryButScopeMustComeFromTheReceipt() throws Exception {
+        String receipt = """
+                # 检索与前作对照
+                检索日期 2026-12-29
+                检索范围（客户端回传） example.org
+                ## 本轮检索页来源（客户端回传）
+                网址比对保留公开文献参数和定位，隐藏私人查询。
+                检索页 1  https://example.org/paper?id=14#page=2
+                主笔在本轮检索范围内未发现匹配前作。检索有局限，不能据此断言首创。
+                """;
+        var view = StudioSearchHistory.opening(receipt.getBytes(UTF_8), false, true);
+        assertTrue(view.contains("https://example.org/paper?id=14#page=2"));
+        assertTrue(view.contains("未发现匹配前作"));
+        assertThrows(IOException.class, () -> StudioSearchHistory.opening(receipt.getBytes(UTF_8), true, false));
+        assertThrows(IOException.class, () -> StudioSearchHistory.opening(
+                receipt.replace("） example.org", "） other.example.org").getBytes(UTF_8), false, true));
+    }
+
     @Test void oldSurveyStillShowsTheComparisonButItsReceiptCannotBeReusedForADerivative() throws Exception {
         var run = collide(List.of(), true);
         var report = run.history().getLast().report();
@@ -205,6 +223,10 @@ class StudioSearchHistoryTest {
         String truncated = new String(bytes, UTF_8).replace("\n无可用回传\n", "\n无可用回传\n仅核对前 128 条回传记录。\n");
         assertTrue(StudioSearchHistory.opening(truncated.getBytes(UTF_8), true, false)
                 .contains("仅核对前 128 条回传记录。"));
+        String oldPolicy = truncated.replace("网址比对保留公开文献参数和定位，隐藏私人查询。", "按去除查询参数和片段的公开网址比对。")
+                .replace("https://example.org/path1#section", "https://example.org/path1#page=4");
+        assertTrue(oldPolicy.contains("#page=4"));
+        assertFalse(StudioSearchHistory.opening(oldPolicy.getBytes(UTF_8), true, false).contains("#page=4"));
         String legacy = new String(bytes, UTF_8)
                 .replaceFirst("(?s)## 本轮检索页来源.*?以下前作信息与比较来自模型答复", "以下对照来自本轮联网检索答复")
                 .replaceAll("(?m)^检索页对照 .*$|^未匹配编号 .*$", "");

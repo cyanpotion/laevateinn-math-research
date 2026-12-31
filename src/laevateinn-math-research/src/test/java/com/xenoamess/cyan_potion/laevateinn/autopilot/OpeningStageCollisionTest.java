@@ -129,7 +129,7 @@ final class OpeningStageCollisionTest {
         assertTrue(search.covered());
         assertTrue(search.references().endsWith(PAGE + "#p2"));
         assertTrue(search.report().contains("匹配（检索页 1）"));
-        assertFalse(search.report().contains("检索页 2"));
+        assertTrue(search.report().contains("检索页 2  " + PAGE + "#p3"));
         data.withArray("prior").add(((ObjectNode) data.at("/prior/0")).deepCopy()
                 .put("url", "https://EXAMPLE.org/paths#p3").put("locator", "p. 3").put("relation", "partial"));
         assertThrows(IOException.class, () -> OpeningStageSearch.parse(data, LocalDate.now(), PAGES));

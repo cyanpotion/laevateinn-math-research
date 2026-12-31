@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewSourceEvidence.evidence;
 import static org.junit.jupiter.api.Assertions.*;
@@ -80,12 +81,54 @@ class ReviewSourceEvidenceTest {
         for (String invalid : List.of("http://publisher.test/Paper/changes", "file:///tmp/" + PRIVATE,
                 "https://127.0.0.1/" + PRIVATE, "https://office.internal/" + PRIVATE,
                 "https://" + PRIVATE + "@publisher.test/Paper/changes", PAGE + "/%74oken/" + PRIVATE,
-                PAGE + "?id=2", PAGE + "?X-Amz-Signature=" + PRIVATE, PAGE + "#page=4",
+                PAGE + "?id=" + PRIVATE, PAGE + "?X-Amz-Signature=" + PRIVATE, PAGE + "#page=4%7C" + PRIVATE,
                 PAGE + "|", PAGE + "%7c", PAGE + "｜", PAGE + "%EF%BD%9C",
                 PAGE + "\n" + PRIVATE, PAGE + "%0D%0A" + PRIVATE, PAGE + "%E2%80%A8", PAGE + "\ud800")) {
             String message = rejected(JSON.arrayNode().add(OTHER).add(invalid), List.of(OTHER, PAGE, invalid));
             assertTrue(message.contains("第 2 项"));
         }
+    }
+
+    @Test void explicitDocumentIdentifiersAndLocationsMustMatchTheActualObservation() throws Exception {
+        String page = PAGE + "?id=2#page=4";
+        String linked = OTHER + "?doi=10.1234%2Fgraphs#theorem-2.5";
+        var observed = List.of(page, linked);
+        assertEquals("本轮主笔公开检索记录 " + page + " " + linked,
+                evidence(JSON.arrayNode().add(page).add(linked), observed));
+        for (String changed : List.of(PAGE, PAGE + "?id=3#page=4", PAGE + "?id=2#page=5", PAGE + "#page=4",
+                PAGE + "?id=2&note=" + PRIVATE + "#page=4", PAGE + "?id=2&api_key=" + PRIVATE + "#page=4"))
+            rejected(JSON.arrayNode().add(changed), observed);
+    }
+
+    @Test void blindAndAuthorRepairsDoNotReissuePersonalQueriesOrSignedLocations() {
+        String page = PAGE + "?article=71#section-3";
+        var observed = List.of(page, OTHER + "?q=" + PRIVATE, PAGE + "?id=2&draft=" + PRIVATE,
+                PAGE + "?id=3&sig=" + PRIVATE, PAGE + "?id=3#session=" + PRIVATE);
+        assertEquals(List.of(page), ReviewSourceEvidence.checkedPages(observed));
+        var request = new Message("修正", "原答复");
+        for (var input : List.of(ReviewSourceEvidence.forAuthorRepair(request, observed),
+                ReviewSourceEvidence.forRepair(request, observed))) {
+            assertTrue(input.input().contains(page));
+            assertFalse(input.input().contains(PRIVATE));
+        }
+    }
+
+    @Test void independentReviewRepairKeepsOnlyItsPublicReceiptWhenTheDraftRepeatsAPrivateQuery() throws Exception {
+        var request = new Message("独审", "匿名材料");
+        String link = PAGE + "?article=12#page=4";
+        String search = OTHER + "?q=" + PRIVATE;
+        var response = new ResearchPilot.Response("请查 " + search, List.of(link, search));
+        var fixed = FormatRepair.readBlind(request, UUID.randomUUID(), response, StageReply::parse,
+                (id, message, attempt) -> {
+                    assertTrue(message.input().contains(link));
+                    assertFalse(message.input().contains(PRIVATE));
+                    assertFalse(message.instructions().contains(PRIVATE));
+                    assertTrue(message.instructions().contains("原文已隐藏"));
+                    return """
+                            {"status":"INCOMPLETE","summary":"仍待核","quote":"仍待核","gaps":["仍待核"],"data":{}}
+                            """;
+                });
+        assertEquals(1, fixed.corrections());
     }
 
     @Test void noPageCountOrPathTruncation() throws Exception {

@@ -207,7 +207,7 @@ class ResponsesChatSearchTest {
                 {"type":"web_search_call","status":"completed","action":{"type":"open_page",
                  "url":"https://host.local/private"}}""", """
                 {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"答案"}]}""");
-        assertEquals(List.of("https://example.test/notes"), answer.searchSources());
+        assertEquals(List.of("https://example.test/notes", "https://example.test/notes#definition"), answer.searchSources());
         assertEquals(List.of(answer.searchSources()), opened);
     }
 
@@ -221,9 +221,9 @@ class ResponsesChatSearchTest {
                  "url":"https://example.test/catalog?document=1"}}""", MESSAGE, """
                 {"type":"web_search_call","status":"completed","action":{"type":"open_page",
                  "url":"https://example.test/cited"}}""");
-        assertEquals(List.of("https://example.test/paper", "https://example.test/catalog",
+        assertEquals(List.of("https://example.test/paper", "https://example.test/paper#proof", "https://example.test/catalog?document=1",
                 "https://example.test/cited"), answer.searchSources());
-        assertEquals(List.of(List.of("https://example.test/paper")), opened);
+        assertEquals(List.of(List.of("https://example.test/paper#proof")), opened);
     }
 
     @Test void noLocalToolCanReadDocumentsOrStartAContinuation() {

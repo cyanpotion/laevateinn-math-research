@@ -12,6 +12,8 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import java.io.IOException;
 import java.net.ProxySelector;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -910,11 +912,29 @@ public final class ResponsesClient implements AutoCloseable {
             + "|(?<![\\w-])(?>[\\w-]*?eyJ)[\\w-]++\\.[\\w-]++\\.[\\w-]++";
     private static final Pattern PRIVATE_PAGE = Pattern.compile(
             "(?i)[@%?#\\\\\\p{C}\\p{Zl}\\p{Zp}\\uFFFD]|" + SENSITIVE_TEXT
-            + "|(?<![a-z0-9])(?:auth|oauth2?|signed|login|sig|key|account|"
-            + "user(?:s|name)?|e-?mail)(?=$|[^a-z0-9])");
+            + "|(?<![a-z0-9])(?:auth|oauth2?|signed|log[-_]?in|sign[-_]?in|sso|sig|key|accounts?|"
+            + "user(?:s|name)?|e-?mail|private|drafts?|unpublished|confidential)(?=$|[^a-z0-9])");
     private static final Pattern PRIVATE_PARAMETER = Pattern.compile(
             "(?i)(?:^|[?&#;])\\h*(?:(?:[a-z0-9_-]*token|api[_-]?key|secret|passwd|password|auth(?:orization)?|"
-            + "x-(?:amz|goog)-(?:signature|credential)|signature|sig|session(?:id)?|cookie|密码|口令|令牌|凭据|密钥)\\h*[=:])");
+            + "x-(?:amz|goog)-(?:signature|credential)|signature|sig|session(?:id)?|cookie|credential|"
+            + "log[-_]?in|sign[-_]?in|oauth2?|sso|(?:draft|manuscript|submission|private)(?:[_-]?id)?|"
+            + "密码|口令|令牌|凭据|密钥)\\h*[=:])");
+    private static final Pattern PUBLIC_NUMBER = Pattern.compile(
+            "(?i)(?:id|(?:paper|article|record|doc(?:ument)?|work|publication)(?:[_-]?id)?|pmid|page|p|pp|"
+            + "vol(?:ume)?|issue|year|number|section|chapter|version|start|offset)=[0-9]++");
+    private static final Pattern PUBLIC_IDENTIFIER = Pattern.compile(
+            "(?i)(?:id|doi|arxiv|eprint|article|q|query|search_query)="
+            + "(?:(?:doi:)?10\\.[0-9]{4,9}/[-._;()/:a-z0-9]++|(?:arxiv:)?"
+            + "(?:[0-9]{4}\\.[0-9]{4,5}|[a-z-]+/[0-9]{7})(?:v[1-9][0-9]*+)?|(?:MR|PMC)[0-9]++)");
+    private static final Pattern PUBLIC_ANCHOR = Pattern.compile(
+            "(?i)abstract|references|bibliography|introduction|conclusion|appendix|theorem|proof|definition"
+            + "|(?:sec(?:tion)?|s|p(?:age)?|thm|theorem|lem(?:ma)?|prop(?:osition)?|eq(?:uation)?|"
+            + "fig(?:ure)?|table|ref(?:erence)?|bib|appendix)[._:=\\-]?[0-9]++(?:[._-][0-9]++)*+"
+            + "|S[0-9]++(?:\\.(?:SS+|Thm|Lem|Def|E|F|T)[0-9]++)++"
+            + "|zoom=[0-9]++(?:,[0-9]++){0,2}|view=Fit[HV]?");
+    private static final Pattern PUBLIC_FORMAT = Pattern.compile("(?i)download=(?:1|true)|format=(?:pdf|html)");
+    private static final Pattern PRIVATE_MANUSCRIPT = Pattern.compile(
+            "(?i)(?<![a-z0-9])(?:manuscript|submission)(?=$|[^a-z0-9])");
     private static final Pattern ESCAPE = Pattern.compile("%[a-fA-F0-9]{2}");
 
     private static final Pattern PROGRESS_CONTROLS = Pattern.compile("[\\p{C}\\uFFFD&&[^\\t\\r\\n]]++");
@@ -994,11 +1014,17 @@ public final class ResponsesClient implements AutoCloseable {
         return publicText || !tail.isBlank() ? Optional.of(result.append(tail).toString()) : Optional.empty();
     }
 
-    /**
-     * Shared, offline comparison key for a public search page. Drop ordinary search parameters
-     * and fragments. Discard signed links entirely. Never resolve a host or request a page here.
-     */
+    /** Offline comparison key. Retain public document identifiers and locators, never free-text searches. */
     public static Optional<String> publicPage(String address) {
+        return publicPage(address, false);
+    }
+
+    /** Evidence submitted for review must not acquire a different meaning by removing a URL component. */
+    public static Optional<String> exactPublicPage(String address) {
+        return publicPage(address, true);
+    }
+
+    private static Optional<String> publicPage(String address, boolean exact) {
         if (address == null) return Optional.empty();
         try {
             URI url = URI.create(address);
@@ -1014,16 +1040,41 @@ public final class ResponsesClient implements AutoCloseable {
             String decoded = Normalizer.normalize(host + url.getPath(), Normalizer.Form.NFKC);
             if (PRIVATE_PAGE.matcher(decoded).find() || privateParameter(url.getQuery())
                     || privateParameter(url.getFragment())) return Optional.empty();
+            if ((url.getRawQuery() != null || url.getRawFragment() != null)
+                    && PRIVATE_MANUSCRIPT.matcher(decoded).find()) return Optional.empty();
 
+            String query = publicComponents(url.getRawQuery(), false);
+            String fragment = publicComponents(url.getRawFragment(), true);
+            if (exact && (!Objects.equals(query, url.getRawQuery()) || !Objects.equals(fragment, url.getRawFragment())))
+                return Optional.empty();
             String scheme = url.getScheme().toLowerCase(Locale.ROOT);
             int standard = scheme.equals("https") ? 443 : 80;
             String port = url.getPort() < 0 || url.getPort() == standard ? "" : ":" + url.getPort();
             // Keep reserved escapes such as %2F intact. Match UTF-8 URLs with their display form.
-            String page = URI.create(scheme + "://" + host + port + url.getRawPath()).toASCIIString();
+            String page = URI.create(scheme + "://" + host + port + url.getRawPath()
+                    + (query == null ? "" : "?" + query) + (fragment == null ? "" : "#" + fragment)).toASCIIString();
             return Optional.of(ESCAPE.matcher(page).replaceAll(match -> match.group().toUpperCase(Locale.ROOT)));
         } catch (IllegalArgumentException malformed) {
             return Optional.empty();
         }
+    }
+
+    private static String publicComponents(String raw, boolean fragment) {
+        if (raw == null || raw.isEmpty()) return null;
+        // Split before decoding. An escaped delimiter is data, never a second public parameter.
+        StringBuilder retained = new StringBuilder();
+        for (String item : raw.split("&", -1)) {
+            if (!fragment && item.indexOf('=') <= 0) continue;
+            String field = URLDecoder.decode(item, StandardCharsets.UTF_8);
+            if (PRIVATE_PAGE.matcher(field).find() || PRIVATE_MANUSCRIPT.matcher(field).find()) continue;
+            boolean keep = fragment ? PUBLIC_ANCHOR.matcher(field).matches() : PUBLIC_NUMBER.matcher(field).matches()
+                    || PUBLIC_IDENTIFIER.matcher(field).matches() || PUBLIC_FORMAT.matcher(field).matches();
+            if (keep) {
+                if (!retained.isEmpty()) retained.append('&');
+                retained.append(item);
+            }
+        }
+        return retained.isEmpty() ? null : retained.toString();
     }
 
     private static boolean privateParameter(String text) {

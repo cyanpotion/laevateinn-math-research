@@ -200,6 +200,20 @@ final class StageReplyTest {
         }
     }
 
+    @Test void repairNeverResendsUnverifiedQueriesFromAnInvalidDraft() throws IOException {
+        String base = "https://example.org/search";
+        StageReply.checkForRepair("[原文](" + base + "?doi=10.1234%2Fgraphs#page=8)。");
+        StageReply.checkForRepair("{\"sourceUrls\":[\"" + base + "?article=42#theorem-2\"]}");
+        for (String suffix : List.of("?q=private-example", "?id=2&sig=private-example", "#session=private-example",
+                "?page=2\\u0026q=private-example", "\\u003f%73ignature=private-example", "/login?id=42")) {
+            String bad = "{broken \"sourceUrls\":[\"" + base + suffix + "\"]}";
+            for (String answer : List.of(bad, bad.replace("/", "\\/"), withData(encoded(bad)))) {
+                var failure = assertThrows(StageReply.Invalid.class, () -> StageReply.checkForRepair(answer));
+                assertFalse(failure.getMessage().contains("private-example"));
+            }
+        }
+    }
+
     private static String encoded(String text) { return TextNode.valueOf(text).toString(); }
 
     @Test void invalidExplainsTheFieldOrPositionWithoutEchoingTheReport() {

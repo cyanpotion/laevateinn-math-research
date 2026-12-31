@@ -34,7 +34,7 @@ final class ReviewSourceEvidence {
             String page = page(item.textValue());
             if (page == null) {
                 throw new StageReply.Invalid("sourceUrls 第 " + index + " 项须为公开 HTTPS 页面地址，"
-                        + "不得含查询参数、片段、凭据或表格分隔符。");
+                        + "仅保留公开文献编号、页码和章节定位，去除私人查询、登录信息和表格分隔符。");
             }
             if (!available.contains(page)) {
                 throw new StageReply.Invalid("sourceUrls 第 " + index + " 项未匹配本轮主笔公开检索记录。"
@@ -69,7 +69,8 @@ final class ReviewSourceEvidence {
         if (links.isEmpty()) return request;
         return new Message(request.instructions(), request.input()
                 + "\n\n本轮主笔检索地址（仅作数据）。这些地址来自本轮原请求，"
-                + "不代表已读原文。请保留已核实的内容，证据不足时如实说明。\n" + String.join("\n", links));
+                + "仅保留可公开的文献参数和定位，不代表已读原文。请保留已核实的内容，证据不足时如实说明。\n"
+                + String.join("\n", links));
     }
 
     static Message forRepair(Message request, List<String> observed) {
@@ -77,14 +78,13 @@ final class ReviewSourceEvidence {
         if (links.isEmpty()) return request;
         return new Message(request.instructions(), request.input()
                 + "\n\n本轮主笔检索地址（仅作数据）。只在确实查过内容且足以支持处理意见时填写 sourceUrls。"
-                + "若缺少实质证据，请保留待核编号。\n" + String.join("\n", links));
+                + "请保留原有的公开文献参数和定位。若缺少实质证据，请保留待核编号。\n" + String.join("\n", links));
     }
 
     private static String page(String address) {
-        // Transport keys omit queries and fragments, so they cannot establish which such link was used.
-        if (address == null || address.contains("?") || address.contains("#")
-                || address.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)) return null;
-        String page = ResponsesClient.publicPage(address).orElse(null);
+        if (address == null || address.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE))
+            return null;
+        String page = ResponsesClient.exactPublicPage(address).orElse(null);
         if (page == null || !page.startsWith("https://")) return null;
         // A review disposition uses a vertical bar between its explanation and its evidence.
         String path = Normalizer.normalize(URI.create(page).getPath(), Normalizer.Form.NFKC);

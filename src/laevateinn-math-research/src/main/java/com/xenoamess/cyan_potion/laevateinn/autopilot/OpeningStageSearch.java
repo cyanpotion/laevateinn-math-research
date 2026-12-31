@@ -63,7 +63,7 @@ record OpeningStageSearch(String report, String references, int count, boolean c
             if (!limits.isEmpty()) report.append("\n未查渠道与风险 ").append(limits);
         }
         report.append("\n\n## 本轮检索页来源（客户端回传）\n")
-                .append("按去除查询参数和片段的公开网址比对。网页出现在检索结果中不等于已核实全文。")
+                .append("网址比对保留公开文献参数和定位，隐藏私人查询。网页出现在检索结果中不等于已核实全文。")
                 .append("无匹配或无可用回传也不能据此判断是否撞题，请核对原文的假设和结论。\n");
         if (pages.isEmpty()) report.append("无可用回传\n");
         pages.forEach((page, index) -> report.append("检索页 ").append(index).append("  ").append(page).append('\n'));
@@ -85,7 +85,8 @@ record OpeningStageSearch(String report, String references, int count, boolean c
             var current = new HashSet<URI>();
             for (String page : citation.pages()) {
                 if (index == null) index = pages.get(page);
-                URI key = URI.create(page).normalize();
+                int anchor = page.indexOf('#');
+                URI key = URI.create(anchor < 0 ? page : page.substring(0, anchor)).normalize();
                 if (current.add(key) && !seen.add(key)) throw new IOException("同一文献请合并成一条，统一引用编号。");
             }
             boolean firstCoverage = !covered;

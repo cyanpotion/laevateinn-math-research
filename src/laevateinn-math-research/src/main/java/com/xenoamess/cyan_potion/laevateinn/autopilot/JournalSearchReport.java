@@ -91,7 +91,7 @@ final class JournalSearchReport {
                 + "\n\n对应选刊记录 `first-choice.json` 的 SHA-256 为 `" + archiveHash + "`。\n\n"
                 + metadata + "共 " + total + " 栏，其中 " + matched + " 栏的网址在清单中，另有 " + (total - matched)
                 + " 栏需补核。这里只统计网址匹配情况，多个栏目使用同一网址时逐栏计数。\n\n"
-                + "网址比对忽略查询参数和片段。匹配仅表示本轮元数据列出了该页，不能证明条款、分区或估计属实。"
+                + "网址比对保留公开文献参数和定位，隐藏私人查询。匹配仅表示本轮元数据列出了该页，不能证明条款、分区或估计属实。"
                 + "未匹配也不能断定未检索。本表不改变首投计划。\n\n"
                 + "## 后续核对清单\n\n"
                 + (followUp.isEmpty() ? "各栏均能对上页面。仍须核对原文、日期和适用范围。\n" : followUp.toString())

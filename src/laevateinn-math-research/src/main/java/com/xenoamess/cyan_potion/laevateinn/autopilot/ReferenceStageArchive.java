@@ -66,7 +66,7 @@ final class ReferenceStageArchive {
     private static void compareCorrections(Answer answer, ObjectNode report) {
         var pages = new HashSet<String>();
         for (String url : answer.searchSources()) ResponsesClient.publicPage(url).ifPresent(pages::add);
-        report.put("sourceCount", pages.size()).put("note", "仅对照本次检索列出的页面，忽略查询参数与片段。"
+        report.put("sourceCount", pages.size()).put("note", "仅对照本次检索列出的页面，保留公开文献参数和定位，隐藏私人查询。"
                 + "网址相同不能证明已读原文、书目属实或没有勘误。未匹配不等于未检索，须回到原文核对。");
         var checks = report.putArray("checks");
         int listed = 0;
