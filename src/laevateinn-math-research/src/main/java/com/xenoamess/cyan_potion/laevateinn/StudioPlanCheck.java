@@ -9,7 +9,7 @@ import java.awt.Color;
 import java.io.IOException;
 import java.nio.file.Path;
 
-/** One explicit desktop confirmation for one fixed example on one chosen connection. */
+/** One fixed example, bound to the account, model and connection selected on the desktop. */
 final class StudioPlanCheck {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487);
@@ -46,7 +46,7 @@ final class StudioPlanCheck {
             return null;
         }
         try {
-            // Hold the exact settings reviewed here, even if the room later saves the same choice again.
+            // Keep the exact settings in case they change while the notice or route picker is open.
             var settings = new StudioExecution(room.profile);
             if (settings.damaged() || !room.execution.current()) {
                 room.message = "推理设置已变化或损坏。请重新打开游戏后核对。未发送测试。";
@@ -59,6 +59,14 @@ final class StudioPlanCheck {
             room.message = invalid.getMessage();
             return null;
         }
+    }
+
+    private boolean canChooseRoute() {
+        return reviewedSettings.debugEnabled() && (codexInstalled || codex);
+    }
+
+    boolean needsPanel() {
+        return codex && !codexInstalled || canChooseRoute();
     }
 
     void chooseCodex(boolean enabled) {
@@ -124,7 +132,7 @@ final class StudioPlanCheck {
         c.accountPanel();
         c.text("ChatGPT  方案连接", 96, 231, 19, GOLD);
         c.g.setColor(RULE);
-        if (!submitted && reviewedSettings.debugEnabled() && (codexInstalled || codex)) {
+        if (!submitted && canChooseRoute()) {
             c.text("仅本次", 340, 231, 17, MUTED);
             method(c, 428, "直连 Responses", "account_test_responses", !codex);
             method(c, 636, "原版 Codex", "account_test_codex", codex);
@@ -155,9 +163,9 @@ final class StudioPlanCheck {
                 c.text("游戏只启动一轮。Codex 可能在本轮内重试，额外消耗 ChatGPT 方案用量。", 96, 574, 19, MUTED);
             } else {
                 c.text("仅发送这道例题，不附论文、研究规范或聊天记录。", 96, 516, 20, INK);
-                c.text("确认后调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 96, 555, 19, MUTED);
+                c.text("本次只调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 96, 555, 19, MUTED);
             }
-            c.button("account_test_send", "确认发送一次", 96, 613, 352, 54, true, true);
+            c.button("account_test_send", "测试所选通道", 96, 613, 352, 54, true, true);
         } else if (pending()) {
             c.text(codex ? "Codex 本轮可能重试。停止等待后，已发送的请求仍可能计入用量。"
                     : "不会自动重试。停止等待后，已发送的请求仍可能计入用量。", 96, 516, 20, MUTED);

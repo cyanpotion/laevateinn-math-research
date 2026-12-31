@@ -61,12 +61,16 @@ final class StudioPlanCheckTest {
             reply(exchange, COMPLETE);
         });
         server.start();
+        openSettings();
+    }
+
+    private void openSettings() throws Exception {
         var profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
         room.execution.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
-        room.editor = (title, initial, submit) -> fail("The preview must stay inside the game");
-        owner = advisor.addAccount(ALIAS);
+        room.editor = (title, initial, submit) -> fail("The usage notice must stay inside the game");
+        if (owner == null) owner = advisor.addAccount(ALIAS);
         advisor.login(owner);
         await(() -> !advisor.listModels().isEmpty());
         advisor.select("gpt-6-astra", "high");
@@ -130,37 +134,40 @@ final class StudioPlanCheckTest {
         assertArrayEquals(mask, room.screenshot());
     }
 
-    private void preview() throws IOException {
+    private void firstUse() throws IOException {
         click("account_test");
-        panel("account_test_send", "account_test_back");
+        panel("approval_confirm", "approval_cancel");
+        assertNull(room.accounts.test);
+        assertFalse(room.approval.usageKnown());
         assertFalse(room.researchInProgress());
         assertTrue(requests.isEmpty());
     }
 
-    @Test void previewRejectsAutomationAndBothWaysBackLeaveThePlanUnused() throws Exception {
-        preview();
-        var send = point("account_test_send");
+    @Test void noticeRejectsAutomationAndBothWaysBackLeaveThePlanUnused() throws Exception {
+        firstUse();
+        var send = point("approval_confirm");
         assertThrows(IllegalArgumentException.class,
-                () -> room.execute("press", JSON.createObjectNode().put("id", "account_test_send")));
+                () -> room.execute("press", JSON.createObjectNode().put("id", "approval_confirm")));
         assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", send));
         for (String key : List.of("ENTER", "SPACE", "ESCAPE")) {
             assertThrows(IllegalArgumentException.class,
                     () -> room.execute("ui_key", JSON.createObjectNode().put("key", key)));
         }
-        panel("account_test_send", "account_test_back");
-        click("account_test_back");
-        preview();
+        panel("approval_confirm", "approval_cancel");
+        click("approval_cancel");
+        firstUse();
         assertTrue(room.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE")).path("ok").asBoolean());
         assertEquals(ResearchSession.Screen.SETTINGS, room.screen);
         point("account_test");
+        assertFalse(room.approval.usageKnown());
         assertFalse(room.researchInProgress());
         assertTrue(requests.isEmpty());
     }
 
-    @Test void nativeConfirmationSendsOnlyTheDisplayedExampleOnce() throws Exception {
-        preview();
-        var send = point("account_test_send");
-        click("account_test_send");
+    @Test void firstNoticeSendsOnlyTheFixedExampleOnce() throws Exception {
+        firstUse();
+        var send = point("approval_confirm");
+        click("approval_confirm");
         await(() -> !requests.isEmpty());
         panel("account_test_stop");
         assertTrue(room.input("ui_click", send).path("ok").asBoolean());
@@ -183,9 +190,31 @@ final class StudioPlanCheckTest {
         assertTrue(room.chat.dialogue.turns().isEmpty());
     }
 
+    @Test void rememberedNoticeStartsTheSameTestWithOneNativeClickAfterRestart() throws Exception {
+        firstUse();
+        release.complete(null);
+        click("approval_confirm");
+        await(() -> !room.researchInProgress());
+        assertEquals(1, requests.size());
+        room.close();
+        openSettings();
+        assertTrue(room.approval.usageKnown());
+        var start = point("account_test");
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", start));
+        assertThrows(IllegalArgumentException.class,
+                () -> room.execute("press", JSON.createObjectNode().put("id", "account_test")));
+        click("account_test");
+        assertFalse(room.approval.showing());
+        panel("account_test_stop");
+        await(() -> !room.researchInProgress());
+        panel("account_test_back", "account_usage");
+        assertEquals(2, requests.size());
+        assertEquals(requests.getFirst(), requests.getLast());
+    }
+
     @Test void stoppingAnInFlightCheckDoesNotOfferToResend() throws Exception {
-        preview();
-        click("account_test_send");
+        firstUse();
+        click("approval_confirm");
         await(() -> !requests.isEmpty());
         click("account_test_stop");
         await(() -> !room.researchInProgress());
@@ -215,15 +244,15 @@ final class StudioPlanCheckTest {
         assertTrue(requests.isEmpty());
     }
 
-    @Test void aNewPreferredAccountCannotInheritAnOpenPreview() throws Exception {
+    @Test void aNewPreferredAccountCannotInheritAnOpenUsageNotice() throws Exception {
         var advisor = room.advisor;
         var other = advisor.addAccount("Second lab");
         advisor.login(other);
-        preview();
+        firstUse();
         advisor.moveAccount(other, 0);
         await(() -> advisor.selectedAccount().filter(other::equals).isPresent() && !advisor.listModels().isEmpty());
         advisor.select("gpt-6-astra", "high");
-        click("account_test_send");
+        click("approval_confirm");
         await(() -> !room.researchInProgress());
         panel("account_test_back", "account_usage");
         assertTrue(requests.isEmpty());

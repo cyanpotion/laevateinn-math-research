@@ -45,7 +45,7 @@ final class StudioSettingsPage {
         var models = s.accounts.modelDisplay(s);
         account(c, s, models, drawSettings);
         c.lines(s.drawing() ? "正在后台抽卡。抽卡结束后可调整模型、推理强度和调度，或切换论文目录。"
-                        : "确认后才发送选中的资料。符合条件的请求会使用 ChatGPT 方案或额度。",
+                        : "测试方案连接会发送一道例题，不附论文或聊天记录。首次使用时会提醒用量。",
                 LEFT, 639, FULL, 17, 1, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 654, LEFT + FULL, 654);

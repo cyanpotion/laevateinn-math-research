@@ -121,7 +121,7 @@ final class StudioCodexPlanCheckTest {
             assertThrows(IllegalArgumentException.class,
                     () -> room.execute("press", JSON.createObjectNode().put("id", id)), id);
         }
-        String exposed = state + room.accounts.test.detail();
+        String exposed = state + (room.accounts.test == null ? "" : room.accounts.test.detail());
         for (String secret : List.of(ALIAS, owner.toString(), "same@example.test", "gpt-6-astra",
                 home.getFileName().toString(), "private binary contents")) {
             assertFalse(exposed.contains(secret), secret);
@@ -202,10 +202,18 @@ final class StudioCodexPlanCheckTest {
         assertThrows(IllegalStateException.class, () -> room.accounts.test.confirm(room));
         click("account_test_responses");
         panel("account_test_send", "account_test_back");
-        assertNotice("确认后调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 555, 19);
+        assertNotice("本次只调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 555, 19);
         assertFalse(room.researchInProgress());
         assertTrue(requests.isEmpty());
         click("account_test_send");
+        panel("approval_confirm", "approval_cancel");
+        click("approval_cancel");
+        panel("account_test_send", "account_test_back");
+        assertFalse(room.approval.usageKnown());
+        assertTrue(requests.isEmpty());
+        click("account_test_send");
+        panel("approval_confirm", "approval_cancel");
+        click("approval_confirm");
         assertNotice("不会自动重试。停止等待后，已发送的请求仍可能计入用量。", 516, 20);
         await(() -> !room.researchInProgress());
         panel("account_test_back", "account_usage");
@@ -223,10 +231,12 @@ final class StudioCodexPlanCheckTest {
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
     void changingSettingsAndSwitchingBackCannotRestoreThePreview(boolean anotherWindow) throws Exception {
+        StudioUsageNotice.remember(home.resolve("profile"));
         openDebug();
+        installUnverifiedCodex();
         room.execution.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
         click("account_test");
-        panel("account_test_send", "account_test_back");
+        panel("account_test_send", "account_test_back", "account_test_codex");
         var settings = anotherWindow ? new StudioExecution(room.profile) : room.execution;
         settings.save(StudioExecution.Feature.TEST, StudioExecution.Mode.CODEX);
         settings.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
@@ -240,7 +250,7 @@ final class StudioCodexPlanCheckTest {
         if (anotherWindow) {
             assertNull(room.accounts.test);
             assertTrue(room.message.contains("未发送"));
-        } else panel("account_test_send", "account_test_back");
+        } else panel("account_test_send", "account_test_back", "account_test_codex");
     }
 
     @Test void damagedPreferencesCannotAuthorizeEitherRoute() throws Exception {
@@ -253,13 +263,22 @@ final class StudioCodexPlanCheckTest {
         assertTrue(requests.isEmpty());
     }
 
-    @Test void invalidCodexNeverFallsBackAndDoubleClicksCannotStopOrOpenUsage() throws Exception {
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void invalidCodexNeverFallsBackAndDoubleClicksCannotStopOrOpenUsage(boolean remembered) throws Exception {
+        if (remembered) StudioUsageNotice.remember(home.resolve("profile"));
         open();
         installUnverifiedCodex();
+        var send = point("account_test");
         click("account_test");
-        panel("account_test_send", "account_test_back");
-        var send = point("account_test_send");
-        click("account_test_send");
+        if (!remembered) {
+            assertNull(room.accounts.test);
+            assertTrue(room.input("ui_click", send).path("ok").asBoolean());
+            panel("approval_confirm", "approval_cancel");
+            assertFalse(room.researchInProgress());
+            send = point("approval_confirm");
+            click("approval_confirm");
+        }
+        assertFalse(room.approval.showing());
         // The worker's result is only applied at the next tick, even for a tiny invalid executable.
         panel("account_test_stop");
         assertNotice("Codex 本轮可能重试。停止等待后，已发送的请求仍可能计入用量。", 516, 20);

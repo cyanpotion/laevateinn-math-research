@@ -54,6 +54,13 @@ final class StudioAccountActions {
         if (drag != null) drag.paint(canvas);
     }
 
+    private void runTest(ResearchSession s, StudioPlanCheck selected) {
+        s.approval.usage(() -> {
+            test = selected;
+            selected.confirm(s);
+        });
+    }
+
     void press(ResearchSession s, String id) throws IOException {
         cancelDrag();
         if (login.active()) {
@@ -66,7 +73,10 @@ final class StudioAccountActions {
         }
         switch (id) {
             case "account_test" -> {
-                test = StudioPlanCheck.preview(s);
+                var selected = StudioPlanCheck.preview(s);
+                if (selected == null) return;
+                if (selected.needsPanel()) test = selected;
+                else runTest(s, selected);
                 return;
             }
             case "account_test_codex", "account_test_responses" -> {
@@ -75,7 +85,7 @@ final class StudioAccountActions {
                 return;
             }
             case "account_test_send" -> {
-                test.confirm(s);
+                runTest(s, test);
                 return;
             }
             case "account_test_back" -> {
