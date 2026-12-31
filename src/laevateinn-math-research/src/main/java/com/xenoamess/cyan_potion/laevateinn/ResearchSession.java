@@ -1325,6 +1325,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         poolDrag = null;
         chat.cancelDrag();
         conversation.dragging = false;
+        if (accounts.cancelDrag()) revision++;
         accounts.alias.cancelDrag();
         form.cancelDrag();
         knowledge.filters.cancelDrag();

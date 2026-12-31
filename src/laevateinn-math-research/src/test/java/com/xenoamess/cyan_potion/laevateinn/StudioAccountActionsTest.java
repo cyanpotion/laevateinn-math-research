@@ -473,6 +473,18 @@ final class StudioAccountActionsTest {
         }
     }
 
+    @Test void losingFocusDuringAccountDragDiscardsThePendingDrop() throws IOException {
+        try (var s = open()) {
+            accountsPage(s);
+            var top = point(s, "account_drag_0");
+            click(s, point(s, "account_drag_1"));
+            s.cancelChatDrag();
+            release(s, top);
+            assertFalse(s.accounts.saving());
+            assertEquals("A0", aliases(s).getFirst());
+        }
+    }
+
     @Test void newPointerPressOutsideControlsCancelsAnAbandonedDrag() throws IOException {
         try (var s = open()) {
             accountsPage(s);

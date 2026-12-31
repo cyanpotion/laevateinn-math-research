@@ -42,7 +42,11 @@ final class StudioAccountActions {
 
     int page() { return page; }
 
-    void cancelDrag() { drag = null; }
+    boolean cancelDrag() {
+        if (drag == null) return false;
+        drag = null;
+        return true;
+    }
 
     boolean pointerMove(int x, int y) { return drag != null && drag.pointerMove(x, y); }
 
