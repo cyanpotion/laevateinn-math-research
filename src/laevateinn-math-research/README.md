@@ -32,7 +32,7 @@
 
 [离线写第一篇](docs/manual/first-paper.md) · [研究助手](docs/manual/research-tools.md) · [备份与恢复](docs/manual/storage-map.md)
 
-[开发版使用与测试](docs/desktop.md) · [三种智能体方案评估](docs/agent-runtime.md) · [与原版 Codex 的差异](docs/codex-differences.md) · [工具权限验收](docs/codex-isolation.md) · [公共研究规范包](math_research_public/README.md)
+[开发版使用与测试](docs/desktop.md) · [三种智能体方案评估](docs/agent-runtime.md) · [首版限制清单](docs/codex-boundaries.md) · [与原版 Codex 的差异](docs/codex-differences.md) · [工具权限验收](docs/codex-isolation.md) · [公共研究规范包](math_research_public/README.md)
 
 **要同时研究多篇论文**，到「研究设置 → 研究调度」设置并行篇数和新论文每步的轮次。在牌库选题入队，核对整份清单后点[「开始研究」](docs/thought-pool.md#把几张卡交给莱雯婷依次研究)。每篇有独立的对话和本机 Git 仓库。请提前准备本机 TeX、证明检查工具和论文来源。详见[自动研究操作指南](docs/automatic-research.md)。
 
