@@ -31,6 +31,7 @@ final class CodexResearchProvider implements ResearchProvider {
     @FunctionalInterface
     interface State {
         Path directory() throws IOException;
+        default void followUp(UUID firstRequest, UUID request, UUID thread, UUID turn) { }
         default void archive(UUID firstRequest) { }
     }
 
@@ -128,6 +129,22 @@ final class CodexResearchProvider implements ResearchProvider {
         }
         if (running != null) running.close();
         if (previous != null) previous.agent().close();
+    }
+
+    // A live coordinator can outlast the first Turn. Resolve the acknowledged request from its
+    // current lease, without keeping the first turn's message or control in the observer.
+    private void observeCoordinator(ResearchAgent agent) {
+        agent.observeTurn((thread, turn) -> {
+            UUID request;
+            synchronized (this) {
+                Active active = writer == null ? null : writer.active;
+                if (active == null || active.agent() != agent) return;
+                request = writer.request.id();
+            }
+            UUID first = agent.nativeRequest();
+            if (first != null && !first.equals(request))
+                state.followUp(first, request, UUID.fromString(thread), UUID.fromString(turn));
+        });
     }
 
     private static Issue issue(ResearchAgent.FailureDiagnostic diagnostic) {
@@ -311,6 +328,7 @@ final class CodexResearchProvider implements ResearchProvider {
                 if (agent == null) {
                     agent = binding.bind(request);
                     agent.useNetwork(network);
+                    if (scope != null && state != null) observeCoordinator(agent);
                 }
                 if (scope == null) {
                     try {

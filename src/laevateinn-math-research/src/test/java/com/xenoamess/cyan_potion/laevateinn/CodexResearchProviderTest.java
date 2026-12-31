@@ -300,6 +300,42 @@ class CodexResearchProviderTest {
         }
     }
 
+    @Test void acknowledgedFollowUpUsesTheCurrentRequestNotTheFirstWriterOrAnUnsentClaim() throws Exception {
+        var thread = UUID.randomUUID();
+        var turn = UUID.randomUUID();
+        var processTurn = UUID.randomUUID().toString();
+        var process = new SyntheticCodexCheck(thread.toString(), processTurn);
+        var first = coordinator("first");
+        var next = coordinator("next");
+        var mapped = new ArrayList<List<UUID>>();
+        var state = new CodexResearchProvider.State() {
+            @Override public Path directory() { return home.resolve("state"); }
+            @Override public void followUp(UUID start, UUID request, UUID nativeThread, UUID nativeTurn) {
+                mapped.add(List.of(start, request, nativeThread, nativeTurn));
+            }
+        };
+        var owner = accounts.add("续写");
+        accounts.login(owner);
+        accounts.select(owner);
+        var paper = new CodexResearchProvider(request -> process.bindRequest(accounts, owner, home.resolve("unused"),
+                state.directory(), request.id(), new RuleLoader(home), request.model(), request.effort(),
+                request.search(), ignored -> {}), new NetworkProxy(home), true, true, state);
+        process.events = completed("first answer", processTurn, 1).replace("\"T\"", "\"" + thread + "\"");
+        try (paper; var initial = paper.open(first)) {
+            assertEquals("first answer", initial.execute(control).text());
+            assertTrue(mapped.isEmpty());
+            process.pipe.send(secondTurn("second answer").replace("\"T\"", "\"" + thread + "\"")
+                    .replace("\"B\"", "\"" + turn + "\""));
+            try (var session = paper.open(next)) {
+                assertEquals("second answer", session.execute(control).text());
+            }
+            try (var refused = paper.open(coordinator("not sent"))) {
+                assertThrows(Unavailable.class, () -> refused.execute(new Control(() -> false, control.remaining())));
+            }
+            assertEquals(List.of(List.of(first.id(), next.id(), thread, turn)), mapped);
+        }
+    }
+
     @Test void onlyThePaperCoordinatorRetainsItsThreadAcrossABlindReview() throws Exception {
         var archived = new ArrayList<UUID>();
         var blind = request(false, true);

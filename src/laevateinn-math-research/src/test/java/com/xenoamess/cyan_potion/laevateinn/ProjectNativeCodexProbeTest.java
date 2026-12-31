@@ -46,7 +46,7 @@ class ProjectNativeCodexProbeTest {
         String token = "synthetic-" + owner;
         var root = ProjectCodex.state(paper.directory()).resolve(owner.toString()).resolve(request.toString());
         var home = root.resolve("codex-home");
-        String thread = runTurn(root, token, paper, request, null, FIRST, ANSWER);
+        String thread = runTurn(root, token, paper, request, null, FIRST, ANSWER).thread();
         Path source;
         try (var files = Files.walk(home.resolve("sessions"))) {
             var sessions = files.filter(p -> p.getFileName().toString().endsWith(".jsonl")).toList();
@@ -60,7 +60,12 @@ class ProjectNativeCodexProbeTest {
         byte[] prefix = Files.readAllBytes(source);
         assertArrayEquals(prefix, Files.readAllBytes(paper.directory().resolve(session)));
 
-        assertEquals(thread, runTurn(root, token, paper, UUID.randomUUID(), thread, NEXT, FINAL));
+        UUID next = UUID.randomUUID();
+        Files.createDirectory(root.resolveSibling(next.toString()));
+        var second = runTurn(root, token, paper, next, thread, NEXT, FINAL);
+        assertEquals(thread, second.thread());
+        ProjectCodex.followUp(paper.directory(), owner, request, next, UUID.fromString(thread), second.turn());
+        String nextIndex = "private/codex/requests/" + next + ".json";
         byte[] complete = Files.readAllBytes(source);
         assertTrue(complete.length > prefix.length);
         assertArrayEquals(prefix, Arrays.copyOf(complete, prefix.length));
@@ -86,9 +91,16 @@ class ProjectNativeCodexProbeTest {
             assertEquals(thread, metadata.required("threadId").textValue());
             assertEquals(session, metadata.required("session").textValue());
             var guide = new String(read(archive, base + "private/handoff/README.md"), UTF_8);
-            assertTrue(guide.contains("1 份会话文件、1 份请求索引") && guide.contains("private/codex/sessions/"));
+            var linked = JSON.readTree(read(archive, base + nextIndex));
+            assertEquals(next.toString(), linked.required("requestId").textValue());
+            assertEquals(request.toString(), linked.required("firstRequestId").textValue());
+            assertEquals(thread, linked.required("threadId").textValue());
+            assertEquals(second.turn().toString(), linked.required("turnId").textValue());
+            assertEquals(session, linked.required("session").textValue());
+            assertTrue(guide.contains("1 份会话文件、2 份请求索引") && guide.contains("private/codex/sessions/"));
             var dialogue = new String(read(archive, base + "private/handoff/dialogue.md"), UTF_8);
             assertTrue(dialogue.contains("](../../" + index + ")"));
+            assertTrue(dialogue.contains("](../../" + nextIndex + ")"));
             for (String text : messages) assertTrue(dialogue.contains(text));
             var hashes = new String(read(archive, base + "private/handoff/SHA256SUMS"), UTF_8);
             assertTrue(hashes.contains(StudioReadTools.hash(complete) + "  " + session + "\n"));
@@ -102,20 +114,22 @@ class ProjectNativeCodexProbeTest {
         }
     }
 
-    private static String runTurn(Path root, String token, Paper paper, UUID request, String prior,
-                                  String question, String answer) throws Exception {
+    private record NativeTurn(String thread, UUID turn) { }
+
+    private static NativeTurn runTurn(Path root, String token, Paper paper, UUID request, String prior,
+                                       String question, String answer) throws Exception {
         var approved = new ResearchProvider.Request(request, new Message(RULES, question), MODEL, "high", false, false);
         var turn = new ProjectConversation(paper, approved, StudioExecution.Mode.CODEX, 1);
         var posts = new ConcurrentLinkedQueue<JsonNode>();
-        var thread = new AtomicReference<String>();
+        var acknowledged = new AtomicReference<NativeTurn>();
         CodexRoundProbeTest.runLocal(root, token, exchange -> {
             try (exchange) {
                 posts.add(JSON.readTree(exchange.getRequestBody()));
                 CodexRoundProbeTest.stream(exchange, CodexWebSearchProbeTest.chatResponse(answer, null, null));
             }
         }, server -> {
-            thread.set(prior == null ? server.startRoundThread(MODEL, RULES) : server.resumeThread(prior, MODEL));
-            server.startTurn(question, "high");
+            String thread = prior == null ? server.startRoundThread(MODEL, RULES) : server.resumeThread(prior, MODEL);
+            acknowledged.set(new NativeTurn(thread, UUID.fromString(server.startTurn(question, "high"))));
             var result = server.awaitCompletion(Duration.ofSeconds(30), _ -> {});
             assertTrue(result.successful());
             assertEquals(answer, result.text());
@@ -129,7 +143,7 @@ class ProjectNativeCodexProbeTest {
         var input = new ArrayList<String>();
         for (var item : post.path("input")) collect(item, input);
         assertEquals(prior == null ? List.of(question) : List.of(FIRST, ANSWER, question), input);
-        return thread.get();
+        return acknowledged.get();
     }
 
     private static void collect(JsonNode item, List<String> messages) {

@@ -14,6 +14,7 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -28,6 +29,7 @@ import static java.nio.file.StandardOpenOption.WRITE;
 final class ProjectCodex {
     private static final String CHANGED = "论文或 Codex 会话在保存期间发生变化，请核对原件。";
     private static final String CONFLICT = "本篇已有不同的 Codex 会话或请求记录，未覆盖原件。";
+    private static final int TURN_RECEIPT_BYTES = 36 + 1 + 36; // Two canonical UUIDs separated by one space.
     private final Path paper;
     private final Object paperKey;
 
@@ -39,6 +41,25 @@ final class ProjectCodex {
     /** The selected project owns the process home, even after moving the collection or changing profiles. */
     static Path state(Path paperRoot) throws IOException {
         return new ProjectCodex(paperRoot).folder(paperRoot.resolve(ProjectSessions.RUNTIME));
+    }
+
+    // A claimed request directory alone does not prove a turn started. Record only the
+    // acknowledgement, under the process that owns the rollout, before waiting for its reply.
+    static void followUp(Path paper, UUID owner, UUID first, UUID request, UUID thread, UUID turn) throws IOException {
+        if (first.equals(request)) throw new IOException(CONFLICT);
+        var project = new ProjectCodex(paper);
+        Path state = paper.resolve(ProjectSessions.RUNTIME);
+        Path root = owner == null ? state : state.resolve(owner.toString());
+        Path process = root.resolve(first.toString());
+        directory(process);
+        directory(root.resolve(request.toString()));
+        Path receipt = project.folder(process.resolve("paper-turns")).resolve(request.toString());
+        byte[] ids = (thread + " " + turn).getBytes(UTF_8);
+        try {
+            if (!RecoveryFiles.matches(receipt, ids)) throw new IOException(CONFLICT);
+        } catch (NoSuchFileException absent) {
+            publish(receipt, ids);
+        }
     }
 
     /** Reconcile every registration, including runs made before a previous shutdown. */
@@ -64,7 +85,10 @@ final class ProjectCodex {
     }
 
     private static boolean uuid(Path path) {
-        String name = path.getFileName().toString();
+        return canonicalId(path.getFileName().toString());
+    }
+
+    private static boolean canonicalId(String name) {
         try {
             return UUID.fromString(name).toString().equals(name);
         } catch (IllegalArgumentException invalid) {
@@ -130,19 +154,41 @@ final class ProjectCodex {
         byte[] index = """
                 {"requestId":"%s","threadId":"%s","session":"%s"}
                 """.formatted(id, thread, relative).getBytes(UTF_8);
-        Path metadata = destination(ProjectSessions.REQUESTS + "/" + id + ".json");
-        boolean indexed;
-        try {
-            if (!RecoveryFiles.matches(metadata, index)) throw new IOException(CONFLICT);
-            indexed = true;
-        } catch (NoSuchFileException absent) {
-            indexed = false;
+        var indexes = new ArrayList<Index>();
+        indexes.add(prepareIndex(id, index));
+        Path turns = request.resolve("paper-turns");
+        if (presentDirectory(turns)) {
+            for (var receipt : children(turns)) {
+                if (!uuid(receipt)) continue;
+                String next = receipt.getFileName().toString();
+                if (next.equals(id)) throw new IOException(CONFLICT);
+                directory(request.resolveSibling(next));
+                String[] ids = new String(RecoveryFiles.read(receipt, TURN_RECEIPT_BYTES), UTF_8).split(" ", -1);
+                if (ids.length != 2 || !ids[0].equals(thread) || !canonicalId(ids[1])) throw new IOException(CONFLICT);
+                String turn = ids[1];
+                indexes.add(prepareIndex(next, """
+                        {"requestId":"%s","threadId":"%s","session":"%s","firstRequestId":"%s","turnId":"%s"}
+                        """.formatted(next, thread, relative, id, turn).getBytes(UTF_8)));
+            }
         }
-        Path target = destination(relative);
-        append(source, original, target);
-        if (!indexed) publish(metadata, index);
-        if (!paperKey.equals(directory(paper).key()) || !RecoveryFiles.matches(metadata, index))
-            throw new IOException(CHANGED);
+        append(source, original, destination(relative));
+        for (var item : indexes) {
+            if (!item.existing()) publish(item.path(), item.content());
+            if (!RecoveryFiles.matches(item.path(), item.content())) throw new IOException(CHANGED);
+        }
+        if (!paperKey.equals(directory(paper).key())) throw new IOException(CHANGED);
+    }
+
+    private record Index(Path path, byte[] content, boolean existing) { }
+
+    private Index prepareIndex(String id, byte[] bytes) throws IOException {
+        Path metadata = destination(ProjectSessions.REQUESTS + "/" + id + ".json");
+        try {
+            if (!RecoveryFiles.matches(metadata, bytes)) throw new IOException(CONFLICT);
+            return new Index(metadata, bytes, true);
+        } catch (NoSuchFileException absent) {
+            return new Index(metadata, bytes, false);
+        }
     }
 
     private Path destination(String relative) throws IOException {

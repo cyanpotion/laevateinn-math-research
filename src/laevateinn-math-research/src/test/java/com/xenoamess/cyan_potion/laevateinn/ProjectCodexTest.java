@@ -97,6 +97,46 @@ final class ProjectCodexTest {
         assertFalse(Files.exists(index(followUp)));
     }
 
+    @Test void acknowledgedFollowUpIsRecoveredWhenTheFirstSyncPrecedesTheRollout() throws Exception {
+        var follow = UUID.randomUUID();
+        var turn = UUID.randomUUID();
+        Files.createDirectories(run);
+        Files.createDirectory(run.resolveSibling(follow.toString()));
+        ProjectCodex.followUp(paper, owner, request, follow, thread, turn);
+        ProjectCodex.sync(paper);
+        assertFalse(Files.exists(index(follow)));
+        source(run, thread, FIRST + NEXT);
+        ProjectCodex.sync(paper);
+        var key = RecoveryFiles.fileKey(index(follow));
+        ProjectCodex.sync(paper, owner, request);
+        assertEquals(key, RecoveryFiles.fileKey(index(follow)));
+        assertEquals(JSON.valueToTree(Map.of("requestId", follow.toString(), "firstRequestId", request.toString(),
+                "threadId", thread.toString(), "turnId", turn.toString(), "session", "private/codex/" + session(thread))),
+                JSON.readTree(Files.readString(index(follow))));
+        assertThrows(IOException.class, () -> ProjectCodex.followUp(paper, owner, request, follow, thread, UUID.randomUUID()));
+    }
+
+    @Test void followUpRequiresTheSameOwnerAndThreadAndCannotReplaceAnIndex() throws Exception {
+        var other = UUID.randomUUID();
+        var follow = UUID.randomUUID();
+        var turn = UUID.randomUUID();
+        var file = source(run, thread, FIRST);
+        Files.createDirectories(state.resolve(other.toString()).resolve(follow.toString()));
+        assertThrows(IOException.class, () -> ProjectCodex.followUp(paper, owner, request, follow, thread, turn));
+        Files.createDirectory(run.resolveSibling(follow.toString()));
+        ProjectCodex.sync(paper);
+        Files.writeString(file, NEXT, APPEND);
+        ProjectCodex.followUp(paper, owner, request, follow, thread, turn);
+        Files.writeString(index(follow), "unrelated");
+        assertThrows(IOException.class, () -> ProjectCodex.sync(paper));
+        assertEquals("unrelated", Files.readString(index(follow)));
+        assertEquals(FIRST, Files.readString(saved(thread)));
+        Files.delete(index(follow));
+        Files.writeString(run.resolve("paper-turns").resolve(follow.toString()), UUID.randomUUID() + " " + turn);
+        assertThrows(IOException.class, () -> ProjectCodex.sync(paper));
+        assertFalse(Files.exists(index(follow)));
+    }
+
     @Test void singleRunSyncIsScopedAndFullSyncFindsBothAccountLayouts() throws Exception {
         var otherOwner = UUID.randomUUID();
         var other = UUID.randomUUID();
@@ -113,7 +153,11 @@ final class ProjectCodexTest {
         ProjectCodex.sync(paper, null, legacy);
         assertEquals(FIRST, Files.readString(saved(legacyThread)));
         Files.writeString(old, NEXT, APPEND);
+        var follow = UUID.randomUUID();
+        Files.createDirectory(state.resolve(follow.toString()));
+        ProjectCodex.followUp(paper, null, legacy, follow, legacyThread, UUID.randomUUID());
         ProjectCodex.sync(paper);
+        assertEquals(legacy.toString(), JSON.readTree(Files.readString(index(follow))).required("firstRequestId").textValue());
         assertEquals(FIRST + NEXT, Files.readString(saved(legacyThread)));
         assertEquals(NEXT, Files.readString(saved(otherThread)));
         assertTrue(Files.isRegularFile(index(legacy)));
