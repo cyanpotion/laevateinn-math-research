@@ -12,6 +12,7 @@ import java.security.DigestOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Predicate;
@@ -62,15 +63,13 @@ public final class ProjectFiles {
 
     private record Node(Path path, Node parent, RecoveryFiles.Entry initial) {
         void verify() throws IOException {
-            var now = RecoveryFiles.inspect(path);
-            if (!initial.key().equals(now.key()) || initial.attributes().size() != now.attributes().size()
-                    || !initial.attributes().lastModifiedTime().equals(now.attributes().lastModifiedTime())) {
-                throw new IOException("读取期间论文工程文件或目录发生变化。");
-            }
+            RecoveryFiles.verifyPath(path, List.of(initial));
         }
 
         void verifyPath() throws IOException {
-            for (Node node = this; node != null; node = node.parent) node.verify();
+            var expected = new ArrayList<RecoveryFiles.Entry>();
+            for (Node node = this; node != null; node = node.parent) expected.add(node.initial);
+            RecoveryFiles.verifyPath(path, expected.reversed());
         }
     }
 

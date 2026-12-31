@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 
 import static java.nio.file.StandardOpenOption.APPEND;
@@ -116,8 +117,30 @@ class ProjectFilesTest {
         Files.setLastModifiedTime(root, rootTime);
         assertEquals(key, RecoveryFiles.fileKey(file));
         var out = new ByteArrayOutputStream();
+        assertThrows(IOException.class, source::verifyStable);
         assertThrows(IOException.class, () -> source.write(out));
         assertEquals(0, out.size());
+    }
+
+    @Test void writingRechecksTheTopDirectoryAfterTheLastBlock() throws IOException {
+        Path project = Files.createDirectory(temp.resolve("project"));
+        Path folder = Files.createDirectories(project.resolve("private/workspace/lean"));
+        Files.writeString(folder.resolve("Solution.lean"), "test");
+        var source = ProjectFiles.scan(project, name -> true).get("private/workspace/lean/Solution.lean");
+        source.verifyStable();
+        FileTime before = Files.getLastModifiedTime(project);
+        var out = new OutputStream() {
+            boolean changed;
+            @Override public void write(int value) throws IOException {
+                if (!changed) {
+                    Files.setLastModifiedTime(project, FileTime.fromMillis(before.toMillis() - 60_000));
+                    changed = true;
+                }
+            }
+        };
+        assertThrows(IOException.class, () -> source.write(out));
+        assertTrue(out.changed);
+        assertThrows(IOException.class, source::verifyStable);
     }
 
     @Test void growthDuringStreamingFailsWithoutEmittingTheExtraBytes() throws IOException {

@@ -13,6 +13,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
@@ -59,15 +60,39 @@ public final class RecoveryFiles {
      * @throws IOException on an unsafe path, including a link, junction or special file
      */
     public static BasicFileAttributes attributes(Path path) throws IOException {
+        return walk(path, List.of());
+    }
+
+    /**
+     * Reinspect a path in one walk. The nonempty list describes consecutive components from
+     * the caller's approved directory through the leaf, in that order. Check aliases even in
+     * the prefix above that directory. Call again after I/O, including after writing a copy.
+     */
+    public static void verifyPath(Path path, List<Entry> expected) throws IOException {
+        if (expected == null || expected.isEmpty()) throw new UnsafePath();
+        walk(path, expected);
+    }
+
+    private static BasicFileAttributes walk(Path path, List<Entry> expected) throws IOException {
         if (path == null || path.getFileSystem() != java.nio.file.FileSystems.getDefault()
                 || !path.isAbsolute() || !path.normalize().equals(path) || WINDOWS && path.toString().startsWith("\\\\")) {
             throw new UnsafePath();
         }
+        int index = expected.size() - path.getNameCount();
+        if (index > 0) throw new UnsafePath();
         Path cursor = path.getRoot();
         for (Path part : path) {
             cursor = cursor.resolve(part);
             boolean leaf = cursor.equals(path);
             var attrs = component(cursor, leaf);
+            if (index >= 0) {
+                var before = expected.get(index);
+                if (!identity(cursor, attrs).equals(before.key()) || attrs.size() != before.attributes().size()
+                        || !attrs.lastModifiedTime().equals(before.attributes().lastModifiedTime())) {
+                    throw new IOException("读取期间论文工程文件或目录发生变化。");
+                }
+            }
+            index++;
             if (leaf) return attrs;
             if (!attrs.isDirectory()) throw new IOException();
         }
