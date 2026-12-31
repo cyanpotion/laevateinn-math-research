@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectSessions;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticDiscussion;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -39,7 +40,15 @@ public final class LoopbackAdvisor {
                                Function<String, Route> byPaper) throws IOException {
         var client = LoopbackResponses.open(0);
         Advisor.CodexFactory factory = (roster, id, binary, state, request, loader, model, effort, release) -> {
-            var route = byPaper.apply(state.getParent().getFileName().toString());
+            var parent = state.getParent();
+            var key = parent.getFileName().toString();
+            if (parent.endsWith(ProjectSessions.RUNTIME)) {
+                String directory = parent.getParent().getParent().getFileName().toString();
+                assertTrue(directory.startsWith("paper-"), directory);
+                key = directory.substring("paper-".length());
+            }
+            var route = byPaper.apply(key);
+            assertNotNull(route, key);
             assertTrue(route.binding.requestId.compareAndSet(null, request), "Unexpected second research dispatch");
             assertEquals(owner, id);
             assertEquals(installed, binary);

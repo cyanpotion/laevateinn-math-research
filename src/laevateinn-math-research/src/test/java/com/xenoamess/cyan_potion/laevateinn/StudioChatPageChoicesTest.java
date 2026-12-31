@@ -191,16 +191,16 @@ final class StudioChatPageChoicesTest {
         chat.dialogue.choice(room.advisor.resolveChoice(new Advisor.Choice(LONG_MODEL, "xhigh")));
         chat.type(room, "保留草稿");
         chat.hint = "已复制所选回复。";
-        assertHeader("ChatGPT 方案  ·  原版 Codex  ·  按需搜索公开资料");
+        assertHeader("ChatGPT 方案  ·  原版 Codex  ·  会话保存在本机  ·  按需搜索公开资料");
         click("chat_search");
-        assertHeader("ChatGPT 方案  ·  原版 Codex  ·  已关闭搜索");
+        assertHeader("ChatGPT 方案  ·  原版 Codex  ·  会话保存在本机  ·  已关闭搜索");
         room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
         assertHeader("ChatGPT 方案  ·  调试  ·  Responses 直连  ·  已关闭搜索");
         click("chat_search");
         assertHeader("ChatGPT 方案  ·  调试  ·  Responses 直连  ·  按需搜索公开资料");
         assertFalse(button("chat_model").intersects(button("chat_effort")));
         click("chat_history");
-        assertHeader("");
+        assertHeader("仅管理游戏历史。Codex 原生会话均保存在本机。登录密钥不写入会话目录。", true);
         click("chat_history");
         room.advisor.logout(room.advisor.selectedAccount().orElseThrow());
         chat.sync(room);
@@ -212,8 +212,13 @@ final class StudioChatPageChoicesTest {
 
     // Compare the rendered text with the local font, without relying on a platform-specific screenshot.
     private void assertHeader(String expected) {
+        assertHeader(expected, false);
+    }
+
+    private void assertHeader(String expected, boolean rightAligned) {
         paint();
-        var strip = new Rectangle(302, 92, 524, 32);
+        int left = rightAligned ? 240 : 302;
+        var strip = new Rectangle(left, 92, 826 - left, 32);
         for (var item : canvas.controls) {
             assertFalse(strip.intersects(item.x(), item.y(), item.w(), item.h()), item.id());
         }
@@ -222,7 +227,8 @@ final class StudioChatPageChoicesTest {
         try {
             int width = canvas.width(expected, 16);
             assertTrue(width <= strip.width);
-            canvas.text(expected, (strip.width - width + 1) / 2, 21, 16, Color.WHITE);
+            int start = rightAligned ? strip.width - width : (strip.width - width + 1) / 2;
+            canvas.text(expected, start, 21, 16, Color.WHITE);
         } finally {
             canvas.g.dispose();
         }
