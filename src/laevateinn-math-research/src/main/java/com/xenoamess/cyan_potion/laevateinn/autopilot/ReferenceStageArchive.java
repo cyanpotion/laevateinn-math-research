@@ -183,6 +183,47 @@ final class ReferenceStageArchive {
         return previous(c, null);
     }
 
+    // A fresh initial seal between two bad blind quotations does not fix the quotation.
+    // Compare committed local failures only. No text from an old audit goes to a new reader.
+    static String quoteChoice(Context c, Previous previous, ObjectNode packet, String gap) throws IOException {
+        if (!ReferenceStage.citationMismatch(gap) || !packet.has("sourceRepair")) return "";
+        if (previous.initial() != null) packet.put("repairPages", digest(previous.pages()));
+        var pending = c.run().pending();
+        int failures = 1;
+        boolean manual = false;
+        for (var event : c.run().history().reversed()) {
+            if (ResearchRun.retriedReferences(event)) {
+                if (!c.revision().equals(event.referenceChoiceRevision()) || failures != 1) break;
+                manual = true;
+                continue;
+            }
+            if (uninterrupted(event, c.revision())) continue;
+            var attempt = event.attempt();
+            if (event.step() != 6 || !recorded(event)
+                    || !c.revision().equals(attempt.revision()) || !c.revision().equals(event.report().revision())
+                    || !pending.rulesVersion().equals(attempt.rulesVersion())
+                    || pending.instructionCount() != attempt.instructionCount()
+                    || !(manual ? ResearchRun.referenceChoice(event) : event.action() == ResearchRun.Action.RETRY))
+                break;
+            var prior = sameRevision(c, event);
+            if (!packet.path("manifest").equals(prior.path("manifest"))
+                    || !packet.path("pdf").equals(prior.path("pdf"))) break;
+            if (prior.path("sealed").asBoolean()) {
+                if (previous.initial() == null || !previous.pages().equals(prior.path("sourcePages"))) break;
+                continue;
+            }
+            if (!event.report().localGaps().contains(gap) || !gap.equals(prior.path("gap").textValue())
+                    || !packet.path("sourceRepair").equals(prior.path("sourceRepair"))
+                    || !packet.path("repairPages").equals(prior.path("repairPages"))) break;
+            failures++;
+            if (manual || failures >= 3) {
+                return ResearchRun.REFERENCE_CHOICE + (manual ? "再试后仍未解决同一处摘录问题，" : "连续 3 次遇到同一处摘录问题，")
+                        + gap + "。";
+            }
+        }
+        return "";
+    }
+
     // A failed comparison never supplies any part of a new table. This local link can only
     // identify the earlier initial receipt. Older packets without a link remain diagnostic.
     static boolean linkIncomplete(Previous previous, ObjectNode packet) throws IOException {

@@ -466,6 +466,10 @@ public final class ReferenceStage implements Stage {
                 }
             }
             String gap = failure instanceof SourceMismatch mismatch ? mismatch.record(packet) : failure.getMessage();
+            if (failure instanceof SourceMismatch) {
+                var choice = ReferenceStageArchive.quoteChoice(c, previous, packet, gap);
+                if (!choice.isEmpty()) return failed(c, packet, List.of(gap, choice), true);
+            }
             if (ReferenceStageArchive.BLIND_GAP.equals(gap) && ReferenceStageArchive.linkIncomplete(previous, packet)) {
                 var choice = ReferenceBlindProgress.choice(c, index, previous, packet);
                 if (!choice.isEmpty()) return failed(c, packet, List.of(choice), true);

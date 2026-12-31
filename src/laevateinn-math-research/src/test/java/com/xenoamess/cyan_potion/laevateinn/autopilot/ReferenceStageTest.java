@@ -673,6 +673,51 @@ class ReferenceStageTest {
         assertFalse(problem.getMessage().contains("private-source"));
     }
 
+    @Test void repeatedBlindMisquotesStopAcrossNewSealsAndAskAgainAfterOneRetry() throws Exception {
+        var c = start();
+        register(c);
+        for (int round = 1; round <= 4; round++) {
+            var sealed = stage.apply(c, answer(table(), "first" + round, 10, false), null);
+            assertTrue(sealed.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL));
+            var blind = pending(c.notebook(), c.profile(), finish(c, sealed));
+            var wrong = table();
+            ((ObjectNode) wrong.at("/rows/1")).put("quote", "Every tree contains a cycle");
+            var result = stage.apply(blind, answer(compare(), "compare" + round, 14, false),
+                    answer(wrong, "reader" + round, 12, true));
+            assertEquals("C1 摘录未能唯一定位", result.gaps().getFirst());
+            assertEquals(List.of(Check.COMMIT), result.receipts().stream().map(r -> r.check()).toList());
+            var run = finish(blind, result);
+            assertEquals(round >= 3, run.awaitingReferenceChoice(), () -> result.gaps().toString());
+            if (round >= 3) {
+                assertTrue(run.referenceChoiceReason().contains("C1"));
+                assertTrue(run.referenceChoiceReason().contains(round == 3 ? "3 次" : "再试"));
+                assertTrue(run.acceptUnverifiedReferences().acceptedUnverifiedReferences());
+                run = run.retryReferences();
+            }
+            if (round != 4) {
+                c.notebook().saveRun(c.id(), run);
+                var reopened = new Notebook(root, c.profile());
+                c = pending(reopened, c.profile(), reopened.run(c.id()).orElseThrow());
+            }
+        }
+    }
+
+    @Test void changingTheFailingCitationBreaksTheRunOfInitialQuoteFailures() throws Exception {
+        var c = start();
+        register(c);
+        int round = 0;
+        for (int row : List.of(1, 1, 0, 1, 1, 1, 1, 1)) {
+            round++;
+            var wrong = table();
+            ((ObjectNode) wrong.at("/rows/" + row)).put("quote", "Every tree contains a cycle");
+            var result = stage.apply(c, answer(wrong, "writer" + round, 10, false), null);
+            var run = finish(c, result);
+            assertEquals(round == 8, run.awaitingReferenceChoice(), () -> result.gaps().toString());
+            if (round == 5) run = run.instruct("revisit", "请重读原文并核对引文。");
+            if (round != 8) c = pending(c.notebook(), c.profile(), run);
+        }
+    }
+
     @Test void commitsInitialThenRequiresFreshBlindReviewAndLocalPdfMatch() throws Exception {
         var c = start();
         assertFalse(stage.needsIndependent(c));
