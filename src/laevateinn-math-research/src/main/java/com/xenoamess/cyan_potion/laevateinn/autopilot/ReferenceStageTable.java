@@ -43,6 +43,16 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         return value.strip();
     }
 
+    static String claim(ReferenceStageInventory.Occurrence site, JsonNode row) throws IOException {
+        String anchor = field(row, "claim");
+        if (site.supportsClaim(anchor)) return anchor;
+        // A rejected verbatim fragment matched only marker digits or punctuation.
+        boolean markerOnly = site.text().contains(anchor) || !ReferenceOmissions.prose(anchor)
+                || anchor.equals(site.id()) || anchor.equals("R" + site.number());
+        throw new ReferenceStageInventory.Missing(site.id() + " " + (markerOnly
+                ? "请摘录该次引文所在句的原文主张，不能只填编号。" : ReferenceStageIssues.CLAIM_MISMATCH));
+    }
+
     static Set<String> ids(JsonNode array) throws IOException {
         require(array.isArray(), "请按编号逐项列出清单，确认无问题时使用空数组。");
         var ids = new HashSet<String>();
@@ -137,9 +147,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             if (row == null || !field(row, "ref").equals("R" + site.number())) {
                 throw new SourceMismatch(site.id(), Kind.REF, site.number());
             }
-            String anchor = field(row, "claim");
-            require(site.supportsClaim(anchor), site.id() + " 请摘录该次引文所在句的原文主张，不能只填编号。");
-            claims.put(site.id(), anchor);
+            claims.put(site.id(), claim(site, row));
             Use use = member(Use.class, field(row, "use"));
             uses.put(site.id(), use);
             String location = source(c, index.origins().get(site.number() - 1), row, site.id());

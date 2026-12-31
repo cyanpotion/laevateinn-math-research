@@ -100,6 +100,52 @@ class ReferenceClaimAlignmentTest {
         assertFalse(use.supportsClaim("Paths are infinite"));
     }
 
+    @Test void longVerbatimClaimAndShortAttributionAgreeAtTheSameMarker() throws IOException {
+        String lead = "We first prove a lemma on paths in finite trees. ";
+        String tail = "see the graph-theoretic proof in Smith's notes that all paths are finite";
+        String full = "In a finite graph with $n$ vertices, simple paths are finite as vertices cannot repeat; " + tail;
+        String line = lead + full + " [1].";
+        assertEquals(160, full.length());
+        assertEquals(72, tail.length());
+        var site = ReferenceStageInventory.forRevision(line + BIB).uses().getFirst();
+        assertEquals(211, site.column());
+        assertFalse(site.supportsClaim(lead + full));
+        assertFalse(site.supportsClaim(full.replace("cannot", "can")));
+        var result = verify(line, List.of(full), List.of(tail));
+        assertTrue(result.passed(), result.gaps().toString());
+    }
+
+    @Test void anUnmatchedExcerptDoesNotTriggerTheNumberOnlyHint() {
+        var gap = assertThrows(ReferenceStageInventory.Missing.class, () -> verify(
+                FIRST + "; see the proof of Lemma 7 [1].", List.of(FIRST + "; see the proof of Lemma 8"), List.of(FIRST)));
+        assertTrue(gap.getMessage().startsWith("C1 claim 未能在该引用标记所在句逐字定位"), gap::getMessage);
+        assertFalse(gap.getMessage().contains("编号"));
+        var hint = followUp(gap.getMessage());
+        assertTrue(hint.contains(gap.getMessage()));
+        assertFalse(hint.contains("Lemma"));
+        assertFalse(followUp(gap.getMessage() + " extra text").contains("extra text"));
+    }
+
+    private static String followUp(String gap) {
+        var packet = JSON.createObjectNode().put("gap", gap);
+        var report = new StepReport("edition", "待核", StepReport.Meaning.INCOMPLETE, "待核",
+                List.of(gap), List.of(), 1);
+        return ReferenceStageIssues.followUp(packet, report);
+    }
+
+    @Test void blankPlaceholderAndNumberOnlyClaimsCannotBorrowTheSentence() throws IOException {
+        var site = ReferenceStageInventory.forRevision(FIRST + " [1]." + BIB).uses().getFirst();
+        for (var claim : List.of("  ", "TODO", "…", "[1]", "1", "C1", "R1")) {
+            var row = JSON.createObjectNode().put("claim", claim);
+            var gap = assertThrows(ReferenceStageInventory.Missing.class,
+                    () -> ReferenceStageTable.claim(site, row), claim);
+            if (List.of("[1]", "1", "C1", "R1").contains(claim)) {
+                assertTrue(gap.getMessage().contains("不能只填编号"), claim);
+                assertTrue(followUp(gap.getMessage()).contains(gap.getMessage()));
+            }
+        }
+    }
+
     @Test void semicolonDoesNotMergeUnrelatedClaimsOrAmbiguousCitations() throws Exception {
         for (String line : List.of(FIRST + "; " + SECOND + " [1].",
                 FIRST + " [1]; see [1].", FIRST + "; see [1] and [1].",

@@ -21,7 +21,9 @@ final class ReferenceStageIssues {
     private static final Pattern SUBJECT = Pattern.compile("[RC]" + ReferenceStageInventory.NUMBER);
     private static final Pattern ISSUE = Pattern.compile("I[1-9][0-9]{0,9}-(" + SUBJECT + ")-([A-Z_]+)");
     private static final Set<String> KINDS = kinds();
+    static final String CLAIM_MISMATCH = "claim 未能在该引用标记所在句逐字定位。请核对分句、标点和空格，摘录连续原文。";
     private static final Pattern ROW_GAP = Pattern.compile(SUBJECT + " (?:缺原文|待核|书目与核验来源不符。|引用来源不符。"
+            + "|" + Pattern.quote(CLAIM_MISMATCH)
             + "|请摘录该次引文所在句的原文主张，不能只填编号。|缺少核验项目或适用范围不符。|核验依据不足。"
             + "|核验依据与通过结论矛盾。"
             + "|请按书目顺序逐个填写 DOI 标识及各自的核验依据和结论。|请在裁定中填写该条书目的争议 DOI。"
