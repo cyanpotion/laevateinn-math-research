@@ -20,7 +20,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.JSON;
@@ -122,24 +127,26 @@ final class ProofProgressJourneyTest {
                 return delivery.toString();
             }
         };
-        var stages = Map.<Integer, Stage>of(4, new ProofStage(), 5, new ReviewStage());
+        var progress = new JourneyProgress();
+        var proofs = new ProofStage().onVerification(progress::verificationStarted);
+        var stages = Map.<Integer, Stage>of(4, proofs, 5, new ReviewStage());
         ResearchRun stopped;
-        var eventsShown = new java.util.concurrent.ConcurrentLinkedQueue<ResearchPilot.Progress>();
         String previous = System.setProperty(ROOT, System.getProperty("laevateinn.test.nativeLean"));
         try (var peer = new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, sources, AuditJourneyTest.PREPRINT);
-             var pilot = new ResearchPilot(book, home, profile, 1, stages, eventsShown::add)) {
-            stopped = pilot.start(ready, 35, revision, peer.channel(model)).toCompletableFuture().get(300, TimeUnit.SECONDS);
+             var pilot = new ResearchPilot(book, home, profile, 1, stages, progress::accept)) {
+            stopped = progress.await(pilot.start(ready, 35, revision, peer.channel(model)), book, id);
             peer.verifyRequests();
+            progress.verifyRounds(stopped);
         } finally {
             if (previous == null) System.clearProperty(ROOT);
             else System.setProperty(ROOT, previous);
         }
         assertEquals(5, stopped.step(), stopped.gaps()::toString);
-        var tools = eventsShown.stream().filter(ResearchPilot.Progress::tool).toList();
+        var tools = progress.events.stream().filter(ResearchPilot.Progress::tool).toList();
         assertTrue(tools.stream().allMatch(e -> e.step() == 4 && e.id().equals(id)));
         assertTrue(tools.stream().anyMatch(e -> e.attempt() == 1 && e.activity().contains("清单草稿 2 项")));
         assertTrue(tools.stream().anyMatch(e -> e.attempt() == 2 && e.activity().contains("Lean 试编中")));
-        assertFalse(eventsShown.stream().toList().getLast().tool());
+        assertFalse(progress.events.stream().toList().getLast().tool());
         assertEquals(ResearchRun.Status.LIMIT, stopped.status(), stopped.gaps()::toString);
         assertTrue(stopped.skipped().isEmpty());
         assertEquals(3, calls.size());
@@ -161,5 +168,58 @@ final class ProofProgressJourneyTest {
         var inventory = ClaimDesk.automatic(reopened, id, 1, profile).orElseThrow();
         assertEquals(List.of("Progress.total", "Progress.zero"), inventory.rows().stream().map(ClaimDesk.Row::target).toList());
         assertArrayEquals(FILES.solution().getBytes(UTF_8), reopened.store().readEvidence(id, "lean/Solution.lean").orElseThrow());
+    }
+
+    private sealed interface Milestone {}
+    private record Round(int step, int group, int attempt) implements Milestone {}
+    private record Verification(int claims) implements Milestone {}
+
+    // The second round repairs and trial-compiles the draft before the full isolated replay.
+    // Only the next expected milestone renews the wait, never tool output or repeated progress.
+    private static final class JourneyProgress {
+        private static final List<Milestone> EXPECTED = List.of(
+                new Round(4, 1, 1), new Round(4, 1, 2), new Verification(2), new Round(5, 1, 1), new Round(5, 1, 2));
+        private final ConcurrentLinkedQueue<ResearchPilot.Progress> events = new ConcurrentLinkedQueue<>();
+        private final LinkedBlockingQueue<Optional<Milestone>> changes = new LinkedBlockingQueue<>();
+        private Round current;
+        private int index;
+
+        synchronized void accept(ResearchPilot.Progress event) {
+            events.add(event);
+            if (event.tool()) return;
+            var next = new Round(event.step(), event.group(), event.attempt());
+            if (next.equals(current)) return;
+            current = next;
+            changes.add(Optional.of(next));
+        }
+
+        void verificationStarted(int claims) {
+            changes.add(Optional.of(new Verification(claims)));
+        }
+
+        ResearchRun await(CompletionStage<ResearchRun> journey, Notebook book, String id)
+                throws InterruptedException, ExecutionException, IOException {
+            var completed = journey.toCompletableFuture();
+            completed.whenComplete((_, _) -> changes.add(Optional.empty()));
+            while (true) {
+                var change = changes.poll(300, TimeUnit.SECONDS);
+                if (change == null) {
+                    var saved = book.run(id).orElseThrow();
+                    return fail("Proof journey stalled after " + EXPECTED.subList(0, index)
+                            + ", saved step=" + saved.step() + " group=" + saved.group() + " used=" + saved.used()
+                            + " status=" + saved.status() + " gaps=" + saved.gaps());
+                }
+                if (change.isEmpty()) return completed.get();
+                assertTrue(index < EXPECTED.size(), () -> "Unexpected extra milestone " + change.get());
+                assertEquals(EXPECTED.get(index++), change.get());
+            }
+        }
+
+        void verifyRounds(ResearchRun done) {
+            assertEquals(EXPECTED.size(), index, done.gaps()::toString);
+            assertEquals(EXPECTED.stream().filter(Round.class::isInstance).toList(),
+                    done.history().stream().filter(e -> e.action() == ResearchRun.Action.DISPATCH)
+                            .map(e -> new Round(e.step(), e.group(), e.attempt().number())).toList());
+        }
     }
 }
