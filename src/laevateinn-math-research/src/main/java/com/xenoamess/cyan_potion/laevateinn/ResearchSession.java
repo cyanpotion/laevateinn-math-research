@@ -1955,9 +1955,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (id.equals("project_status")) {
-            Path zip = projectExport.destination();
-            String detail = projectExport.status() + (zip == null ? "" : "\n\n保存位置\n" + zip);
-            edit("论文工程导出详情  ·  可复制保存位置", detail, ignored -> {});
+            edit("论文工程导出详情  ·  可复制保存位置", projectExport.details(), ignored -> {});
             return;
         }
         if (id.startsWith("desk_")) {

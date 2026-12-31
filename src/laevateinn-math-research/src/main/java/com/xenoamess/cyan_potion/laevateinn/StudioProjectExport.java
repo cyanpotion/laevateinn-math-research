@@ -16,7 +16,7 @@ import java.util.function.BooleanSupplier;
 final class StudioProjectExport implements AutoCloseable {
     private static final String WAITING = "已安排导出，等待本轮保存。可以切换页面。";
     private static final String WRITING = "正在写入并逐项核对论文工程 ZIP…";
-    private static final String SAVED = "论文工程已导出，含私人对话。解压后从 private/handoff/README.md 开始。";
+    private static final String SAVED = "论文工程已导出，含私人对话。";
     private static final String FAILED = "未导出。请核对本篇工作记录、Git 历史和 ZIP 保存位置后重试。";
     private record Pending(Path target, Thread worker) {}
 
@@ -28,6 +28,13 @@ final class StudioProjectExport implements AutoCloseable {
     boolean busy() { return !pending.isEmpty(); }
     String status() { return status; }
     Path destination() { return destination; }
+
+    String details() {
+        if (destination == null) return status;
+        String guide = SAVED.equals(status) ? "\n解压后先读 private/handoff/README.md。" : "";
+        return status + guide + "\n\n保存位置\n" + destination;
+    }
+
     void dismiss() { show("", null); }
 
     private void show(String text, Path target) {

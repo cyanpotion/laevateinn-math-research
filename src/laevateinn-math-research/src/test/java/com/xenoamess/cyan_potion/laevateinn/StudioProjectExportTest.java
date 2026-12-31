@@ -86,7 +86,9 @@ final class StudioProjectExportTest {
         assertFalse(room.formOpen());
         assertTrue(room.message.contains("论文工程已导出"), room.message);
         assertEquals(target, room.projectExport.destination());
-        assertTrue(room.projectExport.status().contains("论文工程已导出"));
+        assertEquals("论文工程已导出，含私人对话。", room.projectExport.status());
+        assertTrue(room.projectExport.details().contains("private/handoff/README.md"));
+        assertTrue(room.projectExport.details().endsWith(target.toString()));
         assertFalse(room.state().toString().contains(target.getFileName().toString()));
         click("project_status");
         assertTrue(room.formOpen());
