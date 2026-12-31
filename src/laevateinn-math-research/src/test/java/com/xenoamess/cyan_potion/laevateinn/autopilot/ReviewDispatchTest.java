@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -25,6 +26,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -84,6 +86,43 @@ class ReviewDispatchTest {
                     .toCompletableFuture().get(90, TimeUnit.SECONDS);
             assertEquals(result, new Notebook(home, profile).run(id).orElseThrow());
             return result;
+        }
+    }
+
+    @Test void unscoredSupplementStopsThePilotBeforeAnotherPaidPair() throws Exception {
+        var digest = RuleLoader.selected(home, profile).scoringSnapshot(5, RuleLoader.Role.COORDINATOR).digest();
+        String excerpt = "A singleton has no edges.";
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public boolean continueVerification() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                assertEquals(6, step);
+                assertTrue(message.instructions().contains("仅补审"));
+                calls.add(independent ? "reader" : "writer");
+                assertTrue(calls.size() <= 6, "Unexpected automatic dispatch");
+                var data = independent ? AuditJourneyTest.review(book, id, 1, home, profile, excerpt, false)
+                        : AuditJourneyTest.respond(excerpt, false);
+                if (independent) {
+                    var basis = Pattern.compile("(?m)^本版核对码 (RV1-[a-f0-9]{64})$").matcher(message.input());
+                    assertTrue(basis.find());
+                    data.put("basis", basis.group(1));
+                    var row = (ObjectNode) data.required("scores").iterator().next();
+                    row.putNull("score").put("gap", "本项缺原始依据。");
+                }
+                return """
+                        {"status":"INCOMPLETE","summary":"本版缺少一项评分。","quote":"缺少一项评分",
+                         "gaps":["缺少原始依据。"],"data":%s}
+                        """.formatted(data.put("reviewRules", digest));
+            }
+        };
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(6, new ReferenceStage()), ignored -> {})) {
+            var ready = book.saveRun(id, ResearchRun.start(id, 6, 2).instruct("scores", "补审本稿。"));
+            var result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(120, TimeUnit.SECONDS);
+            assertEquals(List.of("reader", "writer", "reader", "writer", "reader", "writer"), calls, result.gaps()::toString);
+            assertTrue(result.awaitingReferenceChoice(), result.gaps()::toString);
+            assertTrue(ResearchPilot.awaitingChoice(result));
+            assertEquals(result, new Notebook(home, profile).run(id).orElseThrow());
         }
     }
 

@@ -1075,6 +1075,67 @@ class ReviewStageTest {
         assertTrue(ReviewStage.recheck(c, answer(main, "missing", false), null).requiresPlayer());
     }
 
+    @Test void sameUnscoredSupplementStopsAcrossGroupsAndOneRetryDoesNotStartAnotherLoop() throws Exception {
+        var book = new Notebook(root, root);
+        String id = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable", 2).id();
+        book.saveDraft(id, 0, TITLE, CITED);
+        var c = reserve(book, ResearchRun.start(id, 6, 2));
+        c = next(c, unscored(c, 1));
+        var limit = finish(c, unscored(c, 1));
+        assertEquals(ResearchRun.Status.LIMIT, limit.status());
+        assertFalse(limit.awaitingReferenceChoice());
+        c = reserve(book, limit.extend());
+        var choice = finish(c, unscored(c, 1));
+        assertTrue(choice.awaitingReferenceChoice(), choice.gaps()::toString);
+        assertTrue(choice.referenceChoiceReason().contains("3 次"));
+        book.saveRun(id, choice);
+        var loaded = new Notebook(root, root).run(id).orElseThrow();
+        assertEquals(choice, loaded);
+        var skipped = loaded.acceptUnverifiedReferences();
+        assertEquals(7, skipped.step());
+        assertTrue(skipped.acceptedUnverifiedReferences());
+        assertTrue(skipped.history().stream().noneMatch(event -> event.action() == ResearchRun.Action.PASS));
+        c = reserve(book, loaded.retryReferences());
+        var stopped = finish(c, unscored(c, 1));
+        assertTrue(stopped.awaitingReferenceChoice());
+        assertTrue(stopped.referenceChoiceReason().contains("再试 1 次"));
+        assertTrue(stopped.history().getLast().report().receipts().isEmpty());
+    }
+
+    @Test void fillingOneScoreOrAddingAnInstructionBreaksTheSupplementStreak() throws Exception {
+        var book = new Notebook(root, root);
+        String id = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable").id();
+        book.saveDraft(id, 0, TITLE, CITED);
+        var c = reserve(book, ResearchRun.start(id, 6));
+        c = next(c, unscored(c, 2));
+        c = next(c, unscored(c, 2));
+        c = next(c, unscored(c, 1));
+        c = next(c, unscored(c, 1));
+        c = next(c, unscored(c, 1, "ref-2"));
+        var ready = finish(c, unscored(c, 1, "ref-2"));
+        assertEquals(ResearchRun.Status.READY, ready.status());
+        c = reserve(book, ready.instruct("one", "请按附录核对。"));
+        c = next(c, unscored(c, 1, "ref-2"));
+        var full = supplementary(c, SENTENCE);
+        assertFalse(full.requiresPlayer());
+        assertTrue(full.receipts().stream().anyMatch(r -> r.check() == Check.REVIEW));
+    }
+
+    private Evidence unscored(Context c, int count) throws Exception {
+        return unscored(c, count, "ref-1");
+    }
+
+    private Evidence unscored(Context c, int count, String basis) throws Exception {
+        String rules = RuleLoader.selected(HOME, root).scoringSnapshot(5, RuleLoader.Role.COORDINATOR).digest();
+        var blind = review(c, SENTENCE).put("reviewRules", rules).put("basis", basis);
+        var scores = blind.path("scores").iterator();
+        for (int i = 0; i < count; i++) ((ObjectNode) scores.next()).putNull("score");
+        var main = coordination(SECOND).put("reviewRules", rules);
+        int number = c.run().history().size();
+        return ReviewStage.recheck(c, answer(main, "coordinator-" + number, false),
+                answer(blind, "reader-" + number, true));
+    }
+
     private Evidence supplementary(Context c, String anchor) throws Exception {
         var loader = new RuleLoader(HOME.resolve("math_research_public"));
         int number = c.run().history().size();

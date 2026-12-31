@@ -419,6 +419,14 @@ public final class ReviewStage implements Stage {
             }
         }
         if (!round.complete() || blind.meaning() != StepReport.Meaning.COMPLETE) {
+            if (step == 6 && !round.complete() && round.clear() && !round.manualPending()) {
+                // independentSheet already matched every key to the local rubric. Never use
+                // free-text feedback, an empty sheet or an actual revision as a reason to skip.
+                var missing = blind.data().path("scores").properties().stream()
+                        .filter(row -> row.getValue().path("score").isNull())
+                        .map(Map.Entry::getKey).sorted().toList();
+                if (!missing.isEmpty()) return missingScores(c, String.join("、", missing), round.consecutiveBasis());
+            }
             return Evidence.missing(c, "请补齐原分和共同证据基准，核对审阅与修订说明中尚未完成的事项后重新复审。");
         }
         var receipts = new ArrayList<Receipt>();
@@ -454,6 +462,42 @@ public final class ReviewStage implements Stage {
         }
         check(c);
         return new Evidence(c.revision(), receipts, gaps);
+    }
+
+    // The manuscript can be unchanged while a review is making progress. Match the
+    // actual unscored rows, rather than counting every retry or comparing model prose.
+    private static Evidence missingScores(Context c, String fields, int consecutiveBasis) {
+        String gap = "本版补审仍缺评分项「" + fields + "」。";
+        var current = c.run().pending();
+        int attempts = 1;
+        boolean retry = false;
+        for (var event : c.run().history().reversed()) {
+            if (event.step() != 6) break;
+            if (ResearchRun.retriedReferences(event)) {
+                if (attempts != 1 || !current.revision().equals(event.referenceChoiceRevision())) break;
+                retry = true;
+                continue;
+            }
+            switch (event.action()) {
+                case DISPATCH, EXTEND, PAUSE, STOP, RESUME -> { continue; }
+                default -> { }
+            }
+            var prior = event.attempt();
+            var report = event.report();
+            if (prior == null || report == null || !current.revision().equals(prior.revision())
+                    || !current.revision().equals(report.revision()) || !current.rulesVersion().equals(prior.rulesVersion())
+                    || current.instructionCount() != prior.instructionCount() || !report.localGaps().contains(gap)) break;
+            if (retry) {
+                if (!ResearchRun.referenceChoice(event)) break;
+            } else if (event.action() != ResearchRun.Action.RETRY) break;
+            if (++attempts > consecutiveBasis) break;
+            if (retry || attempts == 3) {
+                String reason = ResearchRun.REFERENCE_CHOICE + (retry ? "再试 1 次后，" : "连续 3 次补审后，")
+                        + "独立评审仍未给出「" + fields + "」的分数。引用核验尚未完成。";
+                return new Evidence(c.revision(), List.of(), List.of(gap, reason), true);
+            }
+        }
+        return Evidence.missing(c, gap);
     }
 
     /** Reuse only an actually passed pair for the identical manuscript and rules. Skips stay unverified. */

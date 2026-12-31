@@ -21,7 +21,7 @@ public final class ReviewStageArchive {
 
     /** The caller must also match the preceding independent request in the workflow journal. */
     public record Round(String location, String previousId, boolean complete, boolean paired, boolean clear,
-                        boolean manualPending) {}
+                        boolean manualPending, int consecutiveBasis) {}
 
     /** An unresolved automatic comment and the edition on which it was made. */
     public record Issue(int edition, String text) {}
@@ -162,7 +162,25 @@ public final class ReviewStageArchive {
             return !automatic(history.get(index).result().input().reviewId());
         });
         return new Round(path(result.input().reviewId()), before, complete, paired,
-                issues.clear() && issues.improvementsExhausted(), manualPending);
+                issues.clear() && issues.improvementsExhausted(), manualPending, consecutiveBasis(history));
+    }
+
+    // A step-six reservation only pins the citation policy. A different scoring
+    // policy or source set can give the same missing row a different meaning.
+    private static int consecutiveBasis(List<Entry> history) {
+        var latest = history.getLast().result();
+        var basis = latest.input().evidenceBasis();
+        if (basis == null || basis.isBlank()) return 1;
+        int count = 0;
+        for (var entry : history.reversed()) {
+            var prior = entry.result();
+            if (!automatic(prior.input().reviewId()) || entry.edition() != history.getLast().edition()
+                    || !latest.input().revision().equals(prior.input().revision())
+                    || !basis.equals(prior.input().evidenceBasis())
+                    || !latest.rulesDigest().equals(prior.rulesDigest())) break;
+            count++;
+        }
+        return count;
     }
 
     private static ReviewIssues.Status issues(List<Entry> history) {
