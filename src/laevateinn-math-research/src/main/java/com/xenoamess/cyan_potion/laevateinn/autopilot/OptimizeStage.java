@@ -242,8 +242,13 @@ public final class OptimizeStage implements Stage {
         var store = notebook.store();
         String from = initialReview ? context.revision() : LessonBook.archivedRevision(store, saved.id(), edition - 1);
         if (!replay && !from.equals(context.revision())) throw new IOException("修订前存档发生变化。");
-        byte[] search = OptimizeStageSearchReport.render(saved, coordinator, choice, input.baseline(),
-                proposal.comparison(), replay, input.round()).getBytes(UTF_8);
+        String sources = OptimizeStageSearchReport.render(saved, coordinator, choice, input.baseline(),
+                proposal.comparison(), replay, input.round());
+        if (!coordinator.searched()) {
+            sources += "\n本轮沿用第 " + context.edition() + " 版的登记原文。已核对书目、引用原句和可查页，"
+                    + "未新增网页检索记录。引文与原文的对应关系仍须逐项盲核。\n";
+        }
+        byte[] search = sources.getBytes(UTF_8);
         var report = new Report(choice, saved.targetPercent(), from, saved.revision(),
                 run.pending().id(), run.pending().rulesVersion(), input.baseline(), proposal.comparison(), digest(search));
         var bytes = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(report);

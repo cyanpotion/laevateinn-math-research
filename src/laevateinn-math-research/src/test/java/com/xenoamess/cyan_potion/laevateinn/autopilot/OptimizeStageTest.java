@@ -6,7 +6,9 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.RevisionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
@@ -722,6 +724,37 @@ class OptimizeStageTest {
         assertEquals(context.revision(), context.currentRevision());
         assertTrue(context.notebook().articleBuildVerified(context.id(), 1));
         assertEquals(LINKED, context.notebook().draft(context.id()).orElseThrow().body());
+    }
+
+    @Test void localOptimizationCanImproveTheProofButCannotRebindTheCitationWithoutSearching() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var book = new Notebook(HOME, profile, profile.resolve("collection"));
+        var id = book.start(book.topics().add(TITLE, "Is a path unique?").id(), "stable", 1).id();
+        book.saveArticle(id, 0, TITLE, LINKED);
+        var revision = Stage.revisionOf(book, id);
+        var run = ResearchRun.start(id, 2, 1).dispatch(revision, "journal");
+        run = run.finish(run.pending().id(), StepReport.unverified(revision, "未确认")).skip().dispatch(revision, "optimize");
+        book.saveRun(id, run);
+        var context = new Stage.Context(book, HOME, profile, run, 1, 35, revision);
+        var pdf = Files.write(profile.resolve("local-source.pdf"), PaperPdf.draft("Example", "Every tree is connected."));
+        String form = "操作=登记\n编号=S1\n题名=Trees\n来源=https://example.org/trees\n版本=v1\n页码=1\nPDF=" + pdf;
+        assertTrue(SourceDesk.save(book, id, 1, HOME, profile, form).contains("已登记"));
+        var data = exhausted(bound(context).putNull("journal").putNull("route").putNull("estimate"));
+        String revised = LINKED.replace(BEFORE, AFTER);
+        var now = Instant.now();
+        var answer = new Stage.Answer(data, "writer", false, now, now, false, StepReport.Meaning.COMPLETE,
+                List.of(), null, null, true);
+        data.put("body", revised.replace("example.org/trees", "example.org/new-source"));
+        assertEquals(List.of(RegisteredEvidence.REFRESH), stage.apply(context, answer, null).gaps());
+        assertEquals(revision, context.currentRevision());
+        data.put("body", revised);
+        var evidence = stage.apply(context, answer, null);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps()::toString);
+        var result = book.saveRun(id, finish(context, evidence));
+        var report = OptimizeStage.searchReport(book, id, result.history().getLast()).orElseThrow();
+        assertTrue(report.contains("本轮沿用第 1 版的登记原文"));
+        assertFalse(report.contains(pdf.getFileName().toString()));
+        assertEquals(revised, book.draft(id, 2).orElseThrow().body());
     }
 
     @Test void rejectedTypesettingPreflightIsRepairableWithoutLocalIntervention() throws Exception {
