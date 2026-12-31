@@ -14,14 +14,14 @@ import java.util.function.Consumer;
 
 import static org.lwjgl.glfw.GLFW.*;
 
-/** Local-only card workspace. No field values enter automation controls or the shared status bar. */
+/** Private editor. Only the ORCID iD is sent for public name lookup. */
 final class StudioIdentityEditor {
     private static final Color INK = new Color(0x103F38), JADE = new Color(0x186B5E),
             PAPER = new Color(0xFFFCF4), GOLD = new Color(0x966525), FOIL = new Color(0xFFDF9F),
             RULE = new Color(0xD9C7A7), MUTED = new Color(0x596E62), RED = new Color(0x963F2A);
     private static final String[] TABS = {"基本资料", "机构与职务", "联系方式", "称呼偏好"};
     private static final String[] HINTS = {
-            "ORCID 只核对格式。更改别名会另存一张卡，原卡保留。",
+            "更改别名会另存一张卡，原卡保留。",
             "更换机构后，原院系、实验室、职务与机构地址会自动清空。",
             "邮箱与地址可留空。保存身份卡不会自动署名或上传。",
             "称呼可留空。清空英文署名时，称呼会保留。"};
@@ -59,6 +59,7 @@ final class StudioIdentityEditor {
             new Field("英文称呼", "english_name", "英文称呼", "英文交流时的称呼", 3, 2, -1));
     private enum View { EDIT, SWITCH, DELETE, DISCARD }
     private final StudioIdentityFields fields;
+    private final StudioOrcid orcid;
     private final Clipboard clipboard;
     private final Runnable changed, close, refocus;
     private final BiConsumer<BufferedImage, Consumer<String>> export;
@@ -73,6 +74,12 @@ final class StudioIdentityEditor {
 
     StudioIdentityEditor(StudioIdentityFields fields, Clipboard clipboard, Runnable changed, Runnable close,
                          Runnable refocus, BiConsumer<BufferedImage, Consumer<String>> export) {
+        this(fields, clipboard, changed, close, refocus, export, new StudioOrcid());
+    }
+
+    StudioIdentityEditor(StudioIdentityFields fields, Clipboard clipboard, Runnable changed, Runnable close,
+                         Runnable refocus, BiConsumer<BufferedImage, Consumer<String>> export, StudioOrcid orcid) {
+        this.orcid = orcid;
         this.fields = fields;
         this.clipboard = clipboard;
         this.changed = changed;
@@ -83,6 +90,7 @@ final class StudioIdentityEditor {
     }
 
     private void reset() {
+        orcid.reset();
         inputs.clear();
         for (var f : FIELDS) {
             if (f.choice()) continue;
@@ -154,6 +162,7 @@ final class StudioIdentityEditor {
         } else if (!prior.equals(input.text())) {
             try {
                 fields.set(field.key, input.text());
+                orcid.changed(field.key, input.text(), this::fill);
                 invalidate();
             } catch (IllegalArgumentException invalid) {
                 input.replace(prior);
@@ -161,6 +170,25 @@ final class StudioIdentityEditor {
             }
         }
     }
+
+    private void fill(String key, String value) {
+        for (var f : FIELDS) if (f.key.equals(key)) {
+            fields.set(key, value);
+            inputs.get(f).replace(value);
+            if (f == field) {
+                cancelDrag();
+                refocus.run();
+            }
+            small = card = null;
+            return;
+        }
+    }
+
+    boolean tick() {
+        return view == View.EDIT && orcid.tick(fields, this::fill);
+    }
+
+    void close() { orcid.reset(); }
 
     void cancelDrag() { dragging = null; }
     boolean drag(int x, int y) {
@@ -198,6 +226,12 @@ final class StudioIdentityEditor {
                 }
                 case "form_include_email" -> { email = !email; invalidate(); }
                 case "form_include_qr" -> { qr = !qr; invalidate(); }
+                case "form_orcid_open" -> {
+                    if (page == 0) {
+                        focusKey("ORCID");
+                        orcid.browse();
+                    }
+                }
                 case "form_export" -> exportCard();
                 default -> selectField(id, x, y);
             }
@@ -336,12 +370,14 @@ final class StudioIdentityEditor {
         for (int i = 0; i < TABS.length; i++)
             segment(c, "form_tab_" + i, TABS[i], 84 + i * 168, 155, 160, 46, page == i);
         for (var f : FIELDS) if (f.page == page) drawField(c, f);
-        String hint = page == 1 && fields.independent()
+        String hint = page == 0 ? orcid.hint() : page == 1 && fields.independent()
                 ? "独立研究者无需填写机构与职务。保存后将清除这六栏的内容。" : HINTS[page];
         c.lines(hint, 86, 717, 662, 17, 1, MUTED);
         preview(c);
-        if (note.isEmpty()) c.text("Tab 切换输入栏      Ctrl + Enter 保存      Esc 返回", 85, 801, 18, MUTED);
-        else c.lines(note, 85, 790, 875, 17, 2, GOLD);
+        if (!note.isEmpty()) c.lines(note, 85, 790, 875, 17, 2, GOLD);
+        else if (page == 0 && !fields.alias().isEmpty() && !fields.alias().equals(fields.get("别名")))
+            c.text(HINTS[0], 85, 801, 18, GOLD);
+        else c.text("Tab 切换输入栏      Ctrl + Enter 保存      Esc 返回", 85, 801, 18, MUTED);
         control(c, "form_cancel", "取消", 989, 770, 146, 50, false);
         control(c, "form_confirm", "保存身份卡", 1150, 770, 202, 50, true);
         if (view != View.EDIT) dialog(c);
@@ -363,6 +399,10 @@ final class StudioIdentityEditor {
 
     private void drawField(StudioCanvas c, Field f) {
         int x = f.col == 1 ? 428 : 84, y = 239 + f.row * 94, w = f.col == -1 ? 664 : 320;
+        if (f.key.equals("ORCID")) {
+            w -= 196;
+            control(c, "form_orcid_open", orcid.label(), x + w + 14, y + 10, 182, 45, false);
+        }
         if (!fields.enabled(f.key)) {
             c.text(f.label, x, y, 20, MUTED);
             c.g.setColor(new Color(0xE5E6E1));

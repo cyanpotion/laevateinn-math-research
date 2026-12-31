@@ -1086,6 +1086,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         refreshClock(Math.floorDiv(System.currentTimeMillis(), 60_000L));
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
+        if (!quit && form.tickIdentity()) revision++;
         if (!quit && queue.tick()) revision++;
         if (!quit && !restoring.isEmpty()) resumeWork();
         boolean accountChanged = !quit && !accounts.saving() && accounts.refresh.tick(this, System.nanoTime());

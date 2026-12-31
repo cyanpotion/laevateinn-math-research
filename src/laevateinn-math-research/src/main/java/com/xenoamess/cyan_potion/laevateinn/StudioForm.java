@@ -170,7 +170,12 @@ final class StudioForm implements ResearchSession.Prompt {
         }
     }
 
+    boolean tickIdentity() {
+        return identity != null && identity.tick();
+    }
+
     void clear() {
+        if (identity != null) identity.close();
         identity = null;
         submit = null;
         articleLine = 0;
