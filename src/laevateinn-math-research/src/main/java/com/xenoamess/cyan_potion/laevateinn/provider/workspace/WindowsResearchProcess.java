@@ -174,19 +174,22 @@ final class WindowsResearchProcess implements AutoCloseable {
     synchronized Result run(String command, int timeoutMillis, int maxOutputBytes)
             throws IOException, InterruptedException {
         if (authorEnvironment != null) throw new IOException(ERROR);
-        return execute(Use.SHELL, Native.SYSTEM.resolve("cmd.exe"), shell(command),
-                false, timeoutMillis, maxOutputBytes);
+        reserve(Use.SHELL, timeoutMillis, maxOutputBytes);
+        return invokeShell(command, timeoutMillis, maxOutputBytes, null);
     }
 
-    private static String shell(String command) throws IOException {
-        if (command == null || command.isBlank() || command.indexOf('\0') >= 0 || command.length() > 8000)
-            throw new IOException(ERROR);
-        return "/d /s /c \"" + command + "\"";
+    private Result invokeShell(String command, int timeoutMillis, int maxOutputBytes, Session session)
+            throws IOException, InterruptedException {
+        try (var script = CommandScript.windows(workspace, command)) {
+            return invoke(Native.SYSTEM.resolve("cmd.exe"), "/d /s /c \"" + script.invocation() + "\"",
+                    false, timeoutMillis, maxOutputBytes, session);
+        }
     }
 
     synchronized Session start(String command, int timeoutMillis, int maxOutputBytes, BooleanSupplier valid)
             throws IOException, InterruptedException {
-        var session = new Session(shell(command), timeoutMillis, maxOutputBytes, valid);
+        if (command == null || command.isBlank() || command.indexOf('\0') >= 0) throw new IOException(ERROR);
+        var session = new Session(command, timeoutMillis, maxOutputBytes, valid);
         session.authorize();
         reserve(Use.SHELL, timeoutMillis, maxOutputBytes);
         session.worker.start();
@@ -338,6 +341,7 @@ final class WindowsResearchProcess implements AutoCloseable {
         private final Thread worker;
         private final WorkspaceInput input = new WorkspaceInput();
         private final Capture output;
+        private final CommandPipe stream;
         private FutureTask<Void> checking;
         private int cursor;
         private Charset charset = UTF_8;
@@ -350,11 +354,12 @@ final class WindowsResearchProcess implements AutoCloseable {
             this.valid = valid;
             timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
             output = new Capture(maxOutputBytes, false);
+            stream = authorEnvironment != null && maxOutputBytes == CommandPipe.STREAM
+                    ? new CommandPipe(Charset.forName("cp" + number(Native.OEM), UTF_8)) : null;
             worker = Thread.ofPlatform().name("research-job").daemon().unstarted(() -> {
                 Result exit = null;
                 try {
-                    exit = invoke(Native.SYSTEM.resolve("cmd.exe"), arguments, false, timeoutMillis,
-                            maxOutputBytes, this);
+                    exit = invokeShell(arguments, timeoutMillis, maxOutputBytes, this);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 } catch (IOException | RuntimeException failure) {
@@ -423,12 +428,14 @@ final class WindowsResearchProcess implements AutoCloseable {
 
         private synchronized void append(MemorySegment bytes, int length) throws IOException {
             if (output.truncated) return;
-            output.append(bytes, length);
+            if (stream == null) output.append(bytes, length);
+            else stream.append(bytes.asSlice(0, length).asByteBuffer());
             notifyAll();
         }
 
         // Leave an incomplete multibyte character in the buffer until the next read or EOF.
         private String next() throws IOException {
+            if (stream != null) return stream.take(completed);
             if (cursor == output.size) return "";
             var bytes = ByteBuffer.wrap(output.buffer, cursor, output.size - cursor);
             var chars = CharBuffer.allocate(bytes.remaining());
@@ -463,7 +470,8 @@ final class WindowsResearchProcess implements AutoCloseable {
             for (;;) {
                 if (cancelled || completed && result == null) throw new IOException(ERROR);
                 String text = next();
-                if (completed) return new Update(text, result.exitCode(), result.timedOut(), output.truncated);
+                if (completed && (stream == null || stream.empty()))
+                    return new Update(text, result.exitCode(), result.timedOut(), output.truncated);
                 long left = until - System.nanoTime();
                 if (!text.isEmpty() || left <= 0) return new Update(text, null, false, output.truncated);
                 TimeUnit.NANOSECONDS.timedWait(this, left);
@@ -487,7 +495,9 @@ final class WindowsResearchProcess implements AutoCloseable {
                 notifyAll();
             }
             input.clear();
-            if (!stopped(worker, 6000) || cleanupFailed) throw new IOException(ERROR);
+            if (!stopped(worker, 6000)) throw new IOException(ERROR);
+            if (stream != null) stream.close();
+            if (cleanupFailed) throw new IOException(ERROR);
             synchronized (WindowsResearchProcess.this) {
                 if (active == this) active = null;
             }

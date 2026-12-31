@@ -158,7 +158,8 @@ class WorkspaceCommandsTest {
             assertFalse(warning.contains("private"));
             String last = call("write_stdin", poll(id));
             assertTrue(last.startsWith("exit=9"));
-            assertFalse(last.contains("remaining"));
+            assertTrue(last.contains("remaining"));
+            assertFalse(last.contains("private"));
             assertTrue(child.closed);
         }
     }

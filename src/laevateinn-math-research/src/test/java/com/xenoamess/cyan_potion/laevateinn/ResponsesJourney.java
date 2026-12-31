@@ -193,7 +193,7 @@ public final class ResponsesJourney implements AutoCloseable {
         var expected = new ArrayList<String>();
         if (!independent) expected.addAll(List.of("apply_patch", "list_files", "read_file", "read_files",
                 "run_shell", "search_files", "write_file", "exec_command", "write_stdin", "stop_command",
-                "run_experiment", "apply_patch_and_check"));
+                "run_experiment", "apply_patch_and_check", "list_commands"));
         if (evidence) expected.add("read_evidence");
         if (citation || evidence && !independent) {
             expected.add("publication_updates");

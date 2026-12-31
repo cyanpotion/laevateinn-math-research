@@ -59,7 +59,8 @@ class CodexCommandHistoryJourneyTest {
             diagnostic = turn(home.resolve("writer"), work, first, model -> {
                 String raw = model.call("run_shell", Map.of("command", "type sample.txt"));
                 // The 48,007- and 64,007-byte responses both exceed the native 0.180.0 tool budget.
-                assertTrue(raw.contains("tokens truncated"));
+                assertFalse(raw.contains("tokens truncated"));
+                assertTrue(raw.startsWith("exit=0\n") && raw.contains("history/commands/step-4/" + first + "/"));
                 String frame = model.call("apply_patch_and_check", Map.of("patch", PATCH));
                 assertTrue(frame.startsWith("patched\n"), frame);
                 frame = frame.substring("patched\n".length());

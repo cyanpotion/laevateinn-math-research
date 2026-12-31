@@ -1,0 +1,189 @@
+package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
+
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexToolBudget;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(60)
+class AuthorCommandStreamsTest {
+    private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
+    private static final String WAIT = WINDOWS ? "set /p response=" : "read response";
+    private static final String THEN = WINDOWS ? "&" : ";";
+    private static final String CAT = WINDOWS ? "type " : "cat ";
+    private final UUID request = UUID.randomUUID();
+    private final String id = UUID.randomUUID().toString();
+    @TempDir Path home;
+    private Path shelf, paper;
+    private ResearchTools tools;
+
+    @BeforeEach void setup() throws IOException {
+        shelf = Files.createDirectory(home.resolve("researches"));
+        paper = home.resolve("research-workspaces/paper-" + id);
+    }
+
+    private PaperWorkspace open() throws Exception {
+        var work = PaperWorkspace.author(home, shelf, id, "v1", "scenario", "", () -> true, null);
+        work.commandHistory(4, request);
+        tools = work.authorTools(false);
+        return work;
+    }
+
+    private static ObjectNode args() { return JsonNodeFactory.instance.objectNode(); }
+
+    private String call(String name, ObjectNode args) throws Exception {
+        return tools.call(UUID.randomUUID().toString(), name, args);
+    }
+
+    private String start(String command, String... paths) throws Exception {
+        var args = args().put("cmd", command).put("yield_time_ms", 0);
+        var outputs = args.putArray("outputs");
+        for (String path : paths) outputs.add(path);
+        String result = call("exec_command", args);
+        assertTrue(result.startsWith("session_id="), result);
+        return result.substring("session_id=".length(), result.indexOf('\n'));
+    }
+
+    private String complete(String session, String input) throws Exception {
+        var body = new StringBuilder();
+        for (;;) {
+            String frame = call("write_stdin", args().put("session_id", session).put("chars", input)
+                    .put("end_input", !input.isEmpty()).put("yield_time_ms", 1000));
+            input = "";
+            if (!frame.startsWith("session_id=")) return frame + body;
+            body.append(frame.substring(frame.indexOf('\n') + 1));
+        }
+    }
+
+    private List<String> history() throws IOException {
+        Path directory = paper.resolve("history/commands/step-4/" + request);
+        try (var files = Files.list(directory)) {
+            return files.map(path -> {
+                try { return Files.readString(path); }
+                catch (IOException failure) { throw new AssertionError(failure); }
+            }).toList();
+        }
+    }
+
+    @Test void onlyConflictingOutputsQueueAndCancellingOneDoesNotTouchItsPeers() throws Exception {
+        try (var ignored = open()) {
+            var definition = tools.definitions().stream().filter(d -> d.name().equals("exec_command"))
+                    .findFirst().orElseThrow().inputSchema();
+            assertEquals("string", definition.at("/properties/outputs/items/type").textValue());
+            String first = start(WAIT, "calculations");
+            String peer = start("echo peer-ready" + THEN + WAIT + THEN + "echo peer-end", "other.txt");
+            String queued = start("echo resumed" + THEN + "echo mark>>runs.txt",
+                    "calculations/record", "runs.txt");
+            String cancelled = start("echo unexpected>>runs.txt", "runs.txt");
+            String read = start(WAIT + THEN + "echo reader");
+            String list = call("list_commands", args());
+            for (var active : List.of(first, peer, read)) assertTrue(list.contains(active + " running"), list);
+            for (var waiting : List.of(queued, cancelled)) assertTrue(list.contains(waiting + " queued"), list);
+            assertFalse(Files.exists(paper.resolve("runs.txt")));
+            assertEquals("stopped", call("stop_command", args().put("session_id", cancelled)));
+            assertEquals("stopped", call("stop_command", args().put("session_id", first)));
+            assertTrue(complete(queued, "").contains("resumed"));
+            assertEquals("mark", Files.readString(paper.resolve("runs.txt")).strip());
+            assertTrue(complete(peer, "input-only\r\n").contains("peer-end"));
+            assertTrue(complete(read, "continue\r\n").contains("reader"));
+            assertFalse(call("list_commands", args()).contains("session_id="));
+            var records = history();
+            assertEquals(3, records.size());
+            assertTrue(records.stream().anyMatch(r -> r.contains("peer-ready") && r.contains("peer-end")
+                    && !r.contains("resumed") && !r.contains("input-only") && !r.contains("reader")));
+        }
+    }
+
+    @Test void badOutputsDoNotRunAndNoPendingWriterStartsAtTeardown() throws Exception {
+        try (var ignored = open()) {
+            for (String path : List.of("", "../other", "/absolute", "a/./b", "a//b", "D:outside")) {
+                var args = args().put("cmd", "echo unexpected>marker");
+                args.putArray("outputs").add(path);
+                assertTrue(call("exec_command", args).contains("参数"));
+            }
+            start(WAIT, "marker");
+            start("echo unexpected>marker", "marker");
+        }
+        assertFalse(Files.exists(paper.resolve("marker")));
+    }
+
+    @Test void longCommandsUseTemporaryScriptsAndKeepTheOriginalExitStatus() throws Exception {
+        try (var ignored = open()) {
+            String source = (WINDOWS ? "rem buffer\r\n" : "# buffer\n").repeat(17000)
+                    + "echo successful" + THEN + (WINDOWS ? "exit /b 17" : "exit 17");
+            String result = call("run_shell", args().put("command", source));
+            assertEquals("exit=17\nsuccessful", result.strip());
+            try (var files = Files.walk(paper)) {
+                assertFalse(files.anyMatch(file -> file.getFileName().toString().startsWith(".research-")));
+            }
+            assertEquals(1, history().size());
+            assertFalse(history().getFirst().contains("buffer"));
+        }
+    }
+
+    @Test void aLatePollCanRecoverAllScreenedBytesAcrossPagesAndRestart() throws Exception {
+        String content = "start\n" + "𝔸".repeat(50001) + "\n" + "密码=hidden\n" + "tail\n";
+        String path;
+        try (var ignored = open()) {
+            Files.writeString(paper.resolve("sample.txt"), content);
+            String session = start(WAIT + THEN + CAT + "sample.txt");
+            String reply = complete(session, "go\r\n");
+            assertTrue(reply.startsWith("exit=0\n"), reply);
+            assertTrue(reply.contains("start") && reply.contains("tail"));
+            assertFalse(reply.contains("hidden"));
+            assertTrue(reply.getBytes(UTF_8).length < CodexToolBudget.TEXT_BYTES);
+            path = reply.substring(reply.indexOf("history/commands/"), reply.indexOf(".txt]") + 4);
+            assertTrue(Files.isRegularFile(paper.resolve(path)));
+            assertTrue(call("run_shell", args().put("command", CAT + "sample.txt")).contains("read_file"));
+        }
+        try (var ignored = open()) {
+            var restored = new StringBuilder();
+            long offset = 0;
+            for (;;) {
+                String page = call("read_file", args().put("path", path).put("offset", offset));
+                int marker = page.lastIndexOf("\n[next offset=");
+                if (marker == -1) {
+                    restored.append(page);
+                    break;
+                }
+                restored.append(page, 0, marker);
+                offset = Long.parseLong(page.substring(marker + "\n[next offset=".length(), page.length() - 1));
+            }
+            var rows = history();
+            assertEquals(2, rows.size());
+            for (String row : rows) {
+                assertEquals(restored.toString(), row);
+                assertTrue(row.startsWith("exit=0\nstart\n" + "𝔸".repeat(50001) + "\n"));
+                assertTrue(row.endsWith("\ntail\n"));
+                assertTrue(row.contains("未回传"));
+                assertFalse(row.contains("hidden"));
+            }
+        }
+    }
+
+    @Test void spillWhileAPollIsBehindPreservesPartialCodePointsAndOrdering() throws Exception {
+        String text = "a".repeat(65535) + "🙂" + "片段".repeat(100000);
+        byte[] bytes = text.getBytes(UTF_8);
+        try (var pipe = new CommandPipe(UTF_8)) {
+            pipe.append(ByteBuffer.wrap(bytes, 0, 65536));
+            pipe.append(ByteBuffer.wrap(bytes, 65536, bytes.length - 65536));
+            var out = new StringBuilder();
+            while (!pipe.empty()) out.append(pipe.take(true));
+            assertEquals(text, out.toString());
+        }
+    }
+}

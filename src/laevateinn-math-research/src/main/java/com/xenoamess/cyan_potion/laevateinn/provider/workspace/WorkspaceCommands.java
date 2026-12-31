@@ -1,68 +1,96 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
-/** One interactive child at a time. The owner serializes calls with worktree access. */
+/** The owner serializes tool calls. Independent author jobs continue between calls. */
 final class WorkspaceCommands implements AutoCloseable {
-    private static final Set<String> START = Set.of("cmd", "yield_time_ms");
+    private static final Set<String> START = Set.of("cmd", "yield_time_ms", "outputs");
     private static final Set<String> INPUT = Set.of("session_id", "chars", "yield_time_ms", "end_input");
     private static final String INVALID = "命令参数不符，未执行。请核对工具定义。";
-    private static final String HIDDEN = "输出可能包含私人信息，未回传。";
     private static final int FIRST_WAIT_MS = 10_000;
     static final int TIMEOUT_MS = 120_000;
     private final WorkspaceSession.Launcher launcher;
     private final BooleanSupplier valid;
-    private final int timeoutMillis;
-    private WorkspaceSession session;
-    private String id;
-    private boolean ended;
-    private boolean withheld;
-    private final StringBuilder pending = new StringBuilder();
+    private final CommandTranscript.Archive archive;
+    private final Map<String, Job> jobs = new LinkedHashMap<>();
 
     WorkspaceCommands(WorkspaceSession.Launcher launcher, BooleanSupplier valid) {
-        this(launcher, valid, TIMEOUT_MS);
+        this(launcher, valid, null);
     }
 
-    WorkspaceCommands(WorkspaceSession.Launcher launcher, BooleanSupplier valid, int timeoutMillis) {
-        this.timeoutMillis = timeoutMillis;
+    WorkspaceCommands(WorkspaceSession.Launcher launcher, BooleanSupplier valid, CommandTranscript.Archive archive) {
         this.launcher = launcher;
         this.valid = valid;
+        this.archive = archive;
     }
 
-    boolean active() { return session != null; }
+    boolean active() { return !jobs.isEmpty(); }
 
     String busy() {
-        return "session_id=" + id + "\n命令占用工作目录。请用 write_stdin 读取至退出，或先用 stop_command 终止。";
+        return "session_id=" + jobs.keySet().iterator().next() + "\n命令占用工作目录。请用 write_stdin 读取至退出，或先用 stop_command 终止。";
     }
 
     /** A trial accepts no input. Yield the same live child to write_stdin if it hasn't exited. */
     String trial(String command) throws IOException, InterruptedException {
-        if (active()) throw new IOException("Command still running");
-        launch(command);
-        session.endInput();
-        ended = true;
-        return read(FIRST_WAIT_MS);
+        return start(new Job("apply_patch_and_check", command, null), FIRST_WAIT_MS);
     }
 
-    private void launch(String command) throws IOException, InterruptedException {
-        id = UUID.randomUUID().toString();
-        session = launcher.start(command, timeoutMillis, ResearchTools.REPLY_BUFFER, valid);
+    String run(String command) throws IOException, InterruptedException {
+        return start(new Job("run_shell", command, null), 1000);
+    }
+
+    private String start(Job job, int millis) throws IOException, InterruptedException {
+        if (active() && (job.outputs == null || jobs.values().stream().anyMatch(other -> other.outputs == null)))
+            return busy(); // No declared outputs means exclusive access, including legacy callers.
+        jobs.put(job.id, job);
+        return poll(job, null, millis);
+    }
+
+    private static List<Path> outputs(JsonNode value) {
+        if (value == null || value.isNull()) return null;
+        if (!value.isArray()) throw new IllegalArgumentException();
+        var targets = new ArrayList<Path>();
+        for (var target : value) {
+            if (!target.isTextual()) throw new IllegalArgumentException();
+            String path = target.textValue().replace('\\', '/');
+            for (var part : path.split("/", -1)) {
+                if (part.isBlank() || part.endsWith(".") || part.endsWith(" ") || part.contains(":")
+                        || part.codePoints().anyMatch(Character::isISOControl))
+                    throw new IllegalArgumentException();
+            }
+            targets.add(Path.of(path));
+        }
+        return targets;
     }
 
     String invoke(String name, JsonNode args) throws IOException, InterruptedException {
+        if (name.equals("list_commands")) {
+            if (!args.isEmpty() || archive == null) return INVALID;
+            schedule();
+            var list = new StringBuilder();
+            for (var job : jobs.values())
+                list.append("session_id=").append(job.id).append(' ').append(job.status()).append('\n');
+            return list.isEmpty() ? "没有活动命令。" : list.toString();
+        }
         boolean start = name.equals("exec_command");
-        if (!start && (session == null || !id.equals(args.path("session_id").textValue())))
-            return "此命令编号在本轮中无效。";
+        String id = args.path("session_id").textValue();
+        Job job = jobs.get(id);
+        if (!start && job == null) return "此命令编号在本轮中无效。";
         if (name.equals("stop_command")) {
             if (args.size() != 1) return INVALID;
-            close();
+            remove(job);
+            schedule();
             return "stopped";
         }
         var wait = args.get("yield_time_ms");
@@ -71,62 +99,139 @@ final class WorkspaceCommands implements AutoCloseable {
         int millis = wait == null || wait.isNull() ? (start ? FIRST_WAIT_MS : 1_000)
                 : (int) Math.min(Integer.MAX_VALUE, wait.longValue());
         if (start) {
-            if (active()) return busy();
             String cmd = args.path("cmd").textValue();
-            if (cmd == null || cmd.isBlank() || cmd.indexOf('\0') >= 0 || args.properties().stream().anyMatch(entry -> !START.contains(entry.getKey())))
-                return INVALID;
-            launch(cmd);
-        } else {
-            String input = args.path("chars").textValue();
-            if (input == null || args.hasNonNull("end_input") && !args.get("end_input").isBoolean()
-                    || args.properties().stream().anyMatch(entry -> !INPUT.contains(entry.getKey()))) return INVALID;
-            boolean end = args.path("end_input").asBoolean(false);
-            if (ended && (!input.isEmpty() || end)) return "标准输入已关闭。请用空串轮询。";
-            if (!input.isEmpty()) session.write(input);
-            if (end) {
-                session.endInput();
-                ended = true;
+            if (cmd == null || cmd.isBlank() || cmd.indexOf('\0') >= 0 || archive == null && args.has("outputs")
+                    || args.properties().stream().anyMatch(entry -> !START.contains(entry.getKey()))) return INVALID;
+            List<Path> targets;
+            try { targets = outputs(args.get("outputs")); }
+            catch (IllegalArgumentException invalid) { return INVALID; }
+            return start(new Job(name, cmd, targets), millis);
+        }
+        if (!name.equals("write_stdin") || !args.path("chars").isTextual()
+                || args.hasNonNull("end_input") && !args.get("end_input").isBoolean()
+                || args.properties().stream().anyMatch(entry -> !INPUT.contains(entry.getKey()))) return INVALID;
+        return poll(job, args, millis);
+    }
+
+    // A queued job cannot pass an earlier writer of an overlapping path, even if that writer
+    // is itself waiting. Polling any job or listing commands also advances the queue.
+    private void schedule() throws InterruptedException {
+        var earlier = new ArrayList<Job>();
+        for (var job : jobs.values()) {
+            if (job.failed || job.child != null && job.child.done()) continue;
+            if (job.child == null && earlier.stream().noneMatch(job::conflicts)) {
+                try {
+                    if (Thread.interrupted()) throw new InterruptedException();
+                    if (!valid.getAsBoolean()) throw new IOException();
+                    job.child = launcher.start(job.command, archive == null ? TIMEOUT_MS : 0,
+                            archive == null ? ResearchTools.REPLY_BUFFER : CommandPipe.STREAM, valid);
+                    job.command = null;
+                } catch (IOException unavailable) {
+                    job.failed = true;
+                    continue;
+                }
             }
+            earlier.add(job);
         }
-        return read(millis);
     }
 
-    private String read(int millis) throws IOException, InterruptedException {
-        var update = session.read(millis);
-        boolean finished = update.exitCode() != null;
-        String header = (finished ? "exit=" + update.exitCode() : "session_id=" + id)
-                + (update.timedOut() ? " timeout" : "") + (update.truncated() ? " truncated" : "");
-        String body = lines(update.output(), finished && !update.truncated());
-        if (finished) close();
-        return header + "\n" + body;
-    }
-
-    // A read can split a path or a credential. Screen whole lines and never release a truncated tail.
-    private String lines(String chunk, boolean finalFrame) {
-        if (withheld) return HIDDEN;
-        int end = finalFrame ? chunk.length() : chunk.lastIndexOf('\n') + 1;
-        if (!finalFrame && end == 0) {
-            pending.append(chunk);
-            return "";
-        }
-        String text = pending.append(chunk, 0, end).toString();
-        pending.setLength(0);
-        pending.append(chunk, end, chunk.length());
+    private String poll(Job job, JsonNode args, int millis) throws IOException, InterruptedException {
         try {
-            OutboundMaterial.check(text, false);
-            return text;
-        } catch (IOException sensitive) {
-            withheld = true;
-            return HIDDEN;
+            schedule();
+            if (job.failed) throw new IOException();
+            if (job.child == null)
+                return "session_id=" + job.id + "\nqueued\n输出路径占用，尚未执行或接收输入。请轮询或用 stop_command 取消。";
+            if (args != null) {
+                String input = args.path("chars").textValue();
+                boolean end = args.path("end_input").asBoolean(false);
+                if (job.ended && (!input.isEmpty() || end)) return "标准输入已关闭。请用空串轮询。";
+                if (!input.isEmpty()) job.child.write(input);
+                if (end) job.endInput();
+            } else if (!job.tool.equals("exec_command")) job.endInput();
+            String reply = job.read(millis);
+            if (job.finished) {
+                remove(job);
+                schedule();
+            }
+            return reply;
+        } catch (IOException | InterruptedException failure) {
+            if (jobs.containsKey(job.id)) {
+                try { remove(job); }
+                catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+            }
+            throw failure;
         }
+    }
+
+    private void remove(Job job) throws IOException {
+        try (var ignored = job.transcript) {
+            if (job.child != null) job.child.close();
+        }
+        jobs.remove(job.id);
     }
 
     @Override public void close() throws IOException {
-        if (session == null) return;
-        session.close();
-        session = null;
-        id = null;
-        withheld = ended = false;
-        pending.setLength(0);
+        IOException failure = null;
+        for (var job : List.copyOf(jobs.values())) {
+            try { remove(job); }
+            catch (IOException problem) {
+                if (failure == null) failure = problem;
+                else failure.addSuppressed(problem);
+            }
+        }
+        if (failure != null) throw failure;
+    }
+
+    private final class Job {
+        private final String id = UUID.randomUUID().toString();
+        private final String tool;
+        private final List<Path> outputs;
+        private final CommandTranscript transcript = new CommandTranscript(archive != null);
+        private WorkspaceSession child;
+        private String command;
+        private boolean ended, finished, failed;
+
+        Job(String tool, String command, List<Path> outputs) {
+            this.tool = tool;
+            this.command = command;
+            this.outputs = outputs;
+        }
+
+        private boolean conflicts(Job other) {
+            if (outputs == null || other.outputs == null) return true;
+            for (Path target : outputs)
+                for (Path taken : other.outputs)
+                    if (target.startsWith(taken) || taken.startsWith(target)) return true;
+            return false;
+        }
+
+        String status() {
+            if (failed) return "failed";
+            if (child == null) return "queued";
+            return child.done() ? "finished" : "running";
+        }
+
+        void endInput() throws IOException {
+            child.endInput();
+            ended = true;
+        }
+
+        String read(int millis) throws IOException, InterruptedException {
+            boolean single = tool.equals("run_shell");
+            var frame = new StringBuilder();
+            for (;;) {
+                var update = child.read(millis);
+                finished = update.exitCode() != null;
+                String body = transcript.append(update.output(), finished && !update.truncated());
+                if (!single && !transcript.large()) frame.append(body);
+                String flags = (update.timedOut() ? " timeout" : "") + (update.truncated() ? " truncated" : "");
+                if (finished) {
+                    String header = "exit=" + update.exitCode() + flags + "\n";
+                    return transcript.finish(archive, tool, header, frame.toString(), single);
+                }
+                if (!single && (archive == null || !child.done()))
+                    return "session_id=" + id + flags + "\n" + (transcript.large() ? body : frame);
+            }
+        }
     }
 }

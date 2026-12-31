@@ -63,8 +63,6 @@ public final class PaperWorkspace implements AutoCloseable {
     private ProofActivity activity;
     private String commandArchive;
     private String experimentArchive;
-    private String commandTool;
-    private final StringBuilder commandOutput = new StringBuilder();
     private final List<ProofExperiment> experiments = new ArrayList<>();
 
     /** Only explicit experiments captured during this live proof turn can reach the independent reviewer. */
@@ -106,34 +104,28 @@ public final class PaperWorkspace implements AutoCloseable {
         }
     }
 
-    // Never collect arguments, session IDs or stdin. A poll only contributes its screened output.
-    private void recordCommand(String tool, String reply) {
-        String frame = reply.startsWith(LEAN_WARNING) ? reply.substring(LEAN_WARNING.length()) : reply;
-        if (!tool.equals("write_stdin")) {
-            commandOutput.setLength(0);
-            commandTool = tool;
-        }
-        if (commandTool == null) return;
-        int newline = frame.indexOf('\n');
-        if (newline >= 0 && frame.startsWith("session_id=")) {
-            commandOutput.append(frame, newline + 1, frame.length());
-            return;
-        }
-        if (commands != null && commands.active()) return; // Invalid poll, child still running.
+    // Only the job's screened output is retained. Never archive stdin, arguments or a session ID.
+    private String recordCommand(String tool, String header, CommandTranscript output) throws IOException {
+        if (commandArchive == null && !output.large()) return null;
+        String name = System.currentTimeMillis() + "-" + tool + "-" + UUID.randomUUID() + ".txt";
+        String directory = commandArchive == null ? "history/commands/" : commandArchive;
         try {
-            if (newline < 0 || !frame.startsWith("exit=")) return;
-            String text = frame.substring(0, newline + 1) + commandOutput.append(frame, newline + 1, frame.length());
-            if (!shareable(text)) return;
-            String name = commandArchive + System.currentTimeMillis() + "-" + commandTool + "-" + UUID.randomUUID() + ".txt";
-            Path path = file(name, true);
-            check();
-            Files.writeString(path, text, UTF_8, CREATE_NEW, NOFOLLOW_LINKS);
-        } catch (IOException | InvalidPathException unavailable) {
-            // The child has already run. Preserve its actual reply even if local history is unavailable.
-        } finally {
-            commandOutput.setLength(0);
-            commandTool = null;
+            return saveCommand(directory + name, header, output);
+        } catch (IOException unavailable) {
+            if (!output.large()) throw unavailable;
+            // Preserve long output even if this turn's history directory was moved or blocked.
+            return saveCommand(name, header, output);
         }
+    }
+
+    private String saveCommand(String name, String header, CommandTranscript output) throws IOException {
+        Path path = file(name, true);
+        check();
+        try (var sink = Files.newOutputStream(path, CREATE_NEW, NOFOLLOW_LINKS)) {
+            sink.write(header.getBytes(UTF_8));
+            output.copyTo(sink);
+        }
+        return name;
     }
 
     public void onProofActivity(java.util.function.Consumer<String> display) {
@@ -190,7 +182,7 @@ public final class PaperWorkspace implements AutoCloseable {
                 var work = new PaperWorkspace(directory.root(), leanLock, valid,
                         command -> processes.run(command, ResearchTools.REPLY_BUFFER, valid),
                         () -> { try (directory) { processes.close(); } });
-                work.commands = new WorkspaceCommands(processes.launcher(), valid, 0);
+                work.commands = new WorkspaceCommands(processes.launcher(), valid, work::recordCommand);
                 work.persistent = true;
                 work.online = true;
                 work.prepared = true;
@@ -331,7 +323,11 @@ public final class PaperWorkspace implements AutoCloseable {
         var required = schema.putArray("required");
         for (var key : fields) {
             required.add(key);
-            if (key.equals("end_input")) {
+            if (key.equals("outputs")) {
+                var outputs = properties.putObject(key);
+                outputs.putArray("type").add("array").add("null");
+                outputs.putObject("items").put("type", "string");
+            } else if (key.equals("end_input")) {
                 properties.putObject(key).putArray("type").add("boolean").add("null");
             } else if (key.equals("offset") || key.equals("length") || key.equals("yield_time_ms")) {
                 // Strict Responses schemas express optional values as required but nullable.
@@ -398,9 +394,16 @@ public final class PaperWorkspace implements AutoCloseable {
         if (commands != null) {
             definitions.add(define("exec_command", "Run an interactive command in the paper workspace via "
                     + (WINDOWS ? "cmd.exe" : "/bin/sh") + " (pipes, no PTY)." + access + " Returns complete lines. "
-                    + "If session_id is returned, use write_stdin until exit or stop_command before other operations. "
+                    + (persistent ? "Set outputs to [] for read-only work or all relative files/directories this job "
+                    + "may modify. Independent jobs run concurrently. Overlapping outputs queue. Use null for "
+                    + "exclusive access if writes are unknown. Use list_commands to see active sessions. "
+                    + "Long Windows commands run as scripts. Read long results from the returned file with read_file. "
+                    : "")
+                    + "If session_id is returned, use write_stdin until exit or stop_command before file operations. "
                     + "The process lasts at most this turn. Pass null for default wait.",
-                    "cmd", "yield_time_ms"));
+                    persistent ? new String[]{"cmd", "yield_time_ms", "outputs"} : new String[]{"cmd", "yield_time_ms"}));
+            if (persistent) definitions.add(define("list_commands", "List session IDs and command status without "
+                    + "sending input or consuming output. Poll a queued session with write_stdin and empty chars."));
             definitions.add(define("write_stdin", "Send UTF-8 chars including any newline. Empty chars polls. "
                     + "Set end_input=true for EOF, otherwise false or null. Returns new complete lines, "
                     + "including the final partial line at exit. Use null for default wait.",
@@ -453,10 +456,10 @@ public final class PaperWorkspace implements AutoCloseable {
     private synchronized String invoke(String name, JsonNode args) throws IOException, InterruptedException {
         check();
         boolean interactive = commands != null && switch (name) {
-            case "exec_command", "write_stdin", "stop_command" -> true;
+            case "exec_command", "write_stdin", "stop_command", "list_commands" -> true;
             default -> false;
         };
-        if (commands != null && commands.active() && (!interactive || name.equals("exec_command")))
+        if (commands != null && commands.active() && !interactive)
             return commands.busy();
         // Never ignore options that could change the intent of an edit or command, such as a dry run.
         if (name.equals("write_file") && !onlyTextFields(args, "path", "content"))
@@ -481,12 +484,18 @@ public final class PaperWorkspace implements AutoCloseable {
                 case "search_files" -> ResearchFiles.search(root, field(args, "literal"), integer(args, "offset", 0));
                 case "apply_patch", PATCH_AND_CHECK -> patch(field(args, "patch"));
                 case "write_file" -> writeProposal(field(args, "path"), field(args, "content"), "saved");
-                case "run_shell" -> command(field(args, "command"));
+                case "run_shell" -> {
+                    String cmd = field(args, "command");
+                    if (!persistent) yield command(cmd);
+                    if (cmd.isBlank() || cmd.indexOf('\0') >= 0) throw new IOException();
+                    prepare();
+                    yield withLeanWarning(commands.run(cmd));
+                }
                 case EXPERIMENT -> {
                     experiment = experiment(field(args, "command"), field(args, "source_path"));
                     yield withLeanWarning(experiment.result());
                 }
-                case "exec_command", "write_stdin", "stop_command" -> {
+                case "exec_command", "write_stdin", "stop_command", "list_commands" -> {
                     if (!interactive) throw new IOException();
                     if (name.equals("exec_command") && !commands.active()) prepare();
                     yield commands.invoke(name, args);
@@ -512,7 +521,7 @@ public final class PaperWorkspace implements AutoCloseable {
             }
             throw interrupted;
         } catch (IOException | InvalidPathException denied) {
-            if (commands != null && (interactive || patched)) commands.close();
+            if (commands != null && patched) commands.close();
             result = name.equals(EXPERIMENT) ? "实验未登记，未回传结果。请核对匿名要求、源码路径及变动、命令是否完成和输出是否完整。"
                     : interactive || patched || name.equals("run_shell") ? "命令无法运行。请检查工作目录、命令和参数，不能视为编译成功。"
                     : trial ? "未应用补丁，未试编。请只提供 patch 参数，检查各文件的路径、补丁格式与唯一上下文。"
@@ -521,8 +530,6 @@ public final class PaperWorkspace implements AutoCloseable {
         }
         String response = shareable(result) ? result : WITHHELD;
         check();
-        if (commandArchive != null && (interactive || patched || name.equals("run_shell")))
-            recordCommand(name, response);
         if (activity != null) activity.returned();
         if (experiment != null) {
             check();

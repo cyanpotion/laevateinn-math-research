@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -20,6 +22,7 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
     private final boolean hasDeadline;
     private final long deadline;
     private final LinuxResearchProcess.Capture capture = new LinuxResearchProcess.Capture();
+    private final CommandPipe stream;
     private final WorkspaceInput input = new WorkspaceInput();
     private final Thread reader, writer, supervisor;
     private volatile boolean closed, failed, stopping, finished;
@@ -36,6 +39,7 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
         this.valid = valid;
         this.stopper = stopper;
         this.unavailable = unavailable;
+        stream = maxOutputBytes == CommandPipe.STREAM ? new CommandPipe(StandardCharsets.UTF_8) : null;
         hasDeadline = timeoutMillis > 0;
         deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         // A pipe read and a full stdin write may both block in the OS. Keep the supervisor independent.
@@ -65,8 +69,21 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
     }
 
     private void receive(int limit) {
-        try (var stream = child.getInputStream()) {
-            capture.read(stream, limit);
+        try (var source = child.getInputStream()) {
+            if (stream == null) capture.read(source, limit);
+            else if (source.read() == 1) {
+                synchronized (capture) {
+                    capture.ready = true;
+                    capture.notifyAll();
+                }
+                byte[] buffer = new byte[8192];
+                for (int n; (n = source.read(buffer)) >= 0;) {
+                    synchronized (capture) {
+                        stream.append(ByteBuffer.wrap(buffer, 0, n));
+                        capture.notifyAll();
+                    }
+                }
+            }
             if (!capture.ready && !stopping) failed = true;
         } catch (IOException lost) {
             if (!stopping) failed = true;
@@ -165,8 +182,9 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
         synchronized (capture) {
             while (true) {
                 if (closed || failed) throw new IOException(unavailable);
-                String text = capture.take(finished || capture.truncated);
-                if (finished) return new Update(text, exit, timedOut, capture.truncated);
+                String text = stream == null ? capture.take(finished || capture.truncated) : stream.take(finished);
+                if (finished && (stream == null || stream.empty()))
+                    return new Update(text, exit, timedOut, capture.truncated);
                 long left = end - System.nanoTime();
                 if (!text.isEmpty() || left <= 0) return new Update(text, null, false, capture.truncated);
                 TimeUnit.NANOSECONDS.timedWait(capture, left);
@@ -193,6 +211,7 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
             }
             if (supervisor.isAlive() || child.isAlive() || reader.isAlive() || writer.isAlive())
                 throw new IOException(unavailable);
+            if (stream != null) stream.close();
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }

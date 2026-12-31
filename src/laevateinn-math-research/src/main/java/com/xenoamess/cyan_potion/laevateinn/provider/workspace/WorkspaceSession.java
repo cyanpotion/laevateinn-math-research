@@ -21,6 +21,19 @@ interface WorkspaceSession extends AutoCloseable {
     void endInput() throws IOException;
     Update read(int waitMillis) throws IOException, InterruptedException;
     boolean done();
+
+    /** A cleanup failure must not strand any of the other process trees. */
+    static void closeAll(Iterable<? extends WorkspaceSession> children) throws IOException {
+        IOException failure = null;
+        for (var child : children) {
+            try { child.close(); }
+            catch (IOException problem) {
+                if (failure == null) failure = problem;
+                else failure.addSuppressed(problem);
+            }
+        }
+        if (failure != null) throw failure;
+    }
     /** Stop the isolated process tree and wait for cleanup before releasing its workspace. */
     @Override void close() throws IOException;
 }
