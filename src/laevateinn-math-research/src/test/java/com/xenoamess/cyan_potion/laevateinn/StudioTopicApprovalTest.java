@@ -94,6 +94,7 @@ final class StudioTopicApprovalTest {
             }
             form.accept().accept(" １０１ \r\n" + focus);
             var preview = prompts.remove();
+            assertTrue(preview.title().contains("选题方向、目标张数 · "), preview.title());
             var input = JSON.readTree(preview.text().lines().toList().getLast());
             assertEquals(101, input.required("count").intValue());
             assertEquals(pool.focus(focus), input.required("focus").textValue());

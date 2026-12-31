@@ -43,7 +43,7 @@ final class StudioConsent {
     void request(ResearchSession s, Dialog dialog, String scope, String dialogTitle, String payload, ResearchSession.Edit onApproved)
             throws IOException {
         String key = scopeKey(s.screen, scope);
-        String title = "topics".equals(key) ? "选题方向、各领域目标数 · " + dialogTitle
+        String title = "topics".equals(key) ? "选题方向、目标张数 · " + dialogTitle
                 : s.run == null ? dialogTitle : "第 " + s.run.step() + " 步 · " + dialogTitle;
         request(() -> StudioAccounts.approvalBlock(s.advisor, false).isEmpty() ? s.advisor.profiles() : List.of(),
                 dialog, s.review("改用新账号", true), text -> s.message = text, key, title, payload, onApproved);
