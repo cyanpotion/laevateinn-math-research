@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -20,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -42,6 +44,100 @@ final class CodexResearchToolsTest {
                 {"type":"object","properties":{"number":{"type":"integer"}},"required":["number"],"additionalProperties":false}
                 """);
         return new ResearchTools(List.of(new ResearchTools.Definition("fixture_prefix", "Test prefix", schema)), handler);
+    }
+
+    private static final long FORTY_MINUTES = Duration.ofMinutes(40).toNanos();
+    private static final String PROOF_TEXT = "  证明进度 𝔸\r\n  line two\n";
+
+    private static ResearchTools proofGrant(ResearchTools.Handler handler) throws IOException {
+        var fixture = grant(handler).definitions().getFirst();
+        var check = new ResearchTools.Definition("apply_patch_and_check", "Test Lean check", fixture.inputSchema());
+        return new ResearchTools(List.of(fixture, check), handler, true);
+    }
+
+    private static JsonNode reply(CodexResearchTools tools, CodexStdio rpc, CodexAppServerTest.FakeProcess wire,
+                                  String turn, int id) throws IOException {
+        var request = (ObjectNode) JSON.readTree(CALL);
+        request.put("id", id);
+        request.withObject("/params").put("turnId", turn).put("callId", "call_" + id);
+        assertEquals(CodexResearchTools.Reply.HANDLED,
+                tools.reply(rpc, request, System.nanoTime() + WAIT.toNanos(), () -> true));
+        return wire.reply(Integer.toString(id)).required("result");
+    }
+
+    private static void assertProofReply(JsonNode result, String original, boolean reminder) {
+        assertTrue(result.required("success").booleanValue());
+        var parts = result.required("contentItems");
+        assertEquals(reminder ? 2 : 1, parts.size());
+        assertEquals("inputText", parts.at("/0/type").textValue());
+        assertEquals(original, parts.at("/0/text").textValue());
+        if (reminder) {
+            assertEquals("inputText", parts.at("/1/type").textValue());
+            String text = parts.at("/1/text").asText();
+            assertTrue(text.contains("INCOMPLETE"));
+            assertTrue(text.contains("lean/claims.json"));
+        }
+    }
+
+    @Test void proofReminderUsesToolReturnTimeOncePerTurnAndRestartsAtBind() throws Exception {
+        var now = new AtomicLong(Duration.ofHours(2).toNanos());
+        var first = proofGrant((_, _) -> {
+            now.incrementAndGet();
+            return PROOF_TEXT;
+        });
+        var tools = new CodexResearchTools(first, now::get);
+        var wire = new CodexAppServerTest.FakeProcess();
+        try (var rpc = new CodexStdio(wire)) {
+            rpc.enableResearchTools(tools);
+            // The second call crosses the boundary while the handler is running.
+            now.addAndGet(FORTY_MINUTES - 2);
+            assertProofReply(reply(tools, rpc, wire, "A", 1), PROOF_TEXT, false);
+            assertProofReply(reply(tools, rpc, wire, "A", 2), PROOF_TEXT, true);
+            now.addAndGet(FORTY_MINUTES);
+            assertProofReply(reply(tools, rpc, wire, "A", 3), PROOF_TEXT, false);
+
+            tools.release();
+            now.addAndGet(FORTY_MINUTES);
+            tools.bind(proofGrant((_, _) -> "next turn"));
+            assertProofReply(reply(tools, rpc, wire, "B", 4), "next turn", false);
+            now.addAndGet(FORTY_MINUTES + 1);
+            assertProofReply(reply(tools, rpc, wire, "B", 5), "next turn", true);
+        }
+    }
+
+    @Test void failedToolDoesNotSendOrConsumeTheProofReminder() throws Exception {
+        var now = new AtomicLong();
+        var calls = new AtomicInteger();
+        var tools = new CodexResearchTools(proofGrant((_, _) -> {
+            if (calls.incrementAndGet() == 1) throw new IOException("Unavailable");
+            return PROOF_TEXT;
+        }), now::get);
+        var wire = new CodexAppServerTest.FakeProcess();
+        try (var rpc = new CodexStdio(wire)) {
+            rpc.enableResearchTools(tools);
+            now.addAndGet(FORTY_MINUTES + 1);
+            var failure = reply(tools, rpc, wire, "A", 1);
+            assertFalse(failure.required("success").booleanValue());
+            assertEquals(0, failure.path("contentItems").size());
+            assertFalse(failure.toString().contains("INCOMPLETE"));
+            assertProofReply(reply(tools, rpc, wire, "A", 2), PROOF_TEXT, true);
+        }
+    }
+
+    @Test void proofReminderRequiresBothInventoryAndCombinedLeanCheck() throws Exception {
+        ResearchTools.Handler handler = (_, _) -> PROOF_TEXT;
+        var inventoryOnly = new ResearchTools(grant(handler).definitions(), handler, true);
+        var checkOnly = new ResearchTools(proofGrant(handler).definitions(), handler, false);
+        for (var grant : List.of(inventoryOnly, checkOnly)) {
+            var now = new AtomicLong();
+            var tools = new CodexResearchTools(grant, now::get);
+            var wire = new CodexAppServerTest.FakeProcess();
+            try (var rpc = new CodexStdio(wire)) {
+                rpc.enableResearchTools(tools);
+                now.addAndGet(FORTY_MINUTES + 1);
+                assertProofReply(reply(tools, rpc, wire, "A", 1), PROOF_TEXT, false);
+            }
+        }
     }
 
     @Test void oversizedPagesNeverSkipTheUnreadMiddleOrFollowAnEmbeddedOffset() {

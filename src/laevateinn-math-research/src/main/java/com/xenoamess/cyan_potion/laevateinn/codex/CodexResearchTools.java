@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 /** Thread-wide definitions, with a separate workspace grant for each authorized coordinator turn. */
@@ -28,15 +29,32 @@ final class CodexResearchTools {
     private final List<ResearchTools.Definition> definitions;
     private final boolean proofInventory;
     private final boolean chatAttachments;
+    private static final long CHECKPOINT_AFTER = TimeUnit.MINUTES.toNanos(40);
+    private static final String CHECKPOINT = """
+            本轮交接提醒。请先结束当前小段，核对试编结果，保存并同步 lean/Challenge.lean、lean/Solution.lean 和
+            lean/claims.json。不要再开大段推导。若还有未证结论，按本轮格式交 INCOMPLETE，data 用 {"claims":[]}，
+            写清具体缺口和下一轮续写位置。仅在全文证明和清单都已完成时交 COMPLETE。""";
+    private final LongSupplier nanoTime;
+    private final boolean proofSources;
+    private long turnStart;
+    private boolean reminded;
     private ResearchTools grant;
     private volatile boolean cancelled;
     private FutureTask<ResearchTools.Output> running;
 
     CodexResearchTools(ResearchTools grant) {
+        this(grant, System::nanoTime);
+    }
+
+    CodexResearchTools(ResearchTools grant, LongSupplier nanoTime) {
+        this.nanoTime = nanoTime;
         this.grant = Objects.requireNonNull(grant);
         definitions = grant.definitions();
         proofInventory = grant.proofInventory();
         chatAttachments = grant.chatAttachments();
+        // Steps 5 and 6 also have large inventories. Only the step 4 writer has the trial tool.
+        proofSources = proofInventory && definitions.stream().anyMatch(d -> d.name().equals("apply_patch_and_check"));
+        turnStart = nanoTime.getAsLong();
     }
 
     boolean proofInventory() { return proofInventory; }
@@ -56,6 +74,8 @@ final class CodexResearchTools {
                 || proofInventory != next.proofInventory()
                 || !definitions.equals(next.definitions())) throw new IOException("Workspace grant changed");
         grant = next;
+        turnStart = nanoTime.getAsLong();
+        reminded = false;
     }
 
     synchronized void release() { grant = null; }
@@ -188,6 +208,7 @@ final class CodexResearchTools {
         }
         Map<String, ?> result;
         String returned = null;
+        boolean checkpoint = false;
         try {
             var output = job.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             if (output == null) return Reply.PAUSED;
@@ -199,6 +220,9 @@ final class CodexResearchTools {
                 if (!chatAttachments) throw new IOException("Unexpected research image");
                 parts.add(Map.of("type", "inputImage", "imageUrl", inlineImage(image)));
             }
+            // Keep file ranges, JSON and command receipts verbatim. No extra request or hard deadline.
+            checkpoint = proofSources && !reminded && nanoTime.getAsLong() - turnStart >= CHECKPOINT_AFTER;
+            if (checkpoint) parts.add(Map.of("type", "inputText", "text", CHECKPOINT));
             result = Map.of("success", true, "contentItems", parts);
         } catch (CancellationException stopped) {
             // A live turn/interrupt still needs its terminal event. A lost pipe cannot confirm this call.
@@ -229,7 +253,13 @@ final class CodexResearchTools {
         // The tool may already have saved a command receipt. Either RPC result would start more work.
         if (!cancelled && !mayContinue(continuation)) return Reply.PAUSED;
         if (cancelled) rpc.requireConnected();
-        else rpc.send(Map.of("id", id, "result", result), deadline);
+        else {
+            rpc.send(Map.of("id", id, "result", result), deadline);
+            if (checkpoint) {
+                reminded = true;
+                if (activity != null) activity.accept("工作区", "已提醒主笔同步证明和清单，写明下一处续写位置");
+            }
+        }
         return Reply.HANDLED;
     }
 }

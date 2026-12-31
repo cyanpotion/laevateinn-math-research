@@ -186,6 +186,8 @@ final class ProofStageSourcesTest {
         assertTrue(format.contains("research_tools.run_shell") && format.contains("lean lean/Solution.lean"));
         assertTrue(format.contains("INCOMPLETE") && format.contains("gaps") && format.contains("续写位置"));
         assertTrue(format.contains("同一轮可以反复调用工具") && format.contains("接着处理下一个未证结论"));
+        assertTrue(format.contains("另附本轮交接提醒且仍有未证结论")
+                && format.contains("同步到题面、解答和清单，再交 INCOMPLETE"));
         assertFalse(format.contains("及时交 INCOMPLETE"));
         assertTrue(format.contains("{\"claims\":[]}") && format.contains("全文的非空 claims"));
         assertTrue(format.contains("全文全部结论") && format.contains("才标 COMPLETE"));
