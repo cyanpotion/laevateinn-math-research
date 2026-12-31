@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src http://127.0.0.1:49328/orcid/complete; script-src 'sha256-MDVQ9Y5I14pdJYKYC4b8RAky4PgE/JQfMsuO6nkNUhY='; style-src 'sha256-8m9pdUC2qV0eo6ZCw6WOm6Y/+MzVZeHBltjslQrpiiM='">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ORCID 授权 · ORCID authorization</title>
+  <script>
+    "use strict";
+    function readCallback() {
+      const { hash, search, origin, pathname, protocol } = location;
+      history.replaceState(null, "", origin + pathname);
+      if (protocol !== "https:" || window.top !== window) return null;
+
+      const fragment = new URLSearchParams(hash.slice(1));
+      const query = new URLSearchParams(search);
+      const states = [...fragment.getAll("state"), ...query.getAll("state")];
+      const errors = [...fragment.getAll("error"), ...query.getAll("error")];
+      const tokens = fragment.getAll("id_token");
+      if (states.length !== 1 || !/^[A-Za-z0-9_-]+$/.test(states[0]) || query.has("id_token")) return null;
+
+      // Construct a fresh form. Never relay the original parameters or inspect identity claims.
+      const state = states[0];
+      if (errors.length) {
+        if (errors.length !== 1 || errors[0] !== "access_denied" || tokens.length) return null;
+        return new URLSearchParams({ state, error: "access_denied" });
+      }
+      if (query.has("state") || tokens.length !== 1 ||
+          !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(tokens[0])) return null;
+      return new URLSearchParams({ state, id_token: tokens[0] });
+    }
+
+    async function complete() {
+      const page = document.documentElement.dataset;
+      let body;
+      try {
+        body = readCallback();
+      } catch {
+        // Do not send anything if the browser could not remove the callback URL.
+      }
+      if (!body) {
+        page.result = "invalid";
+        return;
+      }
+      page.result = "waiting";
+      const denied = body.has("error");
+      try {
+        const response = await fetch("http://127.0.0.1:49328/orcid/complete", {
+          method: "POST",
+          mode: "cors",
+          targetAddressSpace: "loopback",
+          credentials: "omit",
+          redirect: "error",
+          cache: "no-store",
+          referrerPolicy: "no-referrer",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: body.toString()
+        });
+        page.result = response.status === 200 ? (denied ? "denied" : "received") : "rejected";
+      } catch {
+        page.result = "offline";
+      }
+    }
+    complete();
+  </script>
+  <style>
+    :root { font: 100%/1.6 system-ui, sans-serif; color: #183d37; background: #f6f4eb; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
+    main { width: min(30rem, 82vw); padding: 2.5rem 0; border-top: .25rem solid #32755e; }
+    header { font-weight: 650; letter-spacing: .04em; color: #37695a; }
+    h1 { font-size: clamp(1.4rem, 5vw, 2rem); line-height: 1.35; margin: 1.25rem 0 .6rem; }
+    p { margin: .4rem 0; }
+    [lang="en"] { color: #4d625c; margin-top: 1.25rem; }
+    section { display: none; }
+    [data-result="waiting"] #waiting, [data-result="received"] #received,
+    [data-result="denied"] #denied, [data-result="invalid"] #invalid,
+    [data-result="rejected"] #rejected, [data-result="offline"] #offline { display: block; }
+    [data-result="invalid"] main, [data-result="offline"] main, [data-result="rejected"] main {
+      border-color: #ac5126;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>ORCID · Lævateinn</header>
+    <div role="status" aria-live="polite" aria-atomic="true">
+      <section id="waiting">
+        <h1>正在连接本机游戏</h1>
+        <p>若浏览器询问，请允许此页面访问本地网络。</p>
+        <p lang="en">Connecting to the game on this device. Allow local network access if prompted.</p>
+      </section>
+      <section id="received">
+        <h1>游戏已收到授权结果</h1>
+        <p>请关闭此页，回到游戏查看验证结果。</p>
+        <p lang="en">The game received the ORCID response. Close this tab and check the verification result in the game.</p>
+      </section>
+      <section id="denied">
+        <h1>已取消授权</h1>
+        <p>游戏已收到取消通知。可以关闭此页，回到游戏。</p>
+        <p lang="en">Authorization canceled. The game has been notified. You can close this tab and return to the game.</p>
+      </section>
+      <section id="invalid">
+        <h1>无法读取授权结果</h1>
+        <p>请关闭此页，回到游戏重新发起 ORCID 授权。</p>
+        <p lang="en">The ORCID response is missing or invalid. Close this tab and start again from the game.</p>
+      </section>
+      <section id="rejected">
+        <h1>游戏未接受此次授权结果</h1>
+        <p>请关闭此页，回到游戏查看提示。</p>
+        <p lang="en">The game did not accept the response. Close this tab and check the message in the game.</p>
+      </section>
+      <section id="offline">
+        <h1>未能确认游戏是否收到结果</h1>
+        <p>请回到游戏查看。若仍在等待，请允许本地网络访问，再从游戏重新发起授权。</p>
+        <p lang="en">Delivery could not be confirmed. Check the game first. If it is still waiting, allow local network access and restart authorization from the game.</p>
+      </section>
+    </div>
+    <noscript>请启用 JavaScript 后从游戏重试。<span lang="en">Enable JavaScript and try again from the game.</span></noscript>
+  </main>
+</body>
+</html>
