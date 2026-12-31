@@ -89,14 +89,14 @@ Windows 和 Linux 共用 71 份素材。用解压工具打开 `app/laevateinn.ja
 | `art/draw-pools/RA.png` | [math.RA](characters/RA.md) | `a4a7be635` | `5b8d1dfd1224f81002d1c559307681dc2436b85845bb4a26b05151ceb3ce9e4b` |
 | `art/draw-pools/RT.png` | [math.RT](characters/RT.md) | `a4a7be635` | `32c014a99e29160b2b650e2d619ce3ce57eed7f4d591a71824b0722fe2cd7c4e` |
 | `art/draw-pools/scenes/ALGEBRA.png` | [ALGEBRA](draw-pool-art.md#场景制作记录) | `d75891959` | `cd7bae945af3a973f55632e0286ecace21bd13e0863fcd8897d9a31fb6896e21` |
-| `art/draw-pools/scenes/ANALYSIS.png` | [ANALYSIS](draw-pool-art.md#场景制作记录) | `d75891959` | `cd8d0e07e220ece306b2db92147a582f3432840c0e368cf402842c71dffa9ff3` |
+| `art/draw-pools/scenes/ANALYSIS.png` | [ANALYSIS](draw-pool-art.md#场景制作记录) | `6215f3c90` | `87e18df3ba7f1b5f2bbcf2ac5427e1801ec2e1512f5d59ab6957d73c8335a259` |
 | `art/draw-pools/scenes/APPLIED.png` | [APPLIED](draw-pool-art.md#场景制作记录) | `d75891959` | `b51e07a613fd0c851c7f912bda7afe56129db6038f3e320dabce219583d9cf9c` |
 | `art/draw-pools/scenes/DISCRETE.png` | [DISCRETE](draw-pool-art.md#场景制作记录) | `d75891959` | `6845f9725d07fc0074cb4924c3efdba760000c6ced442fd11452b2adb5f1086b` |
 | `art/draw-pools/scenes/GEOMETRY.png` | [GEOMETRY](draw-pool-art.md#场景制作记录) | `d75891959` | `a45c818a848ce0ca9561b6bc888f39dc63f01911616ffe5e1a85ae7f0eb739af` |
 | `art/draw-pools/scenes/LOGIC.png` | [LOGIC](draw-pool-art.md#场景制作记录) | `d75891959` | `9f940ce9f9296591b42aa6b93e894a6981a7920e6f8362373f1dd0ffdfb649cd` |
 | `art/draw-pools/scenes/MIXED.png` | [MIXED](draw-pool-art.md#场景制作记录) | `d75891959` | `0463bb8ae3efb7385480b0c4c81e34c544aafc323cbd95d95df1336168f0398b` |
 | `art/draw-pools/scenes/NUMBER.png` | [NUMBER](draw-pool-art.md#场景制作记录) | `d75891959` | `ac9c511b96bf90e8ffef94a789a044420caf157f060a1fc0a77d7de311887fb4` |
-| `art/draw-pools/scenes/PROBABILITY.png` | [PROBABILITY](draw-pool-art.md#场景制作记录) | `d75891959` | `012604a193c019eefdd39dd15dbf2bb9135c641da88f01d33eb409b630be6b22` |
+| `art/draw-pools/scenes/PROBABILITY.png` | [PROBABILITY](draw-pool-art.md#场景制作记录) | `6215f3c90` | `02c18bcc57b0b03b073dd9c9e7fd3e7f123ef4a8e78b0cad624d961f28752350` |
 | `art/draw-pools/SG.png` | [math.SG](characters/SG.md) | `a4a7be635` | `ceedcce65711283489cc9136145afe395f849b417d109ff4560cd72bcbbe2ca5` |
 | `art/draw-pools/SP.png` | [math.SP](characters/SP.md) | `a4a7be635` | `62cf7aed07ccd29ba62fbb541afff89e74022d5af2ae4d5d5bca7630087906f9` |
 | `art/draw-pools/ST.png` | [math.ST](characters/ST.md) | `a4a7be635` | `ebc3d2f16ce21a009b72d0b02f51fcd47dd06839a812a967f0b9124b571d2190` |

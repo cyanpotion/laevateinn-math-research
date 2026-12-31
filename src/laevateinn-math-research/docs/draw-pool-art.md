@@ -25,6 +25,12 @@
 |逻辑书塔 · [午夜藏书塔](../src/main/resources/art/draw-pools/scenes/LOGIC.png)|[LO](characters/LO.md) · [CT](characters/CT.md) · [GM](characters/GM.md) · [HO](characters/HO.md)|烛光照亮古籍，猩红缎带、靛蓝长袍与彩窗|
 |应用数学号 · [追日飞船](../src/main/resources/art/draw-pools/scenes/APPLIED.png)|[AP](characters/AP.md) · [DS](characters/DS.md) · [MP](characters/MP.md) · [NA](characters/NA.md) · [OC](characters/OC.md)|穿过云隙的飞船，琥珀光、黄铜与石油蓝飞行服|
 
+## 角色造型复核
+
+32 位角色的旧稿先于人物卡入库。现用版的入库顺序是修订人物卡（`3f22236ca`）、更新 32 张单人图（`a4a7be635`）、加入八张学科群像和综合池背景（`d75891959`）。这些提交可用来核对版本先后，无法确定实际绘制时间。
+
+`6215f3c90` 以对应群像为底图，分别按人物卡和单人立绘用 imagegen 修改两处造型。分析池右侧持铃的[欧佩蕾塔](characters/OA.md)改为齐刘海短发、白贝壳双夹、青蓝外套和海军领。概率池左侧掷骰的[普萝芭碧莉缇](characters/PR.md)改为蓝黑双环长发、银月发簪及金线孔雀蓝礼服。画面分别保留五人海滨乐团和双人嘉年华。综合池仍按 32 张单人图合成。发行文件可对照[素材摘要](asset-provenance.md)。
+
 ## 场景制作记录
 
 图像尺寸均为 1672 × 941。立绘参考采用 `a4a7be635` 中的 32 张单人图。八个专属池以参考图和下列公共描述为基础，接上各池的场景说明，再列出上表角色在参考图中的行列和各自的外形要点。
