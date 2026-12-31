@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Inventory;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Metric;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Reference;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Use;
+import com.xenoamess.cyan_potion.laevateinn.sources.BibliographySources;
 import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdfparser.PDFParser;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -35,11 +36,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** The editor uses one numbered reference per line and one bracketed marker per occurrence. */
 record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> works, List<String> origins,
-                               List<Occurrence> uses, Map<String, Site> sites) {
+                               List<List<String>> sources, List<Occurrence> uses, Map<String, Site> sites) {
     static final String NUMBER = "[1-9][0-9]*+";
     static final Pattern MARKER = Pattern.compile("\\[(" + NUMBER + ")]");
-    private static final Pattern ENTRY = Pattern.compile("^" + MARKER + "\\h++(.+)\\h(https://\\S+)$");
-    private static final Pattern LINK = Pattern.compile("(?i)https?://");
+    private static final Pattern ENTRY = Pattern.compile("^" + MARKER + "\\h++(.+)$");
     private static final Pattern UNKNOWN = Pattern.compile("(?U)(?!" + MARKER + ")[\\[［]\\s*+[-+−]?\\s*+[\\p{Nd}?？]"
             + "|\\[\\h*+" + MARKER + "\\h*+]|\\\\(?i:[a-z]*cite|bibitem)|\\?\\?");
     // Require an explicit placeholder or an unresolved citation key. Ordinary prose can discuss citations.
@@ -54,10 +54,11 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     private static final Pattern AUTHOR_CITATION = Pattern.compile("(?i)\\bet\\h++al\\.(?=\\h++" + MARKER + ")");
     // A sentence ending in a citation can be followed by a number or a lowercase variable.
     // Keep abbreviations such as "Fig. 3" intact elsewhere.
+    private static final Pattern CITATION_TAIL = Pattern.compile("(?i)(?:see\\b|cf\\.|compare\\b)\\h++");
     private static final Pattern SENTENCE_END = Pattern.compile(
             "(?<=\\d\\])[.!?]\\h++|(?<!\\b\\p{L})[.!?]\\h++(?=[A-Z·\\[])|;\\h++");
-    private static final Pattern DOI = Pattern.compile("(?i)\\b10\\.[0-9]{4,9}/[^\\s]+");
-    private static final Pattern YEAR = Pattern.compile("\\b[12][0-9]{3}\\b");
+
+    List<String> candidates(int work) { return sources.get(work); }
 
     record Occurrence(String id, int number, int line, int column, String text) {
         boolean supportsClaim(String anchor) {
@@ -131,6 +132,10 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         return read(c.notebook(), c.id(), c.edition(), c.revision());
     }
 
+    static ReferenceStageInventory readOpening(Context c) throws IOException {
+        return read(c.notebook(), c.id(), c.edition(), c.revision(), true);
+    }
+
     // At a checkpoint we only need to identify the exact files that were already parsed at audit time.
     record ArchivedFiles(String manifest, String pdfHash, byte[] pdf) {}
 
@@ -146,6 +151,11 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     }
 
     static ReferenceStageInventory read(Notebook notebook, String id, int edition, String revision) throws IOException {
+        return read(notebook, id, edition, revision, false);
+    }
+
+    private static ReferenceStageInventory read(Notebook notebook, String id, int edition, String revision,
+                                                boolean opening) throws IOException {
         if (!compiled(notebook, id, edition)) throw new UnavailableBuild();
         var article = notebook.draft(id, edition).orElseThrow(UnavailableBuild::new);
         var files = archived(notebook, id, edition, revision);
@@ -161,7 +171,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                     buffer.getBuffer().setLength(0);
                 }
             }.writeText(document, buffer);
-            return parse(files.manifest(), files.pdfHash(), body, pages.finish());
+            return parse(files.manifest(), files.pdfHash(), body, pages.finish(), opening);
         }
     }
 
@@ -170,19 +180,28 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         var pages = new Pages(normalized);
         int page = 1;
         for (String text : pdf.split("\f", -1)) pages.collect(text, page++);
-        return parse(manifest, pdfHash, normalized, pages.finish());
+        return parse(manifest, pdfHash, normalized, pages.finish(), false);
     }
 
     static void checkStructure(String body) throws IOException {
-        var proposed = structure(body);
+        checkPorts(structure(body, false));
+    }
+
+    static void checkOpeningStructure(String body) throws IOException {
+        checkPorts(structure(body, true));
+    }
+
+    private static void checkPorts(ReferenceStageInventory proposed) throws IOException {
         for (int i = 0; i < proposed.origins().size(); i++) {
-            require(https(proposed.origins().get(i)), "R" + (i + 1) + " 来源网址端口无效，请核对原文的 HTTPS 地址。");
+            for (var address : proposed.candidates(i)) {
+                require(https(address), "R" + (i + 1) + " 来源网址端口无效，请核对原文的 HTTPS 地址。");
+            }
         }
     }
 
-    private static ReferenceStageInventory structure(String body) throws IOException {
+    private static ReferenceStageInventory structure(String body, boolean opening) throws IOException {
         // Reject detached markers before saving a new draft. Keep older editions readable for repair.
-        var index = parse("", "", body, Map.of());
+        var index = parse("", "", body, Map.of(), opening);
         var checked = new HashSet<String>();
         for (var use : index.uses()) {
             if (checked.add(use.text())) {
@@ -198,7 +217,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         // for pending findings while the editor repairs the unnumbered position.
         String visible = OMISSION.matcher(prose(original)).replaceAll(match ->
                 match.group().replace('?', '·').replace('？', '·'));
-        return numbered("", "", original, visible, Map.of());
+        return numbered("", "", original, visible, Map.of(), false);
     }
 
     /** Validate the edit and return the original positions eligible for pending findings. */
@@ -237,7 +256,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     /** Revisions must retain an auditable structure once established. Older notes may need several repair passes. */
     static void preserveStructure(String original, String proposed) throws IOException {
         try {
-            structure(original);
+            structure(original, false);
         } catch (Missing legacy) {
             return;
         }
@@ -291,18 +310,18 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     }
 
     private static ReferenceStageInventory parse(String manifest, String pdfHash, String body,
-                                                 Map<Integer, Integer> pages) throws IOException {
+                                                 Map<Integer, Integer> pages, boolean opening) throws IOException {
         String visible = prose(body);
         var omission = OMISSION.matcher(visible);
         if (omission.find()) {
             long line = Pattern.compile("\\R").matcher(visible).region(0, omission.start()).results().count() + 1;
             throw new Missing("正文第 " + line + " 行有待补引用，请核对原文后补齐书目和编号。");
         }
-        return numbered(manifest, pdfHash, body, visible, pages);
+        return numbered(manifest, pdfHash, body, visible, pages, opening);
     }
 
     private static ReferenceStageInventory numbered(String manifest, String pdfHash, String body, String visible,
-                                                    Map<Integer, Integer> pages) throws IOException {
+                                                    Map<Integer, Integer> pages, boolean opening) throws IOException {
         String[] lines = body.split("\\R");
         require(!UNKNOWN.matcher(visible).find(), "含无法清点的引用，请逐条用 [1][2] 标示，将数学区间和下标放入公式。");
         require(!RANGE.matcher(visible).find(), "请将引文编号范围逐条展开，如 [1][2][3]。");
@@ -310,6 +329,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         boolean bibliography = false;
         var works = new ArrayList<Reference>();
         var origins = new ArrayList<String>();
+        var sources = new ArrayList<List<String>>();
         var uses = new ArrayList<Occurrence>();
         var seen = new HashSet<String>();
         var sites = new HashMap<String, Site>();
@@ -325,20 +345,26 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
             }
             if (bibliography) {
                 var row = ENTRY.matcher(line);
-                require(row.matches() && row.group(1).equals(Integer.toString(works.size() + 1))
-                        && YEAR.matcher(row.group(2)).find(), "书目须连续编号，每行一条，含作者、题名、年份及末尾的 HTTPS 来源。");
+                require(row.matches() && row.group(1).equals(Integer.toString(works.size() + 1)),
+                        "书目须连续编号，每行一条，含作者、题名、年份及 HTTPS 来源或 DOI。");
                 int start = lines[index].indexOf('[');
                 String description = masked[index].substring(start + row.start(2), start + row.end(2));
-                require(!MARKER.matcher(description).find() && !LINK.matcher(description).find(),
-                        "同一书目行含额外编号或链接，请每行只列一条书目和一个末尾来源。");
-                String origin = row.group(3);
-                require(seen.add(origin) && httpsAddress(origin) != null, "书目来源重复或含私人标识，请逐条核对。");
-                var dois = DOI.matcher(line).results().map(m -> m.group().replaceFirst("[.,;]+$", "")).toList();
-                require(dois.size() <= 1, "同一条目提供多个 DOI，请逐个核验并整理后复查。");
+                require(!MARKER.matcher(description).find(), "同一书目行含额外编号，请每行只列一条书目。");
+                BibliographySources entry;
+                try {
+                    entry = BibliographySources.parse(row.group(2));
+                } catch (IOException malformed) {
+                    throw new Missing(malformed.getMessage());
+                }
+                require(entry.dated(), "请补全书目中的作者、题名和年份。");
+                for (String candidate : entry.candidates()) {
+                    require(seen.add(candidate), "书目来源重复，请合并同作版本或核对出处。");
+                }
                 String id = "R" + row.group(1);
                 sites.put(id, new Site(index + 1, start + 1, pages.getOrDefault(offset + start, 0)));
-                works.add(new Reference(id, true, dois, ""));
-                origins.add(origin);
+                works.add(new Reference(id, true, entry.dois(), ""));
+                origins.add(entry.candidates().getFirst());
+                sources.add(entry.candidates());
             } else {
                 // A paragraph can cite different results, even from the same source. Do not let a
                 // quotation from an earlier sentence stand in for every occurrence on the line.
@@ -348,15 +374,26 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 var prose = AUTHOR_CITATION.matcher(masked[index]).replaceAll(m -> m.group().replace('.', ' '));
                 var breaks = SENTENCE_END.matcher(prose);
                 int from = 0;
+                int previous = 0;
                 int end = breaks.find() ? breaks.end() : lines[index].length();
                 String sentence = null;
                 while (marker.find()) {
                     while (marker.start() >= end) {
+                        previous = from;
                         from = end;
                         end = breaks.find() ? breaks.end() : lines[index].length();
                         sentence = null;
                     }
-                    if (sentence == null) sentence = lines[index].substring(from, end).strip();
+                    if (sentence == null) {
+                        // "Claim; see the proof of Lemma 7 [1]." is a single attribution.
+                        // Keep verbatim spans and coordinates, never join separate citations.
+                        boolean continuation = previous < from
+                                && CITATION_TAIL.matcher(prose).region(from, marker.start()).lookingAt()
+                                && prose.substring(previous, from).stripTrailing().endsWith(";")
+                                && !MARKER.matcher(prose).region(previous, from).find()
+                                && !MARKER.matcher(prose).region(marker.end(), end).find();
+                        sentence = lines[index].substring(continuation ? previous : from, end).strip();
+                    }
                     String id = "C" + (uses.size() + 1);
                     var site = new Site(index + 1, marker.start() + 1, pages.getOrDefault(offset + marker.start(), 0));
                     sites.put(id, site);
@@ -370,7 +407,9 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 }
             }
         }
-        require(!works.isEmpty() && !uses.isEmpty(), "书目或正文引用为空，不能确认全量覆盖。");
+        // A search with no matching prior work may start a draft. The final audit still needs a full index.
+        require(opening && bibliography && works.isEmpty() && uses.isEmpty() || !works.isEmpty() && !uses.isEmpty(),
+                "书目或正文引用为空，不能确认全量覆盖。");
         var cited = new HashSet<Integer>();
         for (var use : uses) {
             require(use.number <= works.size(), use.id + " 缺少对应书目。");
@@ -380,18 +419,22 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         require(pages.isEmpty() || sites.values().stream().allMatch(site -> site.page() > 0),
                 "无法核定本版引文所在的 PDF 页码。");
         return new ReferenceStageInventory(manifest, pdfHash, List.copyOf(works), List.copyOf(origins),
-                List.copyOf(uses), Map.copyOf(sites));
+                List.copyOf(sources), List.copyOf(uses), Map.copyOf(sites));
     }
 
     /** Rebuild the full index from the frozen article alone. */
     String material() {
         var result = new StringBuilder("冻结稿引文索引（R 书目，C 引文）。行:列从英文正文首行第 1 列起，"
-                + "不计标题，P 是本稿 PDF 页序。每条 R 的出处取该行末尾链接。\n");
+                + "不计标题，P 是本稿 PDF 页序。origin 取书目行最后一个 HTTPS 链接，无链接时取首个 DOI 的解析网址。"
+                + "候选来源须逐一核对版本和适用范围。\n");
         for (int i = 0; i < works.size(); i++) {
             String id = works.get(i).id();
             result.append(id).append(' ').append(sites.get(id).locator());
             String origin = origins.get(i);
             if (publicPointer(origin)) result.append(' ').append(origin);
+            for (var candidate : candidates(i)) {
+                if (!candidate.equals(origin) && publicPointer(candidate)) result.append(" 候选 ").append(candidate);
+            }
             result.append('\n');
         }
         for (var site : uses) {

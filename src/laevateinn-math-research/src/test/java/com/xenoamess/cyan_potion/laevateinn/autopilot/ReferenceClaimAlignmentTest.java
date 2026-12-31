@@ -90,6 +90,25 @@ class ReferenceClaimAlignmentTest {
                 first.table(), second.table(), comparison, local);
     }
 
+    @Test void attributionAfterSemicolonKeepsBothVerbatimExcerpts() throws Exception {
+        String full = FIRST + "; see the proof of Lemma 7 [1].";
+        var result = verify(full, List.of(full), List.of("see the proof of Lemma 7 [1]"));
+        assertTrue(result.passed(), result.gaps().toString());
+        var use = ReferenceStageInventory.forRevision(full + BIB).uses().getFirst();
+        assertEquals(full.indexOf("[1]") + 1, use.column());
+        assertFalse(use.supportsClaim("[1]"));
+        assertFalse(use.supportsClaim("Paths are infinite"));
+    }
+
+    @Test void semicolonDoesNotMergeUnrelatedClaimsOrAmbiguousCitations() throws Exception {
+        for (String line : List.of(FIRST + "; " + SECOND + " [1].",
+                FIRST + " [1]; see [1].", FIRST + "; see [1] and [1].",
+                FIRST + ". See [1].", FIRST + "; " + SECOND + "; cf. [1].")) {
+            var use = ReferenceStageInventory.forRevision(line + BIB).uses().getLast();
+            assertFalse(use.supportsClaim(FIRST), line);
+        }
+    }
+
     @Test void disjointClaimsAtOneMarkerCannotReceiveACombinedPass() {
         var gap = assertThrows(ReferenceStageInventory.Missing.class,
                 () -> verify(FIRST + " and " + SECOND + " [1].", List.of(FIRST), List.of(SECOND)));
