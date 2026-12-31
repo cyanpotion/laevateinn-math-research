@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Version;
+import com.xenoamess.cyan_potion.laevateinn.window.LocalFilePicker;
+import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -17,9 +19,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.zip.ZipFile;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE;
 
 final class StudioPaperToolsTest {
     @TempDir Path home;
@@ -43,7 +46,8 @@ final class StudioPaperToolsTest {
         }
     }
 
-    @Test void projectSaveBeforeTheFirstEditionKeepsTheConversationDraftPrivate() throws IOException {
+    @Test @Timeout(90)
+    void projectSaveBeforeTheFirstEditionKeepsTheConversationDraftPrivate() throws Exception {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.nativeEditor();
             s.notebook.start(s.notebook.topics().add("Trees", "How many edges?").id(), "stable");
@@ -54,7 +58,11 @@ final class StudioPaperToolsTest {
             click(s, "desk_input");
             s.chatText("待发送的插话");
             var composer = s.conversation.current(s).composer;
-            int deskScope = s.textScope();
+            var prompts = new ArrayList<PdfFilePicker.FilesReply>();
+            s.fileChooser = (kind, reply) -> {
+                assertEquals(LocalFilePicker.Kind.SAVE_ZIP, kind);
+                prompts.add(reply);
+            };
             for (var screen : List.of(ResearchSession.Screen.DESK, ResearchSession.Screen.PAPER_TOOLS)) {
                 if (screen == ResearchSession.Screen.PAPER_TOOLS) click(s, "paper_tools");
                 assertEquals(screen, s.screen);
@@ -64,18 +72,37 @@ final class StudioPaperToolsTest {
                 assertThrows(IllegalArgumentException.class, () -> press(s, "project_zip"));
                 assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", JsonNodeFactory.instance.objectNode()
                         .put("x", button.required("x").asInt()).put("y", button.required("y").asInt())));
-                assertFalse(s.formOpen());
+                assertTrue(prompts.isEmpty());
                 click(s, "project_zip");
-                assertTrue(s.formOpen(), s.message);
-                assertNotEquals(deskScope, s.textScope());
-                assertTrue(s.state().required("controls").valueStream()
-                        .anyMatch(c -> c.path("id").asText().equals("form_choose_file")));
-                s.chatText(home.resolve("私密工程.zip").toString());
-                assertFalse(s.state().toString().contains("私密工程"));
-                s.chatKey(GLFW_KEY_ESCAPE, 0);
-                assertTrue(s.formOpen(), "The path has an unconfirmed edit");
-                click(s, "form_cancel");
                 assertFalse(s.formOpen());
+                assertEquals(1, prompts.size());
+                prompts.removeFirst().complete(List.of(), "");
+                s.tick();
+                assertNull(s.pathVisit);
+                assertEquals(screen, s.screen);
+                assertEquals("待发送的插话", composer.input.text());
+
+                var target = home.resolve("私密工程 " + screen + ".zip");
+                click(s, "project_zip");
+                assertFalse(s.formOpen());
+                assertEquals(1, prompts.size());
+                prompts.removeFirst().complete(List.of(target), "");
+                s.tick();
+                while (!s.progress.isEmpty()) {
+                    s.tick();
+                    Thread.sleep(5);
+                }
+                assertEquals(target, s.projectExport.destination(), s.message);
+                assertEquals(screen, s.screen);
+                assertFalse(s.formOpen());
+                assertFalse(s.state().toString().contains("私密工程"));
+                try (var zip = new ZipFile(target.toFile())) {
+                    String prefix = "paper-" + s.paper.id() + "/private/handoff/";
+                    assertNotNull(zip.getEntry(prefix + "README.md"));
+                    try (var in = zip.getInputStream(zip.getEntry(prefix + "dialogue.md"))) {
+                        assertFalse(new String(in.readAllBytes(), UTF_8).contains("待发送的插话"));
+                    }
+                }
                 assertEquals("待发送的插话", composer.input.text());
                 assertTrue(s.run.instructions().isEmpty());
                 assertTrue(s.paper.versions().isEmpty());
