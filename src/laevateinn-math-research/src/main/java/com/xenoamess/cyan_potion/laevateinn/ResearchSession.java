@@ -3819,9 +3819,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
             };
             String result;
+            var archive = new StudioProviders.Manuscript(this, sourceNotebook.store(), paperId, owner);
             if (embedded) {
-                Path root = profile.resolve("discussions").resolve(paperId);
                 Path executable = mode == StudioExecution.Mode.CODEX ? codex.verified() : null;
+                Path root = executable == null ? null : archive.directory();
                 var prompt = executable == null ? ResearchPrompt.prepare(approvedRules, step, false) : null;
                 UUID request = ledger.begin(owner, paperId);
                 try {
@@ -3830,6 +3831,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                             agent.useNetwork(network);
                             running = agent;
                             result = agent.run(step, content, ResearchAgent.UNTIL_COMPLETION, delta, digest);
+                        } finally {
+                            archive.archive(request);
                         }
                     } else {
                         result = StudioAdvice.directDiscussion(advisor, owner, prompt, content, delta);
@@ -3869,10 +3872,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             } else if (mode == StudioExecution.Mode.CODEX) {
                 boolean search = ResearchPrompt.requiresAdviceSearch(step);
                 var prompt = ResearchPrompt.prepare(approvedRules, step, search);
-                try (var agent = advisor.codex(owner, codex.verified(), profile.resolve("advice").resolve(paperId),
-                        UUID.randomUUID(), null, search)) {
+                UUID request = UUID.randomUUID();
+                try (var agent = advisor.codex(owner, codex.verified(), archive.directory(), request, null, search)) {
                     agent.useNetwork(network);
                     result = StudioAdvice.viaCodex(prompt, content, search, agent, delta);
+                } finally {
+                    archive.archive(request);
                 }
             } else result = advisor.research(owner, step, content, delta, digest);
             return () -> {

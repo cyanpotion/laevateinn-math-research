@@ -198,6 +198,12 @@ final class StudioChatAttachments {
         });
     }
 
+    /** Only "explain this paper" binds a chat to a project. An ordinary file attachment does not. */
+    StudioProviders.Manuscript manuscript(ResearchSession room, java.util.UUID owner) {
+        return reading == null ? null : new StudioProviders.Manuscript(
+                room, reading.library().store(), reading.key().identity(), owner);
+    }
+
     boolean readingSamePaper(ResearchSession s) {
         return reading != null && reading.library() == s.notebook && s.paper != null
                 && reading.key().equals(key(s.paper, reading.key().edition()));

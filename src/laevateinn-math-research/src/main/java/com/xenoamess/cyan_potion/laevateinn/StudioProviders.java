@@ -1,7 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
@@ -9,6 +11,31 @@ import java.util.UUID;
 /** Build the approved provider set once, before showing the research authorization. */
 final class StudioProviders {
     private StudioProviders() { }
+
+    record Manuscript(ResearchSession room, PaperStore store, String id, UUID owner)
+            implements CodexResearchProvider.State {
+        @Override public String toString() { return "Manuscript[local]"; }
+
+        @Override public Path directory() throws IOException {
+            return ProjectCodex.state(store.open(id).directory());
+        }
+
+        @Override public void archive(UUID firstRequest) {
+            // A failed local copy must not turn a delivered request into a second model call.
+            // The original stays under .local/threads. Export retries any unfinished transfer.
+            boolean interrupted = Thread.interrupted();
+            try {
+                ProjectCodex.sync(store.open(id).directory(), owner, firstRequest);
+            } catch (IOException | RuntimeException unavailable) {
+                room.accountUpdate(() -> {
+                    if (room.notebook.store() == store)
+                        room.conversation.view(room, id).notice = "本篇 Codex 记录尚未同步，导出时会再次核对。";
+                });
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+        }
+    }
 
     static ResearchRoutes research(ResearchSession room, UUID owner, Path profile, String paper,
                                    StudioExecution.Mode mode) throws StudioConsent.Unavailable {
@@ -18,8 +45,11 @@ final class StudioProviders {
                 if (!room.codex.installed()) {
                     throw new StudioConsent.Unavailable("本篇需要原版 Codex。请到研究设置检查安装，未发送。");
                 }
+                // A queued paper may not exist until its first dispatch. Bind the collection now,
+                // and resolve the paper by ID on the worker, never via the currently selected tab.
+                var archive = new Manuscript(room, room.notebook.store(), paper, owner);
                 yield new ResearchRoutes(List.of(new CodexResearchProvider(room.advisor, owner, room.codex,
-                        profile.resolve("research-runs").resolve(paper), room.network, true)));
+                        archive, room.network, true)));
             }
         };
     }

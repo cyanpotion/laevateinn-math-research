@@ -74,6 +74,15 @@ final class CollectionMigrationTest {
         Path project = Files.createDirectories(paper.resolve("private/workspace"));
         Path state = Files.createDirectories(project.resolve(".workspace-state"));
         Path conversation = Files.createDirectories(paper.resolve("private/conversation"));
+        String thread = "01983c43-f168-7bd6-8ed8-edfc77e312bf";
+        String request = "adec43ba-4a93-4075-94fd-76f1ee2ac785";
+        String session = "private/codex/sessions/2026/12/31/rollout-2026-12-31T23-32-41-" + thread + ".jsonl";
+        Files.createDirectories(paper.resolve(session).getParent());
+        Path requests = Files.createDirectories(paper.resolve("private/codex/requests"));
+        Path runtime = Files.createDirectories(paper.resolve(".local/threads").resolve(request));
+        Files.createFile(Files.createDirectory(runtime.resolve("codex-home")).resolve("config.toml"));
+        Files.createFile(runtime.resolve("state.sqlite"));
+        Files.createFile(runtime.resolve("runtime.log"));
         Path times = Files.createDirectories(paper.resolve("private/desk/desk-times"));
         Path activity = Files.createDirectories(paper.resolve("private/desk/desk-activity"));
         var locks = List.of(Files.createFile(state.resolve(".paper.lock")),
@@ -81,9 +90,22 @@ final class CollectionMigrationTest {
         var records = List.of(Files.writeString(project.resolve("experiment.txt"), "not yet in the manuscript"),
                 Files.writeString(state.resolve("revision"), "draft revision"),
                 Files.writeString(conversation.resolve("round.json"), "{\"reply\":\"prior answer\"}"),
+                Files.writeString(paper.resolve(session), """
+                        {"type":"session_meta","payload":{"id":"%s"}}
+                        """.formatted(thread)),
+                Files.writeString(requests.resolve(request + ".json"), """
+                        {"requestId":"%s","threadId":"%s","session":"%s"}
+                        """.formatted(request, thread, session)),
                 Files.writeString(times.resolve("a".repeat(64) + ".tsv"), "v2\t" + "1".repeat(64) + "\n"),
                 Files.writeString(activity.resolve("b".repeat(64) + ".tsv"), "v2\t" + "2".repeat(64) + "\n"));
         var copy = preview().copy();
+        assertEquals(target, copy.verifyForSwitch());
+        assertTrue(Files.exists(runtime.resolve("state.sqlite")));
+        Path unexpected = target.resolve(source.relativize(paper)).resolve(".local/threads");
+        assertFalse(Files.exists(unexpected));
+        Files.createDirectory(unexpected);
+        assertThrows(IOException.class, copy::verifyForSwitch);
+        Files.delete(unexpected);
         assertEquals(target, copy.verifyForSwitch());
         for (Path lock : locks) {
             assertEquals(0, Files.size(lock));
@@ -145,6 +167,21 @@ final class CollectionMigrationTest {
         var idle = preview();
         Files.createFile(workspace.resolve(".paper.lock"));
         assertThrows(IOException.class, idle::copy);
+        assertFalse(Files.exists(target));
+    }
+
+    @Test void paperTranscriptsNeverOpenMigrationToAccountDirectoriesOrUnrelatedFiles() throws Exception {
+        setup();
+        for (String name : List.of("private/codex/config.toml", "private/codex/requests/auth.json",
+                "private/codex/sessions/2026/12/31/history.jsonl", "private/codex/sessions/2026/12/31/writing.tmp")) {
+            Path file = paper.resolve(name);
+            Files.createDirectories(file.getParent());
+            Files.createFile(file);
+            assertTrue(assertThrows(IOException.class, this::preview).getMessage().contains("账号"), name);
+            Files.delete(file);
+        }
+        Files.createDirectories(paper.resolve("private/workspace/sessions"));
+        assertTrue(assertThrows(IOException.class, this::preview).getMessage().contains("账号"));
         assertFalse(Files.exists(target));
     }
 

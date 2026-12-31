@@ -277,7 +277,13 @@ class CodexResearchProviderTest {
     }
 
     @Test void onlyThePaperCoordinatorRetainsItsThreadAcrossABlindReview() throws Exception {
-        var paper = new CodexResearchProvider(binding, new NetworkProxy(home), true, true);
+        var archived = new ArrayList<UUID>();
+        var blind = request(false, true);
+        var paper = new CodexResearchProvider(binding, new NetworkProxy(home), true, true,
+                new CodexResearchProvider.State() {
+                    @Override public Path directory() { return home.resolve("state"); }
+                    @Override public void archive(UUID firstRequest) { archived.add(firstRequest); }
+                });
         var routes = new ResearchRoutes(List.of(paper));
         var first = coordinator("first");
         var next = coordinator("next");
@@ -289,7 +295,7 @@ class CodexResearchProviderTest {
             assertEquals(BooleanNode.FALSE, original.sent(0).at("/params/ephemeral"));
             assertTrue(original.sent(0).at("/params/dynamicTools").isArray());
             server.events = completed("blind opinion");
-            try (var review = routes.open(request(false, true))) {
+            try (var review = routes.open(blind)) {
                 assertFalse(review.steerable());
                 assertEquals("blind opinion", review.session().execute(control).text());
                 assertNotSame(original, server.pipe);
@@ -306,6 +312,7 @@ class CodexResearchProviderTest {
                 assertEquals(new Result("second answer", List.of(), 4, 2), followUp.session().execute(refreshed));
             }
             assertTrue(budgetChecks.get() >= 2);
+            assertEquals(List.of(first.id(), blind.id(), first.id()), archived);
             assertEquals(2, bindings);
             assertEquals("turn/start", original.sent(2).path("method").textValue());
             assertEquals("T", original.sent(2).at("/params/threadId").textValue());

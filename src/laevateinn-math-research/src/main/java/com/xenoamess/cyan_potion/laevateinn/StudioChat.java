@@ -551,7 +551,8 @@ final class StudioChat {
             dialogue.choice(model);
             var account = StudioConsent.previewAccount(s.advisor.profiles());
             var approval = new StudioChatTransport.Approval(account, s.execution.mode(StudioExecution.Feature.CHAT),
-                    dialogue.autoSearch(), dialogue.current(), attachments().documents());
+                    dialogue.autoSearch(), dialogue.current(), attachments().documents(),
+                    attachments().manuscript(s, account.id()));
             boolean confirmHistory = dialogue.needsConsent(s);
             boolean include = dialogue.includeHistory(), temporary = dialogue.temporary();
             var history = include ? dialogue.context() : List.<Turn>of();
@@ -563,6 +564,7 @@ final class StudioChat {
                             || include != dialogue.includeHistory() || include && !history.equals(dialogue.context())
                             || temporary != dialogue.temporary() || !route.equals(s.network.setting())
                             || attachments().busy() || !approval.documents().equals(attachments().documents())
+                            || !java.util.Objects.equals(approval.manuscript(), attachments().manuscript(s, account.id()))
                             || approval.mode() != s.execution.mode(StudioExecution.Feature.CHAT) || !s.execution.current()
                             || !StudioAccountActions.sameProfile(account, StudioConsent.previewAccount(s.advisor.profiles()))
                             || !model.equals(s.advisor.resolveChoice(dialogue.choice())) || s.accounts.saving()

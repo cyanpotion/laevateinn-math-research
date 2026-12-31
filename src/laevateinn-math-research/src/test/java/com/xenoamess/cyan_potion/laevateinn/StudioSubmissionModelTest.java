@@ -115,7 +115,8 @@ class StudioSubmissionModelTest {
     private StudioChatTransport.Codex launch() {
         return (id, state, request, choice, search) -> {
             assertEquals(owner, id);
-            assertEquals(room.profile.resolve("submission-codex"), state);
+            assertEquals(room.paper == null ? room.profile.resolve("submission-codex")
+                    : room.paper.directory().resolve(".local/threads"), state);
             assertFalse(search);
             var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
             accounts.select(id);

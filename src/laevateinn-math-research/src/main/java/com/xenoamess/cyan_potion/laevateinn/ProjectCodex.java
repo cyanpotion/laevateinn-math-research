@@ -1,0 +1,254 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectSessions;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.READ;
+import static java.nio.file.StandardOpenOption.SYNC;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+/** Keep the native process state local to this paper. Only rollouts and request indexes travel with it. */
+final class ProjectCodex {
+    private static final String CHANGED = "论文或 Codex 会话在保存期间发生变化，请核对原件。";
+    private static final String CONFLICT = "本篇已有不同的 Codex 会话或请求记录，未覆盖原件。";
+    private final Path paper;
+    private final Object paperKey;
+
+    private ProjectCodex(Path paper) throws IOException {
+        this.paper = paper;
+        paperKey = directory(paper).key();
+    }
+
+    /** The selected project owns the process home, even after moving the collection or changing profiles. */
+    static Path state(Path paperRoot) throws IOException {
+        return new ProjectCodex(paperRoot).folder(paperRoot.resolve(ProjectSessions.RUNTIME));
+    }
+
+    /** Reconcile every registration, including runs made before a previous shutdown. */
+    static void sync(Path paperRoot) throws IOException {
+        var project = new ProjectCodex(paperRoot);
+        Path state = paperRoot.resolve(ProjectSessions.RUNTIME);
+        if (!presentDirectory(state)) return;
+        for (var owner : children(state)) {
+            if (!uuid(owner)) continue;
+            project.copyRequest(owner); // Single-login layout, without the owner level.
+            for (var request : children(owner)) {
+                if (uuid(request)) project.copyRequest(request);
+            }
+        }
+    }
+
+    /** A live coordinator can serve several turns from the first request's process. */
+    static void sync(Path paperRoot, UUID owner, UUID firstRequest) throws IOException {
+        var project = new ProjectCodex(paperRoot);
+        Path state = paperRoot.resolve(ProjectSessions.RUNTIME);
+        if (owner != null) project.copyRequest(state.resolve(owner.toString()).resolve(firstRequest.toString()));
+        project.copyRequest(state.resolve(firstRequest.toString()));
+    }
+
+    private static boolean uuid(Path path) {
+        String name = path.getFileName().toString();
+        try {
+            return UUID.fromString(name).toString().equals(name);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private static RecoveryFiles.Entry directory(Path path) throws IOException {
+        var entry = RecoveryFiles.inspect(path);
+        if (!entry.attributes().isDirectory()) throw new IOException(CHANGED);
+        return entry;
+    }
+
+    private static boolean presentDirectory(Path path) throws IOException {
+        try {
+            directory(path);
+            return true;
+        } catch (NoSuchFileException absent) {
+            return false;
+        }
+    }
+
+    private static List<Path> children(Path folder) throws IOException {
+        var before = directory(folder);
+        try (var paths = Files.list(folder)) {
+            var result = paths.toList();
+            RecoveryFiles.verifyPath(folder, List.of(before));
+            return result;
+        } catch (UncheckedIOException failed) {
+            throw failed.getCause();
+        }
+    }
+
+    // Each app-server owns exactly one thread. Never guess which file an ambiguous index should name.
+    private static Path rollout(Path folder, String relative) throws IOException {
+        Path found = null;
+        for (var child : children(folder)) {
+            String name = relative + "/" + child.getFileName();
+            Path candidate;
+            if (ProjectSessions.include(name, true)) candidate = rollout(child, name);
+            else if (ProjectSessions.include(name, false)) candidate = child;
+            else continue;
+            if (candidate == null) continue;
+            if (found != null) throw new IOException(CONFLICT);
+            found = candidate;
+        }
+        return found;
+    }
+
+    private void copyRequest(Path request) throws IOException {
+        Path sessions = request.resolve("codex-home/sessions");
+        // A follow-up turn can reserve a request ID without opening a new process.
+        if (!presentDirectory(sessions)) return;
+        Path source = rollout(sessions, ProjectSessions.SESSIONS);
+        if (source == null) return;
+        var original = RecoveryFiles.inspect(source);
+        if (!original.attributes().isRegularFile()) throw new IOException(CHANGED);
+        String relative = ProjectSessions.SESSIONS + "/" + sessions.relativize(source).toString().replace('\\', '/');
+        String name = source.getFileName().toString();
+        String thread = name.substring("rollout-YYYY-MM-DDTHH-mm-ss-".length(), name.length() - ".jsonl".length());
+        String id = request.getFileName().toString();
+        // All three values are canonical UUIDs or an allowlisted ASCII path.
+        byte[] index = """
+                {"requestId":"%s","threadId":"%s","session":"%s"}
+                """.formatted(id, thread, relative).getBytes(UTF_8);
+        Path metadata = destination(ProjectSessions.REQUESTS + "/" + id + ".json");
+        boolean indexed;
+        try {
+            if (!RecoveryFiles.matches(metadata, index)) throw new IOException(CONFLICT);
+            indexed = true;
+        } catch (NoSuchFileException absent) {
+            indexed = false;
+        }
+        Path target = destination(relative);
+        append(source, original, target);
+        if (!indexed) publish(metadata, index);
+        if (!paperKey.equals(directory(paper).key()) || !RecoveryFiles.matches(metadata, index))
+            throw new IOException(CHANGED);
+    }
+
+    private Path destination(String relative) throws IOException {
+        if (!ProjectSessions.include(relative, false)) throw new IOException(CHANGED);
+        Path path = paper.resolve(relative);
+        folder(path.getParent());
+        return path;
+    }
+
+    private Path folder(Path path) throws IOException {
+        if (!paperKey.equals(directory(paper).key())) throw new IOException(CHANGED);
+        if (presentDirectory(path)) return path;
+        Path parent = paper;
+        for (var part : paper.relativize(path)) {
+            parent = parent.resolve(part);
+            if (presentDirectory(parent)) continue;
+            try {
+                Files.createDirectory(parent);
+                ProjectConversation.restrict(parent, true);
+            } catch (FileAlreadyExistsException concurrent) {
+                // Two independent requests can both need the same day directory.
+            }
+            directory(parent);
+        }
+        if (!paperKey.equals(directory(paper).key())) throw new IOException(CHANGED);
+        return parent;
+    }
+
+    /** Verify the complete prefix in bounded memory and write only the new tail, even for long threads. */
+    private static void append(Path source, RecoveryFiles.Entry original, Path target) throws IOException {
+        RecoveryFiles.Entry saved;
+        try {
+            saved = RecoveryFiles.inspect(target);
+        } catch (NoSuchFileException absent) {
+            Files.createFile(target);
+            ProjectConversation.restrict(target, false);
+            saved = RecoveryFiles.inspect(target);
+        }
+        long offset = saved.attributes().size(), size = original.attributes().size();
+        if (!saved.attributes().isRegularFile() || offset > size)
+            throw new IOException(CONFLICT);
+        try (var input = FileChannel.open(source, READ, NOFOLLOW_LINKS)) {
+            if (offset > 0) {
+                try (var prefix = Files.newInputStream(target, NOFOLLOW_LINKS)) {
+                    compare(Channels.newInputStream(input), prefix, offset);
+                }
+            }
+            RecoveryFiles.verifyPath(source, List.of(original));
+            RecoveryFiles.verifyPath(target, List.of(saved));
+            if (offset == size) return;
+            try (var output = FileChannel.open(target, WRITE, NOFOLLOW_LINKS);
+                 var lock = RecoveryFiles.awaitLock(output)) {
+                if (!lock.isValid()) throw new IOException(CHANGED);
+                RecoveryFiles.verifyPath(target, List.of(saved));
+                // A live recorder may grow while copying. Stop at the inspected size and recheck below.
+                while (offset < size) {
+                    long added = output.transferFrom(input, offset, size - offset);
+                    if (added <= 0) throw new IOException(CHANGED);
+                    offset += added;
+                }
+                output.force(true);
+            }
+            RecoveryFiles.verifyPath(source, List.of(original));
+        } catch (OverlappingFileLockException busy) {
+            throw new IOException(CHANGED);
+        }
+        var after = RecoveryFiles.inspect(target);
+        if (!saved.key().equals(after.key()) || after.attributes().size() != size)
+            throw new IOException(CHANGED);
+    }
+
+    private static void compare(InputStream source, InputStream target, long length) throws IOException {
+        byte[] a = new byte[64 * 1024], b = new byte[a.length];
+        while (length > 0) {
+            int size = (int) Math.min(a.length, length);
+            if (source.readNBytes(a, 0, size) != size || target.readNBytes(b, 0, size) != size
+                    || !Arrays.equals(a, 0, size, b, 0, size)) throw new IOException(CONFLICT);
+            length -= size;
+        }
+    }
+
+    /** Publish an immutable index only after the data exists. Never replace another writer's index. */
+    private static void publish(Path target, byte[] index) throws IOException {
+        Path folder = target.getParent();
+        Object key = directory(folder).key();
+        Path temp = Files.createTempFile(folder, ".request-", ".tmp");
+        var owned = RecoveryFiles.inspect(temp);
+        boolean linked = false, moved = false;
+        try {
+            ProjectConversation.restrict(temp, false);
+            if (!owned.key().equals(RecoveryFiles.fileKey(temp)) || !key.equals(directory(folder).key()))
+                throw new IOException(CHANGED);
+            Files.write(temp, index, WRITE, SYNC, NOFOLLOW_LINKS);
+            if (!owned.key().equals(RecoveryFiles.fileKey(temp)) || !key.equals(directory(folder).key()))
+                throw new IOException(CHANGED);
+            if (File.separatorChar == '\\') {
+                Files.move(temp, target);
+                moved = true;
+            } else {
+                Files.createLink(target, temp);
+                linked = true;
+            }
+        } finally {
+            if (!moved && key.equals(directory(folder).key())
+                    && (linked ? owned.attributes().fileKey().equals(RecoveryFiles.attributes(temp).fileKey())
+                    : owned.key().equals(RecoveryFiles.fileKey(temp)))) Files.delete(temp);
+        }
+    }
+}

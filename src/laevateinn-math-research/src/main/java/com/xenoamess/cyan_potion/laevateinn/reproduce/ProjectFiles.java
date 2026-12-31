@@ -25,6 +25,11 @@ public final class ProjectFiles {
 
     /** Check the entire tree before selecting files. Names are relative to root in slash order. */
     public static Map<String, Source> scan(Path root, Predicate<String> include) throws IOException {
+        return scan(root, include, null);
+    }
+
+    /** Skip one root-relative runtime directory. Check the directory itself, including link safety. */
+    public static Map<String, Source> scan(Path root, Predicate<String> include, String runtime) throws IOException {
         Path base = root.toAbsolutePath();
         var first = RecoveryFiles.inspect(base);
         if (!first.attributes().isDirectory()) throw new IOException("论文工程根路径不是目录。");
@@ -44,6 +49,10 @@ public final class ProjectFiles {
                         throw new IOException("无法唯一表示论文工程内的相对路径。");
                     }
                     var node = new Node(child, directory, RecoveryFiles.inspect(child));
+                    if (name.equalsIgnoreCase(runtime)) {
+                        if (!node.initial.attributes().isDirectory()) throw new IOException("本机运行目录不正确。");
+                        continue;
+                    }
                     if (node.initial.attributes().isDirectory()) directories.add(node);
                     else if (files.putIfAbsent(name, node) != null) throw new IOException("论文工程内的文件重名。");
                 }

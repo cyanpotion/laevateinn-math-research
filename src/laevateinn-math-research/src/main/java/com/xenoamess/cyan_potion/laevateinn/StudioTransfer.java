@@ -112,11 +112,13 @@ final class StudioTransfer {
                 room.message = "请填写新目录的本机绝对路径，勿使用网络共享路径。";
                 return;
             }
-            room.async("只读核对论文库、Git 历史和目标空间…", () -> {
+            room.async("归档会话并核对论文库、Git 历史和目标空间…", () -> {
                 String issue = targetIssue(home, profile, target);
                 if (issue != null) return () -> room.message = issue;
                 CollectionMigration.Preview preview;
                 try {
+                    for (var paper : new PaperStore(source).list())
+                        ProjectCodex.sync(paper.directory());
                     preview = CollectionMigration.preview(source, target, profile);
                 } catch (IOException failure) {
                     return () -> room.message = failure.getMessage();

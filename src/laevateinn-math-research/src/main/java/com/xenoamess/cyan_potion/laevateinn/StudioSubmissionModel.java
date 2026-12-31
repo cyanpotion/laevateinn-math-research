@@ -189,7 +189,10 @@ final class StudioSubmissionModel {
         verify();
         var preview = new Preview(delta);
         String answer;
-        try (var agent = codex.open(account.id(), room.profile.resolve("submission-codex"), request, choice, false)) {
+        var archive = manuscript.id() == null ? null
+                : new StudioProviders.Manuscript(room, manuscript.book().store(), manuscript.id(), account.id());
+        Path state = archive == null ? room.profile.resolve("submission-codex") : archive.directory();
+        try (var agent = codex.open(account.id(), state, request, choice, false)) {
             agent.useChatContext(model.contextWindow(), model.autoCompactTokenLimit());
             synchronized (room.network) {
                 if (room.network.damaged() || !room.network.setting().equals(route)) throw new IOException(CHANGED);
@@ -208,6 +211,7 @@ final class StudioSubmissionModel {
             throw new IOException("请核对随包原版 Codex、账号授权和网络。游戏未改用其他通道。");
         } finally {
             active = null;
+            if (archive != null) archive.archive(request);
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         if (!safeAnswer(answer, StudioSubmissionModel::safe)) throw new IOException("回复可能含凭据、本机路径或内部标记，未采用。");

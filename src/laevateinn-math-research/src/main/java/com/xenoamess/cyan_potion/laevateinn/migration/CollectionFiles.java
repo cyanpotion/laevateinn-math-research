@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.migration;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectSessions;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.recovery.CollectionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
@@ -237,10 +238,19 @@ final class CollectionFiles implements AutoCloseable {
             Object key = entry.key();
             String name = file.getFileName().toString();
             boolean ignored = skip;
+            String projectPath = depth > 1 ? relative.subpath(1, depth).toString().replace('\\', '/') : "";
             if (depth == 1) {
                 require(papers.contains(file), CHANGED);
             } else if (relative.getName(1).toString().equals(".git")) {
-                CollectionHistory.allow(relative.subpath(1, depth).toString().replace('\\', '/'), attributes.isDirectory());
+                CollectionHistory.allow(projectPath, attributes.isDirectory());
+            } else if (ProjectSessions.RUNTIME.equalsIgnoreCase(projectPath)) {
+                // The portable transcripts were synced before preview. Never traverse live process state.
+                require(attributes.isDirectory(), UNSAFE);
+                keys.put(relative, key); // Still detect a replacement or an unexpected runtime in the new copy.
+                continue;
+            } else if (ProjectSessions.underRoot(projectPath)) {
+                // Keep the general ban on account and session directories everywhere else.
+                require(ProjectSessions.include(projectPath, attributes.isDirectory()), PRIVATE);
             } else {
                 if (depth >= 3 && depth <= 5) checkProjectWrite(relative.subpath(1, depth));
                 require(!EXCLUDED.matcher(name).find() && !ProfileRecords.named(file)

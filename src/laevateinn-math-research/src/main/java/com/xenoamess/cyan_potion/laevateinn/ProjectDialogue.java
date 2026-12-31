@@ -1,10 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.ProjectConversation.Turn;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectSessions;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Read-only companion to the individual private request records, relative to private/handoff/. */
@@ -14,6 +16,10 @@ final class ProjectDialogue {
     private ProjectDialogue() {}
 
     static String render(Paper paper) throws IOException {
+        return render(paper, Set.of());
+    }
+
+    static String render(Paper paper, Set<String> inventory) throws IOException {
         var files = ProjectConversation.files(paper);
         var out = new StringBuilder("""
                 # 逐请求对话
@@ -33,12 +39,13 @@ final class ProjectDialogue {
         int number = 0;
         for (Path file : files) {
             var turn = ProjectConversation.read(paper, file);
-            append(out, ++number, file.getFileName().toString(), turn);
+            append(out, ++number, file.getFileName().toString(), turn, inventory);
         }
         return out.toString();
     }
 
-    private static void append(StringBuilder out, int number, String name, Turn turn) throws IOException {
+    private static void append(StringBuilder out, int number, String name, Turn turn, Set<String> inventory)
+            throws IOException {
         String role = turn.role().equals("INDEPENDENT") ? "独立复核者" : "主笔";
         out.append("## 请求 ").append(number).append(" · 第 ").append(turn.step()).append(" 步 · ")
                 .append(role).append("\n\n")
@@ -47,7 +54,11 @@ final class ProjectDialogue {
                 .append("- 研究通道 ").append(StudioExecution.Mode.valueOf(turn.mode()).label()).append('\n')
                 .append("- 请求状态 ").append(status(turn.status())).append("（").append(turn.status()).append("）\n")
                 .append("- 原始记录 [private/conversation/").append(name).append("](../conversation/")
-                .append(name).append(")\n\n");
+                .append(name).append(")\n");
+        String requestIndex = ProjectSessions.REQUESTS + "/" + turn.requestId() + ".json";
+        if (turn.mode().equals("CODEX") && inventory.contains(requestIndex))
+            out.append("- Codex 会话索引 [").append(requestIndex).append("](../../").append(requestIndex).append(")\n");
+        out.append('\n');
         block(out, "模型 · " + turn.model() + "\n推理强度 · " + turn.effort());
         out.append("### 原始指令\n\n");
         block(out, turn.instructions());

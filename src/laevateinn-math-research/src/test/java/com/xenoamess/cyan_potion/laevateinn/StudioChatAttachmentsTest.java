@@ -66,6 +66,9 @@ final class StudioChatAttachmentsTest {
         assertEquals("讲解这道题", StudioCanvas.chatLabel(room));
         click("chat");
         assertEquals(TOPIC, attachments.origin());
+        var owner = java.util.UUID.randomUUID();
+        var archive = attachments.manuscript(room, owner);
+        assertEquals(book.store().open(id).directory().resolve(".local/threads"), archive.directory());
         attachments.add(manual);
         assertTrue(room.chat.examples().getFirst().contains("题面"));
         assertTrue(room.chat.examples().get(1).contains("简单情形"));
@@ -79,6 +82,7 @@ final class StudioChatAttachmentsTest {
         assertEquals("讲解这版稿件", StudioCanvas.chatLabel(room));
         click("chat");
         assertEquals(MANUSCRIPT, attachments.origin());
+        assertEquals(archive, attachments.manuscript(room, owner));
         assertTrue(room.chat.examples().getFirst().contains("这版论文"));
         assertTrue(room.chat.examples().get(1).contains("证明缺口"));
         var first = attachments.automatic();
@@ -96,6 +100,7 @@ final class StudioChatAttachmentsTest {
         assertEquals("A path\n\n" + proof, first.text(1));
         click("chat_attachments", "chat_attach_0");
         assertEquals(List.of(manual), attachments.documents());
+        assertNull(attachments.manuscript(room, owner));
         assertEquals(NONE, attachments.origin());
         assertNull(attachments.automatic());
         assertFalse(room.approval.showing());
@@ -126,6 +131,8 @@ final class StudioChatAttachmentsTest {
         assertEquals("讲解这一段", StudioCanvas.chatLabel(room));
         click("chat");
         assertEquals(IMPORTED, attachments.origin());
+        assertEquals(room.paper.directory().resolve(".local/threads"),
+                attachments.manuscript(room, java.util.UUID.randomUUID()).directory());
         var doc = attachments.automatic();
         assertEquals(ChatDocument.Kind.PDF, doc.kind());
         assertEquals(2, doc.page());

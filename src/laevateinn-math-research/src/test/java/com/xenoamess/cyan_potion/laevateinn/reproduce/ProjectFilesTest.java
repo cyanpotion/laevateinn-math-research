@@ -56,6 +56,19 @@ class ProjectFilesTest {
         assertThrows(IOException.class, () -> ProjectFiles.scan(root.resolve("../project"), name -> true));
     }
 
+    @Test void skipOnlyTheSpecifiedRuntimeDirectoryBeforeScanningItsContents() throws IOException {
+        Path project = Files.createDirectory(temp.resolve("project"));
+        Path runtime = Files.createDirectories(project.resolve(".local/threads"));
+        Files.createLink(runtime.resolve("active.log"), Files.createFile(temp.resolve("open.log")));
+        Files.createFile(Files.createDirectory(runtime.resolveSibling("threads-notes")).resolve("keep"));
+        Files.createFile(Files.createDirectories(project.resolve("work/.local/threads")).resolve("keep"));
+        assertThrows(IOException.class, () -> ProjectFiles.scan(project, name -> true));
+        var files = ProjectFiles.scan(project, name -> true, ".local/threads");
+        assertEquals(List.of(".local/threads-notes/keep", "work/.local/threads/keep"), List.copyOf(files.keySet()));
+        Files.createFile(project.resolve("regular-file"));
+        assertThrows(IOException.class, () -> ProjectFiles.scan(project, name -> true, "regular-file"));
+    }
+
     @Test void hardLinksFailBeforeFilteringAndBeforeWriting() throws IOException {
         Path root = Files.createDirectory(temp.resolve("project"));
         Path file = Files.writeString(root.resolve("data"), "original");
@@ -75,6 +88,7 @@ class ProjectFilesTest {
         Path link = Files.createSymbolicLink(root.resolve("nested"), outside);
         assertThrows(IOException.class, () -> ProjectFiles.scan(link, name -> false));
         assertThrows(IOException.class, () -> ProjectFiles.scan(root, name -> false));
+        assertThrows(IOException.class, () -> ProjectFiles.scan(root, name -> false, "nested"));
         Files.delete(link);
         Files.createFile(root.resolve("..\\other"));
         assertThrows(IOException.class, () -> ProjectFiles.scan(root, name -> false));

@@ -32,8 +32,16 @@ final class StudioChatTransport {
 
     /** Captured on the game thread before handing the request to a worker. */
     record Approval(Profile account, StudioExecution.Mode mode, boolean autoSearch, int thread,
-                    List<ChatDocument> documents) {
-        Approval { documents = List.copyOf(documents); }
+                    List<ChatDocument> documents, StudioProviders.Manuscript manuscript) {
+        Approval {
+            documents = List.copyOf(documents);
+            if (manuscript != null && (documents.isEmpty() || !account.id().equals(manuscript.owner())))
+                throw new IllegalArgumentException("Missing paper or account");
+        }
+        Approval(Profile account, StudioExecution.Mode mode, boolean autoSearch, int thread,
+                 List<ChatDocument> documents) {
+            this(account, mode, autoSearch, thread, documents, null);
+        }
         Approval(Profile account, StudioExecution.Mode mode, boolean autoSearch, int thread) {
             this(account, mode, autoSearch, thread, List.of());
         }
@@ -162,8 +170,11 @@ final class StudioChatTransport {
             var old = idle.getAndSet(null);
             boolean resume = materials == null && old != null && old.matches(grant, choice, route, window, turns);
             if (old != null && !resume) old.agent().close();
-            var agent = resume ? old.agent() : codex.open(owner, room.profile.resolve("chat"),
-                    UUID.randomUUID(), choice, grant.autoSearch());
+            var archive = grant.manuscript();
+            UUID request = UUID.randomUUID();
+            var agent = resume ? old.agent() : codex.open(owner,
+                    archive == null ? room.profile.resolve("chat") : archive.directory(),
+                    request, choice, grant.autoSearch());
             boolean parked = false;
             try {
                 if (!resume) {
@@ -185,6 +196,7 @@ final class StudioChatTransport {
                 return reply;
             } finally {
                 if (!parked) agent.close();
+                if (archive != null) archive.archive(request);
             }
         }
     }

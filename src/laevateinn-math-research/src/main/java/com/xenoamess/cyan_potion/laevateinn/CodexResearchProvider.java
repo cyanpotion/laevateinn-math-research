@@ -28,7 +28,14 @@ final class CodexResearchProvider implements ResearchProvider {
         ResearchAgent bind(Request request) throws IOException;
     }
 
+    @FunctionalInterface
+    interface State {
+        Path directory() throws IOException;
+        default void archive(UUID firstRequest) { }
+    }
+
     private final Binding binding;
+    private final State state;
     private final NetworkProxy network;
     private final boolean webSearch;
     private final String approvedRoute;
@@ -47,9 +54,14 @@ final class CodexResearchProvider implements ResearchProvider {
 
     CodexResearchProvider(Advisor advisor, UUID owner, CodexRuntime runtime, Path stateRoot, NetworkProxy network,
                           boolean webSearch) {
+        this(advisor, owner, runtime, () -> stateRoot, network, webSearch);
+    }
+
+    CodexResearchProvider(Advisor advisor, UUID owner, CodexRuntime runtime, State state, NetworkProxy network,
+                          boolean webSearch) {
         this(request -> {
             var model = advisor.modelInfo(owner, request.model()).orElse(null);
-            var agent = advisor.codex(owner, runtime.verified(), stateRoot, request.id(),
+            var agent = advisor.codex(owner, runtime.verified(), state.directory(), request.id(),
                     new Advisor.Choice(request.model(), request.effort()), request.search());
             if (model != null && request.tools() != null) {
                 try {
@@ -60,7 +72,7 @@ final class CodexResearchProvider implements ResearchProvider {
                 }
             }
             return agent;
-        }, network, webSearch, true);
+        }, network, webSearch, true, state);
     }
 
     CodexResearchProvider(Binding binding, NetworkProxy network) {
@@ -73,6 +85,12 @@ final class CodexResearchProvider implements ResearchProvider {
 
     /** A generic single-request binding has no paper identity and cannot retain a coordinator. */
     CodexResearchProvider(Binding binding, NetworkProxy network, boolean webSearch, boolean paperDelegation) {
+        this(binding, network, webSearch, paperDelegation, null);
+    }
+
+    CodexResearchProvider(Binding binding, NetworkProxy network, boolean webSearch, boolean paperDelegation,
+                          State state) {
+        this.state = state;
         this.binding = binding;
         this.network = network;
         this.webSearch = webSearch;
@@ -315,6 +333,8 @@ final class CodexResearchProvider implements ResearchProvider {
                     }
                 }
                 if (!retain && agent != null) agent.close();
+                if (state != null && agent != null && agent.nativeRequest() != null)
+                    state.archive(agent.nativeRequest());
             }
         }
 

@@ -218,6 +218,10 @@ public final class ResearchAgent implements AutoCloseable {
     private final RuleLoader rules;
     private final Path stateRoot;
     private final UUID requestId;
+    private volatile UUID nativeRequest;
+
+    /** Initial request of the current native process, including a replacement for a disconnected writer. */
+    public UUID nativeRequest() { return nativeRequest; }
     private final String model;
     private final String effort;
     private final boolean webSearch;
@@ -814,6 +818,7 @@ public final class ResearchAgent implements AutoCloseable {
         var launcher = round.stageReply ? source.authorizeResearch() : source.authorize();
         beforeRequest();
         ResearchSession opened = launcher.open(directory);
+        nativeRequest = round.coordinatorRequest == null ? requestId : round.coordinatorRequest;
         synchronized (this) {
             if (stage == Stage.CLOSED) {
                 opened.close();

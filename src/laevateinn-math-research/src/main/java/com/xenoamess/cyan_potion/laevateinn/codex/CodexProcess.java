@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectSessions;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -111,7 +112,24 @@ final class CodexProcess {
         env.put("CODEX_HOME", home.toString());
         env.put("ACCESS_TOKEN", token);
         String profile = directory(state, "profile").toString();
-        String tmp = directory(state, "tmp").toString();
+        Path scratch = state;
+        // Windows SQLite creates journals and temp files via legacy MAX_PATH APIs. Keep the
+        // process-specific databases under this paper, but outside the two nested UUIDs.
+        if (java.io.File.separatorChar == '\\') {
+            Path owner = state.getParent();
+            Path threads = owner == null ? null : owner.getParent();
+            if (owner != null && owner.endsWith(ProjectSessions.RUNTIME)) threads = owner;
+            if (threads != null && threads.endsWith(ProjectSessions.RUNTIME)) {
+                String key = threads.relativize(state).toString();
+                var uuid = java.util.UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
+                var bytes = java.nio.ByteBuffer.allocate(16)
+                        .putLong(uuid.getMostSignificantBits()).putLong(uuid.getLeastSignificantBits());
+                String slot = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes.array());
+                scratch = directory(directory(threads, "db"), slot);
+                env.put("CODEX_SQLITE_HOME", scratch.toString());
+            }
+        }
+        String tmp = directory(scratch, "tmp").toString();
         for (String key : List.of("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")) {
             env.put(key, profile);
         }
