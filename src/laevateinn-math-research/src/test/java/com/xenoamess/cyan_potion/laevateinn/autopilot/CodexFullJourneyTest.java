@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
+import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -79,17 +80,40 @@ final class CodexFullJourneyTest {
         return new Article("How do two tallies of the same edges add up?", first, second);
     }
 
+    private WebSearch expectedSearch(Request request, int step) throws IOException {
+        return switch (step) {
+            case 1, 2, 3 -> WebSearch.REQUIRED;
+            case 4, 7 -> WebSearch.DISABLED;
+            case 5 -> request.independent() ? WebSearch.REQUIRED : WebSearch.OPTIONAL;
+            case 6 -> {
+                var attempt = book.run(id).orElseThrow().pending();
+                if (request.independent()) {
+                    // The blind reader must search. The final opinion reads only the frozen comparison.
+                    yield request.id().equals(attempt.calls().independent()) ? WebSearch.REQUIRED : WebSearch.DISABLED;
+                }
+                if (!repairErrors && attempt.number() == 1) {
+                    // Only the normal scenario registered the original during peer review.
+                    assertEquals(SourceDesk.Availability.READY, SourceDesk.probe(book, id, 2, profile, AuditJourneyTest.ORIGIN));
+                    yield WebSearch.OPTIONAL;
+                }
+                yield WebSearch.REQUIRED;
+            }
+            default -> throw new AssertionError(step);
+        };
+    }
+
     // The existing manuscript and audit scenarios supply only the simulated app-server's final text.
     private Reply answer(Request request, int step) throws IOException {
+        assertEquals(expectedSearch(request, step), request.searchMode(), "Search policy at step " + step);
         if (request.independent() && !request.search()) {
             assertNull(request.tools());
             opinions.observe(step, request.id(), request.message());
         }
         if (step < 4) return new Reply(author.send(request.id(), request.message(), request.search(), request.independent(), step));
         if (step > 4) {
-            var mode = request.searchMode();
-            if (step == 5 && !request.independent()) assertEquals(WebSearch.OPTIONAL, mode);
-            return new Reply(audit.send(request.id(), request.message(), mode == WebSearch.REQUIRED,
+            // As in ResponsesJourney, the audit fixture uses available search for citation checks.
+            boolean search = request.search() && (step != 5 || request.independent());
+            return new Reply(audit.send(request.id(), request.message(), search,
                     request.independent(), step));
         }
         assertFalse(request.search());
