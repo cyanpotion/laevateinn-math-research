@@ -25,6 +25,8 @@
 | 查看工具与记录 | `paper_tools` 打开「版本与工具」，`research_record` 打开研究记录。`manuscript_back` 或 Esc 返回进入工具前的对话或 PDF。`timeline` 查看历程，`diff` 对比前版 |
 | 查看稿件操作 | 在 `PAPER_TOOLS` 中按 `manuscript` 进入稿件操作页，核对 `screen=DESK`、`deskConversation=false`。用 `manuscript_back` 返回研究对话。编辑、正式排版和讨论控件 `edit`、`compile_article`、`discuss`、`codex` 仅限桌面 |
 
+桌面上可拖动对话区的滚动条，也可以点击轨道定位。自动化使用已有的翻页键和回到底部控件。
+
 行索引和版号以当前控件为准，例如 `desk_toggle_12` 和 `desk_version_2`。对话中也可以用 `ui_key` 发送 `UP`、`DOWN` 小步滚动，`PAGE_UP`、`PAGE_DOWN` 大步滚动，或用 `END` 回到最新进度。例如 `{"name":"ui_key","arguments":{"key":"END"}}`。
 
 研究桌的附件操作仅限本机玩家。`desk_attach` 打开本篇附件，`desk_files` 多选文件，`desk_attach_view_<行>` 查看，`desk_attach_<行>` 移除。`desk_attach_prev`、`desk_attach_next` 翻页，`desk_attach_back` 返回清单，`desk_attach_clear` 清空，`desk_attach_done` 关闭。`project_zip` 导出私人论文工程，`project_status` 查看本机保存位置，`project_dismiss` 收起提示，不取消导出。自动化不能替玩家发送附件、读取剪贴板或导出文件。
