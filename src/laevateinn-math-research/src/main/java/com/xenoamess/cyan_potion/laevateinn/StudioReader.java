@@ -91,7 +91,13 @@ final class StudioReader {
         var page = Page.scaled(s.pdf, s.readZoom);
         int limit = page.limit();
         int offset = Math.clamp(s.readOffset, 0, limit);
-        drawPage(c.g, s.pdf, page, offset, s.readTools.baseline(s.page), desk ? DESK_TOP : TOP);
+        int origin = desk ? DESK_TOP : TOP;
+        drawPage(c.g, s.pdf, page, offset, s.readTools.baseline(s.page), origin);
+        if (limit > 0) {
+            // Keep the hit target inside the gutter, before the controls at x = 1276.
+            StudioScrollBar.paint(c, s.pdf, 1265, origin, HEIGHT, Math.max(16, HEIGHT * HEIGHT / page.height()),
+                    offset, limit, value -> s.readOffset = (int) Math.round(value), RULE, GOLD);
+        }
         c.text("第 " + s.edition + " 版", 64, 217, 16, INK);
         c.g.setColor(RULE);
         for (int y : new int[]{193, 259, 495, 654}) c.g.drawLine(61, y, 163, y);
@@ -163,7 +169,7 @@ final class StudioReader {
     }
 
     private static void drawPage(Graphics2D canvas, BufferedImage pdf, Page page, int offset, float baseline, int origin) {
-        int w = page.width(), h = page.height(), visible = page.visible(), limit = page.limit();
+        int w = page.width(), h = page.height(), visible = page.visible();
         int x = (1440 - w) / 2;
         int y = origin + (HEIGHT - visible) / 2;
         Graphics2D g = (Graphics2D) canvas.create();
@@ -177,14 +183,6 @@ final class StudioReader {
                 // Keep the marker in the margin, outside both the original pixels and the controls.
                 g.setColor(GOLD);
                 g.fillPolygon(new int[]{x - 13, x - 3, x - 13}, new int[]{y + row - 6, y + row, y + row + 6}, 3);
-            }
-            if (limit > 0) {
-                int thumb = Math.max(16, HEIGHT * HEIGHT / h);
-                int top = origin + (int) Math.round((HEIGHT - thumb) * (double) offset / limit);
-                g.setColor(RULE);
-                g.fillRoundRect(1266, origin, 4, HEIGHT, 4, 4);
-                g.setColor(GOLD);
-                g.fillRoundRect(1266, top, 4, thumb, 4, 4);
             }
             g.clipRect(x, y, w, visible);
             if (w == pdf.getWidth() || w == 1 || h == 1) {

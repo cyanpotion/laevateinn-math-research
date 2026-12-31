@@ -423,7 +423,11 @@ final class StudioChatInput {
     void scroll(double offset) {
         if (!Double.isFinite(offset) || offset == 0 || width <= 0 || height <= 0) return;
         int amount = Math.clamp(Math.round(Math.ceil(Math.abs(offset) * 3)), 1, Integer.MAX_VALUE);
-        first = Math.clamp((long) first + (offset > 0 ? -amount : amount), 0, Math.max(0, rows() - visible()));
+        scrollTo((long) first + (offset > 0 ? -amount : amount));
+    }
+
+    void scrollTo(double row) {
+        first = Math.clamp(Math.round(row), 0, Math.max(0, rows() - visible()));
         scrolled = true;
     }
 

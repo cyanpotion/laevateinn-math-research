@@ -5,9 +5,13 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.awt.image.BufferedImage;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.*;
 
 final class StudioScrollBarTest {
     private static void press(ResearchSession s, int x, int y) {
@@ -47,6 +51,59 @@ final class StudioScrollBarTest {
             s.nativeRelease(824, 689);
             assertEquals(-1, transcript.reading());
             assertFalse(transcript.hasSelection());
+        }
+    }
+
+    @Test void formGripScrollsInsteadOfSelectingTheManuscript(@TempDir Path home) throws Exception {
+        try (var s = new ResearchSession(home, home.resolve("player"), false)) {
+            s.nativeEditor();
+            var submitted = new ArrayList<String>();
+            String draft = "开头\r\n" + "正文𝑥\r\n".repeat(80) + "末行";
+            s.form.request("稿件", draft, submitted::add);
+            press(s, 832, 293);
+            s.hover(711, 516);
+            s.nativeRelease(560, 880);
+            s.hover(832, 291);
+            // Click the first column of the bottom visible row. It should be the last line.
+            press(s, 92, 631);
+            s.nativeRelease(92, 631);
+            s.chatText("★");
+            s.chatKey(GLFW_KEY_ENTER, GLFW_MOD_CONTROL);
+            assertEquals(List.of(draft.replace("末行", "★末行")), submitted);
+        }
+    }
+
+    @Test void formTrackLeavesExistingSelectionIntact(@TempDir Path home) throws Exception {
+        try (var s = new ResearchSession(home, home.resolve("player"), false)) {
+            s.nativeEditor();
+            var submitted = new ArrayList<String>();
+            s.form.request("稿件", "首段\n".repeat(80), submitted::add);
+            s.chatKey(GLFW_KEY_RIGHT, GLFW_MOD_SHIFT);
+            press(s, 832, 641);
+            s.nativeRelease(832, 641);
+            s.chatText("中");
+            s.chatKey(GLFW_KEY_ENTER, GLFW_MOD_CONTROL);
+            assertEquals(List.of("中段\n" + "首段\n".repeat(79)), submitted);
+        }
+    }
+
+    @Test void pdfTrackSeeksWithinOnePageAndDoesNotInterceptReaderButtons(@TempDir Path home) throws Exception {
+        try (var s = new ResearchSession(home, home.resolve("player"), false)) {
+            s.screen = ResearchSession.Screen.READER;
+            s.pdf = new BufferedImage(1080, 1500, BufferedImage.TYPE_INT_RGB);
+            s.pages = 1;
+            press(s, 1267, 130);
+            s.hover(940, 320);
+            assertTrue(s.readOffset > 0 && s.readOffset < 580);
+            s.nativeRelease(100, 850);
+            assertEquals(580, s.readOffset);
+            press(s, 1267, 110);
+            s.nativeRelease(1267, 110);
+            assertEquals(0, s.readOffset);
+            press(s, 1276, 530);
+            s.nativeRelease(1276, 530);
+            assertEquals(100, s.readZoom);
+            assertEquals(0, s.page);
         }
     }
 

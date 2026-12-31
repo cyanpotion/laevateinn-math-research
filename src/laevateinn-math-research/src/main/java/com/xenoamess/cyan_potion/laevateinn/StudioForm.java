@@ -417,11 +417,8 @@ final class StudioForm implements ResearchSession.Prompt {
         if (total > visible) {
             int track = height - 24;
             int thumb = Math.max(15, track * visible / total);
-            int offset = (int) ((long) (track - thumb) * body.firstRow() / (total - visible));
-            g.setColor(new Color(0xECE4D0));
-            g.fillRoundRect(LEFT + WIDTH - 13, y + 12, 6, track, 6, 6);
-            g.setColor(new Color(0x689084));
-            g.fillRoundRect(LEFT + WIDTH - 13, y + 12 + offset, 6, thumb, 6, 6);
+            StudioScrollBar.paint(c, body, LEFT + WIDTH - 13, y + 12, track, thumb,
+                    body.firstRow(), total - visible, body::scrollTo);
         }
     }
 

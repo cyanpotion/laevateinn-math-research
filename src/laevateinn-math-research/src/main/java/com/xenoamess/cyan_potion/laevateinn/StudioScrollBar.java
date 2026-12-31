@@ -3,7 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import java.awt.Color;
 import java.util.function.DoubleConsumer;
 
-/** The visible conversation or activity panel owns the vertical track for this frame. */
+/** Only the visible panel owns the vertical track. Replacing the document releases the grip. */
 final class StudioScrollBar {
     private static final Color TRACK = new Color(0x224c776b, true);
     private static final Color GRIP = new Color(0x789688);
@@ -25,15 +25,20 @@ final class StudioScrollBar {
 
     static void paint(StudioCanvas c, Object owner, int x, int y, int track, int thumb,
                       double position, double maximum, DoubleConsumer seek) {
+        paint(c, owner, x, y, track, thumb, position, maximum, seek, TRACK, GRIP);
+    }
+
+    static void paint(StudioCanvas c, Object owner, int x, int y, int track, int thumb,
+                      double position, double maximum, DoubleConsumer seek, Color rail, Color handle) {
         if (maximum <= 0 || track < 2) return;
         int height = Math.clamp(thumb, 1, track - 1);
         int top = y + (int) Math.round(Math.clamp(position / maximum, 0, 1) * (track - height));
         var bar = c.scrollBar;
         bar.visible = new Track(owner, x, y, track, height, top, maximum, seek);
         boolean held = bar.captured == owner;
-        c.g.setColor(TRACK);
+        c.g.setColor(rail);
         c.g.fillRoundRect(x, y, 5, track, 5, 5);
-        c.g.setColor(held ? HELD : GRIP);
+        c.g.setColor(held ? HELD : handle);
         c.g.fillRoundRect(held ? x - 1 : x, top, held ? 7 : 5, height, 5, 5);
     }
 
