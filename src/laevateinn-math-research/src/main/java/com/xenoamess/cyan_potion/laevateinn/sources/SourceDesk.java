@@ -190,9 +190,21 @@ public final class SourceDesk {
         AMBIGUOUS
     }
 
+    /** Local-only positions of possible scan hits, separate from verified text locators. */
+    public record ScanHints(List<ScanRegion> candidates, List<Integer> unreadablePages) {
+        static final ScanHints EMPTY = new ScanHints(List.of(), List.of());
+        public ScanHints {
+            candidates = List.copyOf(candidates);
+            unreadablePages = List.copyOf(unreadablePages);
+        }
+    }
+
     /** A locator alone establishes a match. Signed one-based code point positions advise on
      * spaces in an already submitted public quote. Positive inserts after, negative removes after. */
-    public record QuoteCheck(Optional<String> locator, List<Integer> spaces, boolean clipped) {
+    public record QuoteCheck(Optional<String> locator, List<Integer> spaces, boolean clipped, ScanHints scanHints) {
+        public QuoteCheck(Optional<String> locator, List<Integer> spaces, boolean clipped) {
+            this(locator, spaces, clipped, ScanHints.EMPTY);
+        }
         public QuoteCheck(Optional<String> locator, List<Integer> spaces) { this(locator, spaces, false); }
         private static final QuoteCheck EMPTY = new QuoteCheck(Optional.empty(), List.of());
         public QuoteCheck { spaces = List.copyOf(spaces); }
@@ -328,12 +340,14 @@ public final class SourceDesk {
             return new Lookup(Availability.STALE);
         }
         checkCancelled();
-        if (!search.searchable()) return new Lookup(Availability.NO_TEXT);
+        if (!search.searchable()) return new Lookup(Availability.NO_TEXT,
+                new QuoteCheck(Optional.empty(), List.of(), false, search.scanHints()));
         if (physicalPage > 0 && physicalPage <= selected.count && !pages.contains(physicalPage)) {
             throw new UnregisteredPage();
         }
         if (search.matchedPage() <= 0 || physicalPage > 0 && physicalPage != search.matchedPage()) {
-            return new Lookup(Availability.READY, new QuoteCheck(Optional.empty(), search.spaces(), search.clipped()));
+            return new Lookup(Availability.READY,
+                    new QuoteCheck(Optional.empty(), search.spaces(), search.clipped(), search.scanHints()));
         }
         String locator = "sha256:" + selected.sha256 + "#page=" + search.matchedPage();
         return new Lookup(Availability.READY, new QuoteCheck(Optional.of(locator), List.of()));
@@ -1058,6 +1072,9 @@ public final class SourceDesk {
             if (pages == null) throw new IOException();
             String locations = source.storage().parse(bytes,
                     document -> SourcePages.locate(document, source.count, pages.first, pages.last, term));
+            checkCancelled();
+            if (!source.equals(read(file).get(id)) || !source.identity.equals(source.storage().identity(source.file(file))))
+                return "文件内容或记录已变。请重新核对并登记后定位。";
             return id + " · 仅查登记的第 " + source.pages + " 页\n" + locations;
         } catch (IOException | RuntimeException unreadable) {
             return Thread.currentThread().isInterrupted() ? "已取消定位。"

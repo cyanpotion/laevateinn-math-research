@@ -27,6 +27,8 @@ final class SourcePages extends PDFTextStripper {
     private SourceSpacing spacing;
     private final StringWriter page = new StringWriter();
     private final StringJoiner hits = new StringJoiner("、");
+    private final List<Integer> scans = new ArrayList<>();
+    private boolean usable;
     private int extracted, matchedPage;
     private long characters, capacity;
     private boolean searchable, clipped;
@@ -64,7 +66,8 @@ final class SourcePages extends PDFTextStripper {
         return false;
     }
 
-    record Search(boolean searchable, int matchedPage, java.util.List<Integer> spaces, boolean clipped) { }
+    record Search(boolean searchable, int matchedPage, List<Integer> spaces, boolean clipped,
+                  SourceDesk.ScanHints scanHints) { }
 
     // Index the union by the number of registrations, never by a page number from the archive.
     static final class Ranges {
@@ -111,7 +114,8 @@ final class SourcePages extends PDFTextStripper {
         reader.writeText(document, reader.page);
         var spaces = reader.matchedPage != 0 || reader.spacing == null ? java.util.List.<Integer>of()
                 : reader.spacing.suggestions().stream().map(edit -> edit.insert() ? edit.after() : -edit.after()).toList();
-        return new Search(reader.searchable, reader.matchedPage, spaces, reader.matchedPage == 0 && reader.clipped);
+        var hints = reader.matchedPage == 0 ? reader.scanHints(document) : SourceDesk.ScanHints.EMPTY;
+        return new Search(reader.searchable, reader.matchedPage, spaces, reader.matchedPage == 0 && reader.clipped, hints);
     }
 
     static String locate(PDDocument document, int count, int first, int last, String term) throws IOException {
@@ -120,22 +124,68 @@ final class SourcePages extends PDFTextStripper {
         reader.writeText(document, reader.page);
         if (Thread.currentThread().isInterrupted()) throw new IOException();
         int missing = last - first + 1 - reader.extracted;
-        if (reader.extracted == 0) return "登记页未提取到文字。请对照原件，未进行图像识别。";
-        String result = reader.hits.length() > 0 ? "文字匹配 PDF 第 " + reader.hits + " 页。"
-                : "在可读取的文字中没有匹配。";
-        if (missing > 0) result += "另有 " + missing + " 页未提取到文字。";
+        var result = new StringBuilder(reader.extracted == 0 ? "登记页未提取到文字。"
+                : reader.hits.length() > 0 ? "文字匹配 PDF 第 " + reader.hits + " 页。"
+                : "在可读取的文字中没有匹配。");
+        if (reader.extracted > 0 && missing > 0) result.append("另有 ").append(missing).append(" 页未提取到文字。");
+        if (!reader.scans.isEmpty()) {
+            var hints = reader.scanHints(document);
+            for (var region : hints.candidates())
+                result.append("\n本机识别候选 · 第 ").append(region.page()).append(" 页 · ")
+                        .append(region.position()).append("。未经核对。");
+            if (!hints.unreadablePages().isEmpty())
+                result.append("\n本机未能识别的页码 ").append(hints.unreadablePages()).append("。请查看原页。");
+            if (hints.candidates().isEmpty() && reader.scans.size() > hints.unreadablePages().size())
+                result.append("\n本机识别文字中没有匹配。");
+        }
         return result + "\n仅供定位。请回到原件核对公式、前提和引用位置。";
+    }
+
+    // Keep OCR isolated from searchable, spacing hints and matchedPage. Never return the recognized words.
+    private SourceDesk.ScanHints scanHints(PDDocument document) throws IOException {
+        if (term == null || term.isEmpty() || scans.isEmpty()) return SourceDesk.ScanHints.EMPTY;
+        var candidates = new ArrayList<ScanRegion>();
+        var unreadable = new ArrayList<Integer>();
+        try (var ocr = new LocalPageOcr()) {
+            for (int number : scans) {
+                var rows = new ArrayList<LocalPageOcr.Line>();
+                var text = new StringJoiner(" ");
+                for (var line : ocr.recognize(document, number)) {
+                    String value = quotePages == null ? fold(line.text()) : normalize(line.text());
+                    if (value.isEmpty()) continue;
+                    text.add(value);
+                    rows.add(new LocalPageOcr.Line(value, line.region()));
+                }
+                String recognized = text.toString();
+                if (!hasContent(recognized) || recognized.indexOf('\ufffd') >= 0) {
+                    unreadable.add(number);
+                    continue;
+                }
+                for (int at = recognized.indexOf(term); at >= 0; at = recognized.indexOf(term, at + 1)) {
+                    int end = at + term.length();
+                    if (quotePages != null && !SourceSpacing.intact(recognized, at, end)) continue;
+                    candidates.add(LocalPageOcr.region(rows, at, end));
+                    break;
+                }
+            }
+        }
+        return new SourceDesk.ScanHints(candidates, unreadable);
     }
 
     @Override public void processPage(PDPage current) throws IOException {
         if (Thread.currentThread().isInterrupted()) throw new IOException();
-        if (quotePages != null && !quotePages.contains(getCurrentPageNo())) return;
+        int number = getCurrentPageNo();
+        // PDFTextStripper itself checks these bounds inside super.processPage, after this callback.
+        if (number < getStartPage() || number > getEndPage() || quotePages != null && !quotePages.contains(number)) return;
         // Both keyword search and quote checks retain PDFBox glyph positions for one page.
         // Reserve room for its layout and text using the heap still available on this page.
         var vm = Runtime.getRuntime();
         capacity = (vm.maxMemory() - vm.totalMemory() + vm.freeMemory()) / 512;
         characters = 0;
+        usable = false;
         super.processPage(current);
+        // PDFTextStripper can skip writePage entirely on an image-only page.
+        if (term != null && !usable && current.hasContents()) scans.add(number);
     }
 
     @Override protected void processTextPosition(TextPosition position) {
@@ -224,6 +274,7 @@ final class SourcePages extends PDFTextStripper {
 
     private void recordPage(List<String> blocks) {
         if (blocks.stream().allMatch(String::isEmpty)) return;
+        usable = blocks.stream().anyMatch(SourcePages::hasContent);
         extracted++;
         for (var line : blocks) {
             if (quotePages == null) {
