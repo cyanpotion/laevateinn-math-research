@@ -28,6 +28,8 @@
 
 **要让博士写首稿**，先核对账号、用量和[主笔权限](docs/automatic-research.md#确认前核对主笔权限)。在牌库选新题卡，点一次「写论文」。已登录且启动检查通过时，博士会直接发送材料、检索文献、执行本机命令并写稿。到[研究对话](docs/research-desk.md)看进展、插话或暂停。上架后请独立核对证明和引用。游戏不会自动投稿或公开发布。
 
+**想在游戏外继续研究同一篇论文**，先暂停本篇，等本轮结束，在「研究对话」顶部点[「导出论文工程」](docs/paper-project.md)。解压后从 `private/handoff/README.md` 开始。工程含本篇 Git 历史、工作区、各版稿件和已保存的研究对话，请勿直接公开。只取一版或交给别人复编，请看[原稿快照和脱敏包](docs/reproduction.md)。
+
 [离线写第一篇](docs/manual/first-paper.md) · [研究助手](docs/manual/research-tools.md) · [备份与恢复](docs/manual/storage-map.md)
 
 [开发版使用与测试](docs/desktop.md) · [三种智能体方案评估](docs/agent-runtime.md) · [与原版 Codex 的差异](docs/codex-differences.md) · [工具权限验收](docs/codex-isolation.md) · [公共研究规范包](math_research_public/README.md)

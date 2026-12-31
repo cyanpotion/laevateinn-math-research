@@ -15,7 +15,7 @@
 
 两端都需要桌面图形环境和中文字体，开题和保存论文还需要本机 Git。只有 Windows 做运行验收，**未在 Linux 测试验收**。在 Windows 上使用 WSL 2 做证明检查仍属于 Windows 客户端。发行目录的准备方法见[打包说明](../packaging/README.md)。
 
-默认论文保存在游戏目录的 `researches`，每篇的[主笔工作目录](research-command-permissions.md#文件存在哪里)在 `research-workspaces`，共享经验在 `paper_lessons_learned`，个人档案在用户主目录的 `.laevateinn`。更新或换机前请先看[备份对照](manual/storage-map.md)。
+默认论文库在游戏目录的 `researches/`。一篇论文一个目录，里面的 `private/workspace/` 是[主笔工作目录](research-command-permissions.md#文件存在哪里)。要带走一篇继续写，可[导出私人论文工程](paper-project.md)。共享经验在游戏目录的 `paper_lessons_learned/`，个人档案在用户主目录的 `.laevateinn/`。更新或换机前请先看[备份对照](manual/storage-map.md)。
 
 ### 从源码仓库启动
 

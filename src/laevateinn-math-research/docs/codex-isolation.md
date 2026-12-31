@@ -53,7 +53,7 @@
 
 **主笔命令、托管网页检索和正式核验各有用途。** 服务端检索按步骤和角色开关。主笔即使在关闭托管检索的步骤，也能让本机命令联网。正式核验则在隔离环境中离线重放，独立审稿、补审、盲核和独立复核均无 Shell。
 
-- 主笔从游戏安装目录下的 `research-workspaces/paper-<标识>/` 开始工作。每篇论文直接占用一个子目录。重启、切换步骤和换账号后，后续主笔仍能看到这里的资料。**请勿在其中存放凭据。** 脚本能访问用户权限内的其他文件并直接向外站发送数据，游戏的工具回传检查无法阻止这种发送。
+- 主笔从本篇论文目录下的 `private/workspace/` 开始工作。重启、切换步骤和换账号后，后续主笔仍能看到这里的资料。**请勿在其中存放凭据。** 脚本能访问用户权限内的其他文件并直接向外站发送数据，游戏的工具回传检查无法阻止这种发送。
 - 允许网页搜索的轮次，游戏在[原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)启用 `web_search='live'`。内部开发分支在[直连 Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)注册 `web_search`。[OpenAI 的网页搜索工具](https://developers.openai.com/api/docs/guides/tools-web-search/)接收查询并返回公开来源。查询可能透露研究方向。搜到来源不代表原件已下载到本篇工作目录，也不代表核验已经通过。
 - 第 5、6 步获准的主笔和第 6 步引用盲核者可在各自的请求中按公开期刊 DOI 调用 [`publication_updates`](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/PublicationUpdates.java)。游戏向 Crossref 查更正、撤稿等记录。该入口不能请求任意网址。其他网络操作见[接入清单](access-inventory.md)。
 
