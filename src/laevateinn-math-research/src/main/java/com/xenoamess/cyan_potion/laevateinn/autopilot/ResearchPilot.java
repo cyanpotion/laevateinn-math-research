@@ -341,6 +341,8 @@ public final class ResearchPilot implements AutoCloseable {
 
     public interface Channel extends AutoCloseable {
         boolean valid();
+        /** Pin settings for this round, including repairs and independent checks. */
+        default void beginRound() throws IOException { }
         /** Only gates new actions. Already returned results still belong to this delegation. */
         default void bindContinuation(BooleanSupplier continuation) { }
         /** A requested search requires completed tool evidence. Missing evidence after acceptance is an interruption. */
@@ -364,6 +366,8 @@ public final class ResearchPilot implements AutoCloseable {
         default boolean continueVerification() { return false; }
         /** The delegation explicitly covers local reuse of unchanged, previously registered source pages. */
         default boolean carryRegisteredSources() { return false; }
+        /** The writer can still check changed material when no fresh search is required. */
+        default boolean canSearchOnDemand() { return false; }
         /** Separate opt-in for anonymous public PDF retrieval. A local carry never implies network access. */
         default Optional<Preprints> preprints() { return Optional.empty(); }
         default Response coordinate(UUID request, Message message, boolean search, int step,
@@ -597,8 +601,10 @@ public final class ResearchPilot implements AutoCloseable {
     private ResearchScheduler.Prepared prepare(ResearchRun ready) throws IOException, InterruptedException {
         Grant grant = grants.get(ready.id());
         Stage stage = stages.get(ready.step());
-        if (stage == null || grant == null || !grant.active() || !grant.accepts(ready))
+        if (stage == null || grant == null || !grant.accepts(ready))
             throw new IOException("研究授权已失效。");
+        grant.channel.beginRound();
+        if (!grant.active()) throw new IOException("研究授权已失效。");
         grant.channel.bindContinuation(scheduler.continuation(ready.id()));
         Stage.Context context = context(ready, grant);
         update(context, "核对本篇资料与所选规范");
@@ -1078,9 +1084,13 @@ public final class ResearchPilot implements AutoCloseable {
                 String editionCode = scorecard ? ReviewBasis.read(ctx).map(ReviewBasis::receiptId).orElse(null) : null;
                 Optional<ReviewCheckpoint.Sheet> previous = Optional.empty();
                 Optional<UUID> interrupted = Optional.empty();
-                if (run.step() == 5 && reviewMaterials != null) {
-                    reviewKey = reviewMaterials.resumeKey(blind, round.rules().digest(), grant.channel.reviewModel(5));
-                    interrupted = run.interruptedReview();
+                if (reviewMaterials != null) {
+                    // A step-six supplement depends on both the citation rules and the scoring rubric.
+                    // Bind the latter locally even when private rules omit their digest from the prompt.
+                    String rules = round.rules().digest();
+                    if (policies.supplementary()) rules += "\0supplement\0" + policies.review();
+                    reviewKey = reviewMaterials.resumeKey(blind, rules, grant.channel.reviewModel(run.step()));
+                    interrupted = run.step() == 5 ? run.interruptedReview() : run.interruptedBlindReview();
                 } else if (!scorecard && stage instanceof ReferenceStage) {
                     reviewKey = ReferenceStage.blindKey(ctx, blind, grant.channel.reviewModel(6));
                     interrupted = run.interruptedBlindReview();
@@ -1095,7 +1105,8 @@ public final class ResearchPilot implements AutoCloseable {
                     var sheet = previous.get();
                     var restored = receive(stage, new Response(sheet.text(), sheet.sources()), sheet.request(),
                             sheet.started(), sheet.ended(), true, true, round, policies, optionalScores);
-                    if (scorecard) ReviewStage.checkBlindDelivery(restored.answer(), frozenBody, editionCode, null);
+                    if (scorecard) ReviewStage.checkBlindDelivery(restored.answer(), frozenBody, editionCode,
+                            policies.supplementary() ? policies.review() : null);
                     else ReferenceStage.checkOmissionDelivery(ctx, null, restored.answer());
                     var locations = scorecard ? Optional.of("") : ReferenceStage.resumeBlindLocations(ctx, restored.answer());
                     if (locations.isPresent()) {
@@ -1259,7 +1270,7 @@ public final class ResearchPilot implements AutoCloseable {
                     sending = false;
                     check(ctx, round, grant, policies);
                     var answer = second.answer();
-                    grant.channel.saveReview(5, reviewKey, new ReviewCheckpoint.Sheet(calls.independent(),
+                    grant.channel.saveReview(run.step(), reviewKey, new ReviewCheckpoint.Sheet(calls.independent(),
                             independentReply, answer.searchSources(), answer.started(), answer.submitted()));
                 }
                 if (!search || !missingSource(failure)) throw failure;
