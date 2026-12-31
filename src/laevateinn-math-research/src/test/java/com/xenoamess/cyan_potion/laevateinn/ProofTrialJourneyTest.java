@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.TrialProcess;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -16,7 +17,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
 
@@ -87,10 +87,19 @@ class ProofTrialJourneyTest {
     private void execute(ResearchSession room, String id, ResearchProvider provider, StudioExecution.Mode mode,
                          String model, String effort) throws Exception {
         var child = new TrialProcess();
-        try (provider; var work = child.open(Files.createDirectory(home.resolve("trial")), INPUT)) {
+        try (provider; var work = PaperWorkspace.author(home, room.notebook.collection(), id, "v1",
+                INPUT, "", () -> true, null)) {
+            child.install(work);
+            var requestId = UUID.randomUUID();
+            work.commandHistory(4, requestId);
             work.restore(new ProofScratch.Draft(FILES.challenge(), HEADER + "  rfl\n"));
-            var tools = work.tools(true, true);
-            var request = new ResearchProvider.Request(UUID.randomUUID(), new Message("research_tools.write_file", INPUT),
+            var tools = work.authorTools(true);
+            assertTrue(tools.proofSubmission());
+            var launch = tools.definitions().stream().filter(t -> t.name().equals("exec_command"))
+                    .findFirst().orElseThrow().inputSchema();
+            assertTrue(launch.path("required").valueStream().anyMatch(key -> key.asText().equals("outputs")));
+            assertEquals("string", launch.at("/properties/outputs/items/type").asText());
+            var request = new ResearchProvider.Request(requestId, new Message("research_tools.write_file", INPUT),
                     model, effort, false, false, tools, true);
             var ticket = room.budget.begin(owner(room), id, 4, false, model, request.id());
             try (var posts = new StudioToolPosts(ticket, () -> true, tools); var session = provider.open(request)) {

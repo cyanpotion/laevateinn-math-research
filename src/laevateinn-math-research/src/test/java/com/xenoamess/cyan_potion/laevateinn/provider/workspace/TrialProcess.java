@@ -1,7 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import java.io.IOException;
-import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -10,17 +9,39 @@ public final class TrialProcess implements WorkspaceSession {
     private int reads;
     private boolean started, ended, closed;
 
-    public PaperWorkspace open(Path root, String input) throws IOException {
-        return PaperWorkspace.initialize(root, input, "", () -> true, command -> {
-            assertEquals("lean --version", command);
-            String version = System.getProperty("laevateinn.test.nativeVersion", "4.37.1");
-            return "exit=0\nLean (version " + version + ", synthetic)";
-        }, () -> {}, (command, timeout, max, valid) -> {
+    // The launcher injection in initialize() is for disposable workspaces. Keep the actual
+    // persistent author grant, file handling, command archive and transport schemas.
+    public void install(PaperWorkspace work) throws ReflectiveOperationException, IOException {
+        var commands = PaperWorkspace.class.getDeclaredField("commands");
+        commands.setAccessible(true);
+        var original = (WorkspaceCommands) commands.get(work);
+        assertFalse(original.active());
+        var archive = WorkspaceCommands.class.getDeclaredField("archive");
+        archive.setAccessible(true);
+        var sink = (CommandTranscript.Archive) archive.get(original);
+        assertNotNull(sink);
+        original.close();
+        commands.set(work, new WorkspaceCommands((command, timeout, max, valid) -> {
             assertFalse(started);
+            if (command.equals("lean --version")) return new Version();
             assertEquals("lean lean/Solution.lean", command);
             started = true;
             return this;
-        });
+        }, () -> true, sink));
+    }
+
+    private static final class Version implements WorkspaceSession {
+        private boolean done;
+        @Override public void write(String input) { fail("Unexpected input"); }
+        @Override public void endInput() { }
+        @Override public boolean done() { return done; }
+        @Override public void close() { assertTrue(done); }
+        @Override public Update read(int waitMillis) {
+            assertFalse(done);
+            done = true;
+            String version = System.getProperty("laevateinn.test.nativeVersion", "4.37.1");
+            return new Update("Lean (version " + version + ", synthetic)", 0, false, false);
+        }
     }
 
     @Override public void write(String input) { fail("A trial cannot accept input"); }
