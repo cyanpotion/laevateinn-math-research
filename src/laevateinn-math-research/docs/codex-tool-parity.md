@@ -73,7 +73,7 @@
 
 ## 工具差距矩阵
 
-游戏栏记录 `c7593978e` 基线，针对有本轮指令、未额外登记动态工具的临时线程。启动和回读见 [CodexProcess](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)，线程与轮次核对见 [CodexAppServer](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)，请求应答见 [CodexStdio](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexStdio.java)。
+游戏栏记录 `c7593978e` 基线，针对当时有本轮指令、未额外登记动态工具的临时线程。现行版本统一使用[持久线程](codex-isolation.md#真实请求的边界)。启动和回读见 [CodexProcess](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)，线程与轮次核对见 [CodexAppServer](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)，请求应答见 [CodexStdio](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexStdio.java)。
 
 | 能力 | 原版 0.180.0 | 游戏常规研究轮 | 验证边界 |
 | --- | --- | --- | --- |

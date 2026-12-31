@@ -76,7 +76,7 @@
 
 **开发版把聊天放在游戏里。** 输入、读回答和接着问都留在同一页。收起再打开时，回到原对话，保留还没发出的草稿。想单聊另一件事，可以新建对话，再从列表回到先前的话题。具体按键与保留范围见[聊天操作](manual/desk-and-chat.md#让莱雯婷接着上一轮回答)。
 
-设计参考 [Kimi 对会话与轮次的说明](https://www.kimi.com/help/new-user-guide/agentic-chat)，把一问一答算作一轮，同一话题的多轮问答放在一段对话里。参考 [ChatGPT 查找并重新打开对话的指引](https://help.openai.com/en/articles/10056348-finding-your-chats-projects-and-files-in-chatgpt)，玩家可以从列表选回原对话。游戏列出本机保存的历史对话和本次启动期间的临时对话，不读取账号里的聊天、项目或文件。
+设计参考 [Kimi 对会话与轮次的说明](https://www.kimi.com/help/new-user-guide/agentic-chat)，把一问一答算作一轮，同一话题的多轮问答放在一段对话里。参考 [ChatGPT 查找并重新打开对话的指引](https://help.openai.com/en/articles/10056348-finding-your-chats-projects-and-files-in-chatgpt)，玩家可以从列表选回原对话。游戏列出已保存的历史对话及本次启动期间的对话，不读取账号里的聊天、项目或文件。关闭[游戏历史](manual/desk-and-chat.md#游戏历史与原生会话)只影响重开后的列表，Codex 原生会话仍保存在本机。
 
 读当前论文或导入的 PDF 时，从研究桌或放大阅读进入[「和莱雯婷聊聊」](lecture.md)，当前页会随附件带入。选「直观解释」或「逐步推导」后，仍能修改问题再发送。聊天不改稿。要结合本篇核对前作或选刊，用研究桌的「问莱雯婷」。只讨论本篇已有材料，用「论文讨论」。
 

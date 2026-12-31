@@ -46,7 +46,7 @@
 | [思维池抽题](thought-pool.md#确认一次抽卡请求) | 游戏每批只启动一次。Codex 只发一次 `turn/start`，允许[原版内部重试](#原版-codex-如何重试)。须完成公开检索 | 本机收录全部合格题卡。待核题和 [F 废牌](thought-pool.md#查看和捞回-f-废牌)一起揭晓，不为凑数补抽。玩家选卡后才能开题 |
 | 问莱雯婷 | 本篇通道，按预览发送资料，不可插话。第 1 步开题和第 2 步[选刊](venues-desktop.md#在研究桌手动选刊)必须联网检索，第 3 至 7 步不检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
 | 论文讨论 | 本篇通道，每次确认另开只读请求，不检索。可尝试插话 | 完整草稿可另行采纳，不计入自动轮次 |
-| [中文伴读](access-inventory.md#中文伴读会发送什么) | 可用的研究稿与导入稿都经 Codex 发送，使用当前账号默认模型和推理强度，每段另开只读请求，不检索、不可插话 | 译注保存在本机玩家档案，不改稿、不开题、不占研究轮次。[每段请求占用研究预算](#中文伴读怎样计次和停止) |
+| [中文伴读](access-inventory.md#中文伴读会发送什么) | 可用的研究稿与导入稿都经 Codex 发送，使用当前账号默认模型和推理强度，每段另开只读请求，不检索、不可插话 | 译注保存在玩家档案，原生会话随本篇归档。不改稿、不开题、不占研究轮次。[每段请求占用研究预算](#中文伴读怎样计次和停止) |
 | 自动研究的协调者（主笔） | 本篇通道，可按授权使用本机工具。第 1、2、3 步及第 6 步引用初核和对照须检索。第 5 步审稿和第 6 步补审按需检索。第 4、7 步关闭托管检索，主笔命令仍可联网 | 游戏核对本轮结果和本机材料，可写稿、编译、归档或进入下一步 |
 | 第 5 步独立审稿、第 6 步独立补审 | 本篇通道，另开请求并单独计入预算，须自行检索 | 本机工具仅限只读[同版稿件和可用的证明材料](delivery/05-review.md#审稿和补审能查哪些材料)。只交报告，不能改稿或执行命令 |
 | 第 6 步引用盲核 | 本篇通道，另开请求并单独计入预算。须自行检索网页、核实原文 | 本机工具仅限按公开标识[查书目、DOI 首次跳转、更正与撤稿](delivery/05-review.md#查证更正与撤稿)。不读初核表、主笔查询记录或工作区，不能改稿或执行命令 |
@@ -55,11 +55,11 @@
 
 [安装 Codex](getting-started.md)后可在「研究设置 → 检查 Codex」做本地探测。若主程序摘要、版本或配置核验失败，就停下核对。不会调用系统 PATH 中的其他版本，也不会把该请求自动改发到另一个通道。
 
-**普通聊天默认在本机保存已完成问答。** 草稿、临时对话、未完成的回复、未通过安全检查的回复及本段随后的问答只留在内存。首次问答完成前可点「本机保存」切换为「临时对话」。聊天档案 `chat-history/conversations.bin` 是本机明文，和论文库分开。共享同一玩家档案的账号能够查看历史。重启只读档，不恢复旧登录授权或 Codex 线程。新版按本机账号登记核对接收方。对于已接收全部可回放前文的账号，聊天档案只记录其本机注册 UUID 的单向摘要，不记 UUID 原文、别名、账号详情或凭据。重开游戏后，核对为同一注册时可直接续聊。旧档缺少标记、来源被隔离、换号或选过「仅发本条」后留下不同账号的混合历史时，若不能确认接收方已收到全部可用前文，仍需核对共享范围。取消会保留草稿。参见[保存与重开验收](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioChatRestartTest.java)。
+**普通聊天默认开启[游戏历史](manual/desk-and-chat.md#游戏历史与原生会话)。** 游戏历史保存已完成的安全问答和公开活动，跳过未通过检查的问答、草稿和未完成的回复。首次问答完成前可切换为「历史关闭」。无论开关如何，Codex 原生记录都会保留在本机。聊天档案 `chat-history/conversations.bin` 是本机明文，和论文库分开。共享同一玩家档案的账号能够查看历史。重启只读档，不恢复旧登录授权或 Codex 线程。新版按本机账号登记核对接收方。对于已接收全部可回放前文的账号，聊天档案只记录其本机注册 UUID 的单向摘要，不记 UUID 原文、别名、账号详情或凭据。重开游戏后，核对为同一注册时可直接续聊。旧档缺少标记、来源被隔离、换号或选过「仅发本条」后留下不同账号的混合历史时，若不能确认接收方已收到全部可用前文，仍需核对共享范围。取消会保留草稿。参见[保存与重开验收](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioChatRestartTest.java)。
 
  [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离问答、草稿和可供追问的前文。若某条回复未通过安全检查，游戏保留原文供本机回看，后续追问只能参考它之后的完整问答。中断的半条回复不能充当完整问答。压缩前文可能额外消耗方案用量，不会删除或改写本机历史。
 
-- **原版 Codex。** [聊天通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChatTransport.java)核对同一段对话、登录授权、模型、推理强度、搜索和网络设置。相邻两轮均无附件、前文与上轮一致且原线程可用时，只把新问题交给同一线程，由原版按需压缩上下文。不满足条件时新开临时线程，先用 `thread/inject_items` 按原来的用户与助手角色载入获准问答，再次检查授权后用 `turn/start` 发送新问题。旧的工具调用、推理和压缩状态不随之恢复。载入失败时保留原对话，停止发送。「仅发本条」不会沿用含旧问答的线程。游戏不读取玩家个人 Codex 的对话历史。
+- **原版 Codex。** [聊天通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChatTransport.java)核对同一段对话、登录授权、模型、推理强度、搜索和网络设置。相邻两轮均无附件、前文与上轮一致且原线程可用时，只把新问题交给同一线程，由原版按需压缩上下文。不满足条件时新开持久线程，先用 `thread/inject_items` 按原来的用户与助手角色载入获准问答，再次检查授权后用 `turn/start` 发送新问题。旧的工具调用、推理和压缩状态不随之恢复。载入失败时保留原对话，停止发送。「仅发本条」不会沿用含旧问答的线程。游戏不读取玩家个人 Codex 的对话历史。
 - **内部 Responses 直连。** [ChatTurns](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurns.java)按角色和先后顺序组织消息。[ChatCompaction](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/ChatCompaction.java)按模型的上下文窗口和压缩阈值估算空间。需要时，用同一登录和模型分批整理获准的前文，尽量保留近期问答的原文。摘要请求不使用检索或本机工具。摘要未通过检查或无法缩短前文时停止，不用未经核验的摘要继续提问。
 
 - **搜索与来源。** 游戏按发送时本段对话的「自动搜索」开关执行。开启后模型也可以直接回答，聊天无需提交研究任务要求的检索证据。点「来源 N」可查看本轮服务回传并经游戏筛选的公开网址。游戏不从回复正文提取来源，也不把来源列表自动附到下次请求。正文中的链接仍可能随前文发送。原版 Codex 还可能把引用放在最终消息的 `url_citation` 中。只在聊天开启搜索、同一次尝试中检索成功且最终消息编号和正文一致时，才把这些公开链接列为来源。原生重试清空前次记录。论文研究仍按各步骤要求核对网页，聊天里的引用不能替代研究证据。
@@ -177,7 +177,7 @@
 
 从 `aa11ae5bd` 起，[原版 Codex 通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java)在同篇、同一授权内为带研究工具的阶段交付保留主笔线程。模型、推理强度、搜索、证明清单模式和工具定义兼容时，新一轮用 `turn/start` 接着工作。新指令和工具授权按本轮绑定，插话、用量和受理状态按请求编号核对。主笔仍可能看到本次委托此前的内容和工具返回。当前稿件、工具读到的文件和本机验证结果优先于旧对话。
 
-独立盲审不能继承主笔对话。撤销授权、网络设置变化、换号、结束委托或退出都会阻断旧线程的使用。下次获准后从本机稿件、本篇工作目录、[阶段历史](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/StageHistory.java)及回执继续。游戏没有给整篇论文永久绑定一个远端线程编号。随包原版加本机模拟服务核对了两轮对话、工具换绑和轮间盲审隔离，详见[主笔测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProviderTest.java)。
+主笔和独立复核的原生会话都随[本篇工程](paper-project.md)归档，各自使用独立线程。独立盲审不能继承主笔对话或工具权限。撤销授权、网络设置变化、换号、结束委托或退出都会阻断旧线程的使用。下次获准后从本机稿件、本篇工作目录、[阶段历史](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/StageHistory.java)及回执继续。游戏没有给整篇论文永久绑定一个远端线程编号。随包原版加本机模拟服务核对了两轮对话、工具换绑和轮间盲审隔离，详见[主笔测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProviderTest.java)。
 
 **单篇委托、批量委托和交接研究都要先核对授权。** 协调者负责本轮的研究及修订。原版 Codex 通过游戏提供以下工具。独立审稿、补审、盲核、独立复核、选题抽卡、聊天和手动论文讨论不获得这组工具。是否需要公开检索另由任务决定。
 
@@ -278,7 +278,9 @@
 - **使用 Codex 讨论时**，「插话」仅补充当前轮，送达不保证采纳。发送稿件或插话前会重新核对原登录和其他窗口记录的用量暂停状态。点「取消」会尝试中断当前轮并关闭本机进程。若插话还在等待确认，游戏直接关闭该进程，无法确认服务端是否已中断。取消或断线留下的片段只能预览。若重新打开讨论时提示上轮送达不明，按[桌面说明](desktop.md)填写 `已核对` 只会解除该讨论的阻塞，不影响自动研究的请求记录。
 - **采纳手动讨论的草稿。** 只有从最新可编辑笔记发起并收到完整回信，才能点「核对英文草稿」。玩家编辑确认时[复查稿件和研究记录](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProposal.java)，通过后另存新版本，阶段不变。
 
-**每轮的模型和工具。** 对带有本轮指令的临时会话，游戏在隔离的 `CODEX_HOME` 创建只含所选模型的[临时目录文件](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexModelCatalog.java)，在 `thread/start` 返回或报错后清理。`tool_mode=direct` 控制原版 Codex 怎样描述工具，推理仍由原版 Codex 执行。是否允许托管搜索另按本轮授权决定。
+**所有线程都保留本机记录。** [CodexAppServer](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) 在每次 `thread/start` 显式传 `ephemeral=false`。返回的 `thread.ephemeral` 必须是布尔值 `false`，缺失、类型错误或值不符时停止，不发送 `turn/start`。`cli_auth_credentials_store='ephemeral'` 只控制登录凭据，保持原设置。各类会话的保存位置见[真实请求的边界](codex-isolation.md#真实请求的边界)。
+
+**每轮的模型和工具。** 对带有本轮指令的会话，游戏在隔离的 `CODEX_HOME` 创建只含所选模型的[临时目录文件](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexModelCatalog.java)，在 `thread/start` 返回或报错后清理。`tool_mode=direct` 控制原版 Codex 怎样描述工具，推理仍由原版 Codex 执行。是否允许托管搜索另按本轮授权决定。
 
 12 月 28 日在 Windows 用原版 0.180.0 连接本机合成服务。未指定上述模型配置时，关闭检索的 Astra 聊天也出现了额外开发工具说明。修复后，[原生请求测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java)核对 `gpt-6-astra` 和 `gpt-6.3-astra` 只收到本轮指令和确认的输入。独立五轮聊天核对了前文、草稿、切段、换号取消与「仅发本条」。原版仍会列出提问工具，客户端拒绝此调用。开启检索的对照轮保留 `web_search`。
 

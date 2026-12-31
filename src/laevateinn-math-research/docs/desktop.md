@@ -180,7 +180,7 @@ Codex 有时只报告请求受限。此时可先等待，再到「研究设置 �
 **后台联网**时，游戏每 4 分钟为各个可用账号读取模型目录，最多同时检查 2 个账号。每次 `GET /v1/models` 超时 5 秒，不附论文或问题。服务可能随响应提供 Codex 窗口读数。在「账号管理」或「研究状态」点[用量详情](client.md#用量详情能看到什么)，可查看各登录账号已有的读数。缺少读数时不推算余额。请在「研究设置」点「分步模型」右侧的「管理用量」，在浏览器核对真实方案用量。明确触限时游戏会暂停原账号，确认可用后到「账号管理」，在原账号那一行点「核对后恢复」。恢复不会重发请求。
 
 - 「和莱雯婷聊聊」用 `Enter` 发送，`Shift+Enter` 换行。用滚轮、右侧滑块或 `Page Up`、`Page Down` 翻看回答。研究对话、抽卡详情和聊天活动中也可以拖动滑块或点轨道跳转，回到底部就会继续跟随。各段保留自己的模型、推理强度和草稿，回复中改选只影响后续消息。当前账号未接收过全部可用前文时，请[核对前文后确认续聊](manual/desk-and-chat.md#哪些内容会随追问发送)。
-- 新对话默认把通过安全检查的完整问答以明文写入本机玩家档案。若只想保留到退出游戏，请在首次发送前点页顶的「本机保存」，切换到[「临时对话」](manual/desk-and-chat.md#本机保存和临时对话)。
+- 新对话默认开启[游戏历史](manual/desk-and-chat.md#游戏历史与原生会话)，把通过安全检查的完整问答和公开活动以明文写入本机玩家档案。首次发送前点「历史开启」可切换到「历史关闭」。关闭后，重开时列表不再显示本段。Codex 原生会话始终保存在本机。
 - 点「＋ 新对话」另起话题。[历史对话](manual/desk-and-chat.md#让莱雯婷接着上一轮回答)只列有问答或非空白草稿的对话。用滚轮或 `Page Up`、`Page Down` 翻页，↑、↓ 选择，`Enter` 打开。本次游戏中可按开始时间和最近更新时间找回「未发送的草稿」。退出后草稿清除。
 - 重开游戏后，从「历史对话」手动打开已保存的问答。若同一本机账号登记已接收完整的可用前文，续聊时不会再弹出共享确认。只想发送新问题，可选「仅发本条」。
 - 原版 Codex 可在本次游戏中沿用同一线程连续追问。[压缩上下文](manual/desk-and-chat.md#长对话怎样继续)可能额外消耗方案用量，不会删除本机历史。
@@ -195,7 +195,7 @@ Codex 有时只报告请求受限。此时可先等待，再到「研究设置 �
 Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原版 Codex App Server 0.180.0。可先点「研究设置 → 检查 Codex」，无需登录，也不会发起推理。游戏只用安装目录中通过校验的原版程序，不读取个人 Codex 登录。找不到程序或校验失败时，请[检查安装](getting-started.md#检查与补装-codex)，本篇不会改走直连。
 
 1. 登录并授权 ChatGPT 方案，选定账号默认模型和推理强度。打开最新的可编辑研究笔记，点「版本与工具 → 稿件操作 → 论文讨论」。确认前可删改题目、指令或草稿。若出现[换号确认](#在游戏内核对授权)，请再核对接手账号。授权后将框内材料和本步所选规范发给模型。
-2. 讨论可以持续到完成，也可以主动停止。等待回复时可以「插话」。游戏会在本机登记请求。Codex 还在玩家档案的 `discussions/<论文编号>/<注册编号>/<请求编号>` 保存独立会话，可能含敏感资料。
+2. 讨论可以持续到完成，也可以主动停止。等待回复时可以「插话」。游戏在玩家档案登记请求，本篇目录另存 Codex 原生会话。[导出论文工程](paper-project.md)会带走这些可能含有敏感资料的会话。
 3. 如果上次请求是否送达仍不确定，再点「论文讨论」时按提示核对请求编号和完成情况。核实后填写 `已核对` 只解除这次讨论的阻塞，不会重发。要继续，请另行确认新讨论。若因用量限制中断并出现[「交接讨论」](client.md#交接论文的只读讨论)，可核对后改用获准接手的账号。
 
 ## Windows 验收
@@ -227,7 +227,7 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 | `press` 浏览卡池 | 用 `deck_draw` 打开抽卡页，核对 `drawPoolOpen=true` 和[当前卡池 `drawPool`](thought-pool.md#选择卡池)。用 `draw_pool_prev`、`draw_pool_next` 换池，`draw_pool_back` 返回牌库。发起抽取和确认用量提醒须在本机窗口完成 |
 | 查看抽卡状态 | `state.drawing` 表示抽卡进行中，`state.drawBackground` 表示已转入后台，`state.drawResultReady` 表示有待查看的结果。抽卡等待页打开时 `state.busy` 为真。若只有后台抽卡，`state.busy` 为假。后台抽卡完成后，请回到思维池读取更新的卡片数量。转入后台、查看抽卡或结果、读实录和取消抽卡均需在游戏窗口操作 |
 | [灵感实录](thought-pool.md#查看抽卡进度和灵感实录) | 等待页的 `draw_progress`（模型进度）只显示公开的模型摘要和说明，`draw_text` 只看正文，`draw_events` 恢复完整实录。这些控件均为 `nativeOnly` |
-| `press` 打开空白聊天 | 未登录且无私人内容时，在研究室首页 `ROOM` 传入 `{"id":"chat"}`，进入 `state.screen=CHAT`。可用 `chat_new` 新建、`chat_history` 显示或收起列表、`chat_input` 聚焦输入框、`chat_bottom` 回到底部、`chat_close` 收起。选用 `state.controls` 中实际列出的编号。`state.chatSessions` 只统计有问答或非空白草稿的历史对话。离线空白预览中，重复新建后仍为 0。`state.chatTurns`、`state.chatContext` 分别表示当前可回看的轮数和允许参考的轮数。模型实际使用的前文可能经过压缩。`state.chatHistory` 表示列表是否打开。`state.chatAutoSearch` 和 `state.chatSearching` 分别表示本段是否允许自动搜索、此刻是否正在搜索。`state.chatTemporary` 表示本段是否为临时对话。保存方式 `chat_temporary`、搜索开关 `chat_search` 和来源操作只接受本机输入。MCP 只可在空白离线聊天中导航，不能登录、输入正文、复制、删除或发送消息 |
+| `press` 打开空白聊天 | 未登录且无私人内容时，在研究室首页 `ROOM` 传入 `{"id":"chat"}`，进入 `state.screen=CHAT`。可用 `chat_new` 新建、`chat_history` 显示或收起列表、`chat_input` 聚焦输入框、`chat_bottom` 回到底部、`chat_close` 收起。选用 `state.controls` 中实际列出的编号。`state.chatSessions` 只统计有问答或非空白草稿的历史对话。离线空白预览中，重复新建后仍为 0。`state.chatTurns`、`state.chatContext` 分别表示当前可回看的轮数和允许参考的轮数。模型实际使用的前文可能经过压缩。`state.chatHistory` 表示列表是否打开。`state.chatAutoSearch` 和 `state.chatSearching` 分别表示本段是否允许自动搜索、此刻是否正在搜索。`state.chatTemporary` 表示本段是否关闭游戏历史，Codex 原生会话始终保留。游戏历史开关 `chat_temporary`、搜索开关 `chat_search` 和来源操作只接受本机输入。MCP 只可在空白离线聊天中导航，不能登录、输入正文、复制、删除或发送消息 |
 | `press` 打开网络代理 | 依次传入 `{"id":"settings"}`、`{"id":"network"}`，可读取 `state.screen=NETWORK`，状态中不显示手动代理地址。按 Esc 返回。设置代理、打开手动编辑框和测试连接仅限本机，MCP 不能通过此页发起网络请求 |
 | `press` 打开文献跟踪（仅内部调试） | 启用原有内部调试配置后，从 `SETTINGS` 或 `PAPER_TOOLS` 传入 `{"id":"literature_watch"}`，核对 `state.screen=LITERATURE_WATCH`。用 `watch_back` 返回原页。`watch_settings`、`watch_check`、`watch_history` 仅限本机桌面操作。自动化和无窗口运行均不执行定时索引查询 |
 | `press` 查看或捞回 F 废牌 | 在牌库用 `deck_tab_f` 选栏后点一行，或在普通单卡页用 `discard_view` 打开未入池题目，核对 `state.discards`。用 `previous`、`next` 翻看，`card_detail` 查看题目和原因。`discard_rescue` 捞回当前 F 题，保留 F 标记和风险。旧档待核题须由玩家在本机另行授权「继续核查」 |
