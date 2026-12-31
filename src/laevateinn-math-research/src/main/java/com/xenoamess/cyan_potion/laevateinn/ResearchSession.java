@@ -366,6 +366,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private boolean browsingDeck, browsingPools;
     private java.awt.Point poolDrag;
     StudioDrawPool drawPool = StudioDrawPool.MIXED;
+    private boolean accountsFromDraw;
     final StudioDrawArtwork drawArtwork = new StudioDrawArtwork();
     int poolTotal;
     StudioCardSkin cardSkin = StudioCardSkin.CAMPUS;
@@ -939,6 +940,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         accounts.cancelDrag();
         reaction = StudioTouch.Expression.LISTENING;
         tour.reset();
+        if (next != Screen.ACCOUNTS) accountsFromDraw = false;
         screen = next;
         message = switch (screen) {
             case PAPER_TOOLS -> "论文工程包含本篇的全部版本，分享前请核对私人资料。原稿快照只保存所选版本。";
@@ -1693,6 +1695,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case DIFF -> "diff_close";
                 case REPORT -> "report_close";
                 case PAPER_TOOLS, RESEARCH -> "desk";
+                case ACCOUNTS -> accountsFromDraw ? "pool" : "";
                 case NETWORK -> "network_back";
                 case RULE_LIBRARY -> "rule_back";
                 case LITERATURE_WATCH -> "watch_back";
@@ -1753,7 +1756,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private boolean navigation(String id) throws IOException {
         switch (id) {
             case "room" -> navigate(Screen.ROOM);
-            case "pool" -> openDeck();
+            case "pool" -> {
+                boolean resume = screen == Screen.ACCOUNTS && accountsFromDraw;
+                openDeck();
+                if (resume) deckAction("deck_draw");
+            }
             case "library" -> navigate(Screen.LIBRARY);
             case "settings" -> navigate(Screen.SETTINGS);
             case "more" -> navigate(Screen.MORE);
@@ -1900,8 +1907,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (control.nativeOnly() && !id.equals("pause")) {
             if ((id.equals("auto_start") || id.equals("chat") || id.equals("discuss") || id.equals("codex")
                     || id.startsWith("draw_") || id.equals("topic_recheck")) && !advisor.planEnabled()) {
-                navigate(Screen.SETTINGS);
-                message = "请先登录 ChatGPT 账号。本地手录、编辑和阅读随时可用。";
+                if (id.startsWith("draw_") || id.equals("topic_recheck")) {
+                    boolean returnToPool = drawPoolOpen();
+                    navigate(Screen.ACCOUNTS);
+                    accountsFromDraw = returnToPool;
+                    message = returnToPool ? "请添加或登录 ChatGPT 账号，点「思维池」返回当前卡池。"
+                            : "请先添加或登录 ChatGPT 账号，再核查题卡。";
+                } else {
+                    navigate(Screen.SETTINGS);
+                    message = "请先登录 ChatGPT 账号。本地手录、编辑和阅读随时可用。";
+                }
                 return;
             }
             if (id.equals("topic_recheck")) {

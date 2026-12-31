@@ -52,6 +52,26 @@ final class StudioDrawSwipeTest {
         room.nativeRelease(x + dx, y);
     }
 
+    @Test void missingAccountGoesStraightToAccountManagementAndBackToTheSameBanner() throws Exception {
+        open(0);
+        button("draw_pool_next", 0);
+        for (var id : java.util.List.of("draw_1", "draw_10", "draw_30", "draw_100", "draw_custom")) {
+            button(id, 0);
+            assertEquals(ResearchSession.Screen.ACCOUNTS, room.screen, id);
+            assertTrue(room.state().path("controls").valueStream()
+                    .anyMatch(item -> item.path("id").asText().equals("account_add")));
+            assertFalse(room.drawing() || room.formOpen() || room.approval.showing());
+            button("pool", 0);
+            assertTrue(room.drawPoolOpen());
+            assertEquals(ALGEBRA, room.drawPool);
+            assertTrue(room.notebook.topics().inventory().batches().isEmpty());
+        }
+        button("settings", 0);
+        button("accounts", 0);
+        button("pool", 0);
+        assertTrue(room.deckOpen());
+    }
+
     @Test void eachHorizontalDragChangesThePoolOnceOnRelease() throws Exception {
         open(0);
         down(600, 350);
