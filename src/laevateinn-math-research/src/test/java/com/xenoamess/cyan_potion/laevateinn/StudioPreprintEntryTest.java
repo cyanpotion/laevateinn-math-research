@@ -89,6 +89,8 @@ class StudioPreprintEntryTest {
             s.chatText(template(s).replace("本机账号=", "本机账号=" + ALIAS));
             click(s, "form_confirm");
             assertFalse(s.form.showing());
+            assertFalse(s.zenodoCredentials.showing(), "Saving a private draft needs no credential");
+            click(s, "zenodo_publish");
             assertTrue(s.zenodoCredentials.showing(), s.message);
             s.chatText(TOKEN);
             assertArrayEquals(masked, s.screenshot());
@@ -108,6 +110,27 @@ class StudioPreprintEntryTest {
             assertTrue(s.message.contains("公开元数据待补充"), s.message);
             click(s, "report_close");
             assertEquals(RESEARCH, s.screen);
+        }
+    }
+
+    @Test void nativeDraftPreviewCanBeCancelledOrExportedWithoutAnAccountOrAnyPublication() throws Exception {
+        try (var s = room()) {
+            click(s, "preprint_open");
+            click(s, "preprint_export");
+            assertTrue(s.form.showing(), s.message);
+            click(s, "form_cancel");
+            assertFalse(s.form.showing());
+            Path target = home.resolve("draft.zip");
+            click(s, "preprint_export");
+            s.chatKey(GLFW_KEY_HOME, GLFW_MOD_CONTROL);
+            s.chatText(target.toString());
+            click(s, "form_confirm");
+            assertTrue(Files.isRegularFile(target), s.message);
+            assertTrue(s.message.contains("未上传或发布"), s.message);
+            assertFalse(s.zenodoCredentials.showing());
+            assertFalse(Files.exists(s.profile.resolve("publications")));
+            assertFalse(Files.exists(s.profile.resolve("preprint-drafts")));
+            assertFalse(s.state().toString().contains(target.toString()));
         }
     }
 
@@ -139,6 +162,8 @@ class StudioPreprintEntryTest {
         try (var s = room()) {
             save(s, template(s).replace("本机账号=", "本机账号=" + ALIAS));
             click(s, "preprint_open");
+            assertFalse(s.zenodoCredentials.showing(), "Opening a draft needs no credential");
+            click(s, "zenodo_credentials");
             assertTrue(s.zenodoCredentials.showing());
             save(s, template(s).replace("站点=沙盒", "站点=正式站"));
             s.chatText(TOKEN);

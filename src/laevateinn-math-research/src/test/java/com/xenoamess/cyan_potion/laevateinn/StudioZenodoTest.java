@@ -908,6 +908,8 @@ final class StudioZenodoTest {
         click(room, "preprint_open");
         assertEquals(id, room.paper.id());
         assertEquals(1, room.edition);
+        assertFalse(room.zenodoCredentials.showing(), room.message);
+        click(room, "zenodo_credentials");
         assertTrue(room.zenodoCredentials.showing(), room.message);
     }
 

@@ -2588,7 +2588,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     "submit_reload", "submit_path", "submit_note", "submit_copy", "submit_original" -> submission.press(id);
             case "preprint_open" -> StudioPreprintEntry.open(this);
             case "preprint_talk" -> StudioPreprintDesk.open(this);
-            case "preprint_ask", "preprint_report", "preprint_draft", "preprint_path" -> preprint.press(id);
+            case "preprint_ask", "preprint_report", "preprint_draft", "preprint_path", "preprint_export" -> preprint.press(id);
             case "preprint_edit" -> StudioPreprintEntry.edit(this);
             case "zenodo_publish" -> StudioPreprintEntry.publish(this);
             case "target_rate", "manual_review", "reconcile", "record_submission", "prepare_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);

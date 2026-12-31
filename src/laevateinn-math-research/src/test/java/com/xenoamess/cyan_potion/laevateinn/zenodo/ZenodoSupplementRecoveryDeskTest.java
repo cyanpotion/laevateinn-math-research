@@ -157,6 +157,7 @@ class ZenodoSupplementRecoveryDeskTest {
                 room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
                 room.chatText(form);
                 click(room, "form_confirm");
+                click(room, "zenodo_credentials");
                 click(room, "secret_cancel");
             }
             var before = SubmissionHistory.readPreprints(home, book.collection(), id);
@@ -193,6 +194,7 @@ class ZenodoSupplementRecoveryDeskTest {
                 int sent = requests.size();
                 try (var room = desktop(profile)) {
                     open(room);
+                    click(room, "zenodo_credentials");
                     room.chatText(KEY);
                     click(room, "secret_save");
                     click(room, "zenodo_publish");

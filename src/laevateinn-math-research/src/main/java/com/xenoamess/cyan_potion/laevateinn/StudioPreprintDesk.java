@@ -1,7 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.preprints.LocalPreprint;
+
 import java.awt.Color;
 import java.io.IOException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 
 /** A private conversation alongside the original Zenodo checks and explicit publication ceremony. */
 final class StudioPreprintDesk {
@@ -47,6 +51,7 @@ final class StudioPreprintDesk {
             case "preprint_ask" -> s.edit("和莱雯婷商量预印本  ·  不要在对话中填写令牌或本机路径", questionDraft, this::ask);
             case "preprint_path" -> s.edit("预印本历史  ·  可复制本机目录",
                     thread.history().directory().toString(), ignored -> {});
+            case "preprint_export" -> localPreview();
             case "preprint_report" -> {
                 showReport = !showReport;
                 s.reportPage = showReport ? 0 : Integer.MAX_VALUE;
@@ -64,6 +69,43 @@ final class StudioPreprintDesk {
             }
             default -> throw new IllegalArgumentException();
         }
+    }
+
+    private void localPreview() {
+        var book = s.notebook;
+        s.async("正在准备本版主稿、拟公开字段和可核对的附件，未联网…", () -> {
+            LocalPreprint draft;
+            try {
+                draft = LocalPreprint.preview(book, paper, edition, s.profile);
+            } catch (IOException | IllegalArgumentException invalid) {
+                return () -> s.message = "请重新打开最新保存版，核对主 PDF、存档完整性及敏感内容。";
+            }
+            return () -> {
+                if (!active() || s.notebook != book) return;
+                String details = "\n" + draft.review();
+                s.editPath("仅供本机核对 · 首行选新 ZIP 路径。含原 PDF、预检表及所列附件，可能保留署名，取消只预览。",
+                        details, StudioPathPicker.Kind.SNAPSHOT_ZIP, input -> {
+                            if (!active() || s.notebook != book || input == null) return;
+                            Path target;
+                            try {
+                                int split = input.indexOf('\n');
+                                if (split < 1 || !details.equals(input.substring(split))) throw new IOException();
+                                target = StudioExport.destination(input.substring(0, split), book.collection());
+                            } catch (IOException | InvalidPathException invalid) {
+                                s.message = "未导出。请保留预览原文，在首行指定论文库和档案外的新 ZIP 绝对路径。";
+                                return;
+                            }
+                            s.async("正在核对本版文件并导出本机草稿…", () -> {
+                                try {
+                                    draft.export(target);
+                                    return () -> s.message = "已导出第 " + edition + " 版预印本草稿。仅存本机，未上传或发布。";
+                                } catch (IOException | IllegalArgumentException invalid) {
+                                    return () -> s.message = "未导出。请核对新文件名和目录权限，重新预览最新稿件与附件。";
+                                }
+                            });
+                        });
+            };
+        });
     }
 
     private void ask(String value) {
@@ -161,7 +203,8 @@ final class StudioPreprintDesk {
         else c.disabledButton("暂无草稿建议", x, 326, w, 47);
         c.publicationButton(s, "preprint_edit", "填写信息", x, 385, w, 47, false);
         c.publicationButton(s, "zenodo_credentials", "配置令牌", x, 444, w, 47, false);
-        c.lines("先填写站点与本机账号别名。\n令牌只填在独立密码框里。", x, 529, w, 18, 3, BRASS);
+        c.publicationButton(s, "preprint_export", "预览或导出本机草稿", x, 503, w, 47, false);
+        c.text("本机草稿无需令牌，不会上传。", x, 583, 18, BRASS);
         c.publicationButton(s, "zenodo_publish", "发布核对", x, 607, w, 47, true);
         c.text("核对材料并由你确认后才会发布。", x, 695, 18, MUTED);
     }

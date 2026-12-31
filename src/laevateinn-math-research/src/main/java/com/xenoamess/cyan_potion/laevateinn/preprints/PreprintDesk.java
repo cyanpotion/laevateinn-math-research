@@ -184,6 +184,33 @@ public final class PreprintDesk {
         }
     }
 
+    // Keep the local export independent of site credentials and publication history. A new
+    // edition contributes its own title and explicit abstract, never an old author's approval.
+    static String localReview(Notebook book, String id, int edition, Path profile) throws IOException {
+        var source = book.draft(id, edition);
+        StringBuilder text = new StringBuilder("第 ").append(edition)
+                .append(" 版预印本草稿 · 仅供本机核对，未授权上传或发布。\n");
+        if (source.isPresent()) {
+            var paper = source.get();
+            text.append("本版题名  ").append(paper.title()).append('\n')
+                    .append("本版摘要  ").append(paper.abstractText().isBlank() ? "待补充" : paper.abstractText()).append('\n');
+            if (!book.articleBuildVerified(id, edition)) text.append(PREVIEW);
+        }
+        text.append(research(book, id)).append('\n')
+                .append("公开前仍须另行核对正式稿、作者及授权、许可、AI 披露、引用回执和附件。\n");
+        try {
+            var draft = Draft.load(book, id, edition, profile);
+            if (draft.needsReview()) return text.append(REVIEW).toString();
+            var fields = draft.entry().fields;
+            text.append(inspectPdf(book, id, edition, draft, fields).summary()).append('\n');
+            if (source.isPresent()) text.append(DraftComparison.report(source.get(), fields));
+            return text.append(fields.summary()).append("\n\n本版已填的拟公开字段\n").append(fields.form()).toString();
+        } catch (IOException | IllegalArgumentException unavailable) {
+            if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
+            return text.append("本机拟公开字段或署名待核，未附元数据表单。\n").toString();
+        }
+    }
+
     /**
      * Prepare a candidate for manual review using only fixed status labels and counts. Never copy free
      * text, publication history, account identifiers or the PDF fingerprint into the discussion.

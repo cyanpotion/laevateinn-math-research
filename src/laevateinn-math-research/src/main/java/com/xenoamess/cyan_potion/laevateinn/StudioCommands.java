@@ -85,7 +85,7 @@ final class StudioCommands {
                     + "While opening or using it, screenshots are masked and only quit is available through automation. "
                     + "Only desktop users can use help_submit, submit_note, submit_copy, submit_original, preprint_open, preprint_edit, zenodo_credentials and zenodo_publish. "
                     + "Publication conversations (submit_ask, preprint_talk, preprint_ask, steer), preprint_draft, preprint_path, "
-                    + "preprint_report, browser actions and receipts are private. While either conversation is open, "
+                    + "preprint_report, the local draft export (preprint_export), browser actions and receipts are private. While either conversation is open, "
                     + "screenshots are masked and only quit is available through automation. "
                     + "In SETTINGS press network to inspect connection modes. Only desktop users "
                     + "may change network routes or run a plan check. Topic and account change approvals "

@@ -18,7 +18,7 @@ import static com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen.RESEAR
 /** Both desktop entry points lead to the same edition. Setup never grants publication consent. */
 final class StudioPreprintEntry {
     private static final String KEY = "preprints";
-    private static final String MISSING = "请点「填写信息」选择站点，填写本机账号别名。令牌请在独立密码框中输入。";
+    private static final String MISSING = "可直接预览或导出本机草稿。发布前请点「填写信息」选择站点，填写本机账号别名。";
     private static final String CHANGED = "稿件或站点已变化，请重新打开本版预印本核对。";
     private enum Action { OPEN, SAVED, CREDENTIALS, PUBLISH }
 
@@ -165,7 +165,8 @@ final class StudioPreprintEntry {
                             if (visible()) s.message = "本版对话与本站发布日志不符。请恢复原日志并在原账号核对，勿重复提交。";
                         };
                     }
-                    configure = recovery != Recovery.OPEN_RECORD && (latest() || recovery != Recovery.CONFIRM_NEW)
+                    configure = action == Action.PUBLISH && recovery != Recovery.OPEN_RECORD
+                            && (latest() || recovery != Recovery.CONFIRM_NEW)
                             && s.zenodoCredentials.revision(target.site(), target.account()) == 0;
                 }
             } catch (IOException | IllegalArgumentException invalid) {

@@ -142,6 +142,8 @@ final class StudioZenodoConversationRecoveryTest {
         for (String key : List.of("library", "book_0", "research_record", "preprint_open")) click(room, key);
         assertEquals(id, room.paper.id());
         assertEquals(1, room.edition);
+        assertFalse(room.zenodoCredentials.showing(), room.message);
+        click(room, "zenodo_credentials");
         assertTrue(room.zenodoCredentials.showing(), room.message);
         room.chatText("mock-only");
         click(room, "secret_save");
