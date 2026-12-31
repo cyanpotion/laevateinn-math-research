@@ -423,7 +423,7 @@ class StudioReviewTest {
             for (String view : both(outcome)) {
                 assertTrue(view.contains("研究状态 → 研究预算") && view.contains("用量记录"));
                 assertTrue(view.contains("本机预算暂停"));
-                assertTrue(view.contains("至少剩 2 次请求") && view.contains("不代表订阅额度耗尽"));
+                assertTrue(view.contains(StudioBudget.REVIEW_MINIMUM) && view.contains("不代表订阅额度耗尽"));
             }
             assertEquals(outcome.used(), choose(outcome, "重试本轮").used());
         }

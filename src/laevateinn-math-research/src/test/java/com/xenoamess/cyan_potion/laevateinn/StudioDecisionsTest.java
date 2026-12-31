@@ -213,7 +213,7 @@ final class StudioDecisionsTest {
             assertTrue(dialog.title.contains("全室同时 0/不限 · 累计 2/2 次"));
             assertFalse(dialog.title.contains("private-model") || dialog.title.contains(owner.toString()));
             assertTrue(dialog.text.startsWith("选择=\n") && dialog.text.contains("已用 0/10 轮"));
-            assertTrue(dialog.text.contains("至少剩 2 次请求") && dialog.text.contains("预算可用后再重试"));
+            assertTrue(dialog.text.contains(StudioBudget.REVIEW_MINIMUM) && dialog.text.contains("预算可用后再重试"));
             assertFalse(dialog.text.contains("重新授权") || dialog.text.contains("「已解除」"));
             dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=重试本轮").replace("0/10 轮", "3/10 轮"));
             assertTrue(dialog.title.contains("已恢复说明") && dialog.title.contains("累计 2/2 次"));
@@ -242,7 +242,7 @@ final class StudioDecisionsTest {
             var dialog = budgetDialog(s);
             assertTrue(dialog.title.contains("无法安全读写") && dialog.title.contains("重启"));
             assertFalse(dialog.title.contains("累计") || dialog.title.contains("private"));
-            assertFalse(dialog.text.contains("至少剩 2 次请求"));
+            assertFalse(dialog.text.contains(StudioBudget.REVIEW_MINIMUM));
             assertEquals(blocked, notebook.run(paper).orElseThrow());
             assertEquals("private contents", Files.readString(file));
         }

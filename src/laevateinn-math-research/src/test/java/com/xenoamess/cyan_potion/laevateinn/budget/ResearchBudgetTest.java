@@ -61,6 +61,31 @@ class ResearchBudgetTest {
     }
 
     @Test
+    void aPreviewChecksOneSendWithoutReservingItOrConflatingScopes() throws Exception {
+        budget.bind("paper", A);
+        budget.limit(PAPER, limits(1, 1, 2));
+        assertTrue(budget.available(PAPER));
+        assertTrue(budget.available(PAPER));
+        var first = budget.begin(request(A, "paper", 1));
+        assertFalse(budget.available(PAPER));
+        budget.limit(PAPER, limits(1, 2, 2));
+        assertFalse(budget.available(PAPER));
+        budget.limitConcurrency(PAPER, 2);
+        assertTrue(budget.available(PAPER));
+        clock.minute = 2;
+        assertFalse(budget.available(PAPER));
+        first.finish(DONE);
+        assertFalse(budget.available(PAPER));
+        assertTrue(budget.available(Scope.ROOM));
+        assertTrue(budget.available(Scope.paper("other")));
+        budget.limit(PAPER, limits(1, 1, 3));
+        assertFalse(budget.available(PAPER));
+        budget.limit(PAPER, limits(1, 2, 3));
+        assertTrue(budget.available(PAPER));
+        assertEquals(1, budget.checkpoint().size());
+    }
+
+    @Test
     void activeTimeUnionsParallelRequestsAndSkipsIdleTime() throws Exception {
         budget.bind("paper", A);
         budget.limit(PAPER, limits(3, 10, 14));

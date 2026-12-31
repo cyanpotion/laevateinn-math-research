@@ -176,7 +176,7 @@ final class StudioReviewBudgetTest {
     }
 
     @ParameterizedTest @ValueSource(ints = {5, 6})
-    void evidenceAndReconnectsPreserveReviewerAndLeaveTheCoordinatorItsOwnSlot(int step) throws Exception {
+    void evidenceAndReconnectsPreserveReviewerAndBillTheCoordinatorSeparately(int step) throws Exception {
         var budget = configured(5, 5);
         var first = UUID.randomUUID();
         var ticket = budget.begin(owner, "one", step, true, true, "review-model", first);
@@ -202,16 +202,16 @@ final class StudioReviewBudgetTest {
                     rows.stream().map(r -> r.usage()).toList());
         }
         var reopened = new StudioBudget(profile);
-        assertThrows(IOException.class, () -> begin(reopened, "one", step, true));
         try (var coordinator = begin(reopened, "one", step, false)) {
             coordinator.finish(Outcome.COMPLETED);
         }
+        assertThrows(IOException.class, () -> begin(reopened, "one", step, true));
         assertEquals("coordinator", BudgetLog.load(profile).receipts().getLast().request().role());
     }
 
     @ParameterizedTest
-    @CsvSource({"5,2,3", "6,3,2"})
-    void lastRoomOrPaperSlotCannotStartAnEvidenceRead(int step, int room, int paper) throws Exception {
+    @CsvSource({"5,1,3", "6,3,1"})
+    void exhaustedRoomOrPaperCannotStartAnEvidenceRead(int step, int room, int paper) throws Exception {
         var budget = configured(room, paper);
         try (var posts = new StudioToolPosts(begin(budget, "one", step, true), () -> true, evidence())) {
             var stop = assertThrows(Unavailable.class, () -> posts.beforeTool(8, 5));
@@ -222,8 +222,23 @@ final class StudioReviewBudgetTest {
         assertEquals(1, BudgetLog.load(profile).receipts().size());
     }
 
+    @ParameterizedTest
+    @CsvSource({"5,2,3", "6,3,2"})
+    void aToolResultMayUseTheLastSlotButCannotAlsoPayForTheWriter(int step, int room, int paper)
+            throws Exception {
+        var budget = configured(room, paper);
+        try (var posts = new StudioToolPosts(begin(budget, "one", step, true), () -> true, evidence())) {
+            posts.beforeTool(8, 5);
+            var next = posts.next();
+            posts.finish(new Usage(Outcome.COMPLETED, 3, 2));
+            assertEquals(next.toString(), BudgetLog.load(profile).receipts().getLast().request().requestId());
+        }
+        assertThrows(IOException.class, () -> begin(budget, "one", step, false));
+        assertEquals(2, BudgetLog.load(profile).receipts().size());
+    }
+
     @Test void aCompetingPaperCanLeaveTooLittleRoomForTheReviewContinuation() throws Exception {
-        var budget = configured(3, 3);
+        var budget = configured(2, 3);
         try (var posts = new StudioToolPosts(begin(budget, "one", 6, true), () -> true, evidence())) {
             posts.beforeTool(3, 5);
             try (var concurrent = begin(new StudioBudget(profile), "other", 1, false)) {
@@ -239,17 +254,41 @@ final class StudioReviewBudgetTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"5,1,2,全室", "5,2,1,本篇", "6,1,2,全室", "6,2,1,本篇"})
+    @CsvSource({"5,0,2,全室", "5,2,0,本篇", "6,0,2,全室", "6,2,0,本篇"})
     void eitherLimitCanStopTheIndependentRequestBeforeAnyCharge(int step, int room, int paper, String scope)
             throws Exception {
         var window = new StudioBudget(profile);
         configured(room, paper);
         var before = BudgetLog.load(profile);
         var denied = assertThrows(IOException.class, () -> begin(window, "one", step, true));
-        assertTrue(denied.getMessage().contains(scope + "累计请求余量不足 2 次"));
+        assertTrue(denied.getMessage().contains(scope + "累计请求已达上限"));
         assertEquals(before, BudgetLog.load(profile));
         assertTrue(window.template("one").contains("独立核对"));
         assertTrue(window.report("one").contains("其他论文"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"5,1,2,全室", "5,2,1,本篇", "6,1,2,全室", "6,2,1,本篇"})
+    void oneRemainingRequestPaysForTheReviewAndSurvivesUntilTheWriterCanRun(
+            int step, int room, int paper, String scope) throws Exception {
+        var budget = configured(room, paper);
+        var review = UUID.randomUUID();
+        try (var reviewer = budget.begin(owner, "one", step, true, true, "test-model", review)) {
+            reviewer.finish(Outcome.COMPLETED);
+        }
+        var restored = new StudioBudget(profile);
+        assertTrue(restored.reviewPaid(owner, "one", step, "test-model", review));
+        var blocked = assertThrows(IOException.class, () -> begin(restored, "one", step, false));
+        assertTrue(blocked.getMessage().contains(scope + "累计请求已达上限"));
+        assertEquals(1, BudgetLog.load(profile).receipts().size());
+        restored.save("one", restored.template("one").replace(scope + "累计请求=1", scope + "累计请求=2"));
+        assertThrows(IOException.class, () ->
+                restored.begin(owner, "one", step, true, true, "test-model", review));
+        try (var writer = begin(restored, "one", step, false)) {
+            writer.finish(Outcome.COMPLETED);
+        }
+        assertEquals(List.of("independent", "coordinator"), BudgetLog.load(profile).receipts().stream()
+                .map(row -> row.request().role()).toList());
     }
 
     @ParameterizedTest
@@ -264,7 +303,6 @@ final class StudioReviewBudgetTest {
             independent.finish(Outcome.COMPLETED);
         }
         var reopened = new StudioBudget(profile);
-        assertThrows(IOException.class, () -> begin(reopened, "one", step, true));
         try (var coordinator = begin(reopened, "one", step, false)) {
             coordinator.finish(Outcome.COMPLETED);
         }
@@ -276,17 +314,17 @@ final class StudioReviewBudgetTest {
     }
 
     @Test void anUnresolvedCallStillCountsAgainstThePaperAfterRestart() throws Exception {
-        var budget = configured(8, 2);
+        var budget = configured(8, 1);
         begin(budget, "one", 4, false).close();
         var reopened = new StudioBudget(profile);
         var denied = assertThrows(IOException.class, () -> begin(reopened, "one", 5, true));
-        assertTrue(denied.getMessage().contains("本篇累计请求余量不足 2 次"));
-        reopened.save("one", reopened.template("one").replace("本篇累计请求=2", "本篇累计请求=3"));
+        assertTrue(denied.getMessage().contains("本篇累计请求已达上限"));
+        reopened.save("one", reopened.template("one").replace("本篇累计请求=1", "本篇累计请求=2"));
         try (var independent = begin(reopened, "one", 5, true)) {
             independent.finish(Outcome.COMPLETED);
         }
         assertEquals(2, BudgetLog.load(profile).receipts().size());
-        assertTrue(reopened.summary("one").contains("累计 2/3 次"));
+        assertTrue(reopened.summary("one").contains("累计 2/2 次"));
     }
 
     @Test void coordinatorOnlyInitialAuditMayUseOneRequest() throws Exception {
@@ -321,21 +359,17 @@ final class StudioReviewBudgetTest {
         var ticket = budget.begin(owner, "one", 6, true, search, "test-model", first);
         try (var posts = new StudioToolPosts(ticket, () -> true, false)) {
             assertThrows(IOException.class, () -> posts.beforeTool(3, 2));
-            if (search) {
-                var denied = assertThrows(Unavailable.class, () -> posts.reconnect(true));
-                assertTrue(denied.budgetLimited());
-                assertEquals(0, posts.reconnects());
-            } else {
-                UUID second = posts.reconnect(true);
-                assertNotEquals(first, second);
-                assertThrows(IOException.class, () -> posts.beforeTool(3, 2));
-                posts.finish(new Usage(Outcome.COMPLETED, 3, 2));
-                assertEquals(BudgetLog.request(owner, "one", 6, true, "test-model", second),
-                        BudgetLog.load(profile).receipts().getLast().request());
-            }
+            UUID second = posts.reconnect(true);
+            assertNotEquals(first, second);
+            assertThrows(IOException.class, () -> posts.beforeTool(3, 2));
+            var denied = assertThrows(Unavailable.class, () -> posts.reconnect(true));
+            assertTrue(denied.budgetLimited());
+            assertEquals(1, posts.reconnects());
+            assertEquals(BudgetLog.request(owner, "one", 6, true, "test-model", second),
+                    BudgetLog.load(profile).receipts().getLast().request());
         }
         var receipts = BudgetLog.load(profile).receipts();
-        assertEquals(search ? 1 : 2, receipts.size());
+        assertEquals(2, receipts.size());
         assertEquals(Outcome.FAILED, receipts.getFirst().usage().outcome());
     }
 
@@ -347,7 +381,8 @@ final class StudioReviewBudgetTest {
                 assertTrue(text.contains(StudioBudget.RESEARCH_COST));
                 assertFalse(text.contains("直连"));
                 assertTrue(text.contains("原版 Codex 在同一轮内重连，本机预算仍只计 1 次"));
-                assertTrue(text.contains("至少剩 2 次请求"));
+                assertTrue(text.contains("只剩 1 次请求也可先做独审"));
+                assertTrue(text.contains("暂存结果可供主笔接续"));
                 assertTrue(text.contains("最终复核和格式修正各按 1 次"));
             }
             budget.save(paper, form);
@@ -400,8 +435,8 @@ final class StudioReviewBudgetTest {
     @Test void anOverlappingPaperCanUseTheLastRoomSlotWithoutAFictitiousReservation() throws Exception {
         var budget = configured(2, 2);
         try (var independent = begin(budget, "one", 5, true)) {
-            assertThrows(IOException.class, () -> begin(budget, "other", 6, true));
-            try (var other = begin(budget, "other", 6, false)) {
+            try (var other = begin(budget, "other", 6, true)) {
+                assertThrows(IOException.class, () -> begin(budget, "one", 5, false));
                 other.finish(Outcome.COMPLETED);
             }
             independent.finish(Outcome.COMPLETED);

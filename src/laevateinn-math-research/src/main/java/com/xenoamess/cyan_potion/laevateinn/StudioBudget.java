@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import static com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog.UNLIMITED;
 import static com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.*;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -40,7 +41,7 @@ final class StudioBudget {
             第 4 步核验证明，第 6 步先盲核再对照引用。
             各自通过本机验收后，另发 1 次独立只读模型复核请求。
             """ + CORRECTION_COST;
-    static final String REVIEW_MINIMUM = "第 5、6 步开始独立审稿或盲核前，全室和本篇均须至少剩 2 次请求。";
+    static final String REVIEW_MINIMUM = "第 5、6 步只剩 1 次请求也可先做独审。预算恢复后，核对通过的暂存结果可供主笔接续。";
     private static final String REVIEW_LIMIT = REVIEW_MINIMUM + "\n" + """
             独立核对和协调答复分别记账，其他论文可能先用完余量。
             最终复核和格式修正各按 1 次检查余量，不预留后续额度。""";
@@ -135,7 +136,7 @@ final class StudioBudget {
         boolean confirm(BudgetLog current) throws IOException;
     }
 
-    // Only for the final manual refusal checkpoint. Never borrow a running request's lease.
+    // Only for the final refusal checkpoint. Never borrow a running request's lease.
     synchronized boolean tryConfirmRelease(ReleaseCheck check) throws IOException {
         if (!active.isEmpty()) return false;
         try {
@@ -150,7 +151,7 @@ final class StudioBudget {
         }
     }
 
-    // Callers without an explicit search flag retain the original paired-review guard.
+    // Callers without an explicit search flag use the independent review tool policy.
     Ticket begin(UUID registration, String paper, int step, boolean independent,
                  String model, UUID request) throws IOException {
         return begin(registration, paper, step, independent, independent, model, request);
@@ -195,9 +196,7 @@ final class StudioBudget {
                     .anyMatch(r -> entry.requestId().equals(r.request().requestId()))) {
                 throw new IOException("同一请求已有预算记录，未重复派发。");
             }
-            // Every POST of a search-enabled review is paired with a coordinator call.
-            // Read-only verdicts and format corrections each need just their own slot.
-            if (independent && search && (step == 5 || step == 6)) requireReviewCapacity(paper);
+            // Reserve only this send. A later writer, tool continuation or reconnect needs its own ticket.
             meter.bind(paper, entry.owner());
             Permit permit = meter.begin(entry, reconnectOf);
             try {
@@ -223,17 +222,6 @@ final class StudioBudget {
         } finally {
             release();
         }
-    }
-
-    private void requireReviewCapacity(String paper) throws IOException {
-        requireReviewCapacity(Scope.ROOM, log.room());
-        requireReviewCapacity(Scope.paper(paper), paperLimit(paper));
-    }
-
-    private void requireReviewCapacity(Scope scope, Limits limits) throws IOException {
-        if (limits.requests() == Integer.MAX_VALUE || limits.requests() - meter.summary(scope).requests() >= 2) return;
-        String label = Scope.ROOM.equals(scope) ? "全室" : "本篇";
-        throw new IOException(label + "累计请求余量不足 2 次，未发出独立核对请求。");
     }
 
     private void checkpoint() throws IOException {
@@ -279,9 +267,10 @@ final class StudioBudget {
         void checkContinuation() throws IOException {
             if (!permitsTools()) throw new IOException("本轮未获准调用研究工具。");
             synchronized (StudioBudget.this) {
-                var limits = preview(entry.paper());
-                if (!limits.room().available() || !limits.paper().available()) throw new IOException("研究预算已达上限。");
-                if ("independent".equals(entry.role())) requireReviewCapacity(entry.paper());
+                refresh();
+                if (blocked) throw new IOException(DAMAGED);
+                if (!meter.available(Scope.ROOM) || !meter.available(Scope.paper(entry.paper())))
+                    throw new IOException("研究预算已达上限。");
             }
         }
 
@@ -427,6 +416,16 @@ final class StudioBudget {
 
     synchronized String summary(String paper) {
         return summaries().apply(paper);
+    }
+
+    record QueueBudget(boolean roomAvailable, Predicate<String> paperAvailable) { }
+
+    // Refresh once per queue scan. A positive preview never replaces a ticket at dispatch.
+    synchronized QueueBudget queueBudget() throws IOException {
+        refresh();
+        if (blocked) throw new IOException(DAMAGED);
+        var usage = meter;
+        return new QueueBudget(usage.available(Scope.ROOM), id -> usage.available(Scope.paper(id)));
     }
 
     // A local snapshot for the decision dialog. The current policy may differ from the one at dispatch.

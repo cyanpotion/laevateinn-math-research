@@ -17,7 +17,8 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -102,7 +103,7 @@ final class StudioReviewRenewalJourneyTest {
         }
     }
 
-    private ResearchRun start(int port, ResearchRun stopped, boolean writerOnline) throws Exception {
+    private ResearchRun start(int port, ResearchRun stopped, boolean writerOnline, int limit) throws Exception {
         try (var advisor = SyntheticAdvisor.remembered(home, profile, port, account -> {
             if (writerOnline || posts.isEmpty()) return SyntheticAccounts.Refresh.OK;
             rejectedRefreshes.add(account);
@@ -123,15 +124,15 @@ final class StudioReviewRenewalJourneyTest {
                 revision = Stage.revisionOf(book, id);
                 checkpoint = book.saveRun(id, ResearchRun.start(id, 5, 2).instruct("boundary", "核对单点树。"));
                 readerAnswer = review(book);
-                // Leave two requests after both refusals so a duplicate review could actually run.
-                // The successful writer leaves one, too few to start the next opinion.
-                room.budget.save(id, room.budget.template(id).replace("本篇累计请求=不限", "本篇累计请求=5"));
             } else {
                 assertEquals(owner, room.consent.binding(id));
                 assertEquals(revision, Stage.revisionOf(book, id));
                 checkpoint = book.run(id).orElseThrow();
                 assertEquals(stopped, checkpoint);
             }
+            var form = room.budget.template(id);
+            var updated = form.replaceFirst("本篇累计请求=(不限|[0-9]+)", "本篇累计请求=" + limit);
+            if (!form.equals(updated)) room.budget.save(id, updated);
             try (var channel = new StudioChannel(room, id, profile, 70, 5);
                  var pilot = new ResearchPilot(book, home, profile, 1, Map.of(5, new ReviewStage()), ignored -> {})) {
                 assertEquals(StudioExecution.Mode.DIRECT, channel.mode());
@@ -150,7 +151,8 @@ final class StudioReviewRenewalJourneyTest {
         }
     }
 
-    @Test void refreshFailsBeforeTheWriterPostAndTheNextGrantReusesThePaidReview() throws Exception {
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void budgetOrRefreshStopsTheWriterAndTheNextGrantReusesThePaidReview(boolean lastSlot) throws Exception {
         var source = Path.of("math_research_public");
         var rules = new RuleLoader(source);
         var files = new HashSet<>(rules.snapshot(4, RuleLoader.Role.COORDINATOR).paths());
@@ -171,12 +173,31 @@ final class StudioReviewRenewalJourneyTest {
         server.start();
         try {
             int port = server.getAddress().getPort();
-            var stopped = start(port, null, false);
+            var stopped = start(port, null, lastSlot, lastSlot ? 1 : 4);
             assertEquals(ResearchRun.Status.BLOCKED, stopped.status(), stopped.gaps()::toString);
             var interrupted = stopped.history().getLast();
             assertEquals(ResearchRun.Action.INTERRUPT, interrupted.action(), stopped.gaps()::toString);
             var calls = interrupted.attempt().calls();
             assertEquals(List.of(calls.independent()), posts);
+            if (lastSlot) {
+                assertTrue(StudioReview.budgetPause(stopped), stopped.gaps()::toString);
+                assertTrue(rejectedRefreshes.isEmpty());
+                var paid = BudgetLog.load(profile).receipts();
+                assertEquals(1, paid.size());
+                assertEquals(Outcome.COMPLETED, paid.getFirst().usage().outcome());
+                assertEquals(calls.independent().toString(), paid.getFirst().request().requestId());
+                var done = start(port, stopped, true, 2);
+                var reviewed = done.history().stream().filter(e -> e.report() != null).findFirst().orElseThrow();
+                assertEquals(calls.independent(), reviewed.instructionReceipt().resumedReview());
+                assertTrue(reviewed.report().receipts().stream().anyMatch(r -> r.check() == Check.REVIEW
+                        && r.source().equals(ResearchRun.automaticReviewer(calls.independent().toString()))));
+                assertEquals(List.of(calls.independent(), reviewed.attempt().calls().coordinator()), posts);
+                assertTrue(prompts.getLast().contains(NOTE));
+                assertEquals(List.of("independent", "coordinator"), BudgetLog.load(profile).receipts().stream()
+                        .map(r -> r.request().role()).toList());
+                assertEquals(done, new Notebook(home, profile).run(id).orElseThrow());
+                return;
+            }
             assertEquals(List.of(owner), rejectedRefreshes);
             var paid = BudgetLog.load(profile).receipts();
             assertEquals(List.of(Outcome.COMPLETED, Outcome.REJECTED),
@@ -184,7 +205,7 @@ final class StudioReviewRenewalJourneyTest {
             assertEquals(List.of(calls.independent().toString(), calls.coordinator().toString()),
                     paid.stream().map(row -> row.request().requestId()).toList());
             // A failed refresh after loading the sheet consumes no further research round.
-            var declined = start(port, stopped, false);
+            var declined = start(port, stopped, false, 4);
             assertEquals(ResearchRun.Status.BLOCKED, declined.status());
             assertEquals(ResearchRun.Action.REJECT, declined.history().getLast().action());
             assertEquals(1, stopped.total());
@@ -192,7 +213,7 @@ final class StudioReviewRenewalJourneyTest {
             assertEquals(List.of(calls.independent()), posts);
             assertEquals(List.of(owner, owner), rejectedRefreshes);
 
-            var done = start(port, declined, true);
+            var done = start(port, declined, true, 4);
             var receipts = BudgetLog.load(profile).receipts();
             assertEquals(List.of("independent", "coordinator", "coordinator", "coordinator"),
                     receipts.stream().map(r -> r.request().role()).toList());

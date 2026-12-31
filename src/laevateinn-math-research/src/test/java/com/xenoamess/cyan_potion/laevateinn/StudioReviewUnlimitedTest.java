@@ -52,7 +52,7 @@ final class StudioReviewUnlimitedTest {
         var sent = ResearchRun.start("paper", 5).dispatch("v1", "rules");
         var blocked = sent.reject(sent.pending().id(), ResearchPilot.budgetGap(List.of()));
         var text = StudioReview.template(blocked);
-        assertTrue(text.contains("已用 0 轮，轮次不限") && text.contains("至少剩 2 次请求"), text);
+        assertTrue(text.contains("已用 0 轮，轮次不限") && text.contains(StudioBudget.REVIEW_MINIMUM), text);
         assertFalse(text.contains("还剩 -") || text.contains("续组"), text);
         assertEquals(0, choose(blocked, "重试本轮").used());
     }

@@ -286,6 +286,14 @@ public final class ResearchBudget {
                 : new Limits(concurrent, current.requests, current.time));
     }
 
+    /** Check one scope without scanning receipts or reserving a send. Dispatch rechecks all scopes. */
+    public synchronized boolean available(Scope scope) {
+        Limits cap = limits.get(Objects.requireNonNull(scope));
+        if (cap == null) return true;
+        Meter meter = meter(scope);
+        return meter.active < cap.concurrent && meter.requests < cap.requests && meter.used(now()).compareTo(cap.time) < 0;
+    }
+
     /** Atomically admit a single send across all four scopes or fail without a reservation. */
     public synchronized Permit begin(Request request) throws Denied {
         return begin(request, null);
