@@ -117,6 +117,14 @@ py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py -
 
 在运行本模块的 JUnit 测试时，将 `laevateinn.test.nativeLean` 设为可信原生工具链根目录。若使用其他版本，同步指定 `laevateinn.test.nativeVersion`。测试入口见 [NativeProofStageTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeProofStageTest.java) 和 [LocalProofVerifierTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifierTest.java)。测试仅在临时目录内生成合成论文。
 
+## 本机有 Lean，第 4 步仍提示未锁定
+
+本机工具链目录决定去哪里找程序。论文的 `lean/lean-toolchain` 决定这一篇使用哪个版本。即使已指定 `laevateinn.proof.nativeRoot`，本篇缺少版本锁时，研究命令也用不到这个目录里的 Lean。
+
+1. 在最新可编辑稿打开「研究记录 → 形式化准备」，查看本篇版本。收起了节点图时，可以从「版本与工具 → 研究记录」进入。
+2. 若本篇尚未锁定，在「研究记录 → 固定 Lean」填写与本机工具匹配的版本，按原样确认。回到「形式化准备」核对。已有版本锁时先检查工具链是否匹配，保留原锁和已保存的证明材料。
+3. 新打开的研究进程才会使用修正后的设置。若研究已因缺锁停下，在研究对话点「重试本轮」。如果看到「核对原请求」，先核实原请求结果。恢复时保留原档案、论文库和研究工作区，暂存的证明仍须试编和核验。
+
 ## 选择版本和运行环境
 
 1. 打开论文，在「研究桌 → 研究记录 → 固定 Lean」确认本篇版本。默认 `stable` 取核对过的最新正式版，不自动选 RC。离线时可填写确切版本。见[版本锁说明](getting-started.md#开题后固定本篇的-lean-版本)。
