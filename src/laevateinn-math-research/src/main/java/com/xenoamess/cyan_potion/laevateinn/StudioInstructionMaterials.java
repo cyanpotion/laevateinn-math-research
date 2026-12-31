@@ -56,6 +56,16 @@ final class StudioInstructionMaterials {
         return state.run().stream().flatMap(StudioInstructionMaterials::groups).findAny().isPresent() ? HELP : "";
     }
 
+    static String withAttachments(String text, UUID group, int count) {
+        return text + "\n【研究附件组 " + group + " · 共 " + count + " 件】";
+    }
+
+    static String forDisplay(String text) {
+        var marker = GROUP.matcher(text);
+        if (!marker.find()) return text;
+        return text.substring(0, marker.start()) + "\n附件 · " + marker.group(2) + " 件";
+    }
+
     static String steer(String text) {
         return GROUP.matcher(text).find() ? text + "\n" + HELP : text;
     }

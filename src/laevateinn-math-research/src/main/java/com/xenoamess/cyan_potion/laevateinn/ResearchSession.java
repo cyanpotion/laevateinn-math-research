@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.migration.CollectionMigration;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.provider.InstructionFiles;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
@@ -1290,7 +1291,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean deskTyping() {
-        return conversation.focused && StudioConversationDesk.editable(this);
+        return StudioConversationDesk.editable(this)
+                && (conversation.focused || conversation.current(this).composer.attachments.open());
     }
 
     public int textScope() {
@@ -1326,7 +1328,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             else if (knowledge.filters.showing()) knowledge.filters.type(committed);
             else if (form.showing()) form.type(committed);
             else if (accounts.alias.active()) accounts.alias.type(committed);
-            else if (deskTyping()) conversation.current(this).composer.input.type(committed);
+            else if (deskTyping()) {
+                var composer = conversation.current(this).composer;
+                if (!composer.attachments.open()) composer.input.type(committed);
+            }
             else chat.type(this, committed);
             revision++;
         }
@@ -1363,7 +1368,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (calendar.summary()) reportPage += offset > 0 ? -1 : 1;
             else calendar.scroll(offset > 0 ? -1 : 1);
         } else if ((submissionOpen() || preprintOpen()) && !modal()) reportPage += offset > 0 ? -1 : 1;
-        else if (StudioConversationDesk.active(this) && !modal()) conversation.current(this).feed.scroll(offset);
+        else if (StudioConversationDesk.active(this) && !modal()) {
+            var view = conversation.current(this);
+            if (view.composer.attachments.open()) view.composer.attachments.scroll(offset);
+            else view.feed.scroll(offset);
+        }
         else if (chatOpen() && !modal()) chat.scroll(offset);
         else return;
         revision++;
@@ -1449,6 +1458,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 || StudioConversationDesk.active(this) && (advisor.signedIn() || run.awaitingReferenceChoice()
                 || !conversation.current(this).composer.input.text().isEmpty()
                 || conversation.current(this).composer.hasCitation() || !run.instructions().isEmpty()
+                || conversation.current(this).composer.attachments.privateContent()
                 || conversation.current(this).events.revision() > 0)
                 || (screen == Screen.ACCOUNTS || screen == Screen.SETTINGS) && !advisor.profiles().isEmpty()
                 || screen == Screen.REPORT && ("用量详情".equals(reportTitle) || DRAW_REPORT.equals(reportTitle));
@@ -2246,6 +2256,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void deskKey(int key, int mods) {
         var view = conversation.current(this);
+        var files = view.composer.attachments;
+        if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_V && mods == org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL
+                && files.paste(this)) return;
+        if (files.open()) {
+            if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE) files.close();
+            return;
+        }
         if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE) conversation.blur();
         else if (mods == 0 && (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
                 || key == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER)) sendInstruction();
@@ -2275,6 +2292,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         };
         if (!StudioConversationDesk.active(this) && !(header && (StudioDeskPdf.active(this)
                 || screen == Screen.PAPER_TOOLS && StudioResearch.hasRecord(this)))) throw new IllegalStateException();
+        if (id.startsWith("desk_attach") || id.equals("desk_files")) {
+            if (!StudioConversationDesk.editable(this)) throw new IllegalStateException();
+            view.composer.attachments.press(this, id);
+            conversation.focused = true;
+            return;
+        }
         switch (id) {
             case "desk_graph" -> view.collapsed = !view.collapsed;
             case "desk_latest" -> { view.feed.latest(); view.selected = -1; }
@@ -2345,12 +2368,22 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void sendInstruction() {
         if (!StudioConversationDesk.editable(this)) return;
         var view = conversation.current(this);
-        if (!view.composer.hasContent()) return;
+        var files = view.composer.attachments;
+        if (!view.composer.hasContent() || files.busy() || files.open()) return;
         boolean answering = false;
+        UUID published = null;
         var at = java.time.Instant.now();
         try {
             String text = view.composer.text();
+            var documents = files.documents();
+            var group = UUID.randomUUID();
+            if (!documents.isEmpty()) text = StudioInstructionMaterials.withAttachments(text, group, documents.size());
             com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial.check(text, false);
+            if (!documents.isEmpty()) {
+                // The live coordinator can request the snapshots as soon as it sees the instruction.
+                InstructionFiles.save(paper.directory(), group, documents);
+                published = group;
+            }
             if (automating()) {
                 if (run.awaitingReferenceChoice()) throw new IllegalStateException();
                 run = pilot.instruct(paper.id(), text);
@@ -2367,6 +2400,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
         } catch (IOException | RuntimeException unavailable) {
             view.notice = "未发送，草稿已保留。请检查私人信息及本篇状态。";
+            if (published != null) {
+                String marker = "【研究附件组 " + published + " ·";
+                try {
+                    // Never remove files if the checkpoint landed before a delivery error.
+                    if (notebook.run(paper.id()).orElseThrow().instructions().stream()
+                            .noneMatch(entry -> entry.text().contains(marker))) {
+                        InstructionFiles.discard(paper.directory(), published);
+                    } else view.notice = "本篇已记录插话，送达状态待确认。请勿重复发送。";
+                } catch (IOException | RuntimeException uncertain) {
+                    view.notice = "请先核对本篇记录。草稿和附件已保留。";
+                }
+            }
             return;
         }
         String instructionId = run.instructions().getLast().id();

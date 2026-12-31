@@ -94,7 +94,7 @@ final class StudioDeskEntries {
                     link = "reply:" + note.replyIndex();
                 }
                 entries.add(new Entry(message.id(), event.step(), version, "你 · " + step + " · " + status,
-                        stamp == null ? "" : CLOCK.format(stamp), visible(message.text()), true, link));
+                        stamp == null ? "" : CLOCK.format(stamp), visible(StudioInstructionMaterials.forDisplay(message.text())), true, link));
                 continue;
             }
             if (!replies[i].isEmpty()) {

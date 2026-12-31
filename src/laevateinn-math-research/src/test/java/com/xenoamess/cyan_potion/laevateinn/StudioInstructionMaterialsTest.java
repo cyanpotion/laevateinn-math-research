@@ -69,6 +69,15 @@ class StudioInstructionMaterialsTest {
         return book.startReviewed(card, "", 10, Notebook.Harness.DIRECT).id();
     }
 
+    @Test void humanReadableChatKeepsTheCaptionButDoesNotPrintTheProtocolId() {
+        var group = UUID.randomUUID();
+        var body = "请对照这两份勘误。";
+        var full = StudioInstructionMaterials.withAttachments(body, group, 2);
+        assertEquals(body + "\n附件 · 2 件", StudioInstructionMaterials.forDisplay(full));
+        assertEquals(full + "原文", StudioInstructionMaterials.forDisplay(full + "原文"));
+        assertTrue(StudioInstructionMaterials.steer(full).contains(group.toString()));
+    }
+
     @Test void ordinaryTextAndQuotedMarkersDoNotChangeTheLiveMessage() {
         String note = instruction(UUID.randomUUID(), 1);
         for (String text : List.of("请先查第二条。", note + "\n仅为示例", note.replace("共 1 件", "共 0 件"))) {

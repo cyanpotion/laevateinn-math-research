@@ -270,6 +270,8 @@ final class StudioCanvas {
                 s.accounts.login.paint(this, s.progress);
             } else if (s.accounts.test != null) {
                 s.accounts.test.paint(this);
+            } else if (StudioConversationDesk.editable(s) && s.conversation.current(s).composer.attachments.open()) {
+                s.conversation.current(s).composer.attachments.paint(this, s);
             } else if (s.chatOpen()) {
                 s.chat.paint(this, s, hover);
             } else if (s.screen == ResearchSession.Screen.CARD_SKINS) {
