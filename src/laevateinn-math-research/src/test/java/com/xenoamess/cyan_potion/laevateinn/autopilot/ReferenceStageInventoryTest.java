@@ -11,6 +11,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class ReferenceStageInventoryTest {
     private static final String BODY = "Trees are connected [1].\n# References\n[1] A. Example. Trees. 2025. ";
 
+    @Test void revisionPromptsKeepAlternateSourcesAndTheSamePrimaryLinkRule() throws IOException {
+        for (Stage writer : List.of(new OptimizeStage(), new ReviewStage())) {
+            String instructions = writer.format(false);
+            assertTrue(instructions.contains("多个链接和 DOI"));
+            assertTrue(instructions.contains("最后一个链接"));
+            assertFalse(instructions.contains("唯一公开 HTTPS 来源"));
+        }
+    }
+
     @Test void candidatesPreserveOneNumberAndOneRegistrationAcrossRevisionAndPdfInventory() throws IOException {
         String body = BODY + "doi:10.1234/published. https://author.example/trees.pdf "
                 + "https://doi.org/10.48550/arXiv.2401.12345";

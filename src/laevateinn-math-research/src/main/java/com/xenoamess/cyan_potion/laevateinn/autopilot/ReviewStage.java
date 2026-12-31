@@ -260,7 +260,8 @@ public final class ReviewStage implements Stage {
                 无需改稿时 replacement 为 null。修稿时 clear 必须为 false，replacement 对象只含 title（单行英文标题）
                 和 body（修改后的完整英文正文）。保留主线和必要证明，原稿已有的 # Abstract、# Introduction、
                 Proof 和 # References 不可删去。引文标记与主张同行同句，放在句末标点之前，编号范围展开如 [1][2]。
-                保留连续编号的书目，每条都要引用，每行一条，含作者、题名、四位年份，末尾附唯一公开 HTTPS 来源。
+                保留连续编号的书目，每条都要引用，每行一条，含作者、题名、四位年份和公开 HTTPS 来源或 DOI。
+                同一作品可列多个链接和 DOI。标明引用版本，将主来源放在最后一个链接位置。仅列 DOI 时首个为主。
                 正文用普通英文段落，# 至 ### 引导节标题。禁止代码、文档外壳、文件操作、环境与自定义宏。
                 交稿前逐项核对证明，不能用占位文字代替推导。尚有缺证时明确列入 gaps 并填 INCOMPLETE。
                 修改后须在新版重新独立审阅。以下为 replacement 的公式格式要求。
