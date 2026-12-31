@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -28,17 +29,26 @@ final class WorkspaceRelocationTest {
         var journal = SubmissionHistory.append(home, shelf, id, null, 1, "PLAYER", "Default journal notes.");
         var preprint = SubmissionHistory.appendPreprint(home, shelf, id, null, 1, "PLAYER", "Default preprint notes.");
 
-        // Library copy retains both the paper ID and revision. Its external path selects a new workspace.
+        // A copied project starts with the same draft and journals, then the two copies can diverge.
         Path external = root.resolve("外置 副本");
+        try (var writer = open(home, shelf, id, revision)) {
+            assertThrows(IOException.class, () -> CollectionMigration.preview(shelf, external, profile));
+            assertEquals("Unsubmitted counting argument.", writer.manuscript().orElseThrow());
+            assertFalse(Files.exists(external));
+        }
         assertEquals(external, CollectionMigration.preview(shelf, external, profile).copy().verifyForSwitch());
         var other = new Notebook(home, profile, external);
         assertEquals(revision, LessonBook.revision(other.store(), id));
+        var workspace = other.store().open(id).directory().resolve("private/workspace");
+        assertFalse(Files.exists(workspace.resolve(".workspace-state/.paper.lock")));
         try (var work = open(home, external, id, revision)) {
-            assertFalse(work.hasManuscript());
-            work.restoreManuscript("Unsubmitted induction argument.");
+            assertEquals("Unsubmitted counting argument.", work.manuscript().orElseThrow());
+            Files.writeString(workspace.resolve("manuscript/main.tex"), "Unsubmitted induction argument.");
         }
-        var otherJournal = SubmissionHistory.append(home, external, id, null, 1, "PLAYER", "External journal notes.");
-        var otherPreprint = SubmissionHistory.appendPreprint(home, external, id, null, 1, "PLAYER", "External preprint notes.");
+        assertEquals(journal.entries(), SubmissionHistory.read(home, external, id).entries());
+        assertEquals(preprint.entries(), SubmissionHistory.readPreprints(home, external, id).entries());
+        var otherJournal = SubmissionHistory.append(home, external, id, journal.head(), 1, "PLAYER", "External journal notes.");
+        var otherPreprint = SubmissionHistory.appendPreprint(home, external, id, preprint.head(), 1, "PLAYER", "External preprint notes.");
 
         // Copy the closed installation including hidden state and lock files. The external shelf stays put.
         Path restored = root.resolve("恢复 安装");
@@ -66,7 +76,7 @@ final class WorkspaceRelocationTest {
             assertEquals("A path on four vertices has three edges.", work.manuscript().orElseThrow());
         }
         assertEquals(continued, SubmissionHistory.read(restored, local, id));
-        Path history = restored.resolve("research-workspaces/paper-" + id + "/history");
+        Path history = resumed.store().open(id).directory().resolve("private/workspace/history");
         try (var drafts = Files.list(history)) {
             var copies = drafts.toList();
             assertEquals(1, copies.size());

@@ -1,20 +1,23 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.migration.CollectionMigration;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
 
 import java.io.IOException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** A verified local copy and a subsequent switch are independent, user-confirmed actions. */
 final class StudioTransfer {
-    static final String SWITCH_NOTE = "论文库换到新路径后，主笔使用独立的工作目录。原主笔工作目录保留，切回原库可继续使用。";
+    static final String SWITCH_NOTE = "主笔工作目录、对话和进度随论文保存在所选路径。切回原库时仍使用原库的记录。";
 
     private StudioTransfer() { }
 
@@ -73,6 +76,31 @@ final class StudioTransfer {
         }
     }
 
+    // Never add legacy material to a manifest the player already approved, or write to a previewed source.
+    private static String projectIssue(Path home, Path profile, Path source) {
+        try {
+            for (var paper : new PaperStore(source).list()) {
+                boolean oldWorkspace = false;
+                try {
+                    if (!RecoveryFiles.attributes(paper.directory().resolve("private/workspace")).isDirectory()) {
+                        return "本篇主笔工作目录异常，请先检查原库。";
+                    }
+                } catch (NoSuchFileException absent) {
+                    oldWorkspace = ProjectWorkspace.locate(home, source, paper.id()).isPresent();
+                }
+                boolean oldProgress = ProjectDeskRecords.pendingAdoption(profile, source, paper);
+                if (oldWorkspace || oldProgress) {
+                    return (oldWorkspace ? "旧版主笔工作目录仍在安装目录的 research-workspaces 下。" : "")
+                            + (oldProgress ? "旧版桌面进度仍在玩家档案中。" : "")
+                            + "请先在原库打开旧稿，完成归档后再复制。";
+                }
+            }
+            return null;
+        } catch (IOException | SecurityException unavailable) {
+            return "无法核对主笔工作目录或桌面进度。请先停止写入并检查原库。";
+        }
+    }
+
     static void request(ResearchSession room, Path home, Path profile) {
         Path source = room.collection;
         if (!idle(room, source)) return;
@@ -93,14 +121,17 @@ final class StudioTransfer {
                 } catch (IOException failure) {
                     return () -> room.message = failure.getMessage();
                 }
+                String project = projectIssue(home, profile, source);
+                if (project != null) return () -> room.message = project;
                 return () -> {
                     if (!idle(room, source)) return;
                     String prompt = preview.report()
-                            + "\n\n工作稿只复制已存入论文库的部分。未入库的正文修改、实验文件和笔记"
-                            + "仍在原游戏目录下的 research-workspaces/，请另行备份。"
+                            + "\n\n每篇论文目录内的主笔工作稿、实验文件、对话和桌面进度会一起复制。"
+                            + "副本含私人内容，请妥善保管。"
+                            + "\n旧版尚未归档的答复留在原档案。需要这些记录时，请先在原库打开旧稿再复制。"
                             + "\n\n原库　" + source + "\n新库　" + target
                             + "\n\n确认后复制以上材料。原目录保持不变。";
-                    room.edit("核对后复制到本机新目录 · 主笔工作目录 research-workspaces 留在游戏目录下，请另行备份。", prompt, answer -> {
+                    room.edit("核对后复制到本机新目录 · 每篇论文及其主笔工作目录一同复制。", prompt, answer -> {
                         if (!idle(room, source) || !answer.equals(prompt)) return;
                         copy(room, home, profile, source, target, preview);
                     });
@@ -114,6 +145,8 @@ final class StudioTransfer {
         room.async("复制本机文件并核对各版论文和 Git 历史…", () -> {
             String issue = targetIssue(home, profile, target);
             if (issue != null) return () -> room.message = issue;
+            String project = projectIssue(home, profile, source);
+            if (project != null) return () -> room.message = project;
             CollectionMigration.Verified copy;
             try {
                 copy = preview.copy();

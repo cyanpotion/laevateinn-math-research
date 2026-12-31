@@ -41,7 +41,7 @@ final class CollectionMigrationTest {
         var imported = book.importPdf(Files.write(root.resolve("sample.pdf"), PaperPdf.draft("Notes", "Example")));
         Files.writeString(paper.resolve("manuscript/main.tex"), "Uncommitted");
         Files.writeString(paper.resolve("review.md"), "Review");
-        Files.writeString(Files.createDirectory(paper.resolve("private")).resolve("note.txt"), "Personal note");
+        Files.writeString(Files.createDirectories(paper.resolve("private")).resolve("note.txt"), "Personal note");
         Path head = paper.resolve(".git/refs/heads/master");
         String revision = Files.readString(head);
         var plan = preview();
@@ -67,6 +67,85 @@ final class CollectionMigrationTest {
         assertThrows(IOException.class, copy::verifyForSwitch);
         assertEquals("Review", Files.readString(paper.resolve("review.md")));
         assertEquals(revision, Files.readString(head));
+    }
+
+    @Test void copiesTheWholePaperProjectButLeavesItsTransientLocksInPlace() throws Exception {
+        setup();
+        Path project = Files.createDirectories(paper.resolve("private/workspace"));
+        Path state = Files.createDirectories(project.resolve(".workspace-state"));
+        Path conversation = Files.createDirectories(paper.resolve("private/conversation"));
+        Path times = Files.createDirectories(paper.resolve("private/desk/desk-times"));
+        Path activity = Files.createDirectories(paper.resolve("private/desk/desk-activity"));
+        var locks = List.of(Files.createFile(state.resolve(".paper.lock")),
+                Files.createFile(times.resolve(".profile.lock")), Files.createFile(activity.resolve(".profile.lock")));
+        var records = List.of(Files.writeString(project.resolve("experiment.txt"), "not yet in the manuscript"),
+                Files.writeString(state.resolve("revision"), "draft revision"),
+                Files.writeString(conversation.resolve("round.json"), "{\"reply\":\"prior answer\"}"),
+                Files.writeString(times.resolve("a".repeat(64) + ".tsv"), "v2\t" + "1".repeat(64) + "\n"),
+                Files.writeString(activity.resolve("b".repeat(64) + ".tsv"), "v2\t" + "2".repeat(64) + "\n"));
+        var copy = preview().copy();
+        assertEquals(target, copy.verifyForSwitch());
+        for (Path lock : locks) {
+            assertEquals(0, Files.size(lock));
+            assertFalse(Files.exists(target.resolve(source.relativize(lock))));
+        }
+        for (Path record : records) {
+            Path duplicate = target.resolve(source.relativize(record));
+            assertArrayEquals(Files.readAllBytes(record), Files.readAllBytes(duplicate));
+            assertFalse(Files.isSameFile(record, duplicate));
+        }
+        Files.writeString(conversation.resolve("round.json"), "later");
+        assertThrows(IOException.class, copy::verifyForSwitch);
+    }
+
+    @Test void onlyKnownEmptyProjectLocksAreExcludedAndAnActiveWriterPreventsCopying() throws Exception {
+        setup();
+        for (String name : List.of("private/workspace/.workspace-state/.paper.lock",
+                "private/desk/desk-times/.profile.lock", "private/desk/desk-activity/.profile.lock")) {
+            Path lock = paper.resolve(name);
+            Files.createDirectories(lock.getParent());
+            Files.createFile(lock);
+            var idle = preview();
+            try (var channel = FileChannel.open(lock, WRITE); var writer = channel.lock()) {
+                assertTrue(writer.isValid());
+                assertTrue(assertThrows(IOException.class, this::preview).getMessage().contains("正在保存"));
+                assertThrows(IOException.class, idle::copy);
+                assertFalse(Files.exists(target));
+            }
+            Files.writeString(lock, "not an empty lock");
+            assertThrows(IOException.class, this::preview);
+            Files.delete(lock);
+            var outside = Files.createTempFile(root, "check-", ".lock");
+            Files.createLink(lock, outside);
+            assertThrows(IOException.class, this::preview);
+            Files.delete(lock);
+        }
+        for (String pending : List.of("private/desk/desk-times/.profile-write.tmp",
+                "private/conversation/.turn-123.tmp", "private/handoff/.stages-123.tmp")) {
+            Path file = paper.resolve(pending);
+            Files.createDirectories(file.getParent());
+            Files.createFile(file);
+            assertTrue(assertThrows(IOException.class, this::preview).getMessage().contains("正在保存"));
+            Files.delete(file);
+        }
+        Files.createDirectory(paper.resolve("private/.workspace-import-123"));
+        assertTrue(assertThrows(IOException.class, this::preview).getMessage().contains("正在保存"));
+    }
+
+    @Test void privateProjectPathsStillRejectProfileFilesCredentialsAndNewLocks() throws Exception {
+        setup();
+        Path workspace = Files.createDirectories(paper.resolve("private/workspace/.workspace-state"));
+        Path conversation = Files.createDirectories(paper.resolve("private/conversation"));
+        Path profileLock = Files.createFile(conversation.resolve(".profile.lock"));
+        assertTrue(assertThrows(IOException.class, this::preview).getMessage().contains("账号"));
+        Files.delete(profileLock);
+        Path note = Files.writeString(conversation.resolve("round.json"), "{\"api_key\":\"synthetic\"}");
+        assertTrue(assertThrows(IOException.class, this::preview).getMessage().contains("令牌"));
+        Files.delete(note);
+        var idle = preview();
+        Files.createFile(workspace.resolve(".paper.lock"));
+        assertThrows(IOException.class, idle::copy);
+        assertFalse(Files.exists(target));
     }
 
     @Test void rejectsDeviceStemsInCollectionEntriesWithoutOpeningTheDevice() throws IOException {

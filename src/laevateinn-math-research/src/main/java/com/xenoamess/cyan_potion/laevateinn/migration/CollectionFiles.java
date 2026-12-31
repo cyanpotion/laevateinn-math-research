@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.migration;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.recovery.CollectionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
@@ -9,6 +10,7 @@ import java.io.OutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
@@ -23,6 +25,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -40,6 +43,12 @@ final class CollectionFiles implements AutoCloseable {
                     + "identity|sessions?|api[_-]?key|id_rsa|id_ed25519|laevateinn|codex|ssh|env|zenodo-contributions)"
                     + "(?:[._ -]|$)|\\.(?:pem|key|p12|pfx|kdbx)$");
     private static final Set<String> LOCKS = Set.of("writer.lock", "edition.lock", "texdesk.lock");
+    private static final Path PRIVATE_DIR = Path.of("private");
+    private static final Path CONVERSATION = PRIVATE_DIR.resolve("conversation");
+    private static final Path HANDOFF = PRIVATE_DIR.resolve("handoff");
+    private static final Path WORKSPACE_LOCK = Path.of("private/workspace/.workspace-state/.paper.lock");
+    private static final Set<Path> DESK_RECORDS = Set.of(Path.of("private/desk/desk-times"),
+            Path.of("private/desk/desk-activity"));
     private static final boolean POSIX = java.io.File.separatorChar == '/';
     private static final Set<CollectionRecovery.Issue> ALLOWED = Set.of(CollectionRecovery.Issue.WORKING_COPY,
             CollectionRecovery.Issue.MATCHING_ARCHIVE, CollectionRecovery.Issue.READ_ONLY);
@@ -61,6 +70,11 @@ final class CollectionFiles implements AutoCloseable {
                 require(!paper.getFileName().toString().startsWith(".creating-"), BUSY);
                 papers.add(paper);
                 for (String file : LOCKS) lock(paper.resolve(".local").resolve(file));
+                for (Path records : DESK_RECORDS) lock(paper.resolve(records).resolve(".profile.lock"));
+                // PaperDirectory coordinates same-JVM access. A second descriptor can drop a POSIX writer lock.
+                Path file = paper.resolve(WORKSPACE_LOCK);
+                Object key = lockKey(file);
+                if (key != null) locks.put(file, key);
             }
             require(!papers.isEmpty(), "当前目录没有可迁移的游戏论文，请先检查论文库。");
         } catch (IOException | RuntimeException failed) {
@@ -69,13 +83,19 @@ final class CollectionFiles implements AutoCloseable {
         }
     }
 
+    private static Object lockKey(Path file) throws IOException {
+        try {
+            var entry = RecoveryFiles.inspect(file);
+            require(entry.attributes().isRegularFile() && entry.attributes().size() == 0, UNSAFE);
+            return entry.key();
+        } catch (NoSuchFileException absent) {
+            return null;
+        }
+    }
+
     private void lock(Path file) throws IOException {
-        if (!Files.notExists(file.getParent(), NOFOLLOW_LINKS)) RecoveryFiles.attributes(file.getParent());
-        if (Files.notExists(file, NOFOLLOW_LINKS)) return;
-        var entry = RecoveryFiles.inspect(file);
-        var info = entry.attributes();
-        Object key = entry.key();
-        require(info.isRegularFile() && info.size() == 0, UNSAFE);
+        Object key = lockKey(file);
+        if (key == null) return;
         var channel = FileChannel.open(file, READ, NOFOLLOW_LINKS);
         handles.add(channel);
         try {
@@ -84,6 +104,36 @@ final class CollectionFiles implements AutoCloseable {
             locks.put(file, key);
         } catch (OverlappingFileLockException busy) {
             throw new Problem(BUSY);
+        }
+    }
+
+    private void checkWriters() throws IOException {
+        for (var paper : papers) {
+            try {
+                ProjectWorkspace.checkIdle(paper);
+            } catch (IOException unavailable) {
+                throw new Problem(BUSY);
+            }
+            Path workspace = paper.resolve(WORKSPACE_LOCK);
+            require(Objects.equals(locks.get(workspace), lockKey(workspace)), CHANGED);
+            for (Path records : DESK_RECORDS) {
+                Path file = paper.resolve(records).resolve(".profile.lock");
+                require(Objects.equals(locks.get(file), lockKey(file)), CHANGED);
+            }
+        }
+    }
+
+    // Called after skipping only the locks whose identity was checked when acquiring the lease.
+    private static void checkProjectWrite(Path relative) throws IOException {
+        Path parent = relative.getParent();
+        String name = relative.getFileName().toString();
+        require(!relative.equals(WORKSPACE_LOCK), BUSY);
+        if (parent == null) return;
+        if (parent.equals(PRIVATE_DIR)) require(!name.startsWith(".workspace-import-"), BUSY);
+        if (parent.equals(CONVERSATION)) require(!(name.startsWith(".turn-") && name.endsWith(".tmp")), BUSY);
+        if (parent.equals(HANDOFF)) require(!(name.startsWith(".stages-") && name.endsWith(".tmp")), BUSY);
+        if (DESK_RECORDS.contains(parent)) {
+            require(!name.equals(".profile.lock") && !(name.startsWith(".profile-") && name.endsWith(".tmp")), BUSY);
         }
     }
 
@@ -142,6 +192,7 @@ final class CollectionFiles implements AutoCloseable {
 
     Snapshot inspect() throws IOException {
         require(rootKey.equals(RecoveryFiles.fileKey(root)), CHANGED);
+        checkWriters();
         var keys = new HashMap<Path, Object>();
         var entries = new HashMap<Path, Item>();
         for (Path lock : locks.keySet()) {
@@ -170,6 +221,7 @@ final class CollectionFiles implements AutoCloseable {
             var path = entry.getKey();
             if (path.getNameCount() >= 3 && Set.of("private", ".local").contains(path.getName(1).toString())) local++;
         }
+        checkWriters();
         require(rootKey.equals(RecoveryFiles.fileKey(root)), CHANGED);
         return new Snapshot(rootKey, Map.copyOf(keys), Map.copyOf(entries), Map.copyOf(versions), bytes, local);
     }
@@ -190,6 +242,7 @@ final class CollectionFiles implements AutoCloseable {
             } else if (relative.getName(1).toString().equals(".git")) {
                 CollectionHistory.allow(relative.subpath(1, depth).toString().replace('\\', '/'), attributes.isDirectory());
             } else {
+                if (depth >= 3 && depth <= 5) checkProjectWrite(relative.subpath(1, depth));
                 require(!EXCLUDED.matcher(name).find() && !ProfileRecords.named(file)
                         && !Set.of("pool.json", "author_profile.md",
                         "publications", "preprint-drafts", "paper_lessons_learned").contains(name.toLowerCase(Locale.ROOT)), PRIVATE);
@@ -240,6 +293,7 @@ final class CollectionFiles implements AutoCloseable {
     }
 
     void copy(Snapshot original, Path target) throws IOException {
+        checkWriters();
         var created = new HashMap<Path, Object>();
         created.put(target, RecoveryFiles.fileKey(target));
         // Write paper.json last. An interrupted file copy cannot silently appear as a complete shelf.
@@ -267,6 +321,7 @@ final class CollectionFiles implements AutoCloseable {
                 }
             }
         }
+        checkWriters();
         require(created.get(target).equals(RecoveryFiles.fileKey(target)), CHANGED);
     }
 }

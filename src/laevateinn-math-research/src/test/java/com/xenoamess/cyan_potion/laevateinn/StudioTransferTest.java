@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectWorkspace;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -7,10 +9,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StudioTransferTest {
@@ -81,14 +86,16 @@ class StudioTransferTest {
             id = room.paper.id();
             var directory = room.paper.directory().getFileName();
             Files.writeString(room.paper.directory().resolve("library-note.md"), "untracked library note");
-            Path work = Files.createDirectories(root.resolve("installation/research-workspaces/paper-" + id));
+            Path work = Files.createDirectories(room.paper.directory().resolve("private/workspace"));
             Path notes = Files.writeString(work.resolve("notes.txt"), "local scratch");
+            Path legacy = Files.createDirectories(root.resolve("installation/research-workspaces/paper-" + id));
+            Files.writeString(legacy.resolve("notes.txt"), "superseded scratch");
             choose(room, destination);
             var first = dialog(room);
-            assertTrue(first.title.contains("research-workspaces") && first.title.contains("另行备份"), first.title);
-            assertTrue(first.text.contains("工作稿只复制已存入论文库的部分")
-                    && first.text.contains("未入库的正文修改、实验文件和笔记")
-                    && first.text.contains("仍在原游戏目录"), first.text);
+            assertTrue(first.title.contains("主笔工作目录一同复制"), first.title);
+            assertTrue(first.text.contains("主笔工作稿、实验文件、对话和桌面进度") && first.text.contains("私人内容"),
+                    first.text);
+            assertTrue(first.text.contains("旧版尚未归档的答复留在原档案"), first.text);
             assertFalse(Files.exists(destination));
             first.callback.accept(first.text + "changed");
             assertFalse(Files.exists(destination));
@@ -102,6 +109,8 @@ class StudioTransferTest {
                     Files.readString(destination.resolve(directory).resolve("library-note.md")));
             assertFalse(Files.exists(destination.resolve("research-workspaces")));
             assertFalse(Files.exists(destination.resolve(directory).resolve("notes.txt")));
+            assertEquals("local scratch", Files.readString(destination.resolve(directory).resolve("private/workspace/notes.txt")));
+            assertEquals("superseded scratch", Files.readString(legacy.resolve("notes.txt")));
             second.confirm();
             await(room);
             assertEquals(destination, room.collection, () -> room.message);
@@ -124,8 +133,84 @@ class StudioTransferTest {
             choose(room, "collection", original);
             await(room);
             assertEquals(original, room.collection, () -> room.message);
-            assertEquals("local scratch", Files.readString(original.resolveSibling("research-workspaces")
-                    .resolve("paper-" + id).resolve("notes.txt")));
+            assertEquals("local scratch", Files.readString(room.notebook.store().open(id).directory()
+                    .resolve("private/workspace/notes.txt")));
+        }
+    }
+
+    @Test void aLegacyWorkspaceCannotBeSilentlyLeftBehindEvenIfItAppearsAfterPreview() throws Exception {
+        try (var room = setup()) {
+            Path source = room.collection;
+            Path destination = root.resolve("copy");
+            choose(room, destination);
+            var confirmation = dialog(room);
+            Path old = Files.createDirectories(root.resolve("installation/research-workspaces/paper-" + room.paper.id()));
+            Path draft = Files.writeString(old.resolve("notes.txt"), "legacy draft");
+            confirmation.confirm();
+            await(room);
+            assertTrue(room.message.contains("打开旧稿"), room.message);
+            assertTrue(dialogs.isEmpty());
+            assertFalse(Files.exists(destination));
+            choose(room, destination);
+            await(room);
+            assertTrue(room.message.contains("research-workspaces") && room.message.contains("归档"), room.message);
+            assertFalse(room.message.contains(root.toString()));
+            assertTrue(dialogs.isEmpty());
+            assertEquals(source, room.collection);
+            assertFalse(Files.exists(destination));
+            assertFalse(Files.exists(room.paper.directory().resolve("private/workspace")));
+            assertEquals("legacy draft", Files.readString(draft));
+            ProjectWorkspace.prepare(root.resolve("installation"), source, room.paper.id());
+            choose(room, destination);
+            dialog(room).confirm();
+            assertWorkspaceNotice(dialog(room));
+            Path copy = destination.resolve(room.paper.directory().getFileName()).resolve("private/workspace");
+            assertEquals("legacy draft", Files.readString(copy.resolve("notes.txt")));
+            assertFalse(Files.exists(copy.resolve(".workspace-state/.paper.lock")));
+            assertEquals("legacy draft", Files.readString(draft));
+        }
+    }
+
+    @Test void archivedDeskRecordsFollowTheCopyWithoutAccessToTheOriginalProfile() throws Exception {
+        try (var room = setup()) {
+            Path source = room.collection;
+            String id = room.paper.id();
+            Path destination = root.resolve("copy");
+            Files.createDirectories(room.paper.directory().resolve("private/workspace"));
+            try (var log = new StudioDeskActivity(room.profile, source, id)) {
+                log.add(0, 1, "核对定义");
+            }
+            choose(room, destination);
+            var approval = dialog(room);
+            Instant at = Instant.parse("2026-11-04T12:34:56.123456789Z");
+            String scope = StudioDeskTimes.scope(room.profile, source, id, "desk-times");
+            String body = "one\t" + at + "\n";
+            String header = new ProjectDeskRecords.Target(room.profile, scope, false).header(body);
+            byte[] original = (header + body).getBytes(US_ASCII);
+            ProfileFiles.updateDeskTimes(room.profile, scope, ignored -> original);
+            approval.confirm();
+            await(room);
+            assertTrue(room.message.contains("桌面进度") && room.message.contains("打开旧稿"), room.message);
+            assertFalse(Files.exists(destination));
+            assertTrue(dialogs.isEmpty());
+            choose(room, destination);
+            await(room);
+            assertTrue(room.message.contains("桌面进度"), room.message);
+            assertFalse(Files.exists(destination));
+            assertTrue(dialogs.isEmpty());
+
+            ProjectDeskRecords.adopt(room.profile, source, id);
+            choose(room, destination);
+            dialog(room).confirm();
+            assertWorkspaceNotice(dialog(room));
+            Path viewer = Files.createDirectory(root.resolve("viewer"));
+            assertEquals(at, StudioDeskTimes.read(viewer, destination, id).get("one"));
+            try (var log = new StudioDeskActivity(viewer, destination, id)) {
+                assertFalse(log.failed());
+                assertEquals("核对定义", log.merge(List.of()).getFirst().text());
+            }
+            assertArrayEquals(original, ProfileFiles.readDeskTimes(room.profile, scope).orElseThrow());
+            assertEquals(source, room.collection);
         }
     }
 
