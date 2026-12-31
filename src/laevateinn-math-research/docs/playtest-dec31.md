@@ -2,7 +2,7 @@
 
 按反馈原编号查找。第一批第 1 至 6 项见[阅读、附件和用量复验](first-release-status.md#12-月-30-日试玩反馈复验)。第二批原清单在第 13 项后直接写第 15 项，空号保留，牌库意见归入第 15 项。
 
-**2026 年 12 月 31 日，当前候选为 [`3aecdf4a9`](first-release-status.md#12-月-31-日揭牌与信箱修订)。** 更早的整程记录见 [`9eeb0a192`](first-release-status.md#12-月-31-日复核材料修订版-9eeb0a192)。该版沿用 `1100f7acc` 的致谢和 AI 使用说明。[该版 Windows 8,503 项验收](first-release-status.md#9eeb0a192-的-windows-验收结果)中，首轮通过 8,502 项，1 项选刊测试在原时限内隔离复验通过。上一版的[分页断言修订记录](first-release-status.md#1100f7acc-的-windows-验收结果)单列。Linux 已核对归档和源码复建，未在 Linux 实机运行。各行注明操作入口与实际测试版本，可用 `git show <短提交号>` 查实现。**多段并行聊天与 CommonMark 排版均已纳入本期。**
+**2026 年 12 月 31 日，当前候选为 [`3aecdf4a9`](first-release-status.md#12-月-31-日揭牌与信箱修订)。** [Windows 整程与回归](first-release-status.md#0543af9c3-的-windows-验收结果)使用 `0543af9c3`。首轮通过 8,505 项，1 项证明恢复测试按原限单独复验通过。`3aecdf4a9` 仅改动信箱提示颜色，另通过 25 项相关测试与独立实窗复验。Linux 已核对归档和源码复建，未在 Linux 实机运行。各行注明操作入口与实际测试版本，可用 `git show <短提交号>` 查实现。**多段并行聊天与 CommonMark 排版均已纳入本期。**
 
 ## 第一批 · 第 7 至 16 项
 
