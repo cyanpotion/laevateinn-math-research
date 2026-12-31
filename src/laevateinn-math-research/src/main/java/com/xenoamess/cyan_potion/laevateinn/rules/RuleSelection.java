@@ -50,6 +50,11 @@ public final class RuleSelection {
 
     /** Explicitly forget the private choice and approvals, including an unreadable settings record. */
     public void useBundled() throws IOException {
+        try {
+            if (RuleSelectionStore.read(profile).root() == null) return;
+        } catch (IOException damaged) {
+            // An explicit reset can repair an unreadable record.
+        }
         RuleSelectionStore.select(profile, null, "");
     }
 
@@ -82,7 +87,7 @@ public final class RuleSelection {
     public Preview preview(String file, String ranges) throws IOException {
         var before = state();
         require(before.root() != null, "请先选择私人规范目录。");
-        var excerpts = RuleLoader.preview(before.root(), file, ranges);
+        var excerpts = RuleLoader.preview(before.root(), before.identity(), file, ranges);
         require(before.equals(state()), CHANGED);
         return new Preview(before, file, ranges, excerpts);
     }
@@ -92,8 +97,10 @@ public final class RuleSelection {
         require(preview != null && preview.state.equals(state()), CHANGED);
         var current = preview(preview.file, preview.ranges);
         require(preview.state.equals(current.state) && preview.excerpts.equals(current.excerpts), CHANGED);
+        var prior = preview.state.approvals().get(preview.file);
+        if (prior != null && preview.excerpts.excerptDigest().equals(prior.excerptDigest())) return;
         var next = new HashMap<>(preview.state.approvals());
-        next.put(preview.file, new Entry(preview.digest(), preview.ranges));
+        next.put(preview.file, new Entry(preview.digest(), preview.ranges, preview.excerpts.excerptDigest()));
         RuleSelectionStore.save(profile, preview.state, next);
     }
 

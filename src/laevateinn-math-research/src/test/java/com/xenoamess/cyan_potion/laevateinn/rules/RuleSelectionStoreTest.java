@@ -120,6 +120,18 @@ class RuleSelectionStoreTest {
         assertEquals(selected, read(profile()));
     }
 
+    @Test void malformedExcerptDigestsCannotFallBackToAWholeFileApproval() throws IOException {
+        var selected = choose();
+        var approved = new Entry(HASH, "1,3-6", "c3".repeat(32));
+        save(profile(), selected, Map.of(NAME, approved));
+        assertEquals(approved, read(profile()).approvals().get(NAME));
+        var valid = Files.readString(file());
+        for (String bad : List.of("null", "1", "\"\"", "\"invalid\"")) {
+            Files.writeString(file(), valid.replace("\"" + approved.excerptDigest() + "\"", bad));
+            assertThrows(IOException.class, () -> read(profile()));
+        }
+    }
+
     @Test void corruptedRecordsFailClosedUntilAnExplicitReturnToPublicRules() throws Exception {
         var selected = choose();
         save(profile(), selected, Map.of(NAME, ENTRY));

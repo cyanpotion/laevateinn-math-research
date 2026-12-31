@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.rules;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
@@ -33,10 +34,16 @@ final class RuleSelectionStore {
 
     private RuleSelectionStore() {}
 
-    record Entry(String digest, String ranges) {
+    // Older approvals only attest to one complete file version. Never infer their
+    // excerpt digest from the current file, which may have changed in the meantime.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record Entry(String digest, String ranges, String excerptDigest) {
+        Entry(String digest, String ranges) { this(digest, ranges, null); }
+
         Entry {
             require(digest != null && SHA256.matcher(digest).matches());
             require(ranges != null && RANGES.matcher(ranges).matches());
+            require(excerptDigest == null || SHA256.matcher(excerptDigest).matches());
         }
 
         @Override public String toString() { return "Entry[redacted]"; }
@@ -96,8 +103,10 @@ final class RuleSelectionStore {
         var entries = new HashMap<String, Entry>();
         for (var field : node.get("approvals").properties()) {
             var item = field.getValue();
-            require(item.isObject() && item.size() == 2);
-            entries.put(field.getKey(), new Entry(item.path("digest").textValue(), item.path("ranges").textValue()));
+            require(item.isObject() && item.size() == (item.has("excerptDigest") ? 3 : 2));
+            require(!item.has("excerptDigest") || item.get("excerptDigest").isTextual());
+            entries.put(field.getKey(), new Entry(item.path("digest").textValue(), item.path("ranges").textValue(),
+                    item.path("excerptDigest").textValue()));
         }
         String revision = node.path("revision").textValue();
         require(revision != null && !revision.isEmpty());

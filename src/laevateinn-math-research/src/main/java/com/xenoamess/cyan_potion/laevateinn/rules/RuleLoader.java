@@ -170,8 +170,15 @@ public final class RuleLoader {
             RuleLoader active = state.root() == null ? new RuleLoader(root)
                     : new RuleLoader(state.root(), (file, source, hash, manifest) -> {
                         var entry = state.approvals().get(file);
-                        require(entry != null && entry.digest().equals(hash), file + " 请核准当前版本的匿名段落。");
-                        return RuleSegments.select(file, source, entry.ranges(), manifest);
+                        String message = file + " 请核准当前版本的匿名段落。";
+                        require(entry != null, message);
+                        if (entry.excerptDigest() == null) require(entry.digest().equals(hash), message);
+                        var blocks = RuleSegments.select(file, source, entry.ranges(), manifest);
+                        if (entry.excerptDigest() != null) {
+                            require(entry.excerptDigest().equals(RuleSegments.approvalDigest(state.identity(),
+                                    file, entry.ranges(), manifest, blocks)), message);
+                        }
+                        return blocks;
                     }, null, null);
             result = active.load(task, role);
             require(state.equals(selection.state()), "规范目录或核准内容已变更，请重试。");
@@ -186,11 +193,11 @@ public final class RuleLoader {
     }
 
     /** Local preview and live requests use the same path, byte and role checks. */
-    record Excerpts(String digest, List<String> blocks) {
+    record Excerpts(String digest, List<String> blocks, String excerptDigest) {
         @Override public String toString() { return "Excerpts[redacted]"; }
     }
 
-    static Excerpts preview(Path root, String file, String ranges) throws IOException {
+    static Excerpts preview(Path root, String identity, String file, String ranges) throws IOException {
         require(file != null && !TOOLS.contains(file), "请选择允许核准的规范文档。");
         var loader = privateLibrary(root, Map.of());
         if (!DISCOVERED.contains(file)) loader.validatePath(file);
@@ -198,7 +205,9 @@ public final class RuleLoader {
         String source = read.read(file);
         if (file.endsWith(".json")) RuleManifest.validatePolicy(source, file);
         var manifest = isPrompt(file) ? read.manifest("6") : null;
-        return new Excerpts(read.hashes.get(file), RuleSegments.select(file, source, ranges, manifest));
+        var blocks = RuleSegments.select(file, source, ranges, manifest);
+        return new Excerpts(read.hashes.get(file), blocks,
+                RuleSegments.approvalDigest(identity, file, ranges, manifest, blocks));
     }
 
     @FunctionalInterface

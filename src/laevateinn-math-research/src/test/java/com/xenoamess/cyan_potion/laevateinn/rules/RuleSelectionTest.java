@@ -48,6 +48,61 @@ class RuleSelectionTest {
         choice.approve(choice.preview(file, ranges));
     }
 
+    @Test void identicalSelectionsKeepTheAuthorizationButNeverRestoreARevokedRevision() throws IOException {
+        choice.useBundled();
+        assertEquals("", loader.selectionRevision());
+        choice.choosePrivate(library);
+        approve("MEMORY.md", "2,4");
+        String first = loader.selectionRevision();
+        approve("MEMORY.md", "2,4");
+        assertEquals(first, loader.selectionRevision());
+        choice.revoke("MEMORY.md");
+        approve("MEMORY.md", "2,4");
+        assertNotEquals(first, loader.selectionRevision());
+        choice.useBundled();
+        String reset = loader.selectionRevision();
+        assertFalse(reset.isEmpty());
+        choice.useBundled();
+        assertEquals(reset, loader.selectionRevision());
+    }
+
+    @Test void unselectedEditsKeepOnlyTheApprovedBlocksAndStillInvalidatePinnedEvidence() throws IOException {
+        choice.choosePrivate(library);
+        approve("MEMORY.md", "2,4");
+        var old = loader.snapshot(3, COORDINATOR);
+        String revision = loader.selectionRevision();
+        String updated = DOCUMENT.replace("local-only", "new local note").replace("other-local", "other note");
+        write(library, "MEMORY.md", updated);
+
+        var reopened = RuleLoader.selected(home, profile);
+        var current = reopened.snapshot(3, COORDINATOR);
+        assertEquals(old.text(), current.text());
+        assertNotEquals(old.hashes(), current.hashes());
+        assertNotEquals(old.digest(), current.digest());
+        assertThrows(IOException.class, () -> loader.requiringDigest(old.digest()).snapshot(3, COORDINATOR));
+        assertEquals(revision, reopened.selectionRevision());
+        approve("MEMORY.md", "2,4");
+        assertEquals(revision, loader.selectionRevision());
+
+        for (String invalid : List.of(updated.replace("确认", "公开"), "inserted\n" + updated,
+                "\n检查 𝒜\n\n确认依据。", updated.replace("检查 𝒜", "contact＠example.invalid"))) {
+            write(library, "MEMORY.md", invalid);
+            assertThrows(IOException.class, () -> reopened.snapshot(3, COORDINATOR));
+        }
+    }
+
+    @Test void legacyApprovalsStillRequireTheExactOriginalFileUntilAnExplicitPreview() throws IOException {
+        choice.choosePrivate(library);
+        var entry = new RuleSelectionStore.Entry(choice.preview("MEMORY.md", "2").digest(), "2");
+        RuleSelectionStore.save(profile, choice.state(), Map.of("MEMORY.md", entry));
+        var old = loader.snapshot(3, COORDINATOR);
+        write(library, "MEMORY.md", DOCUMENT + "local edit");
+        assertThrows(IOException.class, () -> loader.snapshot(3, COORDINATOR));
+        approve("MEMORY.md", "2");
+        write(library, "MEMORY.md", DOCUMENT + "another local edit");
+        assertEquals(old.text(), loader.snapshot(3, COORDINATOR).text());
+    }
+
     @Test void liveAndReopenedReadersRespectPerProfileConsentAndExplicitReset() throws IOException {
         assertFalse(choice.status().isPrivate());
         assertEquals("", loader.selectionRevision());
@@ -191,6 +246,11 @@ class RuleSelectionTest {
         assertFalse(first.text().contains("独立盲核"));
         assertFalse(second.text().contains("编辑正文"));
         assertTrue(second.text().contains("独立盲核"));
+        String manifest = Files.readString(library.resolve("rules.json"));
+        write(library, "rules.json", manifest.replace("\"use\":\"修订\",\"independent\":\"复核\"",
+                "\"use\":\"复核\",\"independent\":\"修订\""));
+        assertThrows(IOException.class, () -> loader.snapshot(6, COORDINATOR));
+        assertThrows(IOException.class, () -> loader.snapshot(6, INDEPENDENT));
     }
 
     @Test void privateScoresRequireMatchingLocalScriptRubricAndPolicyBytes() throws IOException {

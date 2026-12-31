@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.rules;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
 import java.util.List;
 
@@ -12,6 +13,19 @@ final class RuleSegments {
     private static final String PROMPT = "请按角色分别选取完整的引用核查提示章节。";
 
     private RuleSegments() { }
+
+    // Bind the exact ordered blocks to their approved source and role mapping. Hash blocks
+    // separately so embedded newlines cannot move a boundary between two approved excerpts.
+    static String approvalDigest(String directory, String path, String ranges, RuleManifest manifest,
+                                 List<String> blocks) {
+        var scope = new StringBuilder(directory).append('\n').append(path).append('\n').append(ranges);
+        if (manifest != null) {
+            scope.append("\ncoordinator=").append(manifest.coordinator())
+                    .append("\nindependent=").append(manifest.independent());
+        }
+        for (String block : blocks) scope.append('\n').append(RuleLoader.sha256(block.getBytes(StandardCharsets.UTF_8)));
+        return RuleLoader.sha256(scope.toString().getBytes(StandardCharsets.UTF_8));
+    }
 
     static List<String> select(String path, String source, String ranges, RuleManifest manifest) throws IOException {
         require(path != null && !path.isBlank() && source != null && ranges != null, INVALID);
