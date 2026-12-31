@@ -14,7 +14,9 @@ import java.time.Instant;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -161,6 +163,8 @@ final class StudioDialogue {
         List<Turn> turns = List.of();
         List<Turn> context = List.of();
         int replayFrom;
+        final BitSet privatePairs = new BitSet();
+        final Set<Integer> gaps = new HashSet<>();
 
         Conversation(int id) { this.id = id; }
 
@@ -204,8 +208,26 @@ final class StudioDialogue {
 
             // A private answer stays local. Never splice a follow-up onto a different
             // question across that gap, or make old turns disappear because of their length.
-            if (!safe(turn.answer())) replayFrom = turns.size();
+            if (!safe(turn.answer())) {
+                privatePairs.set(index);
+                gap();
+            }
             context = replayFrom == 0 ? turns : turns.subList(replayFrom, turns.size());
+        }
+
+        void gap() {
+            replayFrom = turns.size();
+            gaps.add(replayFrom - privatePairs.cardinality());
+            context = List.of();
+        }
+
+        // Visible private pairs can be interleaved with saved ones. Apply the same projection
+        // to text, times and evidence so that equal questions never trade metadata.
+        <T> List<T> retained(List<T> values) {
+            if (privatePairs.isEmpty()) return values;
+            var retained = new ArrayList<T>();
+            for (int i = 0; i < values.size(); i++) if (!privatePairs.get(i)) retained.add(values.get(i));
+            return retained;
         }
     }
 
@@ -241,8 +263,10 @@ final class StudioDialogue {
         for (var entry : store.load()) {
             var thread = new Conversation(++next);
             for (int i = 0; i < entry.turns().size(); i++) {
+                if (entry.gaps().contains(i)) thread.gap();
                 thread.append(entry.turns().get(i), entry.sources().get(i), entry.times().get(i));
             }
+            if (entry.gaps().contains(entry.turns().size())) thread.gap();
             thread.startedAt = entry.startedAt();
             thread.updatedAt = entry.updatedAt();
             thread.choice = entry.choice();
@@ -259,7 +283,9 @@ final class StudioDialogue {
     String storageNotice() {
         String note = store == null ? "" : store.notice();
         if (!note.isEmpty()) return note;
-        if (current.replayFrom != 0 && !current.temporary) return "含隐私的回复及后续内容仅本次可见";
+        if (!current.gaps.isEmpty() && !current.temporary) {
+            return "私密问答已隔离，前文仅含最近缺口后的 " + current.context.size() + " 轮";
+        }
         if (current.restoredWithoutChoice) return "已恢复问答，原模型设置未保存，请核对当前模型和推理强度";
         return current.saved != null && current.saved.choice() == null && current.choice != null
                 ? "本段模型设置仅本次可用，问答仍会保存" : "";
@@ -276,10 +302,11 @@ final class StudioDialogue {
     }
 
     private void remember(Conversation thread) {
-        if (store == null || thread.temporary || thread.turns.isEmpty() || thread.replayFrom != 0) return;
+        if (store == null || thread.temporary || thread.turns.size() == thread.privatePairs.cardinality()) return;
         var choice = thread.restoredWithoutChoice ? null : StudioChatArchive.preference(thread.choice);
         thread.saved = new StudioChatArchive.Entry(thread.startedAt, thread.updatedAt, choice,
-                thread.includeHistory, thread.autoSearch, thread.turns, thread.sourcesByTurn, thread.timesByTurn);
+                thread.includeHistory, thread.autoSearch, thread.retained(thread.turns),
+                thread.retained(thread.sourcesByTurn), thread.retained(thread.timesByTurn), thread.gaps);
         save();
     }
 

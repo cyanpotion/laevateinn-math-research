@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -113,10 +114,12 @@ final class StudioChatRestartTest {
             var dialogue = room.chat.dialogue;
             assertTrue(dialogue.select(dialogue.threads().getFirst().id()));
             assertTrue(dialogue.needsConsent(room));
-            assertEquals(3, dialogue.context().size());
-            assertEquals(vector, dialogue.context().get(1).answer());
-            assertEquals(followUp, dialogue.context().getLast().question());
-            assertEquals(dialogue.context(), dialogue.turns());
+            assertEquals(4, dialogue.turns().size());
+            assertEquals(vector, dialogue.turns().get(1).answer());
+            assertEquals(followUp, dialogue.turns().get(2).question());
+            assertEquals(List.of(dialogue.turns().getLast()), dialogue.context());
+            assertEquals("新问题。", dialogue.context().getFirst().question());
+            assertTrue(dialogue.storageNotice().contains("缺口"));
         }
     }
 
@@ -124,16 +127,64 @@ final class StudioChatRestartTest {
         try (var room = open()) {
             turn(room, "保留这条", "这条可以保存");
             turn(room, "第二问", "password: hidden");
-            turn(room, "接着第二问", "后续内容");
+            turn(room, "新的话题", "后续内容");
             room.chat.dialogue.begin(room, "未完成的请求");
             room.chat.partial.append("流式片段");
         }
         var bytes = ProfileFiles.readChats(profile()).orElseThrow();
         var saved = StudioChatArchive.decode(bytes).getFirst();
-        assertEquals(1, saved.turns().size());
+        assertEquals(2, saved.turns().size());
+        assertEquals(Set.of(1), saved.gaps());
         assertEquals("保留这条", saved.turns().getFirst().question());
-        for (String marker : List.of("hidden", "第二问", "后续内容", "未完成的请求", "流式片段"))
+        assertEquals("后续内容", saved.turns().getLast().answer());
+        for (String marker : List.of("hidden", "第二问", "未完成的请求", "流式片段"))
             assertFalse(new String(bytes, UTF_8).contains(marker));
+        try (var room = open()) {
+            var dialogue = room.chat.dialogue;
+            assertTrue(dialogue.select(dialogue.threads().getFirst().id()));
+            assertEquals(saved.turns(), dialogue.turns());
+            assertEquals(List.of(saved.turns().getLast()), dialogue.context());
+            turn(room, "继续", "可以");
+            assertEquals(2, dialogue.context().size());
+        }
+        var continued = StudioChatArchive.decode(ProfileFiles.readChats(profile()).orElseThrow()).getFirst();
+        assertEquals(Set.of(1), continued.gaps());
+        assertEquals(3, continued.turns().size());
+    }
+
+    @Test void leadingRepeatedAndTrailingGapsKeepSourcesAlignedAndResetReplayAfterRestart() throws Exception {
+        var visible = "https://example.test/visible";
+        var omitted = "https://example.test/omitted";
+        StudioDialogue.TurnTimes times;
+        try (var room = open()) {
+            var dialogue = room.chat.dialogue;
+            turn(room, "隐私前缀", "token: hidden");
+            var question = dialogue.begin(room, "同一个问题");
+            dialogue.openedPages(question, List.of(visible));
+            assertTrue(dialogue.completed(room, question, "保存回答", List.of(visible)));
+            times = dialogue.times(1);
+            assertTrue(dialogue.completed(room, dialogue.begin(room, "同一个问题"), "password: hidden", List.of(omitted)));
+            turn(room, "隐私后缀", "token: hidden");
+            assertTrue(dialogue.context().isEmpty());
+        }
+        byte[] bytes = ProfileFiles.readChats(profile()).orElseThrow();
+        var entry = StudioChatArchive.decode(bytes).getFirst();
+        assertEquals(Set.of(0, 1), entry.gaps());
+        assertEquals(1, entry.turns().size());
+        for (String marker : List.of("隐私前缀", "隐私后缀", "hidden", omitted)) {
+            assertFalse(new String(bytes, UTF_8).contains(marker));
+        }
+        try (var room = open()) {
+            var dialogue = room.chat.dialogue;
+            assertTrue(dialogue.select(dialogue.threads().getFirst().id()));
+            assertTrue(dialogue.context().isEmpty());
+            assertFalse(dialogue.needsConsent(room));
+            assertEquals(List.of(visible), dialogue.sources(0));
+            assertEquals(Set.of(visible), dialogue.openedPages(0));
+            assertEquals(times, dialogue.times(0));
+            turn(room, "另一个问题", "另一个回答");
+            assertEquals(1, dialogue.context().size());
+        }
     }
 
     @Test void anotherWindowCannotUndoDeletionWhenSavingPreferences() throws Exception {
