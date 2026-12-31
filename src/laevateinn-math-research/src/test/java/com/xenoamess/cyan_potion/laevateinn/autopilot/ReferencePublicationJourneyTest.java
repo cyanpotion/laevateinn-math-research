@@ -189,6 +189,32 @@ final class ReferencePublicationJourneyTest {
 
         @Override public boolean valid() { return true; }
 
+        @Override public void remember(int step, UUID request, String version, String text, String evidence) {
+            if (decision != null) assertFalse(evidence.contains(decision.toString()));
+        }
+
+        private void checkSupplement(String instructions, String input, boolean finalReview) throws IOException {
+            assertFalse(input.contains(decision.toString()));
+            assertFalse(instructions.contains(decision.toString()));
+            assertTrue(instructions.contains("原盲核") && instructions.contains("合并表"));
+            assertTrue(instructions.contains("originalGaps") && instructions.contains("originals"));
+            var data = JSON.readTree(input.substring(input.lastIndexOf('\n') + 1));
+            if (finalReview) {
+                assertTrue(instructions.contains("补证不足以确认时填 UNKNOWN"));
+                assertFalse(instructions.contains("blindReply 是独立盲核完整原答复"));
+                var envelope = JSON.readTree(data.required("blindReply").textValue());
+                assertEquals(RESOLVED, envelope.required("summary").textValue());
+                data = envelope.required("data");
+            }
+            var supplement = data.required("publicationDecision");
+            assertFalse(supplement.has("requestId"));
+            assertEquals(GAP, supplement.required("originalSummary").textValue());
+            assertEquals(JSON.valueToTree(List.of(GAP)), supplement.required("originalGaps"));
+            assertEquals(fields.size(), supplement.required("originals").size());
+            assertEquals(fields.size(), supplement.required("decisions").size());
+            assertEquals(PUBLISHER, supplement.at("/decisions/0/source").textValue());
+        }
+
         @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
             throw new AssertionError("Expected an observed request");
         }
@@ -214,6 +240,7 @@ final class ReferencePublicationJourneyTest {
                 assertNull(opinion);
                 opinion = request;
                 assertTrue(input.contains(BASIS.get("DOI")));
+                checkSupplement(input.substring(0, input.lastIndexOf('\n')), input, true);
                 String verdict = test == Case.VETO
                         ? ReferenceVerdictTest.reject(input, "sourceSupport", "UNKNOWN", OBJECTION)
                         : ReferenceVerdictTest.pass(input);
@@ -239,6 +266,7 @@ final class ReferencePublicationJourneyTest {
             }
             assertNotNull(blind);
             assertTrue(input.contains(INITIAL));
+            if (test == Case.RESOLVED || test == Case.VETO) checkSupplement(message.instructions(), input, false);
             for (String field : fields) assertEquals(test == Case.RESOLVED || test == Case.VETO,
                     input.contains(BASIS.get(field)), field);
             // An unconditional COMPLETE from the coordinator cannot replace missing independent evidence.

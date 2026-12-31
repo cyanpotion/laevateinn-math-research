@@ -108,6 +108,24 @@ public final class ReferenceVerdictTest {
         }
         String other = ReferenceVerdict.prompt(context, original, raw.replace("盲核记录", "另版盲核"), evidence);
         assertEquals(context, JSON.readTree(other.substring(other.lastIndexOf('\n') + 1)).path("context").textValue());
+
+        var amended = blind.deepCopy();
+        var supplement = amended.putObject("publicationDecision").put("originalStatus", "INCOMPLETE");
+        supplement.putArray("originalGaps").add("核对出版年。");
+        String coordinator = header + index + amended;
+        supplement.put("requestId", "local-only");
+        String local = reply.set("data", amended).toString();
+        String merged = ReferenceVerdict.prompt(coordinator, original, local, evidence);
+        assertFalse(merged.contains("local-only"));
+        var outgoing = JSON.readTree(merged.substring(merged.lastIndexOf('\n') + 1));
+        assertEquals(evidence, outgoing.required("evidence").textValue());
+        assertFalse(outgoing.required("context").textValue().contains("Appendix text."));
+        assertEquals("核对出版年。", JSON.readTree(outgoing.required("blindReply").textValue())
+                .at("/data/publicationDecision/originalGaps/0").textValue());
+        assertTrue(ReferenceVerdict.read(pass(merged), evidence).passed());
+        String changed = coordinator.replace("核对出版年。", "核对署名。");
+        String disputed = ReferenceVerdict.prompt(changed, original, local, evidence);
+        assertEquals(changed, JSON.readTree(disputed.substring(disputed.lastIndexOf('\n') + 1)).path("context").textValue());
     }
 
     @Test void everyPassBasisReachesTheReviewerWithItsMetricAndRound() throws Exception {
