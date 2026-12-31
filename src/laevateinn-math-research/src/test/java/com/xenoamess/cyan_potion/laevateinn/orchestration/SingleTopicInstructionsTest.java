@@ -24,7 +24,7 @@ class SingleTopicInstructionsTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final ResearchInstructions instructions = new ResearchInstructions(new RuleLoader(PUBLIC));
 
-    @ParameterizedTest @ValueSource(ints = {1, 10, 30, 100})
+    @ParameterizedTest @ValueSource(ints = {1, 7, 10, 30, 100, 101, Integer.MAX_VALUE})
     void ordinaryDrawKeepsTheFocusWithoutFieldQuotas(int count, @TempDir Path profile) throws Exception {
         var request = new TopicPool(profile, PUBLIC).request(count, "树的边界问题", List.of());
         var batch = new Batch("draw", "selection", count, 0, request);
@@ -67,7 +67,8 @@ class SingleTopicInstructionsTest {
         assertTrue(message.instructions().contains(round.rules().text()));
         assertFalse(message.instructions().contains("树的边界问题"));
         String local = message.instructions().split("本轮规范原文", 2)[0];
-        for (var term : List.of("每批仅启动一轮", "断流接续时沿用同一批", "单抽也可收录 0 张或多张", "cutoff", "candidates", "空数组",
+        for (var term : List.of("先整批公开检索一次", "断流接续时沿用同一批", "仅在收到本批原题补查请求时", "每题一次，不添加新题",
+                "单抽也可收录 0 张或多张", "cutoff", "candidates", "空数组",
                 "field", "不得按目标截断", "证据不足不凑数", "不自动开题")) {
             assertTrue(local.contains(term), term);
         }
@@ -102,6 +103,8 @@ class SingleTopicInstructionsTest {
         var pending = ResearchRun.start("single", 0, 1).dispatch("selection", "previous");
         var next = pending.finish(pending.pending().id(), StepReport.unverified("selection", "缺少可核查来源")).extend();
         assertThrows(IllegalStateException.class, () -> instructions.prepare(next, batch));
+        assertThrows(IllegalArgumentException.class, () -> new Batch("single", "selection", 0, 0, "全领域选题"));
+        assertThrows(IllegalArgumentException.class, () -> new Batch("single", "selection", -1, 0, "全领域选题"));
         assertThrows(IllegalArgumentException.class, () -> new Batch("single", "selection", 1, 1, "全领域选题"));
         assertThrows(IllegalArgumentException.class, () -> new Batch("single", "selection", 1, -1, "全领域选题"));
     }

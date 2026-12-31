@@ -39,9 +39,7 @@ public final class ResearchInstructions {
      */
     public record Batch(String id, String revision, int target, int verified, String request) implements Material {
         public Batch {
-            if (id.isBlank() || revision.isBlank() || request.isBlank()
-                    || target != 1 && target != 10 && target != 30 && target != 100
-                    || verified != 0) {
+            if (id.isBlank() || revision.isBlank() || request.isBlank() || target < 1 || verified != 0) {
                 throw new IllegalArgumentException("请提供新的抽取批次、检索目标和本批选题要求");
             }
         }
@@ -206,7 +204,8 @@ public final class ResearchInstructions {
 
     private static String progress(ResearchRun run, String rulesVersion) {
         if (run.step() == 0) {
-            return "第 0 步每批仅启动一轮，在本轮内完成公开检索，不拆分、不补抽。断流接续时沿用同一批，只提交一份完整清单。\n";
+            return "第 0 步先整批公开检索一次，不拆分、不补抽。断流接续时沿用同一批，只提交一份完整清单。"
+                    + "仅在收到本批原题补查请求时复核指定的检索失败题，每题一次，不添加新题。\n";
         }
         long number = (long) run.used() + 1;
         String progress = "每轮须按实际证据说明采用的条款、修改、版本、产物位置、未决编号及恢复条件。由调度器核验并决定下一轮。\n"
