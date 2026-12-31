@@ -137,10 +137,10 @@ class ReviewReassessmentJourneyTest {
         String second = "auto-" + UUID.randomUUID();
         var one = automatic(reopened, id, profile, first, "第 2 版第 4 行按路径次序验证每个前驱唯一");
         assertTrue(one.complete() && one.clear());
-        assertFalse(one.equal());
+        assertFalse(one.paired());
         assertFalse(ReviewStageArchive.current(reopened, id, 2, HOME, profile, first, "paired-reader", null, null));
         var two = automatic(reopened, id, profile, second, "第 2 版第 5 行逐条反查每条边的两个相邻端点");
-        assertTrue(two.complete() && two.clear() && two.equal());
+        assertTrue(two.complete() && two.clear() && two.paired());
         assertEquals(first, two.previousId());
         assertTrue(ReviewStageArchive.current(reopened, id, 2, HOME, profile, second, first, null, null));
         var continued = archive.snapshot();

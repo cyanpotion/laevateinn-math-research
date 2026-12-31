@@ -64,7 +64,7 @@ final class StudioReviewScoresTest {
                 ReviewStageArchive.withDecision(form, reviewer, ResearchRun.automaticReviewer(calls.coordinator().toString()), true,
                         "a".repeat(64), "b".repeat(64)));
         assertTrue(saved.complete());
-        if (ruling != null) assertTrue(saved.equal());
+        if (ruling != null) assertTrue(saved.paired());
         var sent = run.dispatch(revision, rules, calls);
         var receipts = new ArrayList<StepReport.Receipt>();
         receipts.add(new StepReport.Receipt(StepReport.Check.REVIEW, revision, reviewer, saved.location()));
@@ -151,7 +151,7 @@ final class StudioReviewScoresTest {
         var prior = run;
         var four = BigDecimal.valueOf(4);
         var ruling = new ReviewAdjudication(prior.history().getLast().report().receipts().getFirst().source(),
-                Map.of("基础·证明完整度", new ReviewAdjudication.Finding(four, four, "finite tree", PRIVATE)));
+                Map.of("基础·证明完整度", new ReviewAdjudication.Finding(BigDecimal.valueOf(3.5), four, "finite tree", PRIVATE)));
         String location = review("same", "4", "4", "不适用", ruling);
         var latest = run.history().getLast();
         var ready = run.extend();

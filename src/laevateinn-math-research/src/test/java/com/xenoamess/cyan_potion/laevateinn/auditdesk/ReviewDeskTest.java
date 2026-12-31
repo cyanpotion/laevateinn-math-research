@@ -56,12 +56,13 @@ class ReviewDeskTest {
                 .replace("基础·Lean 形式化质量=4", "基础·Lean 形式化质量=4.5");
         var latest = ReviewStageArchive.save(book, id, 1, HOME, root, second, decided(next, second, true));
         assertTrue(latest.complete());
-        assertFalse(latest.equal());
+        assertFalse(latest.paired());
 
         var history = new ReviewHistory(root, id);
         var saved = history.snapshot();
         var result = saved.entries().getLast().result();
         String report = ReviewDesk.report(book, id, 1, HOME, root);
+        assertTrue(report.contains("原分差异尚未逐项复核"), report);
         int start = report.indexOf("同版审稿对照 · 第 1 轮 → 第 2 轮");
         int table = report.indexOf("第 1 版评分");
         assertTrue(start >= 0 && table > start, report);
@@ -119,7 +120,7 @@ class ReviewDeskTest {
         var round = ReviewStageArchive.save(book, id, 2, HOME, root, reviewer, marked);
         assertTrue(round.complete());
         assertTrue(round.clear());
-        assertFalse(round.equal());
+        assertFalse(round.paired());
         var reopened = new Notebook(root, root);
         var last = new ReviewHistory(root, id).read().getLast();
         var sheet = ReviewDesk.Sheet.read(last.comments());
@@ -158,7 +159,7 @@ class ReviewDeskTest {
             assertFalse(ReviewDesk.Sheet.read(form).unfinished());
             var round = ReviewStageArchive.save(book, id, 1, HOME, root, reviewer, decided(form, reviewer, i != 2));
             assertEquals(i != 2, round.complete());
-            assertEquals(i == 4, round.equal());
+            assertEquals(i == 4, round.paired());
             book = new Notebook(root, root);
             assertEquals(i == 4, ReviewStageArchive.current(book, id, 1, HOME, root, reviewer, previous, null, null));
             var decision = ReviewDesk.Sheet.read(new ReviewHistory(root, id).read().getLast().comments()).decision();
@@ -247,13 +248,13 @@ class ReviewDeskTest {
         var stopped = automatic(book, id, partial, "原始来源尚未复核");
         assertFalse(ReviewStageArchive.current(book, id, 1, HOME, root, partial, first, null, null));
         assertFalse(stopped.complete());
-        assertFalse(stopped.equal());
+        assertFalse(stopped.paired());
         assertFalse(ReviewDesk.report(book, id, 1, HOME, root).contains("满足初筛"));
         assertTrue(ReviewDesk.excerpt(book, id, 1, HOME, root).contains("尚未完成"));
 
         var reopened = new Notebook(root, root);
-        assertFalse(automatic(reopened, id, resumed, "已核对来源第一节").equal());
-        assertTrue(automatic(reopened, id, last, "已核对来源第二节").equal());
+        assertFalse(automatic(reopened, id, resumed, "已核对来源第一节").paired());
+        assertTrue(automatic(reopened, id, last, "已核对来源第二节").paired());
         assertTrue(ReviewStageArchive.current(reopened, id, 1, HOME, root, last, resumed, null, null));
         assertTrue(ReviewStageArchive.matchesDecision(reopened, id, root, last, "", "", ""));
         assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, last, "", null, null));

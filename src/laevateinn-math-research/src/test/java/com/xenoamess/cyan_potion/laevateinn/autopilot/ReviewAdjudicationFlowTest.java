@@ -44,7 +44,7 @@ class ReviewAdjudicationFlowTest {
     private static final String BODY = FIRST + "\n" + SECOND;
     private static final String CORRECTNESS = "基础·数学正确性";
     private static final String BOUNDARY = "基础·反例与边界分析";
-    private static final String ADJUDICATED = "主笔逐项裁定后同分";
+    private static final String ADJUDICATED = "原分不同，主笔已逐项复核";
     @TempDir Path home;
     private Path profile;
     private String id;
@@ -83,8 +83,8 @@ class ReviewAdjudicationFlowTest {
         var data = AuditJourneyTest.respond(SECOND, false);
         if (previous != null) {
             var changes = data.putObject("adjudication").put("previous", previous).putObject("differences");
-            changes.putObject(CORRECTNESS).put("previous", 2).put("current", 2).put("excerpt", FIRST)
-                    .put("reason", "两轮都依据同一定义核对连通性，未增加可提高分档的证明。");
+            changes.putObject(CORRECTNESS).put("previous", 2).put("current", 3).put("excerpt", FIRST)
+                    .put("reason", "两轮均确认连通性成立，后轮对边界论证的评价更高。");
             changes.putObject(BOUNDARY).put("previous", 3).put("current", 3).put("excerpt", SECOND)
                     .put("reason", "两轮都仅覆盖单顶点边界，对零条边的判断相同。");
         }
@@ -113,7 +113,7 @@ class ReviewAdjudicationFlowTest {
         return new Context(book, home, profile, run, 1, 70, revision);
     }
 
-    private enum Case { SAME, DIFFERENT, OPEN_ISSUE, LEGACY_PREVIOUS }
+    private enum Case { SAME, DIFFERENT, OPEN_ISSUE, COORDINATOR_DISAGREES, LEGACY_PREVIOUS }
 
     private enum Defect {
         NO_DECISION, MISSING_DIMENSION, EXTRA_DIMENSION, MISSING_REASON, WRONG_EXCERPT, WRONG_REVIEWER,
@@ -144,7 +144,7 @@ class ReviewAdjudicationFlowTest {
     }
 
     @ParameterizedTest @EnumSource(Case.class)
-    void onlyTheExactChangedSetWithTwoBoundDeliveriesPerSheetCanTie(Case scenario) throws Exception {
+    void theRulingMustCoverEveryChangedMarkButMayKeepDifferentValues(Case scenario) throws Exception {
         var stage = new ReviewStage();
         var first = reserve(start(false));
         var calls = first.run().pending().calls();
@@ -169,33 +169,43 @@ class ReviewAdjudicationFlowTest {
         var main = coordination(prior);
         var next = second.run().pending().calls();
         if (scenario == Case.SAME) {
+            ((ObjectNode) main.at("/adjudication/differences/" + CORRECTNESS)).put("current", 2)
+                    .put("reason", "两轮都依据同一定义核对连通性，未增加可提高分档的证明。");
             // Failed attempts to fill this sheet must not displace the prior review or consume the pending one.
             for (var defect : Defect.values()) reject(second, reader, main.deepCopy(), defect);
             second.ensureCurrent();
             String location = "research/reviews/" + automaticReviewer(next.independent().toString()) + ".json";
             assertTrue(second.notebook().store().readCommittedEvidence(id, location).isEmpty());
-        } else if (scenario == Case.DIFFERENT) {
-            ((ObjectNode) main.at("/adjudication/differences/" + CORRECTNESS)).put("current", 3);
+        } else if (scenario == Case.COORDINATOR_DISAGREES) {
+            main.put("clear", false).put("impact", "单点边界是否覆盖全部前提仍需核查。");
         }
         var result = stage.apply(second, answer(main, next.coordinator(), false, true),
                 answer(reader, next.independent(), true, true));
-        var ties = result.receipts().stream().filter(r -> r.check() == Check.EQUAL_REVIEWS).toList();
-        if (scenario == Case.SAME) {
-            assertEquals(1, ties.size(), result.gaps()::toString);
-            assertEquals("ReviewAdjudication", ties.getFirst().source());
-        } else if (scenario == Case.OPEN_ISSUE) {
-            assertTrue(result.receipts().stream().anyMatch(r -> r.check() == Check.REVIEW), result.gaps()::toString);
-            assertTrue(ReviewStageArchive.outstanding(open(), id, profile).containsKey("1.1"));
-            assertFalse(result.receipts().stream().anyMatch(r -> r.check() == Check.NO_IMPROVEMENTS));
-        } else {
-            assertTrue(ties.isEmpty(), result.receipts()::toString);
+        var pair = result.receipts().stream().filter(r -> r.check() == Check.EQUAL_REVIEWS).toList();
+        if (scenario == Case.SAME || scenario == Case.DIFFERENT) {
+            assertEquals(1, pair.size(), result.gaps()::toString);
+            assertEquals(StepReport.ADJUDICATION, pair.getFirst().source());
+            assertTrue(result.receipts().stream().anyMatch(r -> r.check() == Check.NO_IMPROVEMENTS));
+            var latest = automaticReviewer(next.independent().toString());
+            assertTrue(ReviewStageArchive.current(open(), id, 1, home, profile, latest, prior, null, null));
             if (scenario == Case.DIFFERENT) {
                 var desk = ReviewDesk.report(open(), id, 1, home, profile);
-                assertTrue(desk.contains("仍有分歧"), desk);
-                assertFalse(desk.contains(ADJUDICATED), desk);
+                assertTrue(desk.contains(ADJUDICATED) && desk.contains(CORRECTNESS + "　裁定 2 → 3"), desk);
+                assertFalse(desk.contains("裁定后同分") || desk.contains("待补同稿两轮"), desk);
             }
+        } else if (scenario == Case.LEGACY_PREVIOUS) {
+            assertTrue(pair.isEmpty(), result.receipts()::toString);
+        } else {
+            assertTrue(result.receipts().stream().anyMatch(r -> r.check() == Check.REVIEW), result.gaps()::toString);
+            if (scenario == Case.OPEN_ISSUE) {
+                assertTrue(ReviewStageArchive.outstanding(open(), id, profile).containsKey("1.1"));
+                assertFalse(ReviewStageArchive.current(open(), id, 1, home, profile,
+                        automaticReviewer(next.independent().toString()), prior, null, null));
+            }
+            assertFalse(result.receipts().stream().anyMatch(r -> r.check() == Check.NO_IMPROVEMENTS));
+            assertFalse(result.requiresPlayer());
         }
-        // Even a valid tie cannot substitute for the missing compilation of this draft.
+        // Even a reviewed pair cannot substitute for the missing compilation of this draft.
         assertFalse(result.gaps().isEmpty());
         assertFalse(result.receipts().stream().anyMatch(r -> r.check() == Check.RECHECKED));
     }
@@ -350,7 +360,7 @@ class ReviewAdjudicationFlowTest {
         assertTrue(ReviewStage.current(context));
         var desk = ReviewDesk.report(reopened, id, edition, home, profile);
         assertEquals(changedScores, desk.contains(ADJUDICATED), desk);
-        assertFalse(desk.contains("未确认逐项同分") || desk.contains("待补同稿两轮"), desk);
+        assertFalse(desk.contains("原分差异尚未逐项复核") || desk.contains("待补同稿两轮"), desk);
         if (ruling == null) {
             assertTrue(desk.contains("满足初筛"), desk);
             assertFalse(desk.contains("同版评分依据重复"), desk);

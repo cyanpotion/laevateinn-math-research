@@ -226,7 +226,9 @@ public final class ReviewStage implements Stage {
                 区分已修复的历史问题与本版仍需处理的事项。审阅不完整、依据矛盾或仍有待办时填 INCOMPLETE，
                 clear 填 false，将原因及待办写入 gaps。只有本版核对完成且无待办时才填 COMPLETE。
                 status 只判断本轮协调复核。COMPLETE 要求顶层 gaps=[]。说明审阅范围和限制请用 impact。
-                系统另行安排复审，保留原分并核对同一口径的评分。不能把尚待系统比较两轮评分列作本轮未办事项。
+                系统另行安排同版两次独审。保留两份原分，逐项核对所附分歧，不要求分项或综合分相等。
+                两轮对结论、证明或证据有分歧时，在 impact 说明复核依据，未查清的保留在 gaps 并填 INCOMPLETE。
+                不能把尚待系统安排的复审列作本轮未办事项。
                 外层 data 必须填写以下五个审稿字段。仅当本轮另附同稿分歧时，可增填 adjudication。不能复述独立评分表。
                 excerpt（原样摘录当前冻结稿中核对的英文正文）、
                 impact（单行中文说明受影响的陈述、证明、引用和实际复核，若修稿还须说明每项修改）、
@@ -420,15 +422,16 @@ public final class ReviewStage implements Stage {
         var receipts = new ArrayList<Receipt>();
         var gaps = new ArrayList<String>();
         receipts.add(new Receipt(Check.REVIEW, c.revision(), reviewer, round.location()));
-        if (round.equal() && previousMatches(c, round.previousId())) {
+        // Keep the existing receipt key so completed reviews still replay from the journal.
+        if (round.paired() && previousMatches(c, round.previousId())) {
             receipts.add(new Receipt(Check.EQUAL_REVIEWS, c.revision(),
                     main.data().has("adjudication") ? StepReport.ADJUDICATION : "ReviewScorer", round.location()));
         } else {
-            gaps.add("请在同一冻结稿上独立复审，按同一量表核对证据与评分。若附有原分分歧，须逐项裁定。");
+            gaps.add("请在同一冻结稿上独立复审，按同一量表核对证据与评分。若附有原分分歧，须逐项复核，无需同分。");
         }
         if (round.manualPending())
             return new Evidence(c.revision(), receipts, List.of("请在审稿桌处理手录意见后再继续自动审稿。"), true);
-        if (round.clear() && clear) {
+        if (round.clear() && clear && main.meaning() == StepReport.Meaning.COMPLETE) {
             receipts.add(new Receipt(Check.NO_IMPROVEMENTS, c.revision(), reviewer, round.location()));
         } else {
             gaps.add("仍有可改进项或未关闭意见，请逐项核实，按需修改并复核。");
@@ -695,7 +698,8 @@ public final class ReviewStage implements Stage {
                     previous 填上一次自动审稿编号。differences 以本轮所列全部分歧标签为键，不增删维度。
                     每项填写 previous、current（分别为对前后两份评审重新裁定的分数，0 到 5，允许半分）、
                     excerpt（当前稿中连续逐字原文）、reason（对照量表、证据，解释各自档次和差异原因）。
-                    两份裁定仍有差异就如实保留。发现实质问题应修稿或列出待办，不要用同分代替修复。
+                    两份裁定仍有差异就如实保留。仅分值不同不影响通过。若结论有冲突或实质问题未解，
+                    须填 clear=false、INCOMPLETE，逐条列出复核待办或修稿。
                     """;
         }
 

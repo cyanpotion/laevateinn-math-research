@@ -1,24 +1,21 @@
 package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
-import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer.Input;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer.Result;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer.Score;
 
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Set;
 
-/** Reproduce both archived scorecards before applying a ruling to disposable copies. */
+/** Reproduce the original scorecards and check that the ruling covers exactly the changed dimensions. */
 final class ReviewPairScorer {
     private static final String CONTRIBUTION = "已验证贡献 · ";
 
     private ReviewPairScorer() {}
 
-    static boolean consistent(ReviewScorer scorer, Result previous, Result current, ReviewAdjudication ruling)
+    static void verify(ReviewScorer scorer, Result previous, Result current, ReviewAdjudication ruling)
             throws IOException {
         require(scorer != null && previous != null && current != null && ruling != null);
         var a = previous.input();
@@ -33,11 +30,9 @@ final class ReviewPairScorer {
         var second = replay(scorer, current);
         require(sameRules(first, second));
 
-        var oldBase = new LinkedHashMap<>(a.foundation());
-        var newBase = new LinkedHashMap<>(b.foundation());
-        var oldContribution = new LinkedHashMap<>(a.verifiedContribution());
-        var newContribution = new LinkedHashMap<>(b.verifiedContribution());
-        var remaining = new LinkedHashMap<>(ruling.differences());
+        // Each finding validates its two marks. They describe the coordinator's assessment,
+        // not replacement inputs for the independent reviews or a target for another round.
+        var changed = new HashSet<String>();
         var dimensions = new HashSet<String>();
         for (var row : first.scores()) {
             if (row.source().equals("composite")) continue;
@@ -46,26 +41,11 @@ final class ReviewPairScorer {
             String field = verified ? "已验证贡献·" + row.label().substring(CONTRIBUTION.length()).strip()
                     : "基础·" + row.label().strip();
             require(dimensions.add(field));
-            var left = verified ? oldContribution : oldBase;
-            var right = verified ? newContribution : newBase;
-            if (left.get(row.key()).compareTo(right.get(row.key())) == 0) continue;
-            var finding = remaining.remove(field);
-            require(finding != null);
-            left.put(row.key(), finding.previous());
-            right.put(row.key(), finding.current());
+            var left = verified ? a.verifiedContribution() : a.foundation();
+            var right = verified ? b.verifiedContribution() : b.foundation();
+            if (left.get(row.key()).compareTo(right.get(row.key())) != 0) changed.add(field);
         }
-        require(remaining.isEmpty());
-
-        var adjusted = scorer.evaluate(copy(a, oldBase, oldContribution), null);
-        var compared = scorer.evaluate(copy(b, newBase, newContribution), adjusted);
-        require(sameRules(first, adjusted) && sameRules(first, compared)
-                && adjusted.missing().isEmpty() && compared.missing().isEmpty());
-        return compared.sameScores();
-    }
-
-    private static Input copy(Input original, Map<String, BigDecimal> foundation, Map<String, BigDecimal> verified) {
-        return new Input(original.paperId(), original.revision(), original.reviewId(), original.evidenceBasis(),
-                foundation, verified, original.applicable());
+        require(changed.equals(ruling.differences().keySet()));
     }
 
     private static Result replay(ReviewScorer scorer, Result saved) throws IOException {

@@ -24,7 +24,7 @@ public final class ReviewDesk {
     private static final String ID = "审稿编号=";
     private static final String DIVIDER = "\n【审稿意见与复核】\n";
     private static final String CROSS_EDITION =
-            "跨版分数仅作历史数值对照。未取得本批前版独立重评，不能据此判断提升幅度或认定本版两轮同分。\n";
+            "跨版分数仅作历史数值对照。未取得本批前版独立重评，不能据此判断提升幅度或代替本版两轮独审。\n";
 
     private ReviewDesk() {}
 
@@ -147,7 +147,7 @@ public final class ReviewDesk {
         if (missing > 0) out.append("近两轮缺少 ").append(missing).append(" 处评分理由或定位。\n");
         if (!pair) out.append("待补同稿两轮可比审稿。原分有分歧时按证据逐项裁定。\n");
         if (pair && !result.sameScores()) {
-            out.append("主笔逐项裁定后同分，以下保留两份独立原分。\n");
+            out.append("原分不同，主笔已逐项复核。以下保留两份独立原分。\n");
             ReviewAdjudication.read(currentSheet.comments()).differences().forEach((label, item) ->
                     out.append(label).append("　裁定 ").append(item.previous()).append(" → ").append(item.current())
                             .append("　").append(item.reason()).append("\n原文　").append(item.excerpt()).append('\n'));
@@ -170,7 +170,7 @@ public final class ReviewDesk {
         }
         out.append("\n第 ").append(last.edition()).append(" 版评分\n").append(result.summary(!comparisonShown));
         if (history.size() > 1) {
-            out.append("\n\n最近各轮综合分 · 依各轮登记时的量表显示，不能按舍入值判定同分");
+            out.append("\n\n最近各轮综合分 · 依各轮登记时的量表显示，分差本身不影响通过");
             for (int i = history.size() - 1; i >= 0; i--) {
                 var entry = history.get(i);
                 out.append("\n第 ").append(i + 1).append(" 轮 · 第 ").append(entry.edition()).append(" 版");
@@ -290,13 +290,13 @@ public final class ReviewDesk {
             var ruling = ReviewAdjudication.read(sheet.comments());
             if (ruling != null && automaticPair) {
                 ruling.verifyExcerpt(notebook.draft(paperId, edition).orElseThrow(IOException::new).body());
-                if (ReviewPairScorer.consistent(new ReviewScorer(gameHome, profile), previous, last, ruling)) return "";
-                return rounds + "按同一量表重新裁定后仍有分歧，请继续核查。";
+                ReviewPairScorer.verify(new ReviewScorer(gameHome, profile), previous, last, ruling);
+                return "";
             }
         } catch (IOException | IllegalArgumentException unavailable) {
             return rounds + "未能复核两份原表及裁定依据，请检查本版记录。";
         }
-        return rounds + "未确认逐项同分，请核对原表并重新审阅。";
+        return rounds + "的原分差异尚未逐项复核，请核对原表和依据。";
     }
 
     private static Set<String> dimensions(ReviewScorer.Result result) {
@@ -377,7 +377,7 @@ public final class ReviewDesk {
                 throw ReviewDecision.invalid();
             ruling.verifyExcerpt(notebook.draft(paperId, edition).orElseThrow(IOException::new).body());
             // A valid disagreement remains an archived review. Never replace the blind scorecard.
-            ReviewPairScorer.consistent(scorer, previous, result, ruling);
+            ReviewPairScorer.verify(scorer, previous, result, ruling);
         }
         if (!rules.digest().equals(result.rulesDigest()) || !rules.digest().equals(scorer.snapshot().digest())
                 || !revision.equals(ReviewRevision.current(notebook, paperId, edition))) {
@@ -387,7 +387,7 @@ public final class ReviewDesk {
         String notice = ReviewIssues.hasDeferredDisposition(sheet.comments())
                 ? "处理记录中仍有未完成的修改或复核，已保留对应的待修编号。\n" : "";
         if (!history.isEmpty() && history.getLast().edition() != edition) notice += CROSS_EDITION;
-        if (result.sameScores() && !history.isEmpty()) {
+        if ((result.sameScores() || ruling != null) && !history.isEmpty()) {
             var prior = history.getLast();
             if (!freshReview(prior, edition, Sheet.read(prior.comments()), sheet))
                 notice += recheckHint(prior, edition) + "\n";

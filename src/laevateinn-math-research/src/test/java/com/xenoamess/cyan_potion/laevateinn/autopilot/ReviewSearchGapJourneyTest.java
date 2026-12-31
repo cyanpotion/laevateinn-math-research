@@ -171,7 +171,7 @@ class ReviewSearchGapJourneyTest {
         var last = attempts.getLast().report();
         assertEquals(instructed ? List.of() : List.of(StepReport.ADJUDICATION), last.receipts().stream()
                 .filter(r -> r.check() == Check.EQUAL_REVIEWS).map(StepReport.Receipt::source).toList());
-        assertEquals(!instructed, ReviewDesk.report(reopened, id, 1, home, profile).contains("主笔逐项裁定后同分"));
+        assertEquals(!instructed, ReviewDesk.report(reopened, id, 1, home, profile).contains("原分不同，主笔已逐项复核"));
         if (compile) {
             assertEquals(6, done.step(), done.gaps()::toString);
             assertEquals(ResearchRun.Status.PAUSED, done.status());

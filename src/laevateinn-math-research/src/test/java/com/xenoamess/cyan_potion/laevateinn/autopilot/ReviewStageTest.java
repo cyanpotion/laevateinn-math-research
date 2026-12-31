@@ -258,6 +258,8 @@ class ReviewStageTest {
         assertTrue(blind.contains("noAdvice 与 exhausted 只判断本稿承诺范围"));
         assertTrue(blind.contains("须对照新版实际改动复核的待办"));
         assertTrue(prompt.contains("未来研究方向和评分差距本身不妨碍 clear 为 true"));
+        assertTrue(prompt.contains("不要求分项或综合分相等"));
+        assertTrue(prompt.contains("两轮对结论、证明或证据有分歧"));
         assertTrue(prompt.contains("仍须逐项核对本轮意见与旧待办"));
         assertFalse(blind.contains(syntax));
         assertFalse(blind.contains("replacement"));
@@ -440,7 +442,18 @@ class ReviewStageTest {
         assertTrue(book.store().readEvidence(id, "research/proofs/candidates/v1.json").isEmpty());
     }
 
-    @Test void checksFreshEvidenceExactScoresAndArchivedCopiesWithoutAdoptingAnUncompiledPreview() throws Exception {
+    @Test void incompleteCoordinationCannotCloseAReviewEvenWhenBothScorecardsAgree() throws Exception {
+        var first = start();
+        var second = next(first, submit(first, review(first, SENTENCE), coordination(SECOND)));
+        var main = new Answer(coordination(SENTENCE), "incomplete", false, Instant.EPOCH.plusSeconds(2),
+                Instant.EPOCH.plusSeconds(3), false, StepReport.Meaning.INCOMPLETE);
+        var result = stage.apply(second, main, answer(review(second, SECOND), "fresh", true));
+        assertEquals(Set.of(Check.REVIEW, Check.EQUAL_REVIEWS), checks(result));
+        assertFalse(result.requiresPlayer());
+        assertFalse(result.gaps().isEmpty());
+    }
+
+    @Test void checksFreshEvidenceAndArchivedCopiesWithoutAdoptingAnUncompiledPreview() throws Exception {
         Context c = start();
         var first = submit(c, review(c, SENTENCE), coordination(SECOND));
         assertTrue(checks(first).contains(Check.REVIEW));

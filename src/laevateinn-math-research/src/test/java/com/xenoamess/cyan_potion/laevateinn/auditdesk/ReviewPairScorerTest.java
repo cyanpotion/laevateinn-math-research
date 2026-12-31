@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import static com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewPairScorer.consistent;
+import static com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewPairScorer.verify;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReviewPairScorerTest {
@@ -52,7 +52,7 @@ class ReviewPairScorerTest {
     @Test void replaysBothSheetsAndPreservesBothOriginalsIncludingTheOptionalFoundationGap() throws IOException {
         assertFalse(second.sameScores());
         assertFalse(first.input().applicable().contains("novelty"));
-        assertTrue(consistent(scorer, first, second, RULING));
+        verify(scorer, first, second, RULING);
         assertEquals(new BigDecimal("4"), first.input().verifiedContribution().get("depth"));
         assertEquals(new BigDecimal("2"), second.input().foundation().get("depth"));
         assertEquals(first, scorer.evaluate(first.input(), null));
@@ -60,17 +60,17 @@ class ReviewPairScorerTest {
 
         var differences = new LinkedHashMap<>(RULING.differences());
         differences.put(VERIFIED, finding("2.5", "3"));
-        assertFalse(consistent(scorer, first, second, new ReviewAdjudication(FIRST, differences)));
+        verify(scorer, first, second, new ReviewAdjudication(FIRST, differences));
     }
 
-    @Test void aRealDifferenceInAnUnweightedRowSurvivesEvenWithIdenticalComposites() throws IOException {
+    @Test void aReviewedDifferenceInAnUnweightedRowCanRemainEvenWithIdenticalComposites() throws IOException {
         var a = first.input();
         var base = new LinkedHashMap<>(a.foundation());
         base.put("efficiency", BigDecimal.ONE);
         var b = scorer.evaluate(new Input(a.paperId(), a.revision(), SECOND, a.evidenceBasis(),
                 base, a.verifiedContribution(), a.applicable()), first);
-        assertFalse(consistent(scorer, first, b,
-                new ReviewAdjudication(FIRST, Map.of("基础·研究效率", finding("3", "3.5")))));
+        assertFalse(b.sameScores());
+        verify(scorer, first, b, new ReviewAdjudication(FIRST, Map.of("基础·研究效率", finding("3", "3.5"))));
     }
 
     @Test void requiresAllAndOnlyChangedRawDimensionsUsingFullModelKeys() {
@@ -130,13 +130,13 @@ class ReviewPairScorerTest {
         var policy = root.resolve("docs/research/RESEARCH_REVIEW_V2.json");
         Files.writeString(policy, Files.readString(policy).replace("成果深度", "证明深度"));
         var local = new ReviewScorer(root);
-        assertThrows(IllegalArgumentException.class, () -> consistent(local, first, second, RULING));
+        assertThrows(IllegalArgumentException.class, () -> verify(local, first, second, RULING));
         var prior = local.evaluate(first.input(), null);
         var latest = local.evaluate(second.input(), prior);
-        assertThrows(IllegalArgumentException.class, () -> consistent(local, prior, latest, RULING));
+        assertThrows(IllegalArgumentException.class, () -> verify(local, prior, latest, RULING));
         var renamed = new LinkedHashMap<String, Finding>();
         RULING.differences().forEach((field, finding) -> renamed.put(field.replace("成果深度", "证明深度"), finding));
-        assertTrue(consistent(local, prior, latest, new ReviewAdjudication(FIRST, renamed)));
+        verify(local, prior, latest, new ReviewAdjudication(FIRST, renamed));
     }
 
     private static Result stale(Result saved) {
@@ -152,6 +152,6 @@ class ReviewPairScorerTest {
     }
 
     private void invalid(Result a, Result b, ReviewAdjudication ruling) {
-        assertThrows(IllegalArgumentException.class, () -> consistent(scorer, a, b, ruling));
+        assertThrows(IllegalArgumentException.class, () -> verify(scorer, a, b, ruling));
     }
 }

@@ -20,7 +20,7 @@ public final class ReviewStageArchive {
     private ReviewStageArchive() {}
 
     /** The caller must also match the preceding independent request in the workflow journal. */
-    public record Round(String location, String previousId, boolean complete, boolean equal, boolean clear,
+    public record Round(String location, String previousId, boolean complete, boolean paired, boolean clear,
                         boolean manualPending) {}
 
     /** An unresolved automatic comment and the edition on which it was made. */
@@ -127,7 +127,7 @@ public final class ReviewStageArchive {
                 || !new ReviewScorer(home, profile).isCurrent(
                         last.result(), id, ReviewRevision.current(notebook, id, edition))) return false;
         var round = status(notebook, id, history, new ReviewScorer(home, profile));
-        return round.complete() && round.clear() && round.equal() && round.previousId().equals(previousId);
+        return round.complete() && round.clear() && round.paired() && round.previousId().equals(previousId);
     }
 
     private static Round status(Notebook notebook, String id, List<Entry> history, ReviewScorer scorer) throws IOException {
@@ -137,22 +137,22 @@ public final class ReviewStageArchive {
         boolean complete = result.missing().isEmpty() && ScoreForm.missingReasons(sheet.scores()) == 0
                 && !sheet.unfinished();
         String before = "";
-        boolean equal = false;
+        boolean paired = false;
         var ruling = ReviewAdjudication.read(sheet.comments());
         if (complete && (result.sameScores() || ruling != null) && history.size() > 1) {
             var prior = history.get(history.size() - 2);
             var old = ReviewDesk.Sheet.read(prior.comments());
             before = prior.result().input().reviewId();
-            equal = prior.edition() == current.edition() && prior.result().input().revision().equals(result.input().revision())
+            paired = prior.edition() == current.edition() && prior.result().input().revision().equals(result.input().revision())
                     && ScoreForm.missingReasons(old.scores()) == 0 && !old.unfinished()
                     && ReviewDesk.freshReview(prior, current.edition(), old, sheet) && matches(notebook, id, prior);
-            if (equal && ruling != null) {
+            if (paired && ruling != null) {
                 try {
                     ruling.verifyExcerpt(notebook.draft(id, current.edition()).orElseThrow(IOException::new).body());
-                    equal = old.decision() != null && sheet.decision() != null
-                            && ReviewPairScorer.consistent(scorer, prior.result(), result, ruling);
+                    ReviewPairScorer.verify(scorer, prior.result(), result, ruling);
+                    paired = old.decision() != null && sheet.decision() != null;
                 } catch (IllegalArgumentException invalid) {
-                    equal = false;
+                    paired = false;
                 }
             }
         }
@@ -161,7 +161,7 @@ public final class ReviewStageArchive {
             int index = Integer.parseInt(number.substring(0, number.indexOf('.'))) - 1;
             return !automatic(history.get(index).result().input().reviewId());
         });
-        return new Round(path(result.input().reviewId()), before, complete, equal,
+        return new Round(path(result.input().reviewId()), before, complete, paired,
                 issues.clear() && issues.improvementsExhausted(), manualPending);
     }
 
