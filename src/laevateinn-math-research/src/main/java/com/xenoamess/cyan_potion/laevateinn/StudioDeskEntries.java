@@ -61,6 +61,8 @@ final class StudioDeskEntries {
         if (origin == null || run.id().equals(Notebook.paperId(origin))) topic(entries, origin, question);
 
         var history = run.history();
+        boolean referenceChoice = run.awaitingReferenceChoice();
+        int referenceVersion = 0;
         String current = run.status() == ResearchRun.Status.PENDING ? StudioResearch.currentActivity(run, activity) : "";
         String waiting = waitingReason(run, current);
         Set<String> confirmed = run.phase() == ResearchRun.Status.PENDING && !delivered.isEmpty()
@@ -99,6 +101,11 @@ final class StudioDeskEntries {
                 String label = event.action() == Action.QUARANTINE ? "莱雯婷 · 旧答复已隔离" : "莱雯婷";
                 entries.add(new Entry("reply:" + i, event.step(), version, label + " · " + step, "", replies[i], false));
             }
+            // Present the final block as the question itself, keeping its PDF link and round number.
+            if (referenceChoice && i + 1 == history.size() && ResearchRun.referenceChoice(event)) {
+                referenceVersion = version;
+                continue;
+            }
             String round = event.attempt() == null ? step : step + " · 第 " + event.group()
                     + " 组 · 第 " + event.attempt().number() + " 轮";
             String details = description(run, i);
@@ -109,6 +116,13 @@ final class StudioDeskEntries {
         if (run.phase() == ResearchRun.Status.SHELVED) {
             entries.add(new Entry("shelf", 7, 0, "第 7 步 · 本机书架", "", run.skipped().isEmpty()
                     ? "本篇论文已上架。" : "本篇论文已上架，人工跳过的步骤仍未核验。", false));
+        } else if (referenceChoice) {
+            String reason = run.referenceChoiceReason();
+            if (reason.isBlank()) reason = "核验暂时没有进展。";
+            reason = StudioDialogue.safe(reason) ? visible(reason) : HIDDEN;
+            String title = "第 6 步 · 第 " + run.group() + " 组 · 第 " + run.used() + " 轮 · 引用尚未核实，接下来怎么做？";
+            entries.add(new Entry("reference-choice", 6, referenceVersion, title, "",
+                    HIDDEN.equals(reason) ? "核验详情含私人信息，已隐藏。" : reason, false));
         } else if (!current.isEmpty()) {
             entries.add(new Entry("live", run.step(), 0, "当前操作 · 第 " + run.step() + " 步", "",
                     visible(current), false));
@@ -118,10 +132,11 @@ final class StudioDeskEntries {
 
     // Use the pilot's own progress labels. A step number alone cannot distinguish the two roles.
     private static String waitingReason(ResearchRun run, String current) {
+        if (ResearchPilot.awaitingChoice(run)) return "等你选择";
         return switch (run.status()) {
             case PAUSED -> "已暂停";
             case UNKNOWN -> "原请求待核对";
-            case BLOCKED -> ResearchPilot.awaitingChoice(run) ? "等你选择" : "当前遇阻";
+            case BLOCKED -> "当前遇阻";
             case PENDING -> switch (current) {
                 case "" -> "原请求待核对";
                 case "新版补审 · 独立审稿与检索", "引用盲核 · 独立查证原文", "独立只读复核与公开检索",
@@ -172,7 +187,7 @@ final class StudioDeskEntries {
             String cause = StudioReview.interruptionNotice(run);
             return "原请求待核对。" + (cause.isEmpty() ? "没有收到本轮结束回执。" : cause);
         }
-        if (index == run.history().size() - 1 && ResearchPilot.awaitingChoice(run))
+        if (index == run.history().size() - 1 && !run.awaitingReferenceChoice() && ResearchPilot.awaitingChoice(run))
             return "已保留当前稿件。请在这里回答莱雯婷的问题，发送后自动继续。";
         String text = StudioTimeline.describe(run.history(), index, 0);
         if (event.action() == Action.QUARANTINE || event.report() == null) return text;

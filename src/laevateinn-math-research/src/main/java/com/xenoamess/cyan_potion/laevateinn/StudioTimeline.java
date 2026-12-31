@@ -270,6 +270,9 @@ final class StudioTimeline {
     }
 
     private static String status(ResearchRun run) {
+        if (run.awaitingReferenceChoice()) {
+            return "引用尚未核实。请回研究对话选择再试一次、保留未核项跳到第 7 步，或写下其他做法。离开后仍会等待。";
+        }
         return switch (run.phase()) {
             case READY -> run.hold() != ResearchRun.Hold.NONE ? "本步尚未结束。"
                     : run.step() == 0 ? "就绪，等待派发。" : "本步已就绪。若研究尚未启动，可在「研究记录」点「继续研究」。";
@@ -343,7 +346,8 @@ final class StudioTimeline {
             if (event.action() != ResearchRun.Action.SKIP || event.step() < 0 || event.step() >= STEPS.length) continue;
             var gaps = summary(event.gaps(), history.subList(0, i));
             text.append("\n· 第 ").append(event.step()).append(" 步  ").append(STEPS[event.step()])
-                    .append("  ·  第 ").append(event.group()).append(" 组已达上限，仍有 ")
+                    .append("  ·  第 ").append(event.group())
+                    .append(event.referenceChoiceRevision() == null ? " 组已达上限，仍有 " : " 组由你选择跳过，仍有 ")
                     .append(gaps.count()).append(" 项待核");
             appendGaps(text, gaps);
         }
@@ -354,7 +358,8 @@ final class StudioTimeline {
             if (history.get(i).step() != history.get(index).step()) return "预留请求";
             switch (history.get(i).action()) {
                 case INSTRUCT, PAUSE, STOP, RESUME -> { }
-                case RECOVER -> { return "解除阻碍后重新派发，预留请求"; }
+                case RECOVER -> { return ResearchRun.retriedReferences(history.get(i))
+                        ? "再次核对引用，预留请求" : "解除阻碍后重新派发，预留请求"; }
                 case EXTEND -> { return "新一组首次派发，预留请求"; }
                 case RETRY, QUARANTINE -> { return "仍有待核项，重新派发并预留请求"; }
                 default -> { return "预留请求"; }
@@ -365,6 +370,9 @@ final class StudioTimeline {
 
     static String describe(List<ResearchRun.Event> history, int index, int instruction) {
         var event = history.get(index);
+        if (ResearchRun.retriedReferences(event)) return "已选择再次核对引用，保留未核项";
+        if (event.action() == ResearchRun.Action.SKIP && event.referenceChoiceRevision() != null)
+            return "已选择跳到第 7 步。未核项已保留，引用仍未核实。";
         return switch (event.action()) {
             case DISPATCH -> dispatchLabel(history, index);
             case UNKNOWN -> "受理情况待核对";
@@ -381,7 +389,7 @@ final class StudioTimeline {
                         ? "本机检查未通过，本轮结果未采纳"
                         : retryLabel(event) + scoreNote(event) + "，仍有 " + summary(event).count() + " 项待核";
             }
-            case BLOCK -> "收到答复，本轮遇到阻碍";
+            case BLOCK -> ResearchRun.referenceChoice(event) ? "引用尚未核实，已请你选择下一步" : "收到答复，本轮遇到阻碍";
             case PASS -> "本步验收通过" + scoreNote(event);
             case PAUSE -> "暂停研究";
             case STOP -> "停止研究";

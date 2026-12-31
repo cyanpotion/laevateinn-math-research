@@ -2,7 +2,10 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -19,6 +22,116 @@ import static org.lwjgl.glfw.GLFW.*;
 /** Offline desk journeys. Only desktop input may edit or submit the player's draft. */
 final class StudioDeskConversationTest {
     @TempDir Path home;
+    private static final String MISSING = "第 3 条引用缺少可逐页核对的原文。";
+    private static final String RETRY = "desk_reference_retry", NEXT = "desk_reference_next";
+
+    private ResearchRun referenceHold(int limit, String reason, boolean local) throws IOException {
+        var book = new Notebook(home, home.resolve("profile"));
+        var topic = book.topics().add("树的边数", "有限树有多少条边？");
+        String id = book.startReviewed(topic, "", limit, Notebook.Harness.CODEX).id();
+        book.saveDraft(id, 0, "Trees", "A tree on n vertices has n - 1 edges.");
+        String version = Stage.revisionOf(book, id);
+        var pending = ResearchRun.start(id, 6, limit).dispatch(version, "rules");
+        var report = new StepReport(version, "仍需查证。", StepReport.Meaning.BLOCKED, "仍需查证。",
+                List.of(ResearchRun.REFERENCE_CHOICE + reason), List.of(), local ? 1 : 0);
+        return book.saveRun(id, pending.finish(pending.pending().id(), report));
+    }
+
+    private static void openChoice(ResearchSession s) {
+        click(s, "library");
+        click(s, "book_0");
+        assertTrue(s.run.awaitingReferenceChoice());
+        assertFalse(s.approval.showing());
+        assertTrue(s.state().path("controls").valueStream().noneMatch(c -> List.of("desk_retry", "desk_decide",
+                "auto_start").contains(c.path("id").asText())));
+    }
+
+    @Test void referenceChoiceStaysOnTheDeskAndSkippingNeverClaimsAPass() throws Exception {
+        var waiting = referenceHold(ResearchRun.UNLIMITED, MISSING, true);
+        try (var s = open()) {
+            openChoice(s);
+            var view = s.conversation.current(s);
+            view.events.add(waiting.history().size(), 6, "已保存检查进度");
+            assertEquals(MISSING, view.rows(s).getLast().text());
+            assertFalse(s.state().toString().contains(MISSING));
+            assertFalse(StudioTimeline.report(s.run).contains(MISSING));
+            assertEquals(StudioDeskGraph.State.WAIT, StudioDeskGraph.graph(s.run, 1, true, "").nodes().get(6).state());
+            for (boolean collapsed : List.of(false, true)) {
+                assertEquals(collapsed, view.collapsed);
+                rejectAutomation(s, RETRY);
+                rejectAutomation(s, NEXT);
+                assertTrue(control(s, RETRY).path("x").asInt() < control(s, NEXT).path("x").asInt());
+                assertTrue(control(s, NEXT).path("y").asInt() < control(s, "desk_input").path("y").asInt());
+                click(s, "desk_graph");
+            }
+            click(s, "library");
+            assertEquals(waiting, s.notebook.run(waiting.id()).orElseThrow());
+        }
+        try (var s = open()) {
+            openChoice(s);
+            click(s, "desk_input");
+            s.chatText("暂存的草稿");
+            click(s, NEXT);
+            assertEquals(7, s.run.step());
+            assertTrue(s.run.acceptedUnverifiedReferences());
+            assertEquals(waiting.gaps(), s.run.history().getLast().gaps());
+            assertEquals("暂存的草稿", s.conversation.current(s).composer.text());
+            assertTrue(s.run.instructions().isEmpty());
+            String timeline = StudioTimeline.report(s.run);
+            assertTrue(timeline.contains("引用仍未核实"));
+            assertFalse(timeline.contains("已达上限"));
+            var skipped = StudioDeskGraph.graph(s.run, 1, true, "").nodes().get(6);
+            assertEquals("已跳过", skipped.label());
+            assertNotEquals(StudioDeskGraph.State.DONE, skipped.state());
+        }
+    }
+
+    @Test void retryAtTheGroupLimitPreservesTheDraftAndTheOutstandingChecks() throws Exception {
+        var waiting = referenceHold(1, MISSING, true);
+        try (var s = open()) {
+            openChoice(s);
+            assertEquals(ResearchRun.Status.LIMIT, s.run.status());
+            assertTrue(StudioTimeline.report(s.run).contains("离开后仍会等待"));
+            click(s, "desk_input");
+            s.chatText("尚未发送");
+            click(s, RETRY);
+            assertEquals(waiting.retryReferences(), s.notebook.run(waiting.id()).orElseThrow());
+            assertEquals("尚未发送", s.conversation.current(s).composer.text());
+            assertTrue(StudioTimeline.report(s.run).contains("再次核对引用"));
+        }
+    }
+
+    @Test void aCustomReplyUsesTheExistingComposerAndRetriesInsteadOfSkipping() throws Exception {
+        var waiting = referenceHold(ResearchRun.UNLIMITED, "password: hidden", true);
+        try (var s = open()) {
+            openChoice(s);
+            assertFalse(StudioDeskEntries.build(s).getLast().text().contains("hidden"));
+            click(s, "desk_input");
+            String reply = "请先查作者公开的预印本。";
+            s.chatText(reply);
+            rejectAutomation(s, "desk_send");
+            click(s, "desk_send");
+            var saved = s.notebook.run(waiting.id()).orElseThrow();
+            assertEquals(6, saved.step());
+            assertFalse(saved.awaitingReferenceChoice());
+            assertTrue(saved.skipped().isEmpty());
+            assertEquals(reply, saved.instructions().getFirst().text());
+            assertFalse(s.approval.showing());
+            assertFalse(s.conversation.current(s).composer.hasContent());
+        }
+    }
+
+    @Test void aModelGapCannotOfferTheLocalChoice() throws IOException {
+        referenceHold(ResearchRun.UNLIMITED, MISSING, false);
+        try (var s = open()) {
+            click(s, "library");
+            click(s, "book_0");
+            assertFalse(s.run.awaitingReferenceChoice());
+            assertTrue(s.state().path("controls").valueStream().noneMatch(c -> c.path("id").asText()
+                    .startsWith("desk_reference_")));
+            assertTrue(StudioDeskEntries.build(s).stream().noneMatch(e -> e.text().contains(MISSING)));
+        }
+    }
 
     @Test void enterRecordsOneInstructionWithoutResumingAndTheReceiptSurvivesRestart() throws IOException {
         ResearchRun.Instruction instruction;

@@ -110,7 +110,7 @@ final class StudioDeskActivity implements AutoCloseable {
                 // A reply and its event share an index. An instruction consumes one event by itself.
                 before = Integer.parseInt(id.substring(6));
                 if (id.startsWith("event:")) next = before + 1;
-            } else if (id.equals("shelf") || id.equals("live")) {
+            } else if (id.equals("shelf") || id.equals("live") || id.equals("reference-choice")) {
                 before = Integer.MAX_VALUE;
             }
             while (index < ordered.size() && ordered.get(index).historySize <= before) {

@@ -185,6 +185,8 @@ final class StudioDeskGraph {
 
     // Only a matching live activity can turn a reservation into an ongoing operation.
     private static Node current(ResearchRun run, String live, Action last, String evidence) {
+        if (run.awaitingReferenceChoice())
+            return new Node(State.WAIT, "等你选择", "引用尚未核实。离开研究桌后仍会等待。", evidence);
         String activity = StudioResearch.currentActivity(run, live);
         if (run.pending() != null && (run.phase() == Status.UNKNOWN || activity.isEmpty())) {
             String reason = StudioReview.interruptionNotice(run);
