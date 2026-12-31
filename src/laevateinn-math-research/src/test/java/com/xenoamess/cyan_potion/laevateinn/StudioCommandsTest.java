@@ -200,6 +200,19 @@ final class StudioCommandsTest {
         }
     }
 
+    @Test void discoveryMarksShelfChangesAndTheModelProgressFilterAsDesktopOnly() {
+        var press = StudioCommands.catalog().stream().filter(command -> command.name().equals("press"))
+                .findFirst().orElseThrow().description();
+        for (String id : List.of("import", "import_legacy", "paper_rename", "draw_progress")) {
+            assertTrue(press.contains("Desktop-only " + id + " "), id);
+        }
+        assertTrue(press.contains("system picker for one or more PDFs"));
+        assertTrue(press.contains("shelf label for all editions"));
+        assertTrue(press.contains("public model summaries and notes only"));
+        reject("press", JSON.createObjectNode().put("id", "import").put("path", "private.pdf"));
+        reject("press", JSON.createObjectNode().put("id", "paper_rename").put("title", "Private label"));
+    }
+
     @Test void networkDiscoveryDescribesProxySettingsWithoutAdvertisingAProviderChoice() {
         var press = StudioCommands.catalog().stream().filter(command -> command.name().equals("press"))
                 .findFirst().orElseThrow().description();
