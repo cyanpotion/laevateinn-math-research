@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.advisor;
 
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
@@ -87,7 +88,7 @@ class AdvisorCodexPlanTest {
         assertTrue(advisor.profiles().getLast().windows().isEmpty());
         var thread = server.pipe.sent(0);
         assertEquals("thread/start", thread.path("method").textValue());
-        assertTrue(thread.at("/params/ephemeral").booleanValue());
+        assertEquals(BooleanNode.FALSE, thread.at("/params/ephemeral"));
         assertEquals("只回答一个整数。", thread.at("/params/baseInstructions").textValue());
         assertEquals(choice.slug(), thread.at("/params/model").textValue());
         var turn = server.pipe.sent(1);

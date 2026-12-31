@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
@@ -491,7 +492,7 @@ class StudioCodexDrawTest {
         assertEquals(PAGE, result.batch().cards().getFirst().source());
         var thread = server.pipe.sent(0).path("params");
         assertTrue(thread.path("experimentalRawEvents").asBoolean());
-        assertTrue(thread.path("ephemeral").asBoolean());
+        assertEquals(BooleanNode.FALSE, thread.path("ephemeral"));
         var instructions = thread.path("baseInstructions").asText();
         assertTrue(instructions.contains("逐一实际打开"));
         assertTrue(instructions.contains("Compare one synthetic cube graph."));

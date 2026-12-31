@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
@@ -262,7 +263,7 @@ class StudioSubmissionModelTest {
         assertNotSame(CodexNetwork.SYSTEM, codex.route);
         var thread = codex.pipe.sent(0).path("params");
         assertEquals(RULES, thread.path("baseInstructions").textValue());
-        assertTrue(thread.path("ephemeral").booleanValue());
+        assertEquals(BooleanNode.FALSE, thread.path("ephemeral"));
         assertEquals(400000, thread.at("/config/model_context_window").intValue());
         assertEquals(300000, thread.at("/config/model_auto_compact_token_limit").intValue());
         assertFalse(thread.has("dynamicTools") || thread.has("experimentalRawEvents"));

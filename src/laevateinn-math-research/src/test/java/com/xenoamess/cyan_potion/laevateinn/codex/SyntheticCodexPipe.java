@@ -47,7 +47,7 @@ public final class SyntheticCodexPipe extends CodexAppServerTest.FakeProcess imp
                                String historyReply) throws IOException {
         var json = new ObjectMapper();
         send(json.writeValueAsString(Map.of("id", 1, "result", Map.of(
-                "thread", Map.of("id", threadId, "ephemeral", true), "model", "chosen",
+                "thread", Map.of("id", threadId, "ephemeral", false), "model", "chosen",
                 "modelProvider", CodexProcess.PROVIDER, "cwd", directory.toString(),
                 "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n"
                 + (historyReply == null ? "" : historyReply + "\n")

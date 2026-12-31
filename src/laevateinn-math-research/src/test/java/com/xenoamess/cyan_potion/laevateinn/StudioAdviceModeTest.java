@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.StudioExecution.Mode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
@@ -200,12 +201,12 @@ final class StudioAdviceModeTest {
     }
 
     @ParameterizedTest @ValueSource(ints = {1, 2, 6})
-    void codexAdviceUsesAnEphemeralThreadAndSearchesForOpeningAndJournals(int step) throws Exception {
+    void codexAdviceUsesAPersistentThreadAndSearchesForOpeningAndJournals(int step) throws Exception {
         boolean search = step == 1 || step == 2;
         String answer = viaCodex(step, search ? OPEN : "");
         assertTrue(answer.contains(ANSWER));
         var thread = codex.pipe.sent(0).path("params");
-        assertTrue(thread.path("ephemeral").asBoolean());
+        assertEquals(BooleanNode.FALSE, thread.path("ephemeral"));
         assertEquals(search, thread.path("experimentalRawEvents").asBoolean());
         String instructions = thread.path("baseInstructions").asText();
         assertTrue(instructions.contains(RULE));

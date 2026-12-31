@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.researchagent;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
@@ -320,7 +321,7 @@ class ResearchAgentTest {
         }
     }
 
-    @Test void liveChatUsesOneEphemeralThreadAndOnlyTheFreshlyApprovedQuestionPerTurn() throws Exception {
+    @Test void liveChatUsesOnePersistentThreadAndOnlyTheFreshlyApprovedQuestionPerTurn() throws Exception {
         var releases = new AtomicInteger();
         try (var pipe = new SyntheticCodexPipe()) {
             try (var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "xhigh",
@@ -349,7 +350,7 @@ class ResearchAgentTest {
                 }
                 var thread = pipe.sent(0);
                 assertEquals("thread/start", thread.path("method").textValue());
-                assertTrue(thread.at("/params/ephemeral").booleanValue());
+                assertEquals(BooleanNode.FALSE, thread.at("/params/ephemeral"));
                 assertEquals(128_000, thread.at("/params/config/model_context_window").intValue());
                 assertEquals(96_000, thread.at("/params/config/model_auto_compact_token_limit").intValue());
                 assertThrows(IllegalStateException.class, () -> agent.useChatContext(16_000, 0));

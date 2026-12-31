@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
@@ -241,7 +242,7 @@ class StudioBlindPublicationTest {
         assertTrue(posts.isEmpty());
         var thread = codex.pipe.sent(0);
         assertEquals("thread/start", thread.path("method").asText());
-        assertTrue(thread.at("/params/ephemeral").asBoolean());
+        assertEquals(BooleanNode.FALSE, thread.at("/params/ephemeral"));
         assertEquals(role.search(), thread.at("/params/experimentalRawEvents").asBoolean());
         assertIsolated(thread.toString());
         assertIsolated(codex.pipe.sent(1).toString());

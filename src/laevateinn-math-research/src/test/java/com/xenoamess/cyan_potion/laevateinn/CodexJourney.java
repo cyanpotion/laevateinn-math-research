@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.xenoamess.cyan_potion.laevateinn.ResponsesJourney.Call;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
@@ -144,7 +145,7 @@ public final class CodexJourney {
         assertFalse(server.pipe.isAlive());
         var thread = server.pipe.sent(0);
         assertEquals("thread/start", thread.path("method").textValue());
-        assertTrue(thread.at("/params/ephemeral").asBoolean());
+        assertEquals(BooleanNode.FALSE, thread.at("/params/ephemeral"));
         assertEquals(search, thread.at("/params/experimentalRawEvents").asBoolean());
         var turn = server.pipe.sent(1);
         assertEquals("turn/start", turn.path("method").textValue());

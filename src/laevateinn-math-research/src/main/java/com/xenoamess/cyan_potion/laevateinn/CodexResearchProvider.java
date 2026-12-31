@@ -20,7 +20,7 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 
-/** One paper delegation. Only its coordinator may retain an ephemeral native thread. */
+/** One paper delegation. All threads persist. Only the coordinator may reuse a live thread. */
 final class CodexResearchProvider implements ResearchProvider {
 
     @FunctionalInterface

@@ -180,7 +180,7 @@ class CodexStdioProgressTest {
                 return "done";
             }));
             wire.send(json.writeValueAsString(Map.of("id", 1, "result", Map.of(
-                    "thread", Map.of("id", "T", "ephemeral", true), "model", "chosen",
+                    "thread", Map.of("id", "T", "ephemeral", false), "model", "chosen",
                     "modelProvider", CodexProcess.PROVIDER, "cwd", root.toString(),
                     "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n" + """
                     {"id":2,"result":{"turn":{"id":"A"}}}

@@ -30,7 +30,7 @@ import java.util.function.Consumer;
 /**
  * One isolated Codex conversation with optional provider-hosted web search. Use a trusted native executable and a dedicated
  * application-owned state root per registration. Close before switching accounts or refreshing
- * a token. An ephemeral research thread can only be observed on its original live connection.
+ * a token. Persist all conversations. A pending turn still belongs to its original live connection.
  */
 public final class CodexAppServer implements AutoCloseable {
     /** Exact stable Codex release validated against the app-server protocol and sandbox settings. */
@@ -192,7 +192,7 @@ public final class CodexAppServer implements AutoCloseable {
         return id;
     }
 
-    /** Restore only text roles. Native thread/resume with history would create a persistent rollout. */
+    /** Restore only the approved text roles when starting a different chat thread. */
     public synchronized void injectChatHistory(List<Turn> history) throws IOException {
         if (!freshChat || !connected()) throw new IllegalStateException("Expected a fresh chat thread");
         if (history.isEmpty()) throw new IllegalArgumentException("Expected completed chat messages");
@@ -253,7 +253,7 @@ public final class CodexAppServer implements AutoCloseable {
         var params = new HashMap<String, Object>(Map.of("model", model, "modelProvider", CodexProcess.PROVIDER,
                 "approvalPolicy", "never", "sandbox", "read-only", "cwd", work.toString()));
         if (researchTools != null) {
-            if (instructions == null || resumeId != null) throw new IOException("Expected an ephemeral research round");
+            if (instructions == null || resumeId != null) throw new IOException("Expected a new research thread with instructions");
             params.put("dynamicTools", researchTools.definitions());
         }
         if (webSearch) {
@@ -263,9 +263,9 @@ public final class CodexAppServer implements AutoCloseable {
         if (resumeId != null) {
             params.put("threadId", resumeId);
             params.put("excludeTurns", true);
-        } else if (instructions != null) {
-            params.put("baseInstructions", instructions);
-            params.put("ephemeral", true);
+        } else {
+            if (instructions != null) params.put("baseInstructions", instructions);
+            params.put("ephemeral", false);
         }
         try {
             JsonNode result;
@@ -286,7 +286,7 @@ public final class CodexAppServer implements AutoCloseable {
             // The read-only policy defaults to false only when this field is omitted.
             JsonNode network = sandbox.path("networkAccess");
             if ((resumeId != null && !resumeId.equals(id)) || !model.equals(required(result, "model"))
-                    || (instructions != null && !result.at("/thread/ephemeral").booleanValue())
+                    || !result.at("/thread/ephemeral").isBoolean() || result.at("/thread/ephemeral").booleanValue()
                     || !CodexProcess.PROVIDER.equals(required(result, "modelProvider"))
                     || !work.equals(responsePath(result, "cwd")) || !"never".equals(required(result, "approvalPolicy"))
                     || !"readOnly".equals(required(sandbox, "type"))

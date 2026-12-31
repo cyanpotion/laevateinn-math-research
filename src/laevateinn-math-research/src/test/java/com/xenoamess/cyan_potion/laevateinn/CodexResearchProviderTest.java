@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
@@ -285,7 +286,7 @@ class CodexResearchProviderTest {
             assertEquals(new Result("first answer", List.of(), 4, 2), session.session().execute(control));
             var original = server.pipe;
             assertTrue(original.isAlive());
-            assertTrue(original.sent(0).at("/params/ephemeral").booleanValue());
+            assertEquals(BooleanNode.FALSE, original.sent(0).at("/params/ephemeral"));
             assertTrue(original.sent(0).at("/params/dynamicTools").isArray());
             server.events = completed("blind opinion");
             try (var review = routes.open(request(false, true))) {

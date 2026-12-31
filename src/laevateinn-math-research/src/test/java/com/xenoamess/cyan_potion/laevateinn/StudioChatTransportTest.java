@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
@@ -138,7 +139,7 @@ final class StudioChatTransportTest {
         assertEquals(ANSWER, send(history));
         assertEquals("临时片段", preview.toString());
         var thread = codex.pipe.sent(0).path("params");
-        assertTrue(thread.path("ephemeral").asBoolean());
+        assertEquals(BooleanNode.FALSE, thread.path("ephemeral"));
         assertEquals("chosen", thread.path("model").asText());
         assertEquals(Advisor.CHAT, thread.path("baseInstructions").asText());
         assertFalse(thread.has("experimentalRawEvents"));

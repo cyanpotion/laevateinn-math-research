@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -103,7 +104,8 @@ public class CodexRoundProbeTest {
         process.command().set(index, key + "'" + loopback + "'");
         assertTrue(process.command().stream().noneMatch(arg -> arg.contains("api.openai.com")));
         CodexProcess.checkVersion(process);
-        var rpc = new CodexStdio(process.start());
+        var child = process.start();
+        var rpc = new CodexStdio(child);
         try (var server = new CodexAppServer(rpc, process, webSearch)) {
             var client = Map.of("name", NAME, "version", "1");
             var init = rpc.request("initialize",
@@ -119,6 +121,7 @@ public class CodexRoundProbeTest {
             assertEquals(webSearch ? "live" : "disabled", config.path("web_search").textValue());
             round.run(server);
         }
+        assertFalse(child.isAlive(), "Native app-server survived close");
     }
 
     @Test void nativeRoundReconnectsAfterAnInterruptedHandshake(@TempDir Path root) throws Exception {
@@ -323,13 +326,63 @@ public class CodexRoundProbeTest {
         checkAstraRound(Files.createDirectory(root.resolve("second-probe")), "gpt-6.3-astra", false);
     }
 
-    @Test void nativeChatRestoresApprovedRolesWithoutWritingARollout(@TempDir Path root) throws Exception {
+    /** Read the closed process's transcript independently of the in-memory dialogue and HTTP capture. */
+    private static void checkRollout(Path root, String threadId, List<Turn> turns) throws IOException {
+        var home = root.resolve("codex-home");
+        assertFalse(Files.exists(home.resolve("auth.json")));
+        var rollouts = new java.util.ArrayList<Path>();
+        try (var files = Files.walk(root)) {
+            for (var file : files.filter(Files::isRegularFile).toList()) {
+                String name = file.getFileName().toString();
+                if (file.startsWith(home)) {
+                    if (name.startsWith("rollout-") && name.endsWith(".jsonl")) rollouts.add(file);
+                    continue;
+                }
+                assertFalse(name.endsWith(".jsonl"));
+                var data = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+                for (var turn : turns) {
+                    assertFalse(data.contains(turn.question()));
+                    assertFalse(turn.answer().lines().anyMatch(data::contains));
+                }
+            }
+        }
+        assertEquals(1, rollouts.size());
+        var rollout = rollouts.getFirst();
+        assertEquals(java.util.UUID.fromString(threadId).toString(), threadId);
+        String path = home.relativize(rollout).toString().replace('\\', '/');
+        assertTrue(path.matches("sessions/(\\d{4})/(\\d\\d)/(\\d\\d)/rollout-\\1-\\2-\\3T\\d\\d-\\d\\d-\\d\\d-"
+                + threadId + "\\.jsonl"), path);
+        try (var lines = Files.newBufferedReader(rollout)) {
+            var metadata = JSON.readTree(lines.readLine());
+            assertEquals("session_meta", metadata.path("type").textValue());
+            assertEquals(threadId, metadata.at("/payload/id").textValue());
+            int messages = 0;
+            for (String line; (line = lines.readLine()) != null; ) {
+                var entry = JSON.readTree(line);
+                var item = entry.path("payload");
+                if (!"response_item".equals(entry.path("type").textValue())
+                        || !"message".equals(item.path("type").textValue())) continue;
+                String role = item.path("role").textValue();
+                if (!"user".equals(role) && !"assistant".equals(role)) continue;
+                var turn = turns.get(messages / 2);
+                boolean question = messages % 2 == 0;
+                assertEquals(question ? "user" : "assistant", role);
+                assertEquals(1, item.path("content").size());
+                assertEquals(question ? turn.question() : turn.answer(), item.at("/content/0/text").textValue());
+                messages++;
+            }
+            assertEquals(turns.size() * 2, messages);
+        }
+    }
+
+    @Test void nativeChatPersistsApprovedRolesAndTheNewAnswer(@TempDir Path root) throws Exception {
         var history = new java.util.ArrayList<Turn>();
         for (int i = 0; i < 40; i++) {
             history.add(new Turn("How many sides in polygon " + i + "?", "Polygon " + i + " has " + (3 + i)
                     + " sides.\nEach counts once."));
         }
         var current = new ResearchInstructions.Message("Answer briefly.", "And an octagon?");
+        var thread = new AtomicReference<String>();
         var requests = new ConcurrentLinkedQueue<JsonNode>();
         runLocal(root, exchange -> {
             try (exchange) {
@@ -337,7 +390,7 @@ public class CodexRoundProbeTest {
                 stream(exchange, STREAM);
             }
         }, server -> {
-            server.startChatThread("gpt-5.4", current.instructions(), 0, 0);
+            thread.set(server.startChatThread("gpt-5.4", current.instructions(), 0, 0));
             server.injectChatHistory(history);
             assertThrows(IllegalStateException.class, () -> server.injectChatHistory(history));
             server.startTurn(current.input(), "high");
@@ -348,17 +401,12 @@ public class CodexRoundProbeTest {
         });
         assertEquals(1, requests.size());
         checkRestoredChatRequest(root, requests.remove(), false, history, current);
-        try (var files = Files.walk(root)) {
-            for (var file : files.filter(Files::isRegularFile).toList()) {
-                assertFalse(file.getFileName().toString().endsWith(".jsonl"));
-                var data = new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1);
-                assertFalse(data.contains(current.input()) || data.contains("How many sides in polygon")
-                        || data.contains("Each counts once."));
-            }
-        }
+        history.add(new Turn(current.input(), "{\"done\":true}"));
+        checkRollout(root, thread.get(), history);
     }
 
-    @Test void nativeChatKeepsPriorRolesOnTheSameEphemeralThread(@TempDir Path root) throws Exception {
+    @Test void nativeChatKeepsPriorRolesOnTheSamePersistentThread(@TempDir Path root) throws Exception {
+        var thread = new AtomicReference<String>();
         var requests = new ConcurrentLinkedQueue<JsonNode>();
         runLocal(root, exchange -> {
             try (exchange) {
@@ -366,7 +414,7 @@ public class CodexRoundProbeTest {
                 stream(exchange, STREAM.replace("fixture", "fixture" + requests.size()));
             }
         }, server -> {
-            server.startChatThread("gpt-5.4", "Answer briefly.", 0, 0);
+            thread.set(server.startChatThread("gpt-5.4", "Answer briefly.", 0, 0));
             String first = server.startTurn("How many sides in a triangle?", "high");
             assertEquals("{\"done\":true}", server.awaitCompletion(Duration.ofSeconds(15), ignored -> {}).text());
             assertNotEquals(first, server.startTurn("And a square?", "high"));
@@ -386,13 +434,8 @@ public class CodexRoundProbeTest {
         assertEquals("{\"done\":true}", input.at("/2/content/0/text").textValue());
         assertEquals("user", input.at("/3/role").textValue());
         assertEquals("And a square?", input.at("/3/content/0/text").textValue());
-        try (var files = Files.walk(root)) {
-            for (var file : files.filter(Files::isRegularFile).toList()) {
-                assertFalse(file.getFileName().toString().endsWith(".jsonl"));
-                var data = new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1);
-                assertFalse(data.contains("How many sides in a triangle?") || data.contains("And a square?"));
-            }
-        }
+        checkRollout(root, thread.get(), List.of(new Turn("How many sides in a triangle?", "{\"done\":true}"),
+                new Turn("And a square?", "{\"done\":true}")));
     }
 
     @Test void nativeChatCanCompactBeforeAnsweringTheFollowUp(@TempDir Path root) throws Exception {
@@ -517,10 +560,11 @@ public class CodexRoundProbeTest {
         exchange.getResponseBody().flush();
     }
 
-    @Test void nativeServerEmitsOnlyTheApprovedMessagesAndCompletesAnEphemeralRound(@TempDir Path root)
+    @Test void nativeServerEmitsOnlyApprovedMessagesAndPersistsTheRound(@TempDir Path root)
             throws Exception {
         String instructions = "  Independent review.\n只交报告。\n";
         String input = "  Frozen synthetic statement.\n";
+        var thread = new AtomicReference<String>();
         var requests = new ConcurrentLinkedQueue<JsonNode>();
         runLocal(root, exchange -> {
             try (exchange) {
@@ -528,7 +572,7 @@ public class CodexRoundProbeTest {
                 stream(exchange, STREAM);
             }
         }, server -> {
-            server.startRoundThread("gpt-5.4", instructions);
+            thread.set(server.startRoundThread("gpt-5.4", instructions));
             server.startTurn(input, "high");
             var delta = new StringBuilder();
             var result = server.awaitCompletion(Duration.ofSeconds(15), delta::append);
@@ -540,6 +584,7 @@ public class CodexRoundProbeTest {
         });
         assertEquals(1, requests.size());
         checkRequest(root, requests.remove(), instructions, input);
+        checkRollout(root, thread.get(), List.of(new Turn(input, "{\"done\":true}")));
     }
 
     @Test void repeatedSteersReplaceOpenStreamsAndKeepOnlyTheFinalAnswerAndReportedUsage(@TempDir Path root)

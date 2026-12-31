@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 import org.junit.jupiter.api.Test;
@@ -404,6 +405,7 @@ class CodexAppServerTest {
         assertFalse(probe.environment().containsKey("OPENAI_API_KEY"));
         assertEquals(builder.environment().get("CODEX_HOME"), probe.environment().get("CODEX_HOME"));
         assertFalse(builder.command().toString().contains("sample-token"));
+        assertTrue(builder.command().contains("cli_auth_credentials_store='ephemeral'"));
         assertTrue(builder.command().containsAll(List.of("stdio://", "shell_environment_policy.inherit='none'",
                 "features.shell_tool=false", "features.code_mode=false", "sandbox_mode='read-only'")));
         String provider = "model_providers." + CodexProcess.PROVIDER + ".";
@@ -424,41 +426,56 @@ class CodexAppServerTest {
     }
 
     @Test
-    void isolatedRoundRequiresEphemeralThreadWithoutMixingInputIntoBaseInstructions(@TempDir Path root)
-            throws IOException {
-        for (boolean ephemeral : List.of(false, true)) {
-            var wire = new FakeProcess();
-            try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
-                wire.send(JSON.writeValueAsString(Map.of("id", 1, "result", Map.of(
-                        "thread", Map.of("id", "T", "ephemeral", ephemeral), "model", "chosen",
-                        "modelProvider", CodexProcess.PROVIDER, "cwd", root.toString(),
-                        "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n");
-                if (!ephemeral) {
-                    assertThrows(IOException.class, () -> server.startRoundThread("chosen", "instructions"));
+    void rejectsEphemeralOrUnconfirmedThreadsBeforeAnyTurn(@TempDir Path root) throws IOException {
+        for (var thread : List.of(Map.of("id", "T", "ephemeral", true), Map.of("id", "T"),
+                Map.of("id", "T", "ephemeral", "false"), Map.of("id", "T", "ephemeral", 0),
+                Map.of("id", "T", "ephemeral", JSON.nullNode()))) {
+            for (String kind : List.of("plain", "round", "chat", "resume")) {
+                var wire = new FakeProcess();
+                try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+                    wire.thread(root, thread, Map.of("type", "readOnly"), 1);
+                    assertThrows(IOException.class, () -> {
+                        switch (kind) {
+                            case "plain" -> server.startThread("chosen");
+                            case "round" -> server.startRoundThread("chosen", "instructions");
+                            case "chat" -> server.startChatThread("chosen", "instructions", 0, 0);
+                            case "resume" -> server.resumeThread("T", "chosen");
+                        }
+                    }, kind + " " + thread);
                     assertFalse(wire.isAlive());
-                    continue;
+                    if (!kind.equals("resume")) assertEquals(BooleanNode.FALSE, wire.sent(0).at("/params/ephemeral"));
+                    assertThrows(IndexOutOfBoundsException.class, () -> wire.sent(1));
                 }
-                String instructions = "  Approved rules\n第二行\n";
-                String paper = "\n  Synthetic draft.\n";
-                assertEquals("T", server.startRoundThread("chosen", instructions));
-                var thread = wire.sent(0);
-                assertEquals("thread/start", thread.path("method").textValue());
-                assertEquals(instructions, thread.at("/params/baseInstructions").textValue());
-                assertTrue(thread.at("/params/ephemeral").booleanValue());
-                assertEquals("read-only", thread.at("/params/sandbox").textValue());
-                assertEquals("never", thread.at("/params/approvalPolicy").textValue());
-                assertFalse(thread.toString().contains("Synthetic draft"));
-                wire.send("{\"id\":2,\"result\":{\"turn\":{\"id\":\"A\"}}}\n");
-                server.startTurn(paper, "high");
-                var turn = wire.sent(1);
-                assertEquals("turn/start", turn.path("method").textValue());
-                assertEquals(1, turn.at("/params/input").size());
-                assertEquals(paper, turn.at("/params/input/0/text").textValue());
-                assertEquals("high", turn.at("/params/effort").textValue());
-                assertEquals("readOnly", turn.at("/params/sandboxPolicy/type").textValue());
-                assertFalse(turn.at("/params/sandboxPolicy/networkAccess").asBoolean(true));
-                assertFalse(turn.toString().contains("Approved rules"));
             }
+        }
+    }
+
+    @Test
+    void isolatedRoundRequiresPersistenceWithoutMixingInputIntoBaseInstructions(@TempDir Path root)
+            throws IOException {
+        var wire = new FakeProcess();
+        try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+            wire.thread(root, "readOnly");
+            String instructions = "  Approved rules\n第二行\n";
+            String paper = "\n  Synthetic draft.\n";
+            assertEquals("T", server.startRoundThread("chosen", instructions));
+            var thread = wire.sent(0);
+            assertEquals("thread/start", thread.path("method").textValue());
+            assertEquals(instructions, thread.at("/params/baseInstructions").textValue());
+            assertEquals(BooleanNode.FALSE, thread.at("/params/ephemeral"));
+            assertEquals("read-only", thread.at("/params/sandbox").textValue());
+            assertEquals("never", thread.at("/params/approvalPolicy").textValue());
+            assertFalse(thread.toString().contains("Synthetic draft"));
+            wire.send("{\"id\":2,\"result\":{\"turn\":{\"id\":\"A\"}}}\n");
+            server.startTurn(paper, "high");
+            var turn = wire.sent(1);
+            assertEquals("turn/start", turn.path("method").textValue());
+            assertEquals(1, turn.at("/params/input").size());
+            assertEquals(paper, turn.at("/params/input/0/text").textValue());
+            assertEquals("high", turn.at("/params/effort").textValue());
+            assertEquals("readOnly", turn.at("/params/sandboxPolicy/type").textValue());
+            assertFalse(turn.at("/params/sandboxPolicy/networkAccess").asBoolean(true));
+            assertFalse(turn.toString().contains("Approved rules"));
         }
     }
 
@@ -469,6 +486,7 @@ class CodexAppServerTest {
             wire.thread(root, "readOnly");
             assertEquals("T", server.startThread("chosen"));
             assertEquals("thread/start", wire.sent(0).path("method").asText());
+            assertEquals(BooleanNode.FALSE, wire.sent(0).at("/params/ephemeral"));
             wire.send("""
                     {"method":"item/commandExecution/requestApproval","id":"cmd"}
                     {"method":"item/fileChange/requestApproval","id":8}
@@ -507,6 +525,7 @@ class CodexAppServerTest {
             wire.thread(root, "readOnly");
             assertEquals("T", server.resumeThread("T", "chosen"));
             assertEquals("thread/resume", wire.sent(0).get("method").asText());
+            assertFalse(wire.sent(0).path("params").has("ephemeral"));
             wire.send("""
                     {"id":2,"result":{"turn":{"id":"A"}}}
                     {"id":3,"result":{}}
@@ -558,9 +577,7 @@ class CodexAppServerTest {
                     "{\"type\":\"readOnly\",\"networkAccess\":true}")) {
                 var wire = new FakeProcess();
                 try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
-                    wire.send(JSON.writeValueAsString(Map.of("id", 1, "result", Map.of(
-                            "thread", Map.of("id", "T"), "model", "chosen", "modelProvider", CodexProcess.PROVIDER,
-                            "cwd", root.toString(), "approvalPolicy", "never", "sandbox", JSON.readTree(policy)))) + "\n");
+                    wire.thread(root, Map.of("id", "T", "ephemeral", false), JSON.readTree(policy), 1);
                     assertThrows(IOException.class, () -> {
                         if (resume) server.resumeThread("T", "chosen");
                         else server.startThread("chosen");
@@ -787,7 +804,7 @@ class CodexAppServerTest {
             }
             assertFalse(wire.isAlive());
             assertEquals(reason, assertThrows(CodexExchangeException.class,
-                    () -> rpc.request("thread/start", Map.of())).reason());
+                    () -> rpc.request("thread/start", Map.of("ephemeral", false))).reason());
         }
     }
 
@@ -864,7 +881,8 @@ class CodexAppServerTest {
             wire.send("""
                     {"id":1,"error":{"code":-32602,"message":"Input exceeds the maximum length of 1048576 characters."}}
                     """);
-            var error = assertThrows(CodexExchangeException.class, () -> rpc.request("thread/start", Map.of()));
+            var error = assertThrows(CodexExchangeException.class,
+                    () -> rpc.request("thread/start", Map.of("ephemeral", false)));
             assertEquals(Reason.REJECTED, error.reason());
             assertFalse(error.inputTooLong());
         }
@@ -1080,9 +1098,13 @@ class CodexAppServerTest {
         }
 
         private void thread(Path root, String mode, int id) throws IOException {
+            thread(root, Map.of("id", "T", "ephemeral", false), Map.of("type", mode), id);
+        }
+
+        private void thread(Path root, Map<String, ?> thread, Object sandbox, int id) throws IOException {
             send(JSON.writeValueAsString(Map.of("id", id, "result", Map.of(
-                    "thread", Map.of("id", "T"), "model", "chosen", "modelProvider", CodexProcess.PROVIDER,
-                    "cwd", root.toString(), "approvalPolicy", "never", "sandbox", Map.of("type", mode)))) + "\n");
+                    "thread", thread, "model", "chosen", "modelProvider", CodexProcess.PROVIDER,
+                    "cwd", root.toString(), "approvalPolicy", "never", "sandbox", sandbox))) + "\n");
         }
 
         JsonNode sent(int index) throws IOException {

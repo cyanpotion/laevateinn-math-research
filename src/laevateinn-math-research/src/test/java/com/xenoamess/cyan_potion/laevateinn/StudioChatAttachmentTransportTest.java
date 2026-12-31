@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.StudioChatTransport.Approval;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
@@ -154,7 +155,7 @@ final class StudioChatAttachmentTransportTest {
         assertFalse(plain.isAlive());
         assertFalse(isolated.isAlive());
         var thread = isolated.sent(0).path("params");
-        assertTrue(thread.path("ephemeral").asBoolean());
+        assertEquals(BooleanNode.FALSE, thread.path("ephemeral"));
         assertEquals(Advisor.chatInstructions(approved.autoSearch(), true), thread.path("baseInstructions").asText());
         assertEquals(1, thread.at("/dynamicTools/0/tools").size());
         assertEquals("read_attachment", thread.at("/dynamicTools/0/tools/0/name").asText());

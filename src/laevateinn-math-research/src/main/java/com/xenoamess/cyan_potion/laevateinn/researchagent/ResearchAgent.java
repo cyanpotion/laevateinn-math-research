@@ -484,7 +484,7 @@ public final class ResearchAgent implements AutoCloseable {
 
     /**
      * Submit one approved question to a chat. Only a successful reply can leave its original
-     * process and ephemeral thread available. The caller closes the agent when the chat ends.
+     * process and persistent thread available. The caller closes the agent when the chat ends.
      * Keep instructions fixed and pass only the new question on subsequent turns.
      */
     public MeteredRound executeChatTurn(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,

@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
@@ -82,7 +83,7 @@ class StudioTranslationTest {
         }
         var thread = codex.pipe.sent(0).path("params");
         assertEquals(message.instructions(), thread.path("baseInstructions").textValue());
-        assertTrue(thread.path("ephemeral").asBoolean());
+        assertEquals(BooleanNode.FALSE, thread.path("ephemeral"));
         assertFalse(thread.has("experimentalRawEvents"));
         var turn = codex.pipe.sent(1).path("params");
         assertFalse(turn.at("/sandboxPolicy/networkAccess").asBoolean(true));

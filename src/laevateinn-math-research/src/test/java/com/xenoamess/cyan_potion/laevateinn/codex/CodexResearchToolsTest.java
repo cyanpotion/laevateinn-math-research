@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
@@ -201,7 +202,7 @@ final class CodexResearchToolsTest {
         server.startTurn("Synthetic question.", "high");
     }
 
-    @Test void onlyAnExplicitEphemeralRoundCanUseTheGrant() throws Exception {
+    @Test void onlyAFreshApprovedRoundCanUseTheGrant() throws Exception {
         var tools = grant((_, _) -> fail("Unexpected execution"));
         try (var wire = new SyntheticCodexPipe(); var server = wire.open(root, CALL + ANSWER)) {
             start(server);
@@ -219,6 +220,7 @@ final class CodexResearchToolsTest {
             assertThrows(IOException.class, () -> server.startThread("chosen"));
             assertThrows(IOException.class, () -> server.resumeThread("old", "chosen"));
             start(server);
+            assertEquals(BooleanNode.FALSE, wire.sent(0).at("/params/ephemeral"));
             assertTrue(server.awaitCompletion(WAIT, _ -> {}).successful());
             assertThrows(IllegalStateException.class, () -> server.startTurn("next", "high"));
         }

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
@@ -237,7 +238,7 @@ final class StudioReadingChannelTest {
             assertEquals("Codex answer", channel.send(FIRST));
             assertFalse(codex.pipe.isAlive());
             var thread = codex.pipe.sent(0).path("params");
-            assertTrue(thread.path("ephemeral").asBoolean());
+            assertEquals(BooleanNode.FALSE, thread.path("ephemeral"));
             assertFalse(thread.path("baseInstructions").asText().contains("Three leaves."));
             var turn = codex.pipe.sent(1).path("params");
             assertEquals("high", turn.path("effort").asText());
