@@ -25,7 +25,9 @@ final class ManuscriptDelivery {
 
                 本轮可在工作区编辑 manuscript/main.tex。用 read_file 核对已有草稿，缺稿时用 write_file 创建，修订可用 apply_patch。
                 工作区可能留有尚未采用的草稿，请对照本轮正式稿核查。文件只写完整英文正文，题名仍填在原 JSON 的 title 栏。
-                沿用本步的普通段落、# 至 ### 节标题和公式格式，不写 TeX 文档外壳、JSON 或代码围栏。
+                沿用本步的普通段落、# 至 ### 节标题和公式格式，不写 JSON 或代码围栏。
+                可直接写正文，或用 \\documentclass[11pt]{article}、\\begin{document}、\\end{document} 各占一行包住正文。
+                模板只可加载 amsmath 和 amssymb，不写署名、标题命令或自定义宏。
                 可按章分文件，在主稿或分稿中单独一行写 \\input{sections/proof} 或 \\include{sections/proof.tex}。
                 所有分稿均相对 manuscript 目录，使用 UTF-8 的 .tex 文件。允许嵌套，不要循环引用。
                 分稿也可用单独一行的 \\section{Proof} 等三级标题。交稿时本机展开为独立正文，原文件留在工作区。

@@ -12,6 +12,12 @@ public final class ArticleParts {
     private static final Pattern INPUT = Pattern.compile("\\h*+\\\\(?:input|include)\\h*+\\{([^{}]++)}\\h*+");
     private static final Pattern HEADING = Pattern.compile("\\h*+\\\\((?:sub){0,2}section)\\*?\\{(.+)}\\h*+");
     private static final Pattern SEGMENT = Pattern.compile("[\\p{L}\\p{N}_-][\\p{L}\\p{N}_ .-]*+");
+    // Only the standard article wrapper that the canonical writer can reproduce. The title, credit,
+    // model declarations and anonymous byline always come from the same sources as a single-file draft.
+    private static final Pattern BEGIN = Pattern.compile("\\s*+\\\\documentclass(?:\\[11pt])?\\{article}\\s*+"
+            + "(?:\\\\usepackage\\{(?:amsmath|amssymb)(?:\\h*+,\\h*+(?:amsmath|amssymb))*+}\\s*+)*+"
+            + "\\\\begin\\{document}\\h*+\\r?\\n");
+    private static final Pattern END = Pattern.compile("(?m)^\\h*+\\\\end\\{document}\\s*+\\z");
 
     private ArticleParts() {}
 
@@ -24,13 +30,21 @@ public final class ArticleParts {
 
     /** Expand standalone input lines. A changing, incomplete or cyclic project never yields partial text. */
     public static String assemble(String main, Reader reader) throws IOException {
-        if (!main.contains("\\input") && !main.contains("\\include")) return main;
+        String root = main;
+        if (main.stripLeading().startsWith("\\documentclass")) {
+            var head = BEGIN.matcher(main);
+            var tail = END.matcher(main);
+            if (!head.lookingAt() || !tail.find() || head.end() >= tail.start())
+                throw new IOException("请使用 article 正文模板。");
+            root = main.substring(head.end(), tail.start());
+            if (root.isBlank()) throw new IOException("正文为空。");
+        } else if (!main.contains("\\input") && !main.contains("\\include")) return main;
         var snapshots = new LinkedHashMap<String, String>();
         snapshots.put("main.tex", main);
         var active = new HashSet<String>();
         active.add("main.tex");
         var pending = new ArrayDeque<Frame>();
-        pending.push(new Frame("main.tex", main, 0));
+        pending.push(new Frame("main.tex", root, 0));
         var body = new StringBuilder();
         int capacity = ArticleSource.sourceCapacity();
         while (!pending.isEmpty()) {
