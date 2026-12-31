@@ -392,7 +392,7 @@ final class StudioCanvas {
             case MORE -> StudioMenu.paint(this, s);
             case POST -> {
                 StudioLetterReader.paint(this, s.letters, s.postPage);
-                text("Esc  更多功能", 689, 148, 18, GOLD);
+                text("Esc  更多功能", 689, 148, 18, HONEY);
             }
             case GUIDE -> StudioMenu.guide(this);
             case RESOURCES -> StudioResources.paint(this, s);
