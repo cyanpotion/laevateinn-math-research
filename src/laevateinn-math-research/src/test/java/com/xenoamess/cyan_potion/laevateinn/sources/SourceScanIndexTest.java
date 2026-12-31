@@ -24,6 +24,9 @@ final class SourceScanIndexTest {
         String registration = "操作=登记\n编号=S1\n题名=Sample\n来源=" + origin
                 + "\n版本=1\n用途=Lemma\n页码=2-3\nPDF=" + file;
         assertTrue(SourceDesk.save(book, "example", 1, home, profile, registration).contains("已登记"));
+        String guide = SourceDesk.template(book, "example", 1, home, profile);
+        assertTrue(guide.contains("只查已登记页，不保存查询。"));
+        assertTrue(guide.contains("扫描页可显示本机识别候选，请对照原件核实。"));
         var check = SourceDesk.checkQuote(book, "example", 1, profile, origin, "two paths", 0);
         assertTrue(check.locator().isEmpty());
         assertTrue(check.spaces().isEmpty());
