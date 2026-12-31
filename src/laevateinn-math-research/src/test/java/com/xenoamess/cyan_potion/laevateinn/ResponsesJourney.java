@@ -35,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.*;
 public final class ResponsesJourney implements AutoCloseable {
     private static final JsonMapper JSON = new JsonMapper();
     private static final String MODEL = "gpt-6-astra";
+    enum AuthorGrant { WORKSPACE, WITH_ATTACHMENTS }
+
     record Call(String name, Map<String, ?> arguments, Consumer<String> check) {
         /** Only a running trial may insert a poll before the next planned workspace operation. */
         Call after(String output) {
@@ -63,6 +65,7 @@ public final class ResponsesJourney implements AutoCloseable {
     private final String source;
     private final String repairSource;
     private final ProofSources files;
+    private final AuthorGrant authorGrant;
     private final List<Post> posts = new ArrayList<>();
     private final List<Integer> turns = new ArrayList<>();
     private final ArrayDeque<Call> calls = new ArrayDeque<>();
@@ -79,6 +82,12 @@ public final class ResponsesJourney implements AutoCloseable {
 
     public ResponsesJourney(Path home, Path profile, String id, String source, ProofSources files, String repairSource)
             throws Exception {
+        this(home, profile, id, source, files, repairSource, AuthorGrant.WITH_ATTACHMENTS);
+    }
+
+    ResponsesJourney(Path home, Path profile, String id, String source, ProofSources files, String repairSource,
+                     AuthorGrant authorGrant) throws Exception {
+        this.authorGrant = authorGrant;
         this.id = id;
         this.source = source;
         this.repairSource = repairSource;
@@ -190,10 +199,18 @@ public final class ResponsesJourney implements AutoCloseable {
 
     static void checkTools(JsonNode definitions, String schema, boolean independent, boolean evidence,
                            boolean typeset, boolean citation) {
+        checkTools(definitions, schema, independent, evidence, typeset, citation, AuthorGrant.WITH_ATTACHMENTS);
+    }
+
+    static void checkTools(JsonNode definitions, String schema, boolean independent, boolean evidence,
+                           boolean typeset, boolean citation, AuthorGrant grant) {
         var expected = new ArrayList<String>();
-        if (!independent) expected.addAll(List.of("apply_patch", "list_files", "read_file", "read_files",
-                "run_shell", "search_files", "write_file", "exec_command", "write_stdin", "stop_command",
-                "run_experiment", "apply_patch_and_check", "list_commands", "read_research_attachment"));
+        if (!independent) {
+            expected.addAll(List.of("apply_patch", "list_files", "read_file", "read_files",
+                    "run_shell", "search_files", "write_file", "exec_command", "write_stdin", "stop_command",
+                    "run_experiment", "apply_patch_and_check", "list_commands"));
+            if (grant == AuthorGrant.WITH_ATTACHMENTS) expected.add("read_research_attachment");
+        }
         if (evidence) expected.add("read_evidence");
         if (citation || evidence && !independent) {
             expected.add("publication_updates");
@@ -270,7 +287,7 @@ public final class ResponsesJourney implements AutoCloseable {
         boolean typeset = evidence && room.notebook.store().readBuildRecord(id,
                 room.notebook.store().open(id).versions().size(), 64 * 1024).isPresent();
         tools.ifPresent(namespace -> checkTools(namespace.path("tools"), "parameters", independent, evidence,
-                typeset, citation));
+                typeset, citation, authorGrant));
         assertEquals(step <= 3 || step == 5 || step == 6 && !referenceOpinion, search);
         if (step == 5) assertEquals(independent, "required".equals(body.path("tool_choice").asText()));
         posts.add(new Post(request, step, independent));

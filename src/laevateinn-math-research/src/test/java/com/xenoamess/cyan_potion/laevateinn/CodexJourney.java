@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.xenoamess.cyan_potion.laevateinn.ResponsesJourney.AuthorGrant;
 import com.xenoamess.cyan_potion.laevateinn.ResponsesJourney.Call;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
@@ -46,6 +47,7 @@ public final class CodexJourney {
     private final ChatGptAccounts accounts;
     private final String source;
     private final String repairSource;
+    private final AuthorGrant authorGrant;
     private String solution;
 
     public static ResearchSession open(Path home, Path profile) throws IOException {
@@ -53,6 +55,11 @@ public final class CodexJourney {
     }
 
     public CodexJourney(ResearchSession room, String source, String repairSource) throws Exception {
+        this(room, source, repairSource, AuthorGrant.WITH_ATTACHMENTS);
+    }
+
+    CodexJourney(ResearchSession room, String source, String repairSource, AuthorGrant authorGrant) throws Exception {
+        this.authorGrant = authorGrant;
         this.room = room;
         this.source = source;
         this.repairSource = repairSource;
@@ -139,8 +146,8 @@ public final class CodexJourney {
         return JSON.writeValueAsString(Map.of("method", "item/tool/call", "id", index, "params", params)) + "\n";
     }
 
-    private static String checkWire(SyntheticCodexCheck server, String input, boolean search, boolean independent,
-                                    List<Call> calls, boolean citation)
+    private String checkWire(SyntheticCodexCheck server, String input, boolean search, boolean independent,
+                             List<Call> calls, boolean citation)
             throws IOException {
         assertFalse(server.pipe.isAlive());
         var thread = server.pipe.sent(0);
@@ -157,7 +164,8 @@ public final class CodexJourney {
             assertEquals("namespace", tools.at("/0/type").asText());
             assertEquals("research_tools", tools.at("/0/name").asText());
             boolean evidence = calls.stream().anyMatch(call -> call.name().equals("read_evidence"));
-            ResponsesJourney.checkTools(tools.at("/0/tools"), "inputSchema", independent, evidence, true, citation);
+            ResponsesJourney.checkTools(tools.at("/0/tools"), "inputSchema", independent, evidence, true, citation,
+                    authorGrant);
         }
         for (int i = 0; i < calls.size(); i++) {
             var result = server.pipe.sent(2 + i);

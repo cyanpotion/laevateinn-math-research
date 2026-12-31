@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.ResponsesJourney.AuthorGrant;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofSources;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
@@ -51,7 +52,7 @@ class ProofTrialJourneyTest {
             advisor.login(advisor.addAccount("合成研究账号"));
         }
         String id = pendingRepair(profile, Notebook.Harness.DIRECT);
-        try (var peer = new ResponsesJourney(home, profile, id, SOURCE, FILES, SOURCE)) {
+        try (var peer = new ResponsesJourney(home, profile, id, SOURCE, FILES, SOURCE, AuthorGrant.WORKSPACE)) {
             peer.useScript(new ResearchPilot.Channel() {
                 @Override public boolean valid() { return true; }
                 @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
@@ -72,7 +73,7 @@ class ProofTrialJourneyTest {
         Path profile = home.resolve("profile");
         String id = pendingRepair(profile, Notebook.Harness.CODEX);
         try (var room = CodexJourney.open(home, profile)) {
-            var peer = new CodexJourney(room, SOURCE, SOURCE);
+            var peer = new CodexJourney(room, SOURCE, SOURCE, AuthorGrant.WORKSPACE);
             var provider = peer.provider(id, (request, step) -> new CodexJourney.Reply(ANSWER, FILES));
             execute(room, id, provider, StudioExecution.Mode.CODEX, "chosen", "high");
             peer.verifyLedger(id);
