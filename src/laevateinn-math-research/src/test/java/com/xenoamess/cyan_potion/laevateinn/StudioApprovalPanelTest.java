@@ -19,6 +19,71 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioApprovalPanelTest {
+    @Test void usageNoticeIsReadyOnFirstPaintAndDoesNotPageOrInheritDeskActions() throws IOException {
+        var c = new StudioCanvas();
+        var panel = StudioApprovalPanel.usage();
+        assertFalse(panel.presented());
+        c.area("chat_send", 704, 735, 104, 46, true);
+        c.g = c.frame.createGraphics();
+        try {
+            panel.paint(c, _ -> fail("The fixed notice must be ready without a preview worker"));
+            assertTrue(panel.presented());
+            assertEquals(List.of("approval_cancel", "approval_confirm"),
+                    c.controls.stream().map(StudioCanvas.Control::id).toList());
+            for (String line : List.of(StudioApprovalPanel.USAGE_DATA, StudioApprovalPanel.USAGE_COST,
+                    StudioApprovalPanel.USAGE_REPEAT)) {
+                assertTrue(c.width(line, 22) <= 777 - 145, line);
+            }
+        } finally {
+            c.g.dispose();
+        }
+        var buttons = paint(c, panel);
+        assertEquals(2, buttons.size());
+        var notice = c.frame.getRGB(120, 266, 680, 313, null, 0, 680);
+        for (int turn : new int[]{Integer.MAX_VALUE, Integer.MIN_VALUE}) {
+            panel.turn(turn);
+            assertEquals(buttons, paint(c, panel));
+            assertArrayEquals(notice, c.frame.getRGB(120, 266, 680, 313, null, 0, 680));
+        }
+        assertLabel(c, buttons.get("approval_cancel"), "取消", false);
+        assertLabel(c, buttons.get("approval_confirm"), "继续", true);
+        panel.cancel();
+        assertFalse(panel.presented());
+
+        var preview = new StudioApprovalPanel("使用 OpenAI 额度", "账号", "材料\n".repeat(20), false);
+        assertNotNull(paint(c, preview).get("approval_next"));
+    }
+
+    @Test void continuingPastUsageCannotAlsoConfirmRebindingOrSubmission() throws IOException {
+        var c = new StudioCanvas();
+        var confirm = paint(c, StudioApprovalPanel.usage()).get("approval_confirm");
+        for (var opener : List.of(new Rectangle(704, 735, 104, 46), new Rectangle(424, 635, 912, 63),
+                new Rectangle(500, 375, 332, 48), new Rectangle(675, 635, 160, 43),
+                new Rectangle(764, 643, 170, 45), new Rectangle(945, 672, 278, 44))) {
+            assertFalse(confirm.intersects(opener));
+        }
+        for (boolean rebind : List.of(true, false)) {
+            var heading = rebind ? "改用新账号" : StudioApprovalPanel.PORTAL_ACTION;
+            var next = paint(c, new StudioApprovalPanel(heading, "账号", "材料\n".repeat(20), rebind));
+            assertNotNull(next.get("approval_next"));
+            assertTrue(next.values().stream().noneMatch(confirm::intersects));
+            assertLabel(c, next.get("approval_confirm"), rebind ? "换号并继续" : "确认执行这一步", true);
+        }
+    }
+
+    private static void assertLabel(StudioCanvas c, Rectangle button, String text, boolean gold) {
+        // Compare the opaque face, excluding the translucent shadow at the corners.
+        int x = button.x, y = button.y + 8, w = button.width, h = button.height - 16;
+        var actual = c.frame.getRGB(x, y, w, h, null, 0, w);
+        c.g = c.frame.createGraphics();
+        try {
+            c.button("expected", text, x, button.y, w, button.height, gold, true);
+            assertArrayEquals(c.frame.getRGB(x, y, w, h, null, 0, w), actual, text);
+        } finally {
+            c.g.dispose();
+        }
+    }
+
     @Test void chatTitleWrapsBetweenFieldsAndKeepsTheWholeUsageWarning() throws IOException {
         var c = new StudioCanvas();
         String separator = "  ·  ";
@@ -170,7 +235,8 @@ final class StudioApprovalPanelTest {
             room.nativeEditor();
             var approved = new ArrayList<String>();
             String first = "Private example paragraph\n".repeat(4_000);
-            room.accountUpdate(() -> room.approval.review("翻译全文", "测试账号", first, false, approved::add));
+            room.accountUpdate(() -> room.approval.review(
+                    StudioApprovalPanel.PORTAL_ACTION, "测试账号", first, false, approved::add));
             room.tick();
             var state = room.state();
             assertEquals(1, state.path("controls").size());
@@ -190,7 +256,8 @@ final class StudioApprovalPanelTest {
             assertEquals("ROOM", room.state().path("screen").asText());
 
             String second = "Second request\r\n".repeat(4_000);
-            room.accountUpdate(() -> room.approval.review("核对材料", "测试账号", second, false, approved::add));
+            room.accountUpdate(() -> room.approval.review(
+                    StudioApprovalPanel.PORTAL_ACTION, "测试账号", second, false, approved::add));
             room.tick();
             room.render();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);

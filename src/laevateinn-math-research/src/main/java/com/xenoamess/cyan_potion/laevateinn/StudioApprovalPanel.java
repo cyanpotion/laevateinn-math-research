@@ -14,20 +14,32 @@ final class StudioApprovalPanel {
     static final String PORTAL_ACTION = "期刊网站操作";
     static final String RESEARCH_REMINDER = "请核对账号和材料。复核和格式修正另计请求。";
     private static final String SEND_ATTACHMENTS = "确认发送附件";
+    static final String USAGE_DATA = "聊天、抽卡、翻译和自动研究会把相关资料发送给 OpenAI，";
+    static final String USAGE_COST = "可能消耗 ChatGPT 方案用量或额度。";
+    static final String USAGE_REPEAT = "自动研究可能连续发起多次请求，你可以随时暂停。";
 
+    private enum Kind { PREVIEW, REBIND, USAGE }
     private final String heading, title, payload;
-    private final boolean rebind;
+    private final Kind kind;
     private final StudioPreviewLayout layout = new StudioPreviewLayout();
     private List<String> notes = List.of();
     private int page, pages = 1;
     private boolean presented;
 
     StudioApprovalPanel(String heading, String title, String payload, boolean rebind) {
+        // Chat also requests an explicit review for ordinary attachments on the current account.
+        this(heading, title, payload, rebind && !SEND_ATTACHMENTS.equals(heading) ? Kind.REBIND : Kind.PREVIEW);
+    }
+
+    static StudioApprovalPanel usage() {
+        return new StudioApprovalPanel("使用 OpenAI 额度", "", "", Kind.USAGE);
+    }
+
+    private StudioApprovalPanel(String heading, String title, String payload, Kind kind) {
         this.heading = heading;
         this.title = title;
         this.payload = payload;
-        // Chat also requests an explicit review for ordinary attachments on the current account.
-        this.rebind = rebind && !SEND_ATTACHMENTS.equals(heading);
+        this.kind = kind;
     }
 
     void turn(int delta) {
@@ -35,7 +47,7 @@ final class StudioApprovalPanel {
     }
 
     private boolean continuingChat() {
-        return rebind && (heading.equals("换号后续聊") || heading.equals("恢复后续聊"));
+        return kind == Kind.REBIND && (heading.equals("换号后续聊") || heading.equals("恢复后续聊"));
     }
 
     private boolean chatPreview() {
@@ -80,6 +92,12 @@ final class StudioApprovalPanel {
 
     void paint(StudioCanvas c, Consumer<Runnable> onGameThread) {
         c.controls.clear();
+        if (kind == Kind.USAGE) {
+            paintUsage(c);
+            presented = true;
+            return;
+        }
+        boolean rebind = kind == Kind.REBIND;
         var metrics = c.metrics(TEXT);
         layout.prepare(metrics, title, payload, onGameThread);
         if (!presented && layout.ready()) notes = titleRows(metrics);
@@ -117,10 +135,32 @@ final class StudioApprovalPanel {
         presented = layout.ready();
     }
 
+    private void paintUsage(StudioCanvas c) {
+        var g = c.g;
+        g.setColor(new Color(5, 23, 19, 58));
+        g.fillRect(0, 0, c.frame.getWidth(), c.frame.getHeight());
+        g.setColor(new Color(18, 10, 6, 104));
+        g.fillRoundRect(105, 253, 720, 360, 25, 25);
+        g.setPaint(new GradientPaint(101, 244, new Color(0xFFFBEC), 730, 604, new Color(0xF4E5C8)));
+        g.fillRoundRect(101, 244, 720, 360, 25, 25);
+        g.setColor(new Color(0xC39A62));
+        g.drawRoundRect(108, 251, 706, 346, 20, 20);
+
+        c.title(heading, 145, 315, 36, INK);
+        c.text(USAGE_DATA, 145, 369, 22, INK);
+        c.text(USAGE_COST, 145, 405, 22, GOLD);
+        c.text(USAGE_REPEAT, 145, 459, 22, INK);
+        g.setColor(RULE);
+        g.drawLine(145, 493, 777, 493);
+        c.text("此档案只提醒一次。", 145, 549, 18, MUTED);
+        c.button("approval_cancel", "取消", 481, 516, 136, 50, false, true);
+        c.button("approval_confirm", "继续", 633, 516, 144, 50, true, true);
+    }
+
     private void header(StudioCanvas c) {
         c.title(heading, LEFT, 155, 36, INK);
         int badge = LEFT + c.g.getFontMetrics().stringWidth(heading) + 18;
-        c.text(rebind ? "再次确认" : "本机预览", badge, 151, 18, rebind ? ALERT : GOLD);
+        c.text(kind == Kind.REBIND ? "再次确认" : "本机预览", badge, 151, 18, kind == Kind.REBIND ? ALERT : GOLD);
 
         if (page > 0) c.button("approval_back", "上一页", 432, 121, 108, 44, false, true);
         if (page + 1 < pages) c.button("approval_next", "下一页", 736, 121, 108, 44, false, true);
@@ -136,6 +176,7 @@ final class StudioApprovalPanel {
         // click on either approval lands on the other panel's notice, never on an action.
         c.button("approval_cancel", "取消", LEFT, 659, 138, 50, false, true);
         boolean portal = PORTAL_ACTION.equals(heading);
+        boolean rebind = kind == Kind.REBIND;
         String confirm, reminder;
         if (SEND_ATTACHMENTS.equals(heading)) {
             confirm = "确认发送";
@@ -144,7 +185,7 @@ final class StudioApprovalPanel {
             confirm = "确认续聊";
             reminder = "取消后保留草稿和历史，不发送消息。";
         } else {
-            confirm = portal ? "确认执行这一步" : rebind ? "确认换号并授权" : "确认授权";
+            confirm = portal ? "确认执行这一步" : rebind ? "换号并继续" : "确认授权";
             reminder = rebind ? "取消将保留原账号关联。" : switch (heading) {
                 case "委托自动研究", "批量委托" -> RESEARCH_REMINDER;
                 default -> "请核对账号和全部材料。";
