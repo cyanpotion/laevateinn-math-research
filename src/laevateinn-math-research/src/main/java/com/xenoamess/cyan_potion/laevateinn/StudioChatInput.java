@@ -345,9 +345,8 @@ final class StudioChatInput {
                 layouts.clear();
                 return;
             }
-            // The first edited character may fit on the previous row after a replacement.
-            // Keep the earlier rows even when several keystrokes arrive between frames.
-            int row = visual.index(offset - 1);
+            // Removing a stop or shortening a word can pull a whole wrap back onto the previous row.
+            int row = Math.max(0, visual.index(offset - 1) - 1);
             visual.size = row + 1;
             layouts.keySet().removeIf(index -> index >= row);
         }
@@ -362,6 +361,19 @@ final class StudioChatInput {
                 widths[slot] = 1 + (float) FONT.getStringBounds(Character.toString(cp), context).getWidth();
             }
             return widths[slot] - 1;
+        }
+
+        private int wrap(int start, int end, int cp) {
+            if (cp > 127) return StudioOpeningPages.keepClosingPhrase(text, start, end);
+            if (!Character.isLetter(cp)) return end;
+            int word = end;
+            while (word > start) {
+                char previous = text.charAt(word - 1);
+                if (previous > 127 || !Character.isLetter(previous)) break;
+                word--;
+            }
+            // An identifier wider than the field must still advance.
+            return word == start ? end : word;
         }
 
         void measure() {
@@ -382,9 +394,11 @@ final class StudioChatInput {
                     float add = advance(cp);
                     // Bound shaping even for a single uninterrupted run of zero-width characters.
                     if (i > start && (used + add > available || i - start >= 2048)) {
-                        start = i;
+                        start = i - start >= 2048 ? i : wrap(start, i, cp);
                         visual.add(start);
                         used = 0;
+                        i = start;
+                        continue;
                     }
                     used += add;
                     i += Character.charCount(cp);

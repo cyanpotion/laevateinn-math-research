@@ -242,6 +242,47 @@ final class StudioChatInputTest {
         assertEquals("甲乙", room.chat.input.text());
     }
 
+    private int measuredWidth(StudioCanvas c, String sample) {
+        var graphics = c.frame.createGraphics();
+        try {
+            var font = new java.awt.Font(java.awt.Font.DIALOG, java.awt.Font.PLAIN, 20);
+            return 2 + sample.codePoints().map(graphics.getFontMetrics(font)::charWidth).sum();
+        } finally {
+            graphics.dispose();
+        }
+    }
+
+    @Test void closingPunctuationMovesWithItsWordAndDeletingItReflowsThePreviousRow() throws Exception {
+        var c = new StudioCanvas();
+        int width = measuredWidth(c, "预印本已准备好");
+        input.replace("预印本已准备好。");
+        input.start();
+        paint(c, width, true, true);
+        input.key(GLFW_KEY_END, SHIFT);
+        input.key(GLFW_KEY_C, CTRL);
+        assertEquals("预印本已准备", clipboard.getData(DataFlavor.stringFlavor));
+        input.key(GLFW_KEY_END, CTRL);
+        input.key(GLFW_KEY_BACKSPACE, 0);
+        paint(c, width, true, true);
+        assertEquals(1, input.rows());
+        input.key(GLFW_KEY_Z, CTRL);
+        paint(c, width, true, true);
+        assertEquals(2, input.rows());
+        assertEquals("预印本已准备好。", input.text());
+    }
+
+    @Test void shortEnglishWordsWrapAsAUnitWithoutAddingLineBreaksToTheDraft() throws Exception {
+        var c = new StudioCanvas();
+        input.replace("导出 Codex");
+        input.start();
+        paint(c, measuredWidth(c, "导出 Cod"), true, true);
+        input.key(GLFW_KEY_END, SHIFT);
+        input.key(GLFW_KEY_C, CTRL);
+        assertEquals("导出 ", clipboard.getData(DataFlavor.stringFlavor));
+        assertEquals("导出 Codex", input.text());
+        assertEquals(2, input.rows());
+    }
+
     @Test void visualEndAndHomeStayOnTheSelectedWrappedLine() throws IOException {
         var c = new StudioCanvas();
         input.replace("0123456789".repeat(6));
