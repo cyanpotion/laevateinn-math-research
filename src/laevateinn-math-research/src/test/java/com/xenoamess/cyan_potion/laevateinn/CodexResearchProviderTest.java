@@ -106,7 +106,7 @@ class CodexResearchProviderTest {
                 """ + completed(answer, "B", 2);
     }
 
-    @Test void researchDeskReceivesPublicEventsBeforeTheReceiptAndNeverTheBlindReview() throws Exception {
+    @Test void researchDeskReceivesPublicWriterEventsAndOnlyWebCountsForTheBlindReview() throws Exception {
         server.events = """
                 {"method":"item/completed","params":{"threadId":"T","turnId":"B","item":{"type":"agentMessage","phase":"commentary","text":"foreign"}}}
                 {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"private fragment"}}
@@ -146,15 +146,39 @@ class CodexResearchProviderTest {
                 var reply = pending.get(10, TimeUnit.SECONDS);
                 assertEquals("private proposal", reply.text());
                 assertEquals(List.of("https://example.org/page"), reply.searchSources());
-                server.events += completed("blind opinion");
+                server.events = server.events.replace("tree edges", "reviewer query")
+                        .replace("先查树的边数。", "reviewer message") + completed("blind opinion");
                 assertEquals("blind opinion", channel.sendObserved(UUID.randomUUID(), message, true, true, 6).text());
                 assertEquals(List.of("6 进度说明 · 先查树的边数。", "6 检索 · tree edges", "6 网页工具 · 等待结果",
                         "6 网页工具 · 已返回", "6 公开摘要 · 检查边界条件", "6 进度说明 · 已隐藏稿件或结构化数据。",
                         "6 进度说明 · 已隐藏可能含有私人信息的内容。", "6 进度说明 · 已隐藏可能含有私人信息的内容。",
-                        "6 网页工具 · 等待结果", "6 打开网页 · https://example.org/page", "6 网页工具 · 已返回"),
+                        "6 网页工具 · 等待结果", "6 打开网页 · https://example.org/page", "6 网页工具 · 已返回",
+                        "6 独立复核 · 已完成 1 次网页操作", "6 独立复核 · 已完成 2 次网页操作"),
                         withoutDurations(events, 2));
             }
         }
+    }
+
+    @ParameterizedTest @ValueSource(ints = {10, 21})
+    void blindProgressCombinesWebCallsWithoutPublishingTheSearches(int count) throws Exception {
+        var stream = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            stream.append("""
+                    {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"s%1$d","action":{"type":"search","query":"tree edges"}}}}
+                    {"method":"rawResponseItem/completed","params":{"threadId":"T","turnId":"A","item":{"type":"web_search_call","id":"s%1$d","status":"completed","action":{"type":"search","query":"private raw query"}}}}
+                    {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"s%1$d","action":{"type":"search","queries":["tree edges","me@example.org"]}}}}
+                    """.formatted(i));
+        }
+        server.events = stream + completed("blind result");
+        var events = new ArrayList<String>();
+        var review = new Request(UUID.randomUUID(), new Message("role", "approved"), "chosen", "high",
+                true, true, null, true);
+        try (var search = new CodexResearchProvider(binding, new NetworkProxy(home), true);
+             var session = search.open(review)) {
+            assertEquals("blind result", session.execute(control, events::add).text());
+        }
+        var totals = count == 10 ? List.of(1, 10) : List.of(1, 10, 20, 21);
+        assertEquals(totals.stream().map(n -> "独立复核 · 已完成 " + n + " 次网页操作").toList(), events);
     }
 
     @Test void writerCombinesPublicStreamsWithTheFinalSnapshotOnlyOnce() throws Exception {

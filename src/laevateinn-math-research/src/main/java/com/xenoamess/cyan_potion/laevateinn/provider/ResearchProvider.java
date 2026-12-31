@@ -110,7 +110,7 @@ public interface ResearchProvider extends AutoCloseable {
     /** One request only. close must also cancel an in-flight request and tolerate repeat calls. */
     interface Session extends AutoCloseable {
         Result execute(Control control) throws IOException, InterruptedException;
-        /** Optional, ordered public coordinator events. Never emit answer fragments or review material. */
+        /** Ordered public activity. Independent reviews may report counts only, never queries or review material. */
         default Result execute(Control control, Consumer<String> activity) throws IOException, InterruptedException {
             return execute(control);
         }

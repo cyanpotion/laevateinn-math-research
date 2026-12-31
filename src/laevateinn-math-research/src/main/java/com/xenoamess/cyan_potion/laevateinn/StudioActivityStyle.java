@@ -49,7 +49,7 @@ final class StudioActivityStyle {
             case "检索", "检索词", "页内查找" -> Tone.QUERY;
             case "打开网页", "已打开" -> Tone.PAGE;
             case "来源" -> Tone.SOURCE;
-            case "网页工具", "检索工具" -> Tone.SEARCH;
+            case "网页工具", "检索工具", "独立复核" -> Tone.SEARCH;
             case "重新连接" -> Tone.RETRY;
             case "服务", "已发送", "完成" -> Tone.SERVICE;
             case "工作区", "读取附件", "读取提示", "读取失败", "读取范围", "分批读取", "压缩上下文" -> Tone.SERVICE;

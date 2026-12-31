@@ -186,6 +186,33 @@ final class CodexResearchProvider implements ResearchProvider {
         }
     }
 
+    /** Count completed web operations, including repeated opens. No review content reaches the desk. */
+    private static final class ReviewProgress implements ResponseActivity {
+        private final Consumer<String> display;
+        private int completed, reported;
+
+        ReviewProgress(Consumer<String> display) { this.display = display; }
+
+        @Override public boolean stageReply() { return true; }
+        @Override public void accept(String delta) { }
+
+        @Override public void activity(Phase phase) {
+            if (phase != Phase.SEARCHED) return;
+            completed++;
+            if (completed == 1 || completed % 10 == 0) report();
+        }
+
+        void report() {
+            if (reported == completed) return;
+            reported = completed;
+            try {
+                display.accept("独立复核 · 已完成 " + completed + " 次网页操作");
+            } catch (RuntimeException ignored) {
+                // A closed desk must not invalidate a completed review.
+            }
+        }
+    }
+
     private final class Turn implements Session {
         private final Request request;
         private final Scope scope;
@@ -299,13 +326,16 @@ final class CodexResearchProvider implements ResearchProvider {
                 Duration remaining = check(control);
                 var limit = remaining.compareTo(ResearchAgent.UNTIL_COMPLETION) < 0
                         ? remaining : ResearchAgent.UNTIL_COMPLETION;
-                Consumer<String> preview = activity != null && request.stageReply() && !request.independent()
-                        ? new DeskPreview(activity) : ignored -> {};
+                Consumer<String> preview = ignored -> {};
+                if (activity != null && request.stageReply()) {
+                    preview = request.independent() ? new ReviewProgress(activity) : new DeskPreview(activity);
+                }
                 var reply = scope == null
                         ? agent.executeMeteredRound(request.message(), limit, preview, request.tools(),
                                 request.stageReply(), () -> mayContinue(control))
                         : agent.executeCoordinatorTurn(request.id(), request.message(), limit, request.tools(),
                                 () -> beforeSend(control), borrowed, () -> mayContinue(control), preview);
+                if (preview instanceof ReviewProgress review) review.report();
                 var result = new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
                         reply.inputTokens(), reply.outputTokens());
                 if (scope != null) {

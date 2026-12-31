@@ -1042,7 +1042,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             try {
                 if (!control.continuation().getAsBoolean()) throw ResearchPilot.Unavailable.withdrawn();
                 var listener = deskActivity;
-                var result = listener == null || request.independent() || !request.stageReply()
+                var result = listener == null || !request.stageReply()
                         ? opened.session().execute(control)
                         : opened.session().execute(control, event -> {
                             var live = active;
