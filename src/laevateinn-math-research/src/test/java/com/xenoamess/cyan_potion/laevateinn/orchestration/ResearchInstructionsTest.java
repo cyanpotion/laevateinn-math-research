@@ -322,6 +322,10 @@ class ResearchInstructionsTest {
                 assertTrue(local.contains(check.description()), check::description);
             }
             assertTrue(local.contains("只读讨论和即时插话"));
+            assertTrue(local.contains("单独的进度消息（commentary）"));
+            assertTrue(local.contains("不复述每次工具调用"));
+            assertTrue(local.contains("不为汇报额外发起请求"));
+            assertTrue(round.independent().stream().noneMatch(m -> m.instructions().contains("commentary")));
             if (step == 3) {
                 assertTrue(local.contains(StepReport.Check.TARGET.description()));
                 assertTrue(local.contains(StepReport.Check.EXHAUSTED.description()));

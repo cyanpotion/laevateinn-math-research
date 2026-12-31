@@ -371,7 +371,7 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
     /** Append the caller's live step and role requirements without interpreting their text as a format string. */
     public static String instruction(String dataFormat) {
         return """
-                本轮只返回一个 JSON 对象，不加前言、围栏、注释或尾注。顶层包含以下五个字段，字段不得重复。
+                最终答复只返回一个 JSON 对象，不加前言、围栏、注释或尾注。顶层包含以下五个字段，字段不得重复。
                 status 只能是 COMPLETE（本步任务已完成）、INCOMPLETE（仍有工作）、UNCLEAR（无法判断）、
                 BLOCKED（受阻）或 COLLISION（与既有成果冲突）之一。只报告本轮实际情况。
                 summary 用中文说明实际结论、限制与未完成事项。
