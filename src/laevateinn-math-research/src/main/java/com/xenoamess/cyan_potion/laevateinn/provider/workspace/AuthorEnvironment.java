@@ -56,7 +56,17 @@ final class AuthorEnvironment {
             if (bin.indexOf(File.pathSeparatorChar) >= 0) throw new IOException("无法将 Lean 目录加入命令搜索路径。");
             env.put("PATH", bin + File.pathSeparator + env.get("PATH"));
         }
-        String temp = temporaryDirectory(root.toAbsolutePath().normalize()).toString();
+        Path workspace = root.toAbsolutePath().normalize();
+        String temp = temporaryDirectory(workspace).toString();
+        // Git consults ceilings only when ascending. Using the workspace itself would still let
+        // commands started at its root discover the paper's .git. Leave explicit Git targets alone.
+        if (workspace.getParent() != null) {
+            String ceiling = workspace.getParent().toRealPath().toString();
+            if (ceiling.indexOf(File.pathSeparatorChar) >= 0) {
+                throw new IOException("工作目录的上级路径含有 Git 路径分隔符，无法隔离论文仓库。");
+            }
+            env.put("GIT_CEILING_DIRECTORIES", ceiling);
+        }
         env.put("TEMP", temp);
         env.put("TMP", temp);
         env.put("TMPDIR", temp);

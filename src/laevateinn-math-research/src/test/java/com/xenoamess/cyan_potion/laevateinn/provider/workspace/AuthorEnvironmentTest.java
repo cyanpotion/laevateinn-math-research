@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -20,6 +21,61 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AuthorEnvironmentTest {
     private static final boolean WINDOWS = File.separatorChar == '\\';
+
+    @Test void gitStopsBelowThePaperButFindsIndependentWorkTrees(@TempDir Path home) throws Exception {
+        Path paper = new PaperStore(home.resolve("论文 集合")).create("example", "独立工程").directory();
+        Path root = Files.createDirectories(paper.resolve("private/workspace"));
+        Path project = Files.createDirectory(root.resolve("project"));
+        Path src = Files.createDirectory(project.resolve("src"));
+        Files.writeString(src.resolve("note.txt"), "project notes\n");
+        Path index = paper.resolve(".git/index");
+        byte[] before = Files.readAllBytes(index);
+        var env = AuthorEnvironment.build(root, null);
+        assertFalse(env.containsKey("GIT_DIR"));
+        // Establish that these are ordinary subdirectories of a discoverable repository.
+        var unguarded = new java.util.HashMap<>(env);
+        unguarded.remove("GIT_CEILING_DIRECTORIES");
+        assertEquals(paper, Path.of(git(src, unguarded, true, "rev-parse", "--show-toplevel")).toRealPath());
+        for (Path dir : List.of(root, src)) {
+            git(dir, env, false, "rev-parse", "--show-toplevel");
+            git(dir, env, false, "status", "--porcelain");
+            git(dir, env, false, "add", "--", ".");
+        }
+        assertEquals(paper, Path.of(git(root, env, true, "-C", paper.toString(), "rev-parse",
+                "--show-toplevel")).toRealPath());
+
+        git(project, env, true, "init", "--quiet", "--template=", "--initial-branch=master");
+        assertEquals(project, Path.of(git(src, env, true, "rev-parse", "--show-toplevel")).toRealPath());
+        git(src, env, true, "add", "--", "note.txt");
+        assertEquals("src/note.txt", git(project, env, true, "ls-files"));
+        git(root, env, true, "init", "--quiet", "--template=", "--initial-branch=master");
+        assertEquals(root, Path.of(git(root.resolve(".author-tmp"), env, true,
+                "rev-parse", "--show-toplevel")).toRealPath());
+        assertArrayEquals(before, Files.readAllBytes(index));
+    }
+
+    private static String git(Path cwd, Map<String, String> env, boolean success, String... args) throws Exception {
+        var command = new java.util.ArrayList<>(List.of("git"));
+        command.addAll(List.of(args));
+        var builder = new ProcessBuilder(command).directory(cwd.toFile()).redirectErrorStream(true);
+        var child = builder.environment();
+        child.clear();
+        child.putAll(env);
+        child.put("GIT_CONFIG_GLOBAL", "/dev/null");
+        child.put("GIT_CONFIG_NOSYSTEM", "1");
+        child.put("GIT_OPTIONAL_LOCKS", "0");
+        child.put("GIT_ALLOW_PROTOCOL", "");
+        var process = builder.start();
+        try {
+            process.getOutputStream().close();
+            assertTrue(process.waitFor(30, TimeUnit.SECONDS), command::toString);
+            String result = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(success, process.exitValue() == 0, () -> command + " " + result);
+            return result.strip();
+        } finally {
+            if (process.isAlive()) process.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+        }
+    }
 
     @Test void proxyAndScratchDirectoryBelongToThisCommandAndPaper(@TempDir Path home) throws IOException {
         Path first = Files.createDirectory(home.resolve("first paper"));
@@ -87,6 +143,7 @@ class AuthorEnvironmentTest {
                 "TEMP", "TMP", "TMPDIR")) host.put(name, root.toString());
         if (pathKey != null) host.put(pathKey, tool(root.resolve("host tools"), "host").toString());
         for (String name : List.of("CODEX_HOME", "ACCESS_TOKEN", "OPENAI_API_KEY", "GIT_ASKPASS",
+                "GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES",
                 "SSH_AUTH_SOCK", "PYTHONPATH", "HTTP_PROXY", "https_proxy", "NO_PROXY", "ALL_PROXY",
                 "LEAN_SYSROOT", "UNRELATED_VALUE")) host.put(name, "synthetic-private");
         var process = builder.redirectErrorStream(true).start();
