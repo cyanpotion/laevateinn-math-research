@@ -802,7 +802,9 @@ public final class ResearchPilot implements AutoCloseable {
 
     /** Only a locally classified decision may resume when the player responds on the desk. */
     public static boolean awaitingChoice(ResearchRun run) {
-        if (run == null || run.status() != ResearchRun.Status.BLOCKED || run.history().isEmpty()) return false;
+        if (run == null) return false;
+        if (run.awaitingReferenceChoice()) return true;
+        if (run.status() != ResearchRun.Status.BLOCKED || run.history().isEmpty()) return false;
         var event = run.history().getLast();
         return event.action() == ResearchRun.Action.BLOCK && event.report() != null
                 && event.report().localGaps().contains(PLAYER_CHOICE);
@@ -1193,7 +1195,9 @@ public final class ResearchPilot implements AutoCloseable {
                         accepted = true;
                         check(ctx, round, grant, policies);
                         ctx.ensureCurrent();
-                        return Result.missingReviewSource(StepReport.missingReviewSource(ctx.revision()));
+                        var missing = StepReport.missingReviewSource(ctx.revision());
+                        if (run.step() == 6 && !scorecard) return Result.reply(referenceSources(run, missing));
+                        return Result.missingReviewSource(missing);
                     }
                     sending = false;
                     accepted = true;
@@ -1349,7 +1353,9 @@ public final class ResearchPilot implements AutoCloseable {
                             + " 沿用草稿中的研究进度，先重新搜索并打开相关公开原文。"
                             + "请核对每项结论与原文的对应关系，订正后再交付。草稿中的链接不能作为本次检索凭据。");
                 }
-                return retry(ctx, issue);
+                if (run.step() != 6) return retry(ctx, issue);
+                ctx.ensureCurrent();
+                return Result.reply(referenceSources(run, StepReport.localRetry(ctx.revision(), issue)));
             } finally {
                 grant.coordinator = null;
             }
@@ -1656,6 +1662,10 @@ public final class ResearchPilot implements AutoCloseable {
                     .filter(receipt -> receipt.check() == StepReport.Check.COMMIT).toList();
             var report = new StepReport(evidence.revision(), parsed.summary(), meaning, parsed.quote(),
                     gaps, receipts, gaps.size() - modelGaps);
+            if (stage instanceof ReferenceStage && !absentSources.isEmpty() && !evidence.requiresPlayer()
+                    && !evidence.gaps().isEmpty() && evidence.gaps().stream().allMatch(ReferenceStageSources::automatic)) {
+                report = referenceSources(run, report);
+            }
             if (response.answer().coordinatorApproved() && gaps.isEmpty() && meaning == StepReport.Meaning.COMPLETE
                     && receipts.stream().map(StepReport.Receipt::check).toList().containsAll(StepReport.required(run.step()))) {
                 report = report.withCoordinatorDecision(run.step(), request,
@@ -1733,6 +1743,66 @@ public final class ResearchPilot implements AutoCloseable {
     private static final String MISSING_RESEARCH_SOURCE =
             "上轮缺少可核对的查询或网页来源，未采纳结果。请保留原研究目标，补查后重新交付本步。";
     private static final String MISSING_CITATION_SOURCE = "引用核验缺少可核对的网页来源，未采纳本轮答复。请重新检索并核对公开原文。";
+    private static final String UNSOURCED = ResearchRun.REFERENCE_CHOICE + "同版连续 3 次未取得可核对的原文。";
+    private static final String STILL_UNSOURCED = ResearchRun.REFERENCE_CHOICE + "再试 1 次仍未取得可核对的原文。";
+
+    // Count only consecutive local source failures on frozen inputs. A successful registration
+    // changes the set of missing works even when the manuscript itself has not changed.
+    private static StepReport referenceSources(ResearchRun run, StepReport report) {
+        var current = run.pending();
+        var missing = missingWorks(report);
+        int failures = 1;
+        boolean manual = false;
+        for (var event : run.history().reversed()) {
+            if (event.step() != 6) break;
+            if (ResearchRun.retriedReferences(event)) {
+                if (failures != 1 || !current.revision().equals(event.referenceChoiceRevision())) break;
+                manual = true;
+                continue;
+            }
+            switch (event.action()) {
+                case DISPATCH, EXTEND, PAUSE, STOP, RESUME -> { continue; }
+                default -> { }
+            }
+            var attempt = event.attempt();
+            if (attempt == null || attempt.calls() == null
+                    || !current.revision().equals(attempt.revision()) || !current.rulesVersion().equals(attempt.rulesVersion())
+                    || current.instructionCount() != attempt.instructionCount() || event.report() == null
+                    || !current.revision().equals(event.report().revision())) break;
+            if (manual) {
+                if (event.action() != ResearchRun.Action.BLOCK) break;
+                var previous = missingWorks(event.report());
+                if (!previous.isEmpty() && !missing.isEmpty() && !previous.equals(missing)) break;
+                return sourceBlock(report, STILL_UNSOURCED);
+            }
+            if (event.action() != ResearchRun.Action.RETRY) break;
+            if (!missingSourceRetry(event, current.revision())) {
+                if (!ReferenceStageArchive.recorded(event) || event.report().receipts().size() != 1) break;
+                var previous = missingWorks(event.report());
+                if (previous.isEmpty() || !missing.isEmpty() && !previous.equals(missing)) break;
+                missing = previous;
+            }
+            if (++failures == 3) return sourceBlock(report, UNSOURCED);
+        }
+        return report;
+    }
+
+    private static Set<String> missingWorks(StepReport report) {
+        var works = new java.util.HashSet<String>();
+        for (String gap : report.localGaps()) {
+            if (AUTO_RETRY.equals(gap) || gap.startsWith(ResearchRun.REFERENCE_CHOICE)) continue;
+            if (!ReferenceStageSources.automatic(gap)) return Set.of();
+            works.addAll(List.of(gap.substring(0, gap.indexOf(' ')).split("、")));
+        }
+        return works;
+    }
+
+    private static StepReport sourceBlock(StepReport report, String reason) {
+        var gaps = new ArrayList<>(report.unresolved());
+        gaps.add(reason);
+        return new StepReport(report.revision(), report.reply(), StepReport.Meaning.BLOCKED, report.quote(),
+                gaps, report.receipts(), report.localGapCount() + 1);
+    }
 
     // A completed search without usable sources leaves an evidence gap. Uncertain deliveries,
     // interrupted searches and budget refusals must not trigger another paid review.
@@ -1804,10 +1874,17 @@ public final class ResearchPilot implements AutoCloseable {
 
     /** Only a locally generated report with no adopted reply or receipt can keep a prior seal. */
     static boolean missingSourceRetry(ResearchRun.Event event, String revision) {
-        return event.action() == ResearchRun.Action.RETRY && event.attempt() != null
-                && event.attempt().calls() != null && event.attempt().revision().equals(revision)
-                && (StepReport.missingReviewSource(revision).equals(event.report())
-                    || StepReport.localRetry(revision, MISSING_CITATION_SOURCE).equals(event.report()));
+        if (event.attempt() == null || event.attempt().calls() == null || !event.attempt().revision().equals(revision)
+                || event.report() == null) return false;
+        var original = StepReport.missingReviewSource(revision);
+        if (!original.reply().equals(event.report().reply())) {
+            if (!MISSING_CITATION_SOURCE.equals(event.report().reply())) return false;
+            original = StepReport.localRetry(revision, MISSING_CITATION_SOURCE);
+        }
+        if (event.action() == ResearchRun.Action.RETRY) return original.equals(event.report());
+        return event.step() == 6 && event.action() == ResearchRun.Action.BLOCK
+                && (sourceBlock(original, UNSOURCED).equals(event.report())
+                    || sourceBlock(original, STILL_UNSOURCED).equals(event.report()));
     }
 
     @Override public synchronized void close() {
