@@ -37,6 +37,7 @@ public final class ReadingPassages {
     private final List<List<Passage>> pages;
     private final List<Passage> passages;
     private final List<Integer> unreadablePages;
+    private final List<Integer> ocrUnavailablePages;
     private final long characters;
 
     /** Both the PDF page and the part within that page start at one. */
@@ -67,7 +68,7 @@ public final class ReadingPassages {
         }
     }
 
-    private ReadingPassages(List<Slice> slices, int[] sizes) {
+    private ReadingPassages(List<Slice> slices, int[] sizes, List<Integer> ocrUnavailablePages) {
         passages = Collections.unmodifiableList(new Parts(slices));
         var byPage = new ArrayList<List<Passage>>(sizes.length);
         int offset = 0;
@@ -77,6 +78,7 @@ public final class ReadingPassages {
         }
         pages = List.copyOf(byPage);
         unreadablePages = IntStream.rangeClosed(1, pages.size()).filter(i -> page(i).isEmpty()).boxed().toList();
+        this.ocrUnavailablePages = List.copyOf(ocrUnavailablePages);
         characters = slices.stream().mapToLong(s -> s.end - s.start).sum();
     }
 
@@ -84,27 +86,29 @@ public final class ReadingPassages {
     public List<Passage> passages() { return passages; }
     public List<Passage> page(int oneBasedPage) { return pages.get(oneBasedPage - 1); }
     public List<Integer> unreadablePages() { return unreadablePages; }
+    /** Subset of unreadable pages where local OCR was requested but unavailable. */
+    public List<Integer> ocrUnavailablePages() { return ocrUnavailablePages; }
     public long characters() { return characters; }
 
     /** Strict text layer only. In particular, anonymous submission checks must never rely on OCR. */
     public static ReadingPassages extract(byte[] pdf) throws IOException {
-        return extract(pdf, false);
+        return extract(pdf, null);
     }
 
     /** Local reading aid. A non-null scan position marks unverified OCR text for comparison with the PDF. */
     public static ReadingPassages companion(byte[] pdf) throws IOException {
-        return extract(pdf, true);
+        return extract(pdf, new LocalPageOcr());
     }
 
-    private static ReadingPassages extract(byte[] pdf, boolean companion) throws IOException {
-        checkCancelled();
-        try (var ocr = companion ? new LocalPageOcr() : null) {
+    static ReadingPassages extract(byte[] pdf, LocalPageOcr ocr) throws IOException {
+        try (ocr) {
+            checkCancelled();
             return PaperPdf.readBook(pdf, document -> {
                 checkCancelled();
                 var reader = new Pages(document, ocr);
                 reader.writeText(document, reader.text);
                 checkCancelled();
-                return new ReadingPassages(reader.slices, reader.sizes);
+                return new ReadingPassages(reader.slices, reader.sizes, reader.ocrUnavailablePages);
             });
         } catch (IOException malformed) {
             checkCancelled();
@@ -166,6 +170,7 @@ public final class ReadingPassages {
 
     private static final class Pages extends PDFTextStripper {
         private final List<Slice> slices = new ArrayList<>();
+        private final List<Integer> ocrUnavailablePages = new ArrayList<>();
         private final PDDocument snapshot;
         private final LocalPageOcr ocr;
         private final int[] sizes;
@@ -249,6 +254,7 @@ public final class ReadingPassages {
                 index(number, value, slices, List.of());
             } else if (ocr != null && page.hasContents()) {
                 var lines = ocr.recognize(snapshot, number);
+                if (ocr.unavailable()) ocrUnavailablePages.add(number);
                 String recognized = lines.stream().map(LocalPageOcr.Line::text).collect(Collectors.joining("\n"));
                 if (SourcePages.hasContent(SourcePages.normalize(recognized))
                         && recognized.codePoints().noneMatch(Pages::unreliable))

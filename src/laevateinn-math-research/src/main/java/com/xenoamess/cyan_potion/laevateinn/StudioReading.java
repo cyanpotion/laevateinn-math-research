@@ -91,7 +91,7 @@ final class StudioReading {
                         Stamp.read(visit.paper.directory().resolve("paper.json")));
                 var doc = ReadingPassages.companion(visit.verifiedPdf());
                 if (doc.passages().isEmpty()) return () -> {
-                    if (visit.current(s)) s.message = "本版没有可辨认的文字，请查看原页。";
+                    if (visit.current(s)) s.message = missingText(doc, visit.start + 1, true);
                 };
                 var archive = StudioReadingArchive.open(s.profile, collection, visit.paper.id(), visit.edition, digest);
                 book = new StudioReading(visit, files, doc, archive);
@@ -106,11 +106,25 @@ final class StudioReading {
                 if (!visit.current(s) || s.reading != null) return;
                 s.reading = book;
                 s.message = book.document.page(visit.start + 1).isEmpty()
-                        ? "当前页没有可辨认的文字，已定位到可读段落。"
+                        ? missingText(book.document, visit.start + 1, true)
+                        : !book.document.ocrUnavailablePages().isEmpty() ? "本机文字识别不可用，已跳过 "
+                                + book.document.ocrUnavailablePages().size() + " 页。请对照 PDF 原页。尚未发送。"
                         : book.current().scan() != null ? "本机识别仅供伴读，请点「返回原页」核对公式。尚未发送。"
                         : "左右键换段，上下键翻阅。只有确认后才会发送选中的原文。";
             };
         });
+    }
+
+    static String missingText(ReadingPassages doc, int page, boolean opening) {
+        var unavailable = doc.ocrUnavailablePages();
+        if (doc.passages().isEmpty()) return unavailable.isEmpty()
+                ? "本版没有可辨认的文字，请查看原页。"
+                : "本版没有可用文字层，本机文字识别不可用。请查看原页。";
+        if (unavailable.contains(page)) return opening
+                ? "本机文字识别不可用，已跳过当前页并定位到可读段落。"
+                : "本机文字识别不可用，请回原 PDF 查看本页。";
+        return opening ? "当前页没有可辨认的文字，已定位到可读段落。"
+                : "本页文字无法可靠提取，请回原 PDF 查看。";
     }
 
     private void checkFiles() throws StudioConsent.Unavailable {
@@ -184,7 +198,7 @@ final class StudioReading {
                     number = 0;
                 }
                 if (number < 1 || number > document.pageCount()) s.message = "请输入有效的 PDF 页码。";
-                else if (document.page(number).isEmpty()) s.message = "本页文字无法可靠提取，请回原 PDF 查看。";
+                else if (document.page(number).isEmpty()) s.message = missingText(document, number, false);
                 else select(first[number], mode);
             });
             case "reading_edit" -> edit(s);
@@ -300,6 +314,7 @@ final class StudioReading {
         String notice = "请确认有权发送以下文字。仅请求中文翻译及讲解，不发送手改译文、批注或 PDF。"
                 + "请核对排版、公式及可能的署名。中途停止会保留已保存的段落。\n"
                 + (excluded == 0 ? "" : "已排除 " + excluded + " 段可能含私人信息的文字。\n")
+                + (document.ocrUnavailablePages().isEmpty() ? "" : "本机文字识别不可用的页码 " + document.ocrUnavailablePages() + "\n")
                 + (document.unreadablePages().isEmpty() ? "" : "未提取文字的页码 " + document.unreadablePages() + "\n");
         String payload = notice + "\n" + material;
         var batch = List.copyOf(pending);

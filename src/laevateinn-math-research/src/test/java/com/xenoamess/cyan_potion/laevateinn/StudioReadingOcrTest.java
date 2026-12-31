@@ -5,10 +5,16 @@ import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.sources.LocalPageOcrTest;
 import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -18,6 +24,33 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 final class StudioReadingOcrTest {
+    @Test void unavailableRecognitionAndEmptyPagesHaveDifferentNotices() throws Exception {
+        var pdf = LocalPageOcrTest.book(null, "Scanned image");
+        var scan = LocalPageOcrTest.withoutRecognizer(pdf);
+        assertTrue(StudioReading.missingText(scan, 1, true).contains("本机文字识别不可用"));
+        var blank = ReadingPassages.companion(LocalPageOcrTest.book((String) null));
+        assertTrue(StudioReading.missingText(blank, 1, true).contains("本版没有可辨认的文字"));
+        try (var document = Loader.loadPDF(pdf)) {
+            var sheet = new PDPage();
+            document.addPage(sheet);
+            try (var text = new PDPageContentStream(document, sheet)) {
+                text.beginText();
+                text.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                text.newLineAtOffset(72, 720);
+                text.showText("Visible text");
+                text.endText();
+            }
+            var bytes = new ByteArrayOutputStream();
+            document.save(bytes);
+            var mixed = LocalPageOcrTest.withoutRecognizer(bytes.toByteArray());
+            assertEquals(List.of(2), mixed.ocrUnavailablePages());
+            assertEquals("Visible text", mixed.page(3).getFirst().text());
+            assertFalse(StudioReading.missingText(mixed, 1, true).contains("不可用"));
+            assertTrue(StudioReading.missingText(mixed, 2, true).contains("已跳过当前页"));
+            assertTrue(StudioReading.missingText(mixed, 2, false).contains("本机文字识别不可用"));
+        }
+    }
+
     @Test @Timeout(60)
     void previewKeepsPagePixelsLocalAndReturnsToTheRecognizedRows(@TempDir Path home) throws Exception {
         var bytes = LocalPageOcrTest.book(null, "There are two paths. x + y = 23.");

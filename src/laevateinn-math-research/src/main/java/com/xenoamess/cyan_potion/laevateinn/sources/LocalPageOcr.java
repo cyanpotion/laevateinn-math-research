@@ -92,6 +92,9 @@ final class LocalPageOcr implements AutoCloseable {
     private DataInputStream receive;
     private boolean disabled;
 
+    /** Check after a recognition attempt, before close. A successful empty reply keeps the worker. */
+    boolean unavailable() { return disabled && worker == null; }
+
     private boolean start() throws IOException {
         if (worker != null) return true;
         if (disabled) return false;
