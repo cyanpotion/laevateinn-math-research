@@ -3,12 +3,14 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -19,6 +21,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(60)
@@ -63,6 +66,84 @@ class StudioDrawPreparationTest {
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md","analysis/review_topics.py"]}}
                 """);
+    }
+
+    private enum Check { MATCH, WRONG_PAGE, STOPPED, SINGLE_REQUEST }
+
+    @ParameterizedTest @EnumSource(Check.class)
+    void checksOnlyTheUnverifiedQuestionAndKeepsTheReviewedOne(Check check) throws Exception {
+        drawRules();
+        var profile = home.resolve("player");
+        var ids = new CopyOnWriteArrayList<String>();
+        var prompts = new CopyOnWriteArrayList<String>();
+        String known = "https://example.org/cube";
+        String missing = "https://example.org/cycles";
+        try (var room = open(profile)) {
+            room.accounts.refresh.close();
+            var owner = room.advisor.addAccount("合成账号");
+            room.advisor.login(owner);
+            room.advisor.selectAccount(owner);
+            var approved = room.advisor.profiles().getFirst();
+            catalog.createContext("/v1/responses", exchange -> {
+                try (exchange) {
+                    ids.add(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
+                    prompts.add(JSON.readTree(exchange.getRequestBody()).at("/input/0/content").asText());
+                    boolean first = ids.size() == 1;
+                    var answer = JSON.createObjectNode().put("cutoff", "2026-01-01");
+                    var candidates = answer.putArray("candidates");
+                    var row = JSON.createObjectNode().put("title", "Cube").put("question", "How many cube edges?")
+                            .put("field", "图论").put("source", known).put("overlap", "clear")
+                            .put("evidence", "第 2 页给出立方图定义。").put("localDecision", true)
+                            .put("confidence", "中").put("condition", "核对边界").put("reason", "核对后作");
+                    for (int i = 0; i < 8; i++) row.withArray("points").add(4);
+                    if (first) candidates.add(row.deepCopy());
+                    row.put("title", "Cycles").put("question", "How many even cycles?").put("source", missing);
+                    if (first) {
+                        row.put("overlap", "search_failed").put("evidence", "未读到原文");
+                        var points = row.putArray("points");
+                        for (int i = 0; i < 8; i++) points.addNull();
+                    } else row.put("evidence", "核对第 4 页的偶圈定义和例子。");
+                    candidates.add(row);
+                    var event = JSON.createObjectNode().put("type", "response.completed");
+                    var response = event.putObject("response").put("status", "completed").put("id", "resp_" + ids.size());
+                    response.putObject("usage").put("input_tokens", 5).put("output_tokens", 3).put("total_tokens", 8);
+                    var output = response.putArray("output");
+                    output.addObject().put("type", "web_search_call").put("status", "completed")
+                            .putObject("action").put("type", "search").put("query", "cycles");
+                    output.addObject().put("type", "web_search_call").put("status", "completed")
+                            .putObject("action").put("type", "open_page").put("url",
+                                    first || check == Check.WRONG_PAGE ? known : missing);
+                    output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
+                            .putArray("content").addObject().put("type", "output_text").put("text", answer.toString());
+                    var bytes = ("data: " + event + "\n\n").getBytes(UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                }
+            });
+            var draw = StudioDraw.prepare(room, profile, 10, "图论",
+                    check == Check.SINGLE_REQUEST ? 1 : TopicDraw.RETRY_FAILED_TOPICS);
+            var result = draw.run(draw.preview(), progress -> {
+                if (check == Check.STOPPED && progress.contains("补查原题"))
+                    assertDoesNotThrow(() -> SyntheticAccounts.open(profile).markUsageLimited(owner));
+            });
+            assertEquals(2, result.batch().registered(), result::message);
+            assertEquals("Cube", result.batch().cards().getFirst().title());
+            assertEquals(check == Check.MATCH ? 2 : 1, result.batch().cards().size(), result::message);
+            assertEquals(check == Check.MATCH ? 0 : 1, result.batch().failedSearchCount());
+            assertEquals(check == Check.STOPPED, room.advisor.usageLimited());
+            assertEquals(check == Check.STOPPED || check == Check.SINGLE_REQUEST ? 1 : 2, ids.size());
+            assertEquals(ids.getFirst(), result.batch().id());
+            assertEquals(Integer.toString(ids.size() * 8), room.accounts.chatUsage.card(approved));
+            assertEquals(List.of(result.batch()), room.notebook.topics().batches());
+            if (ids.size() == 2) {
+                assertNotEquals(ids.getFirst(), ids.getLast());
+                assertTrue(prompts.getLast().contains(ids.getLast()));
+                assertTrue(prompts.getLast().contains("How many even cycles?"));
+                assertFalse(prompts.getLast().contains("How many cube edges?"));
+            }
+            assertThrows(IOException.class, () -> draw.run(draw.preview(), ignored -> fail()));
+        }
     }
 
     @ParameterizedTest
@@ -225,14 +306,16 @@ class StudioDrawPreparationTest {
             Files.writeString(legacy, "选用==主方案\n方案==主方案\n图论=3\n概率论=2\n方案==备用\n代数");
             var before = room.notebook.topics().inventory();
             var draw = StudioDraw.prepare(room, profile, 10, "随机树", 2);
-            assertTrue(draw.description().startsWith("仅发起 1 轮检索，不自动补抽"));
+            assertTrue(draw.description().startsWith("整批检索一次，每题仅补查一次，不补抽"));
+            assertTrue(draw.description().contains("共至多 2 次"));
             assertTrue(draw.description().contains("同一批、同一模型最多自动接续 5 次"));
             assertTrue(draw.description().contains("临时 HTTP 5xx 时可另重试 4 次"));
             assertTrue(draw.description().contains("可能额外消耗额度"));
             assertFalse(draw.description().contains("Codex"));
             String preview = draw.preview();
             assertFalse(preview.contains("自动接续"));
-            assertTrue(preview.contains("目标 10 张，仅发起 1 次检索"));
+            assertTrue(preview.contains("目标 10 张，先检索整批，仅补查失败的原题"));
+            assertTrue(preview.contains("含首轮最多 2 次请求"));
             assertTrue(preview.contains("可能多于或少于目标"));
             assertFalse(preview.contains("最多再检索"));
             assertTrue(preview.contains("随机树"));

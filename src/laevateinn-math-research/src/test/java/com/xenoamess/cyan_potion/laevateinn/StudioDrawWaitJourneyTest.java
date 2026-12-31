@@ -44,7 +44,7 @@ final class StudioDrawWaitJourneyTest {
     private static final String FOCUS = "随机路径的顶点个数";
     private static final String SOURCE = "https://example.invalid/paths";
     private enum Ending {
-        COMPLETE, OPENED_SOURCE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, UNKNOWN_FAILURE,
+        COMPLETE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, UNKNOWN_FAILURE,
         STATUSLESS_NOTICE, NOTICE_THEN_COMPLETE, ERROR_WITH_STATUS, RATE_LIMIT, CONFLICT
     }
     private enum Stream { NORMAL, TRUNCATED, INTERRUPTED_CALL }
@@ -197,14 +197,14 @@ final class StudioDrawWaitJourneyTest {
                     event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta").put("delta", "!"));
                     return;
                 }
-                case COMPLETE, OPENED_SOURCE -> { }
+                case COMPLETE -> { }
             }
             var done = JSON.createObjectNode().put("type", "response.completed");
             var output = done.putObject("response").put("status", "completed").putArray("output");
             if (draw) output.addObject().put("type", "web_search_call").put("status", "completed")
                     .putObject("action").put("type", "search").putArray("sources")
                     .addObject().put("type", "url").put("url", SOURCE);
-            if (ending == Ending.OPENED_SOURCE) output.addObject().put("type", "web_search_call").put("status", "completed")
+            if (draw) output.addObject().put("type", "web_search_call").put("status", "completed")
                     .putObject("action").put("type", "open_page").put("url", SOURCE);
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                     .putArray("content").addObject().put("type", "output_text").put("text", text);
@@ -601,7 +601,7 @@ final class StudioDrawWaitJourneyTest {
         click("draw_background");
         reply.first.complete(null);
         reply.second.complete(null);
-        finish(reply, Ending.OPENED_SOURCE);
+        finish(reply, Ending.COMPLETE);
         assertTrue(room.drawStatus().contains("原题复核完成"), room::drawStatus);
         click("draw_view");
         room.execute("press", JSON.createObjectNode().put("id", "reveal_skip"));

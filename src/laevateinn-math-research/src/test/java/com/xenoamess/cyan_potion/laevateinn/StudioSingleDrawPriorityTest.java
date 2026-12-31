@@ -74,6 +74,8 @@ final class StudioSingleDrawPriorityTest {
             output.addObject().put("type", "web_search_call").put("status", "completed")
                     .putObject("action").put("type", "search").putArray("sources")
                     .addObject().put("type", "url").put("url", SOURCE);
+            output.addObject().put("type", "web_search_call").put("status", "completed")
+                    .putObject("action").put("type", "open_page").put("url", SOURCE);
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                     .putArray("content").addObject().put("type", "output_text").put("text", ANSWER);
             exchange.getResponseBody().write(("data: " + done + "\n\n").getBytes(UTF_8));

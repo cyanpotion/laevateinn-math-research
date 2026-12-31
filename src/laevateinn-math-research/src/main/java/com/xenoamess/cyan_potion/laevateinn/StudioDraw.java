@@ -266,11 +266,11 @@ final class StudioDraw {
     private final boolean codex, recheck;
     private final String previous;
 
-    private final StudioDrawRequest trace;
+    private final StudioDrawSearch search;
 
-    private StudioDraw(TopicDraw draw, Advisor.Choice model, boolean codex, StudioDrawRequest trace,
+    private StudioDraw(TopicDraw draw, Advisor.Choice model, boolean codex, StudioDrawSearch search,
                        String previous, boolean recheck) {
-        this.trace = trace;
+        this.search = search;
         this.draw = draw;
         this.model = model;
         this.codex = codex;
@@ -309,22 +309,33 @@ final class StudioDraw {
         if (codex && !room.codex.installed()) {
             throw new StudioConsent.Unavailable("抽卡需要随游戏提供的 Codex。请在「研究设置」点「检查 Codex」，若文件缺失请重新解压完整发行包。");
         }
-        BooleanSupplier authorized = () -> approved.current() && room.execution.codex(feature) == codex
+        var route = room.network.setting();
+        BooleanSupplier current = () -> approved.current() && room.execution.codex(feature) == codex
                 && (codex ? room.codex.installed() : room.execution.debugEnabled())
-                && models.valid(room) && usageAvailable(advisor)
-                && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
+                && route.equals(room.network.setting()) && room.notebook == notebook && collection.equals(room.collection)
+                && advisor.profiles().stream().anyMatch(account -> account.selected()
                 && owner.equals(account.id()) && account.identity().orElse(null) == identity);
-        var trace = new StudioDrawRequest(profile, output, codex, n, authorized);
-        TopicDraw.PinnedSearch search = codex
-                ? new StudioCodexDraw(advisor, room.network, authorized, trace, () ->
-                        advisor.codex(owner, room.codex.verified(), profile.resolve("codex-draw"),
-                                trace.clientRequestId(), choice, true))
-                : (request, digest) -> advisor.draw(owner, request, trace, choice, digest);
+        BooleanSupplier authorized = () -> current.getAsBoolean() && usageAvailable(advisor) && models.valid(room);
+        BooleanSupplier stoppedForUsage = () -> {
+            try {
+                return current.getAsBoolean() && advisor.usageLimited()
+                        && advisor.selectedGrantRevision() == models.grantRevision() + 1;
+            } catch (Advisor.Notice unavailable) {
+                return false;
+            }
+        };
+        var search = new StudioDrawSearch(n, pending == null ? attempts : 1, authorized, stoppedForUsage,
+                count -> new StudioDrawRequest(profile, output, codex, count, authorized),
+                usage -> room.accounts.chatUsage.drawCompleted(selected, advisor::profiles,
+                        usage.inputTokens(), usage.outputTokens()),
+                (trace, request, digest) -> codex
+                        ? new StudioCodexDraw(advisor, room.network, authorized, trace, () ->
+                                advisor.codex(owner, room.codex.verified(), profile.resolve("codex-draw"),
+                                        trace.clientRequestId(), choice, true)).draw(request, digest)
+                        : advisor.draw(owner, request, trace, choice, digest));
         var plan = new TopicDraw(notebook.topics(), owner, collection, n, focus, Map.of(),
-                notebook.topicShelf(), authorized, search, attempts, pending,
-                () -> new TopicDraw.Sources(trace.searchSources(), trace.searchReferences()));
-        trace.bind(plan.requestId(), usage -> room.accounts.chatUsage.drawCompleted(selected, advisor::profiles,
-                usage.inputTokens(), usage.outputTokens()));
+                notebook.topicShelf(), search::authorized, search, attempts, pending, search::sources);
+        search.bind(plan.requestId());
         boolean recheck = pending != null;
         if (output instanceof Output panel) {
             panel.bind(plan.requestId(), codex);
@@ -334,7 +345,7 @@ final class StudioDraw {
         String previous = plan.unfinishedRequest()
                 .map(id -> (recheck ? "\n上次复核原题未完成。" : "\n上次同条件抽题未完成。") + StudioDrawRequest.previous(profile, id, n)
                         + "。确认后会发起新请求。\n本次通道").orElse("");
-        return new StudioDraw(plan, choice, codex, trace, previous, recheck);
+        return new StudioDraw(plan, choice, codex, search, previous, recheck);
     }
 
     // Another window can pause this account after the preview.
@@ -350,7 +361,9 @@ final class StudioDraw {
         String route = codex ? "原版 Codex · 必须检索并逐一打开公开网页"
                 : "Responses 直连 · 必须进行网页检索。断流或可恢复的失败后，同一批、同一模型最多自动接续 5 次。每次发送遇到临时 HTTP 5xx 时可另重试 4 次，可能额外消耗额度。"
                 + "接续时会带上本轮已收到的公开草稿和网页线索";
-        String scope = recheck ? "只复核原题，发起 1 轮检索" : "仅发起 1 轮检索，不自动补抽";
+        String scope = recheck ? "只复核原题，发起 1 轮检索" : allowance() == 1 ? "仅发起 1 轮检索，不自动补抽"
+                : "整批检索一次，每题仅补查一次，不补抽" + (allowance() > 0 ? "，共至多 " + allowance() + " 次" : "")
+                        + "。补查另计用量";
         return scope + previous + " · " + route + " · " + model.slug() + " · " + model.effort()
                 + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
     }
@@ -360,6 +373,7 @@ final class StudioDraw {
     String preview() { return draw.preview(); }
 
     TopicDraw.Result run(String approved, Consumer<String> progress) throws IOException {
+        var trace = search.initial;
         TopicDraw.Result result = null;
         String terminal;
         try {
@@ -373,7 +387,7 @@ final class StudioDraw {
             message = (recheck ? "" : "本次没有完整审核记录。") + terminal + "。本轮未确认，"
                     + (reconnects == 0 ? "未自动重发。" : "已尝试自动接续 " + reconnects + " 次，未补抽。");
         }
-        if (trace.saveFailed()) {
+        if (search.saveFailed()) {
             message += "服务回执或终止记录未能保存。";
         }
         if (recheck) {

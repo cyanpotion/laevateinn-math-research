@@ -83,13 +83,14 @@ final class StudioSingleDrawJourneyTest {
         try (exchange) {
             calls.add(new Request(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"),
                     JSON.readTree(exchange.getRequestBody())));
-            if (calls.size() != 1 || !"POST".equals(exchange.getRequestMethod())
+            boolean supplement = calls.size() == 2 && answer.contains("\"uncertain\"");
+            if (calls.size() > 1 && !supplement || !"POST".equals(exchange.getRequestMethod())
                     || !exchange.getRequestURI().getPath().equals("/v1/responses")) {
                 exchange.sendResponseHeaders(409, -1);
                 return;
             }
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
-            exchange.getResponseHeaders().set("X-Request-Id", "req_single");
+            exchange.getResponseHeaders().set("X-Request-Id", supplement ? "req_check" : "req_single");
             exchange.sendResponseHeaders(200, 0);
             int split = answer.indexOf("\"question\"");
             first.orTimeout(30, TimeUnit.SECONDS).join();
@@ -100,10 +101,13 @@ final class StudioSingleDrawJourneyTest {
                     .put("delta", answer.substring(split)));
             if (!finish.orTimeout(30, TimeUnit.SECONDS).join()) return;
             var done = JSON.createObjectNode().put("type", "response.completed");
-            var output = done.putObject("response").put("id", "resp_single").put("status", "completed").putArray("output");
+            var output = done.putObject("response").put("id", supplement ? "resp_check" : "resp_single")
+                    .put("status", "completed").putArray("output");
             output.addObject().put("type", "web_search_call").put("status", "completed")
                     .putObject("action").put("type", "search").putArray("sources")
                     .addObject().put("type", "url").put("url", SOURCE);
+            output.addObject().put("type", "web_search_call").put("status", "completed")
+                    .putObject("action").put("type", "open_page").put("url", SOURCE);
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                     .putArray("content").addObject().put("type", "output_text").put("text", answer);
             event(exchange, done);
@@ -169,7 +173,13 @@ final class StudioSingleDrawJourneyTest {
         assertEquals(List.of(batch), room.notebook.topics().batches());
         assertTrue(room.notebook.topics().latestReveal().isEmpty());
         assertFalse(room.canReadDrawTranscript());
-        assertEquals(1, calls.size());
+        assertEquals(2, calls.size());
+        var retry = calls.getLast();
+        assertNotEquals(calls.getFirst().id(), retry.id());
+        assertTrue(retry.body().at("/input/0/content").asText().contains(TITLE));
+        var receipt = ProfileFiles.read(room.profile, "draw-requests", retry.id(), 4096).orElseThrow();
+        assertEquals(List.of(retry.id(), "DIRECT", "1", "req_check", "resp_check", "-1", "", ""),
+                List.of(new String(receipt, UTF_8).split("\t", -1)));
     }
 
     @ParameterizedTest
@@ -277,7 +287,7 @@ final class StudioSingleDrawJourneyTest {
 
     private byte[] drawOnce(boolean background) throws Exception {
         prepareRoom();
-        String preview = StudioDraw.prepare(room, room.profile, 1, FOCUS, 1).preview();
+        String preview = StudioDraw.prepare(room, room.profile, 1, FOCUS, TopicDraw.RETRY_FAILED_TOPICS).preview();
         press("deck_draw");
         click("draw_1");
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
@@ -322,7 +332,7 @@ final class StudioSingleDrawJourneyTest {
         if (background) click("draw_background");
         finish.complete(true);
         await(() -> !room.drawing());
-        assertEquals(1, calls.size());
+        assertEquals(answer.contains("\"uncertain\"") ? 2 : 1, calls.size(), () -> room.message);
         var batches = room.notebook.topics().batches();
         assertEquals(1, batches.size());
         assertEquals(requestId, batches.getFirst().id());

@@ -107,7 +107,10 @@ final class StudioDrawPdfOverlapTest {
             release.orTimeout(40, TimeUnit.SECONDS).join();
             var done = JSON.createObjectNode().put("type", "response.completed");
             var output = done.putObject("response").put("status", "completed").putArray("output");
-            output.addObject().put("type", "web_search_call").put("status", "completed");
+            output.addObject().put("type", "web_search_call").put("status", "completed")
+                    .putObject("action").put("type", "search").put("query", "cycles");
+            output.addObject().put("type", "web_search_call").put("status", "completed")
+                    .putObject("action").put("type", "open_page").put("url", "https://example.invalid/cycles");
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                     .putArray("content").addObject().put("type", "output_text").put("text", ANSWER);
             exchange.getResponseBody().write(("data: " + done + "\n\n").getBytes(UTF_8));

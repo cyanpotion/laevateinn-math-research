@@ -246,6 +246,58 @@ class StudioCodexDrawTest {
         assertEquals(1, received.size());
     }
 
+    @Test void nativeSupplementHasItsOwnThreadVisitsAndUsage() throws Exception {
+        var accounts = SyntheticAccounts.restore(room.profile, id -> SyntheticAccounts.Refresh.OK);
+        accounts.select(owner);
+        var json = new ObjectMapper();
+        var first = (ObjectNode) json.readTree(ANSWER);
+        var second = (ObjectNode) json.readTree(ANSWER);
+        String otherPage = "https://example.org/paths";
+        var other = (ObjectNode) second.path("candidates").get(0);
+        other.put("title", "Paths").put("question", "How many edges are in a path?")
+                .put("source", otherPage).put("evidence", "第 3 页给出路径的定义。");
+        // Both rows claim clearance, but the first request opened only the cube page.
+        first.withArray("candidates").add(other.deepCopy());
+        var requests = new ArrayList<UUID>();
+        var meter = new ArrayList<ResponseActivity.DrawUsage>();
+        var search = new StudioDrawSearch(10, TopicDraw.RETRY_FAILED_TOPICS, () -> approved, () -> false,
+                count -> new StudioDrawRequest(room.profile, output, true, count), meter::add,
+                (trace, request, digest) -> {
+                    var id = trace.clientRequestId();
+                    requests.add(id);
+                    boolean batch = requests.size() == 1;
+                    var nativeTurn = new SyntheticCodexCheck();
+                    nativeTurn.events = OPEN.formatted(batch ? PAGE : otherPage) + """
+                            {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":%s}}}
+                            {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                            """.formatted(json.writeValueAsString((batch ? first : second).toString()));
+                    var result = new StudioCodexDraw(room.advisor, room.network, () -> approved, trace,
+                            () -> nativeTurn.bindRequest(accounts, owner, home.resolve("unused"), home.resolve("state"),
+                                    id, room.notebook.rules(), "chosen", "high", true, ignored -> {})).draw(request, digest);
+                    assertEquals("thread/start", nativeTurn.pipe.sent(0).path("method").textValue());
+                    String input = nativeTurn.pipe.sent(1).at("/params/input/0/text").textValue();
+                    assertTrue(input.contains(id.toString()));
+                    if (!batch) {
+                        assertTrue(input.contains("How many edges are in a path?"));
+                        assertFalse(input.contains("Independent sets in the cube"));
+                    }
+                    return result;
+                });
+        var draw = new TopicDraw(room.notebook.topics(), owner, room.collection, 10, "图论", Map.of(),
+                room.notebook.topicShelf(), search::authorized, search, TopicDraw.RETRY_FAILED_TOPICS, null, search::sources);
+        search.bind(draw.requestId());
+        var result = draw.run(draw.preview(), output::next);
+        search.initial.finish(result.stop());
+        assertEquals(2, requests.size(), result::message);
+        assertEquals(draw.requestId(), requests.getFirst());
+        assertNotEquals(requests.getFirst(), requests.getLast());
+        assertEquals(List.of(PAGE), search.initial.searchSources());
+        assertEquals(List.of(otherPage), search.sources().opened());
+        assertEquals(2, meter.size());
+        assertEquals(List.of(PAGE, otherPage), result.batch().cards().stream().map(card -> card.source()).toList());
+        assertEquals(List.of(result.batch()), room.notebook.topics().batches());
+    }
+
     @Test void onlyTheFinalAttemptSuppliesOpenedPagesEvenIfTheAnswerNamesAnotherSource() throws Exception {
         var trace = new StudioDrawRequest(room.profile, output, true, 1);
         var draw = draw(1, OPEN.formatted("https://example.org/old") + """

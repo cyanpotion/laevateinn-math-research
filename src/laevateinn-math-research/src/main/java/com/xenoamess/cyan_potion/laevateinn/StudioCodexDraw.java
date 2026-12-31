@@ -24,6 +24,7 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
     private static final String SEARCH = """
             必须先用 web_search 搜索，再逐一实际打开每个候选题所依据的公开原文网页，核对正文和证据位置。
             请在最终作答前完成网页打开操作。搜索摘要或仅在正文中写出网址不能作为实读证据。
+            收到单题补查请求时只核查指定原题，重新打开支持结论的原文，不得换题或另抽候选。
             """;
 
     @FunctionalInterface
