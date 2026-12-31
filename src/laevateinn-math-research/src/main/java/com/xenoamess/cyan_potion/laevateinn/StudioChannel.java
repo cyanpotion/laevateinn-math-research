@@ -86,6 +86,8 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile boolean closed;
     private volatile BooleanSupplier continuation = () -> true;
     private volatile BiConsumer<Integer, String> deskActivity;
+    private volatile BiConsumer<UUID, Boolean> deskDispatch;
+    private boolean firstPost;
     private volatile ProjectConversation.Location conversation;
     private record Live(UUID request, ResearchRoutes.Opened opened) { }
     private volatile Live active;
@@ -132,6 +134,8 @@ final class StudioChannel implements ResearchPilot.Channel {
     UUID ownerId() { return owner.id(); }
 
     void onDeskActivity(BiConsumer<Integer, String> listener) { deskActivity = listener; }
+
+    void onDeskDispatch(BiConsumer<UUID, Boolean> listener) { deskDispatch = listener; }
 
     private static IOException openingChanged() {
         return new IOException("开题资料或授权已变化，请重新预览。");
@@ -363,6 +367,7 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     @Override public void bindContinuation(BooleanSupplier continuation) {
         this.continuation = continuation;
+        firstPost = true;
     }
 
     @Override public boolean valid() {
@@ -830,6 +835,12 @@ final class StudioChannel implements ResearchPilot.Channel {
         ResearchPilot.Response reply;
         ProjectConversation turn = null;
         try (var posts = new StudioToolPosts(ticket, this::valid, tools, allowed)) {
+            // A later repair or independent opinion must never look like the first dispatch.
+            var dispatch = deskDispatch;
+            if (dispatch != null && firstPost) {
+                firstPost = false;
+                dispatch.accept(request, independent);
+            }
             try {
                 if (search == WebSearch.OPTIONAL) {
                     message = new Message(message.instructions() + """

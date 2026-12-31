@@ -155,6 +155,33 @@ final class StudioChannelAuthorizationTest {
                 new Message("Test instructions", "Count leaves."), false, false, 4)).delivery();
     }
 
+    @Test void dispatchMarkerIdentifiesOnlyTheFirstAdmittedRequestOfEachRound() throws Exception {
+        server.removeContext("/v1/responses");
+        server.createContext("/v1/responses", exchange -> {
+            requests.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            reply(exchange, """
+                    data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":13,"output_tokens":5},"output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}]}}
+
+                    """);
+        });
+        var markers = new java.util.ArrayList<Map.Entry<UUID, Boolean>>();
+        channel.onDeskDispatch((id, independent) -> markers.add(Map.entry(id, independent)));
+        var message = new Message("Synthetic role", "Check trees");
+        var first = UUID.randomUUID();
+        var next = UUID.randomUUID();
+        channel.bindContinuation(() -> false);
+        assertEquals(ResearchPilot.Delivery.REJECTED, refused());
+        assertTrue(markers.isEmpty());
+        channel.bindContinuation(() -> true);
+        channel.sendObserved(first, message, false, true, 5);
+        channel.sendObserved(UUID.randomUUID(), message, false, false, 5);
+        channel.bindContinuation(() -> true);
+        channel.sendObserved(next, message, false, false, 4);
+        assertEquals(List.of(Map.entry(first, true), Map.entry(next, false)), markers);
+        assertEquals(3, requests.get());
+    }
+
     @ParameterizedTest
     @CsvSource({"true,true", "false,true", "true,false"})
     void publicationMetadataRequiresTheReservedCitationCoordinatorAndCannotReplaceSearch(
