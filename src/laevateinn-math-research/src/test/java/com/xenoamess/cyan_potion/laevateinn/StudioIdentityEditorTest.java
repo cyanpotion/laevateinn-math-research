@@ -150,6 +150,53 @@ final class StudioIdentityEditorTest {
         assertNotNull(canvas.find("form_export"));
     }
 
+    @Test void independentModeRemovesAllSixTargetsAndNeitherTypingNorTabCanEditThem() throws IOException {
+        var ids = List.of("institution", "department", "lab", "position", "other", "office");
+        click("form_tab_1");
+        replace("form_position", "助教");
+        var previous = preview();
+        int oldScope = form.scope();
+        click("form_independent_1");
+        assertNotEquals(oldScope, form.scope());
+        for (String id : ids) {
+            assertNull(canvas.find("form_" + id));
+            form.click("form_" + id, 92, 261);
+            form.type("误入");
+        }
+        form.key(GLFW_KEY_A, GLFW_MOD_CONTROL);
+        clipboard.setContents(new java.awt.datatransfer.StringSelection("不得粘贴"), null);
+        form.key(org.lwjgl.glfw.GLFW.GLFW_KEY_V, GLFW_MOD_CONTROL);
+        form.scroll(1);
+        click("form_independent_0");
+        assertArrayEquals(previous, preview());
+        for (String id : ids) assertNotNull(canvas.find("form_" + id));
+        click("form_independent_1");
+        click("form_corresponding_1");
+        click("form_tab_1");
+        form.key(org.lwjgl.glfw.GLFW.GLFW_KEY_TAB, 0);
+        paint();
+        assertNotNull(canvas.find("form_email"));
+        form.key(org.lwjgl.glfw.GLFW.GLFW_KEY_TAB, org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT);
+        paint();
+        assertNotNull(canvas.find("form_orcid"));
+        var expected = new LinkedHashMap<>(new StudioIdentityFields(book).preview());
+        expected.put("独立研究者", "是");
+        expected.put("通信作者", "是");
+        expected.put("机构", "");
+        assertExport(StudioIdentityCard.render(expected, false, true));
+        click("form_confirm");
+        assertFalse(form.showing());
+        open();
+        click("form_tab_1");
+        for (String id : ids) assertNull(canvas.find("form_" + id));
+        click("form_independent_2");
+        for (String id : ids) assertNotNull(canvas.find("form_" + id));
+        var saved = new StudioIdentityFields(book);
+        assertEquals("是", saved.get("通信作者"));
+        assertFalse(book.template().contains("星屿大学"));
+        assertFalse(book.template().contains("助教"));
+    }
+
     @Test void preferenceFitsTheLabelAndSavesTheEnteredTextVerbatim() throws IOException {
         click("form_tab_3");
         var field = canvas.find("form_private_name");

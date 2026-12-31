@@ -105,9 +105,17 @@ final class StudioIdentityEditor {
 
     private void focus(Field f) {
         if (field != null) inputs.get(field).deselect();
-        field = f;
+        field = editable(f) ? f : null;
         page = f.page;
         refocus.run();
+    }
+
+    private boolean editable(Field f) {
+        return f != null && !f.choice() && fields.enabled(f.key);
+    }
+
+    private Field firstOnPage(int index) {
+        return FIELDS.stream().filter(item -> item.page == index).findFirst().orElseThrow();
     }
 
     void key(int key, int mods) {
@@ -122,17 +130,18 @@ final class StudioIdentityEditor {
         if (enter && (mods & GLFW_MOD_CONTROL) != 0) {
             click("form_confirm", 0, 0);
         } else if (enter || key == GLFW_KEY_TAB) {
-            int i = FIELDS.indexOf(field), step = (mods & GLFW_MOD_SHIFT) == 0 ? 1 : -1;
-            do { i = Math.floorMod(i + step, FIELDS.size()); } while (FIELDS.get(i).choice());
+            int i = FIELDS.indexOf(field == null ? firstOnPage(page) : field);
+            int step = (mods & GLFW_MOD_SHIFT) == 0 ? 1 : -1;
+            do { i = Math.floorMod(i + step, FIELDS.size()); } while (!editable(FIELDS.get(i)));
             focus(FIELDS.get(i));
-        } else {
+        } else if (editable(field)) {
             inputs.get(field).key(key, mods);
             edited();
         }
     }
 
     void type(String text) {
-        if (view != View.EDIT) return;
+        if (view != View.EDIT || !editable(field)) return;
         inputs.get(field).type(text);
         edited();
     }
@@ -160,7 +169,7 @@ final class StudioIdentityEditor {
         return true;
     }
     void scroll(double dy) {
-        if (view == View.EDIT) inputs.get(field).scroll(dy);
+        if (view == View.EDIT && editable(field)) inputs.get(field).scroll(dy);
         else if (view == View.SWITCH) move(dy < 0 ? 1 : -1);
     }
     private void move(int delta) {
@@ -209,17 +218,19 @@ final class StudioIdentityEditor {
     private void selectField(String id, int x, int y) {
         for (int i = 0; i < TABS.length; i++) {
             if (id.equals("form_tab_" + i)) {
-                for (var f : FIELDS) if (f.page == i) { focus(f); return; }
+                focus(firstOnPage(i));
+                return;
             }
         }
         for (var f : FIELDS) if (f.page == page) {
             if (f.choice()) {
                 for (int i = 0; i < OPTIONS.size(); i++) if (id.equals(f.control() + "_" + i)) {
                     fields.set(f.key, OPTIONS.get(i));
+                    if (f.key.equals("独立研究者")) focus(firstOnPage(page));
                     invalidate();
                     return;
                 }
-            } else if (id.equals(f.control())) {
+            } else if (id.equals(f.control()) && editable(f)) {
                 if (field != f) focus(f);
                 dragging = inputs.get(f);
                 dragging.clickInComposer(x, y);
@@ -325,7 +336,9 @@ final class StudioIdentityEditor {
         for (int i = 0; i < TABS.length; i++)
             segment(c, "form_tab_" + i, TABS[i], 84 + i * 168, 155, 160, 46, page == i);
         for (var f : FIELDS) if (f.page == page) drawField(c, f);
-        c.lines(HINTS[page], 86, 717, 662, 17, 1, MUTED);
+        String hint = page == 1 && fields.independent()
+                ? "独立研究者无需填写机构与职务。保存后将清除这六栏的内容。" : HINTS[page];
+        c.lines(hint, 86, 717, 662, 17, 1, MUTED);
         preview(c);
         if (note.isEmpty()) c.text("Tab 切换输入栏      Ctrl + Enter 保存      Esc 返回", 85, 801, 18, MUTED);
         else c.lines(note, 85, 790, 875, 17, 2, GOLD);
@@ -350,6 +363,15 @@ final class StudioIdentityEditor {
 
     private void drawField(StudioCanvas c, Field f) {
         int x = f.col == 1 ? 428 : 84, y = 239 + f.row * 94, w = f.col == -1 ? 664 : 320;
+        if (!fields.enabled(f.key)) {
+            c.text(f.label, x, y, 20, MUTED);
+            c.g.setColor(new Color(0xE5E6E1));
+            c.g.fillRoundRect(x, y + 10, w, 45, 12, 12);
+            c.g.setColor(new Color(0xCDD1CB));
+            c.g.drawRoundRect(x, y + 10, w, 45, 12, 12);
+            c.text("不适用", x + 16, y + 39, 18, new Color(0x727B75));
+            return;
+        }
         boolean active = field == f && view == View.EDIT;
         c.text(f.label, x, y, 20, active ? JADE : INK);
         y += 10;
