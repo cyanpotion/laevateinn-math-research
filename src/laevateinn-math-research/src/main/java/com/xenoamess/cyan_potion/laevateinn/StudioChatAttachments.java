@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
 import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages.Passage;
@@ -12,9 +14,11 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import java.util.stream.Collectors;
 
 /** Per-conversation snapshots. Only the game thread mutates the selection. */
 final class StudioChatAttachments {
@@ -25,6 +29,40 @@ final class StudioChatAttachments {
         @Override public String toString() { return "Key[local]"; }
     }
     private record Reading(Key key, Notebook library, Origin origin, Passage passage) {}
+
+    // The title is sent too. A different preview page is covered by access to the entire PDF.
+    private record Snapshot(String digest, String title, ChatDocument.Kind kind) {
+        Snapshot(ChatDocument doc) { this(doc.digest(), doc.title(), doc.kind()); }
+        @Override public String toString() { return "Snapshot[local]"; }
+    }
+
+    // Local to one live conversation. Never keep a transport grant or removed file contents here.
+    record Scope(Profile account, StudioExecution.Mode mode, Advisor.Choice model, String route,
+                 boolean search, boolean history, boolean temporary, Set<Snapshot> files) {
+        Scope(StudioChatTransport.Approval turn, Advisor.Choice model, String route, StudioDialogue dialogue) {
+            this(turn.account(), turn.mode(), model, route, turn.autoSearch(), dialogue.includeHistory(),
+                    dialogue.temporary(), turn.documents().stream().map(Snapshot::new).collect(Collectors.toUnmodifiableSet()));
+        }
+
+        boolean covers(Scope next) {
+            return StudioAccountActions.sameProfile(account, next.account)
+                    && mode == next.mode && model.equals(next.model) && route.equals(next.route)
+                    && (!next.search || search) && (!next.history || history) && (!temporary || next.temporary)
+                    && files.containsAll(next.files);
+        }
+
+        @Override public String toString() { return "Scope[local]"; }
+    }
+
+    private Scope lastSent;
+
+    boolean needsConsent(Scope next) {
+        return !next.files().isEmpty() && (lastSent == null || !lastSent.covers(next));
+    }
+
+    // Sending a smaller selection also narrows what can be sent next without review.
+    void sent(Scope scope) { lastSent = scope.files().isEmpty() ? null : scope; }
+
     private record Selection(ChatDocument document, IntFunction<String> prefix) {
         String display(int number) { return prefix.apply(number) + label(document); }
 
