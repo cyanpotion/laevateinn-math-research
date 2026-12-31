@@ -111,17 +111,15 @@ final class CodexResearchTools {
     static String page(String tool, JsonNode args, String text) {
         if (!tool.equals("read_file") && !tool.equals("read_evidence") && !tool.equals("read_files"))
             return text;
-        int points = CodexModelCatalog.TOOL_TOKENS;
-        int bytes = points * 4 * 6 / 5;
+        if (!tool.equals("read_files")) return CodexReadPage.preview(text, args.path("offset").asLong(0));
+        // The workspace already budgets each raw range before JSON encoding. Unknown handlers must
+        // never supply cursors derived from their returned JSON or from a partially clipped batch.
+        int bytes = CodexToolBudget.TEXT_BYTES;
         if (text.length() <= bytes / 3 || text.length() <= bytes
                 && text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= bytes)
             return text;
-        if (tool.equals("read_files"))
-            return "The requested ranges exceed one Codex tool response. Use read_file separately for each "
-                    + "range from its original offset and follow each [next offset=N].";
-        // At most four bytes per point. Even the longest continuation fits in the remaining space.
-        long offset = args.path("offset").asLong(0);
-        return text.substring(0, text.offsetByCodePoints(0, points)) + "\n[next offset=" + (offset + points) + "]";
+        return "The requested ranges exceed one Codex tool response. Use read_file separately for each "
+                + "range from its original offset and follow each [next offset=N].";
     }
 
     enum Reply { HANDLED, INVALID, PAUSED }

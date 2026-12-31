@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofExperiment;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexReadPage;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexToolBudget;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleParts;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
@@ -10,7 +12,6 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ProjectFiles;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.channels.Channels;
 import java.nio.file.Files;
@@ -59,7 +60,7 @@ public final class PaperWorkspace implements AutoCloseable {
     private boolean damaged;
     private boolean prepared;
     private boolean missingLean;
-    private Page next;
+    private final WorkspaceReader reader = new WorkspaceReader();
     private ProofActivity activity;
     private String commandArchive;
     private String experimentArchive;
@@ -138,9 +139,6 @@ public final class PaperWorkspace implements AutoCloseable {
             if (target.equals(root.resolve(name))) activity.edited(name, text);
         }
     }
-
-    // A byte position only. Never leave a file handle open between tools or across a shell command.
-    private record Page(Path path, RecoveryFiles.Entry entry, long offset, long position) {}
 
     @FunctionalInterface interface Shell {
         String run(String command) throws IOException, InterruptedException;
@@ -272,7 +270,7 @@ public final class PaperWorkspace implements AutoCloseable {
         return "exit=" + exit + (timeout ? " timeout" : "") + (truncated ? " truncated" : "") + "\n" + text;
     }
 
-    /** Match the first read_file page without scanning the rest of an authorized request. */
+    /** Preview the authorized input for the initial prompt. Tool calls can use the larger tool budget. */
     public static String preview(String text) {
         return preview(text, 0);
     }
@@ -356,8 +354,9 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     private ResearchTools tools(boolean proofInventory, boolean proofTrial, boolean proofSubmission) {
-        var read = define("read_file", "Read up to 12288 Unicode code points from a UTF-8 file. Use the next offset "
-                + "to continue. Offset is zero-based. Pass null for defaults. Read request.txt for this turn's material.",
+        var read = define("read_file", "Read UTF-8 text. Use a zero-based offset and positive length in Unicode "
+                + "code points. Pass null for defaults. Follow [next offset=N] with offset N yourself until you "
+                + "have the needed text. Read request.txt for this turn's material.",
                 "path", "offset", "length");
         var batch = JsonNodeFactory.instance.objectNode().put("type", "object").put("additionalProperties", false);
         batch.putArray("required").add("reads");
@@ -369,12 +368,12 @@ public final class PaperWorkspace implements AutoCloseable {
                 read,
                 new ResearchTools.Definition("read_files", "Read multiple files or ranges in one call. Supply a "
                         + "nonempty array of read_file arguments. Returns a JSON array of strings in request order. "
-                        + "Each page has its own [next offset=N] when more text is available. Prefer short relevant "
-                        + "ranges for large files. If you see a truncation marker or incomplete JSON, retry the "
-                        + "affected reads with shorter lengths from the original offsets before continuing.", batch),
-                define("list_files", "List regular files. Pass null or the next offset to page through results.", "offset"),
-                define("search_files", "Find lines containing a case-sensitive literal. Pass null or the next match "
-                        + "offset to page through results.", "literal", "offset"),
+                        + "The budget is shared. Continue each [next offset=N] at N. If the returned array is shorter, "
+                        + "also request the remaining entries starting at the returned array size.", batch),
+                define("list_files", "List regular files. Start at null and follow [next offset=N] yourself.", "offset"),
+                define("search_files", "Find case-sensitive literal matches. Use actual line breaks for multiline "
+                        + "search (LF, CRLF and CR match alike). Results identify the line or line range. Start at "
+                        + "null and follow [next offset=N] yourself to continue by result count.", "literal", "offset"),
                 define("apply_patch", "Apply one or more file sections inside a single *** Begin Patch ... *** End Patch. "
                         + "Use *** Add File: with +lines or *** Update File: with unique @@ context. "
                         + "To rename, follow the Update File line with *** Move to: new/path and optional hunks. "
@@ -478,10 +477,11 @@ public final class PaperWorkspace implements AutoCloseable {
         try {
             if (trial && args.size() != 1) throw new IOException();
             result = switch (name) {
-                case "read_file" -> page(args).render();
+                case "read_file" -> page(args, CodexToolBudget.TEXT_BYTES, false).render();
                 case "read_files" -> readFiles(args);
-                case "list_files" -> ResearchFiles.list(root, integer(args, "offset", 0));
-                case "search_files" -> ResearchFiles.search(root, field(args, "literal"), integer(args, "offset", 0));
+                case "list_files" -> ResearchFiles.list(root, integer(args, "offset", 0), persistent);
+                case "search_files" -> ResearchFiles.search(root, field(args, "literal"),
+                        integer(args, "offset", 0), persistent);
                 case "apply_patch", PATCH_AND_CHECK -> patch(field(args, "patch"));
                 case "write_file" -> writeProposal(field(args, "path"), field(args, "content"), "saved");
                 case "run_shell" -> {
@@ -595,7 +595,7 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     private void prepare() throws IOException, InterruptedException {
-        next = null;
+        reader.clear();
         // Never install across paths a child may have changed.
         if (!prepared) {
             prepared = true;
@@ -613,63 +613,41 @@ public final class PaperWorkspace implements AutoCloseable {
                 && a.attributes().lastModifiedTime().equals(b.attributes().lastModifiedTime());
     }
 
-    private record Slice(String text, long nextOffset) {
-        String render() { return nextOffset < 0 ? text : text + continuation(nextOffset); }
-        @Override public String toString() { return "Workspace slice"; }
-    }
-
     private String readFiles(JsonNode args) throws IOException, InterruptedException {
         var reads = args.path("reads");
         if (args.size() != 1 || !reads.isArray() || reads.isEmpty()) throw new IOException();
         var joined = new StringBuilder();
         var result = new StringBuilder("[");
-        long bytes = 2; // Both brackets, plus the encoded pages and commas below.
+        int left = CodexToolBudget.TEXT_BYTES - 2;
+        int remaining = reads.size();
+        boolean full = false;
         for (var read : reads) {
             if (Thread.interrupted()) throw new InterruptedException();
             if (!read.isObject() || read.properties().stream().anyMatch(field -> !READ_FIELDS.contains(field.getKey())))
                 throw new IOException();
-            var slice = page(read);
-            if (!shareable(slice.text)) return WITHHELD;
+            // Each range gets a usable prefix. Unspent space from short ranges passes to the following ones.
+            int budget = Math.max(CodexReadPage.MIN_JSON_BYTES, left / remaining-- - 1);
+            var slice = page(read, budget, true);
+            if (!shareable(slice.text())) return WITHHELD;
+            // Even beyond a full array, validate every path and range before releasing any of the batch.
+            if (full) continue;
             String encoded = JsonNodeFactory.instance.textNode(slice.render()).toString();
-            bytes += encoded.getBytes(UTF_8).length + (result.length() > 1 ? 1 : 0);
-            if (bytes > ResearchTools.REPLY_BUFFER)
-                return "本机无法一次回传全部内容，请分批读取或缩小每段范围。";
+            left -= encoded.getBytes(UTF_8).length + (result.length() > 1 ? 1 : 0);
+            if (left < 0) {
+                full = true;
+                continue;
+            }
             // A page marker or JSON separator must not hide private text split across ranges.
-            joined.append(slice.text);
+            joined.append(slice.text());
             if (result.length() > 1) result.append(',');
             result.append(encoded);
         }
         return shareable(joined.toString()) ? result.append(']').toString() : WITHHELD;
     }
 
-    private Slice page(JsonNode args) throws IOException {
-        long offset = integer(args, "offset", 0);
-        long length = integer(args, "length", OUTPUT);
-        Path path = file(field(args, "path"), false);
-        var entry = RecoveryFiles.inspect(path);
-        if (!entry.attributes().isRegularFile() || offset > entry.attributes().size()
-                || length < 1 || length > Integer.MAX_VALUE) throw new IOException();
-        long index = 0, position = 0;
-        if (next != null && next.path.equals(path) && next.offset <= offset && unchanged(next.entry, entry)) {
-            index = next.offset;
-            position = next.position;
-        }
-        var result = new StringBuilder();
-        try (var channel = Files.newByteChannel(path, NOFOLLOW_LINKS);
-             var reader = new BufferedReader(Channels.newReader(channel, UTF_8.newDecoder(), -1))) {
-            channel.position(position);
-            while (index - offset < Math.min(length, OUTPUT)) {
-                if ((index & 65535) == 0 && Thread.currentThread().isInterrupted()) throw new IOException();
-                int ch = reader.read();
-                if (ch == -1) break;
-                if (Character.isHighSurrogate((char) ch)) ch = Character.toCodePoint((char) ch, (char) reader.read());
-                if (index++ >= offset) result.appendCodePoint(ch);
-                position += ch < 128 ? 1 : ch < 2048 ? 2 : ch < 65536 ? 3 : 4;
-            }
-        }
-        if (index < offset || !unchanged(entry, RecoveryFiles.inspect(path))) throw new IOException();
-        next = new Page(path, entry, index, position);
-        return new Slice(result.toString(), position < entry.attributes().size() ? index : -1);
+    private CodexReadPage page(JsonNode args, int budget, boolean json) throws IOException {
+        return reader.page(file(field(args, "path"), false), integer(args, "offset", 0),
+                integer(args, "length", Long.MAX_VALUE), budget, json);
     }
 
     private Path destination(String name) throws IOException {
@@ -922,7 +900,7 @@ public final class PaperWorkspace implements AutoCloseable {
                 if (edit.delete()) Files.delete(edit.target);
                 else Files.move(item.replacement, edit.target, REPLACE_EXISTING, ATOMIC_MOVE);
             }
-            next = null;
+            reader.clear();
             rollback.add(() -> {
                 if (edit.delete()) {
                     if (existing(edit.target) != null || !unchanged(item.saved, RecoveryFiles.inspect(item.backup)))
@@ -998,7 +976,7 @@ public final class PaperWorkspace implements AutoCloseable {
             check();
             if (Thread.currentThread().isInterrupted()) throw new IOException();
             Files.move(temp, target, REPLACE_EXISTING, ATOMIC_MOVE);
-            next = null;
+            reader.clear();
         } finally {
             Files.deleteIfExists(temp);
         }

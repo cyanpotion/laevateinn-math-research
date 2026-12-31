@@ -44,7 +44,6 @@ class CodexCommandHistoryJourneyTest {
     @ValueSource(booleans = {false, true})
     @EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
     void freshAuthorReadsAllUnicodePagesAndTheEarlierLeanFailure(boolean dense, @TempDir Path home) throws Exception {
-        // Put a distinct pair of code points at the page boundary, counting the seven-character exit header.
         String body = dense ? "𝔸".repeat(9993) + "🙂".repeat(6007)
                 : "甲𝔸🙂乙\n".repeat(2456) + "界𝔸🙂丙\n" + "丁𝔸🙂戊\n".repeat(743);
         String expected = "exit=0\n" + body;
@@ -96,11 +95,13 @@ class CodexCommandHistoryJourneyTest {
                         continue;
                     }
                     assertFalse(page.contains("tokens truncated"));
-                    int length = dense ? 10000 : 12288;
+                    var cursor = java.util.regex.Pattern.compile("\\n\\[next offset=(\\d+)]$").matcher(page);
+                    assertTrue(cursor.find());
+                    int length = Integer.parseInt(cursor.group(1));
+                    assertEquals(page.codePointCount(0, cursor.start()), length);
                     String marker = "\n[next offset=" + length + "]";
-                    assertTrue(page.endsWith((dense ? "𝔸" : "界") + marker));
                     String tail = model.call("read_file", Map.of("path", path, "offset", length, "length", length));
-                    assertTrue(tail.startsWith(dense ? "🙂" : "𝔸🙂丙"));
+                    assertFalse(tail.contains("tokens truncated"));
                     assertTrue(expected.equals(page.substring(0, page.length() - marker.length()) + tail),
                             "Reading the history in pages must restore every code point and the exit status.");
                 }

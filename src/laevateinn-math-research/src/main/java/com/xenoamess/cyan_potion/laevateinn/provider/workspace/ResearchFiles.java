@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexToolBudget;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -9,7 +10,10 @@ import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.DosFileAttributes;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeMap;
@@ -24,23 +28,25 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** One bounded scan of the paper workspace while PaperWorkspace holds the shell lock. */
 final class ResearchFiles {
-    private static final int OUTPUT_BYTES = 12 * 1024;
     private static final int DIRECTORY_BATCH = 32 * 1024;
     private static final int DIRECTORY_CHARS = 1024 * 1024;
     private static final int INSPECTION_BATCH = 32;
-    private static final int MAX_DEPTH = 12;
     private static final int CONTEXT = 80;
     private static final String TRUNCATED = "[truncated]";
-    private static final int ROW_BYTES = OUTPUT_BYTES - TRUNCATED.length() - "[next offset=9223372036854775807]\n".length();
-    private static final Set<String> RESERVED = Set.of("tools", "packages", "system volume information",
+    private static final int ROW_BYTES = CodexToolBudget.TEXT_BYTES - TRUNCATED.length()
+            - "[next offset=9223372036854775807]\n".length();
+    private static final Set<String> RESERVED = Set.of("system volume information",
             "$recycle.bin", "windows", "system32", "proc", "sys", "dev");
     private static final Pattern DEVICE = Pattern.compile(
-            "(?iu)(?:con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9¹²³]) *(?:\\..*)?");
+            "(?iu)(?:con|prn|aux|nul|clock\\$|conin\\$|conout\\$|(?:com|lpt)[0-9¹²³]) *(?:\\..*)?");
 
     private final Path root;
     private final String literal;
     private final int[] fallback;
     private final int literalBytes;
+    private final String multilineHit;
+    private final int breaks;
+    private final boolean persistent;
     private final long offset;
     private final StringBuilder output = new StringBuilder();
     // The pool starts threads only for wide directories. Each scan joins its own workers.
@@ -50,12 +56,17 @@ final class ResearchFiles {
     private boolean partial;
     private boolean done;
 
-    private ResearchFiles(Path root, String literal, long offset) throws IOException, InterruptedException {
+    private ResearchFiles(Path root, String literal, long offset, boolean persistent)
+            throws IOException, InterruptedException {
         this.root = root;
         this.literal = literal;
         this.offset = offset;
+        this.persistent = persistent;
         fallback = literal == null ? null : prefixes(literal);
         literalBytes = literal == null || literal.length() > ROW_BYTES ? Integer.MAX_VALUE : literal.getBytes(UTF_8).length;
+        breaks = literal == null ? 0 : (int) literal.chars().filter(c -> c == '\n').count();
+        multilineHit = breaks == 0 ? null : (literalBytes > ROW_BYTES / 2 ? abbreviated() : literal)
+                .replace("\n", "\\n");
     }
 
     static String list(Path root) throws IOException, InterruptedException {
@@ -63,21 +74,30 @@ final class ResearchFiles {
     }
 
     static String list(Path root, long offset) throws IOException, InterruptedException {
-        return new ResearchFiles(root, null, offset).scan();
+        return list(root, offset, false);
     }
 
-    /** Case-sensitive, single-line literal matches, numbered from one. */
+    static String list(Path root, long offset, boolean persistent) throws IOException, InterruptedException {
+        return new ResearchFiles(root, null, offset, persistent).scan();
+    }
+
+    /** Case-sensitive literal matches with one-based line numbers. CRLF, CR and LF are equivalent. */
     static String search(Path root, String literal) throws IOException, InterruptedException {
         return search(root, literal, 0);
     }
 
     static String search(Path root, String literal, long offset) throws IOException, InterruptedException {
+        return search(root, literal, offset, false);
+    }
+
+    static String search(Path root, String literal, long offset, boolean persistent)
+            throws IOException, InterruptedException {
         interrupted();
         if (literal == null || literal.isBlank() || literal.codePoints().anyMatch(c ->
-                c == '\0' || c == '\n' || c == '\r' || Character.getType(c) == Character.SURROGATE)) {
-            throw new IOException("Expected a nonblank single-line search string");
+                c == '\0' || Character.getType(c) == Character.SURROGATE)) {
+            throw new IOException("Expected a nonblank search string");
         }
-        return new ResearchFiles(root, literal, offset).scan();
+        return new ResearchFiles(root, literal.replace("\r\n", "\n").replace('\r', '\n'), offset, persistent).scan();
     }
 
     // One KMP table per call. A repetitive formula can span many chunks without rescanning a line.
@@ -111,7 +131,7 @@ final class ResearchFiles {
         var entry = RecoveryFiles.inspect(root);
         if (!entry.attributes().isDirectory()) throw new IOException();
         try (inspectors) {
-            visit(root, entry.key(), 0);
+            visit(entry.key());
         }
         interrupted();
         if (done) output.append("[next offset=").append(rows).append("]\n");
@@ -120,69 +140,89 @@ final class ResearchFiles {
         return output.toString();
     }
 
-    private static boolean allowed(String name) {
+    private static boolean allowed(String name, boolean persistent) {
         return !name.isBlank() && !name.startsWith(".") && !name.endsWith(".") && !name.endsWith(" ")
                 && !name.contains(":") && !name.contains("\\") && !DEVICE.matcher(name).matches()
-                && !RESERVED.contains(name.toLowerCase(Locale.ROOT))
+                && !RESERVED.contains(name.toLowerCase(Locale.ROOT)) && ProjectWorkspace.include(name)
+                && (persistent || !name.equalsIgnoreCase("tools") && !name.equalsIgnoreCase("packages"))
                 && name.codePoints().noneMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
                         || c == 0x2028 || c == 0x2029) && UTF_8.newEncoder().canEncode(name);
     }
 
-    private void visit(Path directory, Object key, int depth) throws IOException, InterruptedException {
-        if (depth > MAX_DEPTH) {
-            partial = true;
-            return;
-        }
-        // Reuse the checked parent while still inspecting each direct file, including its link count.
-        var source = new RecoveryFiles.SourceDirectory(directory);
-        var start = mark();
-        try {
-            visitChildren(directory, key, depth, source);
-            source.verifyUnchanged();
-        } catch (IOException unsafe) {
-            rollback(start);
-            throw unsafe;
+    // Walk in lexical depth-first order without dropping deep project files or keeping native handles open.
+    private void visit(Object key) throws IOException, InterruptedException {
+        var stack = new ArrayDeque<Directory>();
+        stack.push(new Directory(root, key));
+        while (!stack.isEmpty()) {
+            interrupted();
+            var directory = stack.peek();
+            try {
+                var child = done ? null : directory.next();
+                if (child == null) {
+                    directory.source.verifyUnchanged();
+                    stack.pop();
+                } else {
+                    visitChild(child, directory.source, stack);
+                }
+            } catch (IOException unsafe) {
+                rollback(directory.start);
+                stack.pop();
+                if (stack.isEmpty()) throw unsafe;
+                partial = true;
+            }
         }
     }
 
-    private void visitChildren(Path directory, Object key, int depth, RecoveryFiles.SourceDirectory source)
-            throws IOException, InterruptedException {
+    private final class Directory {
+        final Path path;
+        final Object key;
+        final RecoveryFiles.SourceDirectory source;
+        final Mark start = mark();
+        Iterator<Path> paths = Collections.emptyIterator();
+        Iterator<Child> checked = Collections.emptyIterator();
         String after = "";
-        while (!done) {
-            DirectoryBatch children;
-            try (var stream = Files.newDirectoryStream(directory)) {
-                children = batch(stream, after);
-            } catch (DirectoryIteratorException failed) {
-                throw failed.getCause();
+        boolean wide;
+
+        Directory(Path path, Object key) throws IOException {
+            this.path = path;
+            this.key = key;
+            source = new RecoveryFiles.SourceDirectory(path);
+        }
+
+        Child next() throws IOException, InterruptedException {
+            if (checked.hasNext()) return checked.next();
+            while (!paths.hasNext()) {
+                if (!key.equals(RecoveryFiles.fileKey(path))) throw new IOException();
+                if (after == null) return null;
+                DirectoryBatch children;
+                try (var stream = Files.newDirectoryStream(path)) {
+                    children = batch(stream, after, persistent);
+                } catch (DirectoryIteratorException failed) {
+                    throw failed.getCause();
+                }
+                if (!key.equals(RecoveryFiles.fileKey(path))) throw new IOException();
+                paths = children.names().values().iterator();
+                wide = children.names().size() >= INSPECTION_BATCH;
+                after = children.more() ? children.names().lastKey() : null;
             }
-            if (!key.equals(RecoveryFiles.fileKey(directory))) throw new IOException();
-            var paths = children.names().values().iterator();
-            while (!done && paths.hasNext()) {
-                interrupted();
-                if (children.names().size() < INSPECTION_BATCH) {
-                    visitChild(inspect(directory.resolve(paths.next()), source), depth, source);
-                    continue;
-                }
-                // Only overlap metadata checks. Consume them in name order and never prefetch contents.
-                var checks = new ArrayList<Callable<Child>>(INSPECTION_BATCH);
-                while (paths.hasNext() && checks.size() < INSPECTION_BATCH) {
-                    var path = directory.resolve(paths.next());
-                    checks.add(() -> inspect(path, source));
-                }
-                for (var check : inspectors.invokeAll(checks)) {
-                    if (done) break;
-                    interrupted();
-                    try {
-                        visitChild(check.get(), depth, source);
-                    } catch (ExecutionException failed) {
-                        if (failed.getCause() instanceof Error fatal) throw fatal;
-                        throw new IOException(failed.getCause());
-                    }
+            if (!wide) return inspect(path.resolve(paths.next()), source);
+            // Only overlap metadata checks. Consume them in name order and never prefetch contents.
+            var checks = new ArrayList<Callable<Child>>(INSPECTION_BATCH);
+            while (paths.hasNext() && checks.size() < INSPECTION_BATCH) {
+                var file = path.resolve(paths.next());
+                checks.add(() -> inspect(file, source));
+            }
+            var ready = new ArrayList<Child>(checks.size());
+            for (var check : inspectors.invokeAll(checks)) {
+                try {
+                    ready.add(check.get());
+                } catch (ExecutionException failed) {
+                    if (failed.getCause() instanceof Error fatal) throw fatal;
+                    throw new IOException(failed.getCause());
                 }
             }
-            if (!key.equals(RecoveryFiles.fileKey(directory))) throw new IOException();
-            if (!children.more()) return;
-            after = children.names().lastKey();
+            checked = ready.iterator();
+            return checked.next();
         }
     }
 
@@ -198,7 +238,8 @@ final class ResearchFiles {
         }
     }
 
-    private void visitChild(Child child, int depth, RecoveryFiles.SourceDirectory source) throws InterruptedException {
+    private void visitChild(Child child, RecoveryFiles.SourceDirectory source, ArrayDeque<Directory> stack)
+            throws InterruptedException {
         var path = child.path();
         var entry = child.entry();
         if (entry == null) {
@@ -212,7 +253,7 @@ final class ResearchFiles {
                 if (dos.isHidden() || dos.isSystem()) return;
             }
             if (entry.attributes().isDirectory()) {
-                visit(path, entry.key(), depth + 1);
+                stack.push(new Directory(path, entry.key()));
             } else if (literal == null || entry.attributes().size() != 0) {
                 // Empty files still pass all path and link checks and participate in listing offsets.
                 String name = root.relativize(path).toString().replace('\\', '/');
@@ -230,6 +271,11 @@ final class ResearchFiles {
     // Retain leaf paths, without repeating a long parent prefix or reconstructing native names
     // from their display strings. If a budget is exhausted, resume after the last retained name.
     static DirectoryBatch batch(Iterable<Path> entries, String after) throws InterruptedException {
+        return batch(entries, after, false);
+    }
+
+    private static DirectoryBatch batch(Iterable<Path> entries, String after, boolean persistent)
+            throws InterruptedException {
         var children = new TreeMap<String, Path>();
         int chars = 0;
         boolean more = false;
@@ -238,7 +284,7 @@ final class ResearchFiles {
             Path leaf = child.getFileName();
             String name = leaf.toString();
             if (name.compareTo(after) <= 0 || more && name.compareTo(children.lastKey()) > 0
-                    || !allowed(name)) continue;
+                    || !allowed(name, persistent)) continue;
             if (children.put(name, leaf) != null) continue;
             chars += name.length();
             while (children.size() > DIRECTORY_BATCH || chars > DIRECTORY_CHARS && children.size() > 1) {
@@ -286,7 +332,7 @@ final class ResearchFiles {
                     }
                     if (!done) line.accept(chunk, start, n, false);
                 }
-                if (!done) line.accept(chunk, 0, 0, true);
+                if (!done && breaks == 0) line.accept(chunk, 0, 0, true);
             } catch (CharacterCodingException binary) {
                 return;
             }
@@ -308,6 +354,10 @@ final class ResearchFiles {
         return end < text.length() && Character.isLowSurrogate(text.charAt(end)) ? end + 1 : end;
     }
 
+    private String abbreviated() {
+        return literal.substring(0, headEnd(literal)) + "…" + literal.substring(tailStart(literal));
+    }
+
     // A generated line may span the whole file. Only its context is buffered. Matched characters
     // are already available in the literal, even when a later mismatch moves the start forward.
     private final class Line {
@@ -320,6 +370,11 @@ final class ResearchFiles {
         Line(String name) { this.name = name; }
 
         void accept(char[] chunk, int from, int to, boolean last) throws InterruptedException {
+            if (breaks != 0) {
+                for (int i = from; !done && i < to; i++) multiline(chunk[i]);
+                if (last && !done) multiline('\n');
+                return;
+            }
             for (int i = from; !emitted && i < to; i++) {
                 char c = chunk[i];
                 if (matched == literal.length()) {
@@ -328,10 +383,7 @@ final class ResearchFiles {
                     continue;
                 }
                 int previous = matched;
-                while (matched > 0 && c != literal.charAt(matched)) {
-                    if ((matched & 8191) == 0) interrupted();
-                    matched = fallback[matched - 1];
-                }
+                fallback(c);
                 if (previous > matched) {
                     int lost = previous - matched;
                     if (lost > CONTEXT + 1) clipped = true;
@@ -354,6 +406,23 @@ final class ResearchFiles {
             }
         }
 
+        private void fallback(char c) throws InterruptedException {
+            while (matched > 0 && c != literal.charAt(matched)) {
+                if ((matched & 8191) == 0) interrupted();
+                matched = fallback[matched - 1];
+            }
+        }
+
+        private void multiline(char c) throws InterruptedException {
+            fallback(c);
+            if (c == '\n') number++;
+            if (c == literal.charAt(matched) && ++matched == literal.length()) {
+                // One physical result row per hit, even for overlapping matches and arbitrarily long formulas.
+                append(name + ":" + (number - breaks) + "-" + number + ": " + multilineHit);
+                matched = fallback[matched - 1];
+            }
+        }
+
         private void trim() {
             if (before.length() > 2 * CONTEXT) {
                 before.delete(0, before.length() - CONTEXT - 1);
@@ -368,7 +437,7 @@ final class ResearchFiles {
             String suffix = after.substring(0, end) + (end < after.length() ? "…" : "");
             // A single hit must fit on an empty page, even if the formula exceeds the whole page.
             String hit = literalBytes <= ROW_BYTES - prefix.getBytes(UTF_8).length - suffix.getBytes(UTF_8).length - 1
-                    ? literal : literal.substring(0, headEnd(literal)) + "…" + literal.substring(tailStart(literal));
+                    ? literal : abbreviated();
             append(prefix + hit + suffix);
         }
     }

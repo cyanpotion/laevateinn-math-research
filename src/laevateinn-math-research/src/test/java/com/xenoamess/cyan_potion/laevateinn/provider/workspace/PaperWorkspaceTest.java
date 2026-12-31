@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexReadPage;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexToolBudget;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch.Draft;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Exercise the real tool grant and disposable files without starting Lean or a research process. */
@@ -197,11 +200,12 @@ class PaperWorkspaceTest {
             assertEquals("", call("read_file", path("request.txt").put("offset", 4)));
             String page = "x".repeat(12 * 1024 - 1) + "🙂";
             assertEquals("saved", write("long.txt", page + "尾"));
-            assertEquals(page + "\n[next offset=12288]", read("long.txt"));
+            assertEquals(page + "尾", read("long.txt"));
+            assertEquals(page + "尾", call("read_file", path("long.txt").put("length", Long.MAX_VALUE)));
             assertEquals("尾", call("read_file", path("long.txt").put("offset", 12288)));
             for (var bad : List.of(path("request.txt").put("offset", -1), path("request.txt").put("offset", 5),
                     path("request.txt").put("length", 0), path("request.txt").put("length", 1.5),
-                    path("request.txt").put("offset", "1"), path("request.txt").put("length", Long.MAX_VALUE))) {
+                    path("request.txt").put("offset", "1"))) {
                 assertTrue(call("read_file", bad).contains("无法访问"));
             }
         }
@@ -220,7 +224,7 @@ class PaperWorkspaceTest {
             String tail = "尾\n\"quoted\"\\path";
             assertEquals("saved", write("long.txt", page + tail));
             String result = readFiles(path("request.txt").put("offset", 1).put("length", 2),
-                    path("long.txt").putNull("offset").putNull("length"),
+                    path("long.txt").putNull("offset").put("length", 12288),
                     path("request.txt").put("offset", 3), path("long.txt").put("offset", 12288));
             assertEquals(json.valueToTree(List.of("𝔸🙂\n[next offset=3]", page + "\n[next offset=12288]", "乙", tail)),
                     json.readTree(result));
@@ -309,7 +313,7 @@ class PaperWorkspaceTest {
                     call("list_files", JsonNodeFactory.instance.objectNode().putNull("offset")));
             assertEquals(CHALLENGE, read("previous/lean/Challenge.lean"));
             assertEquals(claims, read("previous/lean/claims.json"));
-            assertEquals(page + "\n[next offset=12288]", read("previous/lean/Solution.lean"));
+            assertEquals(CodexReadPage.preview(page + SOLUTION, 0), read("previous/lean/Solution.lean"));
             assertEquals(SOLUTION, call("read_file", path("previous/lean/Solution.lean").put("offset", 12288)));
             assertEquals("previous/lean/Solution.lean:2: " + SOLUTION,
                     call("search_files", JsonNodeFactory.instance.objectNode().put("literal", "by rfl")));
@@ -376,7 +380,7 @@ class PaperWorkspaceTest {
         root = Files.createDirectory(temp.resolve("next"));
         try (var work = filesOnly()) {
             work.restore(store.load().orElseThrow());
-            assertEquals(PaperWorkspace.preview(prefix), read(CLAIMS));
+            assertEquals(CodexReadPage.preview(prefix, 0), read(CLAIMS));
             assertTrue(Files.notExists(root.resolve("lean/Challenge.lean")));
             assertTrue(Files.notExists(root.resolve("lean/Solution.lean")));
             String patch = "*** Begin Patch\n*** Update File: lean/claims.json\n@@\n"
@@ -706,20 +710,82 @@ class PaperWorkspaceTest {
     }
 
     @Test void previewAndConsecutivePagesUseTheSameUnicodeOffsets() throws Exception {
-        String first = "🙂".repeat(12 * 1024);
+        String first = "🙂".repeat(11995);
         String middle = INPUT.repeat(3 * 1024);
         String all = first + middle + "尾";
         assertSame(first, PaperWorkspace.preview(first));
-        assertEquals(first + "\n[next offset=12288]", PaperWorkspace.preview(all));
+        assertEquals(first + "\n[next offset=11995]", CodexReadPage.preview(all, 0));
         try (var work = PaperWorkspace.initialize(root, all, "", valid::get, command -> fail(), () -> {})) {
             grant = work.tools();
-            assertEquals(PaperWorkspace.preview(all), read("request.txt"));
-            assertEquals(middle + "\n[next offset=24576]", call("read_file", path("request.txt").put("offset", 12288)));
-            assertEquals("尾", call("read_file", path("request.txt").put("offset", 24576)));
-            assertEquals("🙂甲\n[next offset=12289]", call("read_file", path("request.txt")
-                    .put("offset", 12287).put("length", 2)));
-            assertEquals("𝔸🙂乙\n[next offset=12292]", call("read_file", path("request.txt")
-                    .put("offset", 12289).put("length", 3)));
+            assertEquals(CodexReadPage.preview(all, 0), read("request.txt"));
+            String preview = PaperWorkspace.preview(all);
+            String marker = "\n[next offset=12288]";
+            assertTrue(preview.endsWith(marker));
+            assertEquals(all, preview.substring(0, preview.length() - marker.length())
+                    + call("read_file", path("request.txt").put("offset", 12288)));
+            assertEquals(middle + "尾", call("read_file", path("request.txt").put("offset", 11995)));
+            assertEquals("🙂甲\n[next offset=11996]", call("read_file", path("request.txt")
+                    .put("offset", 11994).put("length", 2)));
+            assertEquals("𝔸🙂乙\n[next offset=11999]", call("read_file", path("request.txt")
+                    .put("offset", 11996).put("length", 3)));
+        }
+    }
+
+    @Test void batchSharesActualEncodedBudgetAndEveryCursorResumesExactly() throws Exception {
+        try (var work = filesOnly()) {
+            var json = new ObjectMapper();
+            String first = "𝔸\n\"\\\t甲".repeat(8000);
+            String second = "xyz".repeat(26000);
+            Files.writeString(root.resolve("one"), first);
+            Files.writeString(root.resolve("two"), second);
+            String batch = readFiles(path("one").put("offset", 1), path("two"), path("request.txt"));
+            assertTrue(batch.getBytes(UTF_8).length <= CodexToolBudget.TEXT_BYTES);
+            var pages = json.readTree(batch);
+            assertEquals(3, pages.size());
+            assertEquals(INPUT, pages.get(2).textValue());
+            var marker = java.util.regex.Pattern.compile("\\n\\[next offset=(\\d+)]$");
+            for (int i = 0; i < 2; i++) {
+                String page = pages.get(i).textValue();
+                int offset = i == 0 ? 1 : 0;
+                var seen = new StringBuilder();
+                while (true) {
+                    assertTrue(page.getBytes(UTF_8).length <= CodexToolBudget.TEXT_BYTES);
+                    var next = marker.matcher(page);
+                    if (!next.find()) {
+                        seen.append(page);
+                        break;
+                    }
+                    int cursor = Integer.parseInt(next.group(1));
+                    assertTrue(cursor > offset);
+                    assertEquals(offset + page.codePointCount(0, next.start()), cursor);
+                    seen.append(page, 0, next.start());
+                    offset = cursor;
+                    page = call("read_file", path(i == 0 ? "one" : "two").put("offset", cursor));
+                }
+                assertEquals(i == 0 ? first.substring(2) : second, seen.toString());
+            }
+            assertTrue(readFiles(path("one"), path("two"), path("../outside")).contains("无法访问"));
+        }
+    }
+
+    @Test void interleavedUnicodeSeeksUseTheCurrentFileEvenAfterReplacement() throws Exception {
+        try (var work = filesOnly()) {
+            String a = "a𐐀é界\n".repeat(31_000);
+            String b = "字efg🖋".repeat(42_000);
+            Files.writeString(root.resolve("a"), a);
+            Files.writeString(root.resolve("b"), b);
+            for (int offset : List.of(120_001, 96_000, 47_999, 48_001, 137_000)) {
+                for (String file : List.of("a", "b")) {
+                    String text = file.equals("a") ? a : b;
+                    int start = text.offsetByCodePoints(0, offset);
+                    String expected = text.substring(start, text.offsetByCodePoints(start, 10));
+                    assertEquals(expected + "\n[next offset=" + (offset + 10) + "]",
+                            call("read_file", path(file).put("offset", offset).put("length", 10)));
+                }
+            }
+            Files.move(root.resolve("b"), root.resolve("a"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            assertEquals(b.substring(b.offsetByCodePoints(0, 209_000)),
+                    call("read_file", path("a").put("offset", 209_000)));
         }
     }
 
@@ -747,6 +813,7 @@ class PaperWorkspaceTest {
             assertEquals("b:1: last hit\n", call("search_files", terms.put("offset", 2)));
             assertTrue(call("search_files", terms.put("offset", -1)).contains("无法访问"));
             assertTrue(call("search_files", terms.putNull("offset")).startsWith("a:1: one hit\n"));
+            assertEquals("a:1-2: hit\\ntwo\n", call("search_files", terms.put("literal", "hit\r\ntwo")));
         }
     }
 
@@ -772,7 +839,7 @@ class PaperWorkspaceTest {
                 + "\n@@\n-  sorry\n+  trivial\n*** End of File\n*** End Patch";
         try (var work = filesOnly()) {
             work.restore(new Draft(CHALLENGE, body + "theorem last : True := by\n  sorry\n"));
-            assertEquals(PaperWorkspace.preview(body), read(path));
+            assertEquals(CodexReadPage.preview(body, 0), read(path));
             assertEquals("patched", call("apply_patch", JsonNodeFactory.instance.objectNode().put("patch", patch)));
             String tail = "theorem last : True := by\n  trivial\n";
             assertEquals(tail, call("read_file", path(path).put("offset", body.length())));

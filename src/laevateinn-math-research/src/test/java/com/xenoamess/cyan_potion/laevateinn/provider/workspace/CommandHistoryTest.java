@@ -73,7 +73,8 @@ class CommandHistoryTest {
             assertTrue(saved.values().stream().noneMatch(text -> text.contains("command-input.txt")));
             assertTrue(entry.getValue().contains(reply.strip()));
             assertTrue(call(work, "list_files", args()).contains(path));
-            String first = call(work, "read_file", args().put("path", path));
+            assertEquals(entry.getValue(), call(work, "read_file", args().put("path", path)));
+            String first = call(work, "read_file", args().put("path", path).put("length", 12288));
             String marker = "\n[next offset=12288]";
             assertTrue(first.endsWith(marker));
             String rest = call(work, "read_file", args().put("path", path).put("offset", 12288));

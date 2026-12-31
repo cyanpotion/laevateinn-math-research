@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexToolBudget;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -106,7 +107,7 @@ class ResearchFilesTest {
             assertThrows(IOException.class, () -> ResearchFiles.search(bad, "needle"));
         }
         assertThrows(IOException.class, () -> ResearchFiles.search(root, null));
-        for (var bad : List.of("", " ", "a\nb", "a\rb", "a\0b", "\ud800", "x".repeat(257) + "\udc00")) {
+        for (var bad : List.of("", " ", "\n\r\n", "a\0b", "\ud800", "x".repeat(257) + "\udc00")) {
             assertThrows(IOException.class, () -> ResearchFiles.search(root, bad));
         }
     }
@@ -124,7 +125,7 @@ class ResearchFilesTest {
     @Test void hitsLargerThanAPageKeepTheirLineNumbersAndUnicodeContext() throws Exception {
         String start = "a".repeat(79) + "𝔸";
         String end = "𝔹" + "b".repeat(79);
-        String term = start + "(𝜋 + 1) * ".repeat(2400) + end;
+        String term = start + "(𝜋 + 1) * ".repeat(4400) + end;
         String row = "have " + term + " := by\n";
         write("a", row + "\0binary");
         write("b", term.replace("𝜋", "x") + "\n" + row.repeat(100));
@@ -132,7 +133,7 @@ class ResearchFilesTest {
         while (offset < 100) {
             String page = ResearchFiles.search(root, term, offset);
             assertTrue(UTF_8.newEncoder().canEncode(page));
-            assertTrue(page.getBytes(UTF_8).length <= 12 * 1024);
+            assertTrue(page.getBytes(UTF_8).length <= CodexToolBudget.TEXT_BYTES);
             int prior = offset;
             for (String line : page.lines().toList()) {
                 if (line.startsWith("b:")) {
@@ -168,10 +169,10 @@ class ResearchFilesTest {
     }
 
     @Test void bothToolsBudgetUtf8BytesIncludingTheTruncationMarker() throws Exception {
-        for (int i = 0; i < 90; i++) write("文".repeat(64) + i, "🙂".repeat(50) + "hit");
+        for (int i = 0; i < 270; i++) write("文".repeat(64) + i, "🙂".repeat(50) + "hit");
         for (var output : List.of(ResearchFiles.list(root), ResearchFiles.search(root, "hit"))) {
             assertTrue(output.endsWith("\n[truncated]"));
-            assertTrue(output.getBytes(UTF_8).length <= 12 * 1024);
+            assertTrue(output.getBytes(UTF_8).length <= CodexToolBudget.TEXT_BYTES);
             assertTrue(UTF_8.newEncoder().canEncode(output));
         }
     }
@@ -182,10 +183,31 @@ class ResearchFilesTest {
         assertEquals("generated:1: …" + near + "…\n", ResearchFiles.search(root, "hit"));
     }
 
-    @Test void depthLimitsReportAnIncompleteScanInsteadOfClaimingAbsence() throws Exception {
-        write("d/".repeat(15) + "deep", "needle");
-        assertEquals("[truncated]", ResearchFiles.list(root));
-        assertEquals("[truncated]", ResearchFiles.search(root, "needle"));
+    @Test void deepProjectsAndPersistentToolsAreSearchableWithoutIncludingPrivateState() throws Exception {
+        String name = "d/".repeat(15) + "deep";
+        write(name, "needle");
+        write("packages/example.txt", "needle");
+        write("tools/example.txt", "needle");
+        for (String hidden : List.of("auth.json", "credentials.json", "node_modules/lib", ".env.prod"))
+            write("tools/" + hidden, "needle private");
+        assertEquals(name + "\n", ResearchFiles.list(root));
+        assertEquals(name + ":1: needle\n", ResearchFiles.search(root, "needle"));
+        assertEquals(name + "\npackages/example.txt\ntools/example.txt\n", ResearchFiles.list(root, 0, true));
+        assertEquals(name + ":1: needle\npackages/example.txt:1: needle\ntools/example.txt:1: needle\n",
+                ResearchFiles.search(root, "needle", 0, true));
+    }
+
+    @Test void multilineMatchesNormalizeBreaksAndKeepOverlappingLineRangesAndOffsets() throws Exception {
+        write("a", "x".repeat(8190) + "a\r\na\ra\na");
+        write("binary", "a\na\n".repeat(4000) + "\0");
+        write("z", "a\n𝔸");
+        String second = "a:2-3: a\\na\na:3-4: a\\na\n";
+        for (var query : List.of("a\na", "a\ra", "a\r\na")) {
+            assertEquals("a:1-2: a\\na\n" + second, ResearchFiles.search(root, query));
+            assertEquals(second, ResearchFiles.search(root, query, 1));
+        }
+        assertEquals("z:1-2: a\\n𝔸\n", ResearchFiles.search(root, "a\n𝔸"));
+        assertEquals("[no matches]", ResearchFiles.search(root, "𝔸\n"));
     }
 
     @Test void aWideDirectoryDoesNotHideLateModules() throws Exception {
@@ -287,18 +309,18 @@ class ResearchFilesTest {
     }
 
     @Test void matchingLineOffsetsPageWithoutRepeatingOrOmittingResults() throws Exception {
-        write("hits", "hit\n".repeat(2500));
+        write("hits", "hit\n".repeat(5500));
         int count = 0;
         do {
             String page = ResearchFiles.search(root, "hit", count);
-            assertTrue(page.getBytes(UTF_8).length <= 12 * 1024);
+            assertTrue(page.getBytes(UTF_8).length <= CodexToolBudget.TEXT_BYTES);
             for (var row : page.lines().toList()) {
                 if (row.startsWith("hits:")) assertEquals("hits:" + (++count) + ": hit", row);
             }
             if (!page.contains("[truncated]")) break;
             assertTrue(page.endsWith("[next offset=" + count + "]\n[truncated]"));
-        } while (count < 2500);
-        assertEquals(2500, count);
+        } while (count < 5500);
+        assertEquals(5500, count);
         assertThrows(IOException.class, () -> ResearchFiles.search(root, "hit", -1));
         assertThrows(IOException.class, () -> ResearchFiles.list(root, -1));
     }
