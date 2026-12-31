@@ -102,6 +102,13 @@ final class StudioReferenceChoiceTest {
             other = waiting(room.notebook, "Paths");
             open(room, first);
             assertTrue(room.state().path("deskReferenceChoice").asBoolean());
+            click(room, "research_record");
+            assertEquals(ResearchSession.Screen.RESEARCH, room.screen);
+            assertTrue(StudioResearch.guidance(room.run, false, true).contains("研究对话"));
+            assertFalse(room.state().path("controls").toString().contains("manual_review"));
+            click(room, "reader_close");
+            assertEquals(first, room.run);
+            assertTrue(room.state().path("deskReferenceChoice").asBoolean());
             rejectAutomation(room, RETRY);
             rejectAutomation(room, NEXT);
             room.nativeCapture(() -> fail("Private desk screenshots must bypass native capture"));

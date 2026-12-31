@@ -954,7 +954,9 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     public String skipBlock() {
         return switch (step) {
             case 4 -> "全文结论须逐项通过 Lean 和本机 Comparator 检查，并通过独立模型复核，才能继续研究。";
-            case 6 -> "全篇参考文献及引用须通过初核和独立盲核，解决所有问题后才能进入第 7 步。";
+            case 6 -> awaitingReferenceChoice()
+                    ? "请在研究对话选择重试、保留未核项进入第 7 步，或输入其他做法。"
+                    : "全篇参考文献及引用须通过初核和独立盲核，解决所有问题后才能进入第 7 步。";
             default -> "";
         };
     }

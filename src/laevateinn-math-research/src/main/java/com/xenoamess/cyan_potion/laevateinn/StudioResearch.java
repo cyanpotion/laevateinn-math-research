@@ -133,7 +133,9 @@ final class StudioResearch {
                 default -> { }
             }
         }
-        if (editable && (!legacy || idle)) {
+        if (s.run.awaitingReferenceChoice()) {
+            c.button("reader_close", "回到研究对话", 343, 438, 228, 48, true, false);
+        } else if (editable && (!legacy || idle)) {
             String decision = decisionLabel(s.run);
             if (!decision.isEmpty()) c.button("manual_review", decision, 343, 438, 228, 48, true, true);
         }
@@ -303,6 +305,7 @@ final class StudioResearch {
         }
         if (run.status() == ResearchRun.Status.FAILED) return prefix + "本篇研究已终止，未上架。可在「研究历程」查看记录。";
         if (run.status() == ResearchRun.Status.POOL) return prefix + "本次选题已结束。请在思维池查看题卡。";
+        if (run.awaitingReferenceChoice()) return prefix + "本篇仍有引用未核实。点「回到研究对话」重试、保留缺口进入第 7 步，或告诉莱雯婷其他做法。";
         if (historical) return "历史稿只供查阅，进展显示本篇的当前状态。\n回到研究桌切换到最新版，才能处理当前任务。";
         if (!editable) return "只有进行中的研究笔记可以调整目标。";
         return switch (run.status()) {
