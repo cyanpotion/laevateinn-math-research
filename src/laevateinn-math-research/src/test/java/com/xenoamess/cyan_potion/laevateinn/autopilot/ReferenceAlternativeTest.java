@@ -38,6 +38,7 @@ final class ReferenceAlternativeTest {
     private static final String ORIGINAL = FIRST + "\n" + SECOND + "\n# References\n[1] " + CITATION + " " + ARTICLE;
     private static final String REVISED = ORIGINAL.replace(ARTICLE, "doi:" + DOI + ". Citing preprint v2. " + PREPRINT);
     private static final String ADVICE = "R1 未能取得可核对的公开原文，继续查证。";
+    private static final String QUESTION = "是否允许核对私人藏本，还是仅使用公开版本？";
     private static final List<String> SOURCES = List.of(PREPRINT, PREPRINT + "/history", RECORD);
 
     @TempDir Path home;
@@ -81,7 +82,15 @@ final class ReferenceAlternativeTest {
     }
 
     @Test void aDifferentEditionStillNeedsARevisionIfTheJournalCopyIsUnavailable() throws Exception {
-        var result = run(true, "INCOMPLETE");
+        assertRevisedAndRechecked("INCOMPLETE");
+    }
+
+    @Test void aBareBlockStillAllowsAnAuthorizedPublicAlternative() throws Exception {
+        assertRevisedAndRechecked("BLOCKED");
+    }
+
+    private void assertRevisedAndRechecked(String status) throws Exception {
+        var result = run(4, new Channel(true, status, false));
         assertEquals(ResearchRun.Status.SHELVED, result.status(), result.gaps()::toString);
         assertEquals(List.of("journal", "doi", "revise", "initial", "fetch", "blind", "compare", "verdict"), calls);
         var reopened = new Notebook(home, profile);
@@ -95,6 +104,7 @@ final class ReferenceAlternativeTest {
         var first = rounds.getFirst();
         assertEquals(StepReport.Meaning.INCOMPLETE, first.report().meaning());
         assertTrue(first.report().localGaps().contains(ADVICE));
+        assertEquals("BLOCKED".equals(status), first.report().localGaps().contains(ResearchPilot.AUTO_RETRY));
         var packet = ReferenceStageArchive.committed(reopened, id, first);
         assertEquals(ADVICE, packet.at("/sourceGaps/0").asText());
         assertFalse(packet.has("sealed"));
@@ -115,18 +125,23 @@ final class ReferenceAlternativeTest {
     @ParameterizedTest
     @CsvSource({"false, INCOMPLETE", "true, BLOCKED"})
     void noPermissionOrExplicitBlockRequiresThePlayer(boolean authorized, String status) throws Exception {
-        var result = run(authorized, status);
+        boolean privateChoice = "BLOCKED".equals(status);
+        var result = run(4, new Channel(authorized, status, privateChoice));
         assertEquals(ResearchRun.Status.BLOCKED, result.status(), result.gaps()::toString);
         assertEquals(authorized ? List.of("journal", "doi") : List.of("journal"), calls);
         assertEquals(1, result.used());
-        assertEquals(Action.BLOCK, result.history().getLast().action());
-        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("登记资料")));
+        var stopped = result.history().getLast();
+        assertEquals(Action.BLOCK, stopped.action());
+        assertEquals(privateChoice, ResearchPilot.awaitingChoice(result));
+        if (privateChoice) {
+            assertTrue(result.gaps().contains(QUESTION));
+            assertTrue(stopped.report().receipts().isEmpty());
+            assertTrue(book.store().readEvidence(id, ReferenceStageArchive.path(stopped.attempt().id())).isEmpty());
+        } else {
+            assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("登记资料")));
+        }
         assertEquals(1, book.store().open(id).versions().size());
         assertEquals(ORIGINAL, book.draft(id, 1).orElseThrow().body());
-    }
-
-    private ResearchRun run(boolean authorized, String status) throws Exception {
-        return run(4, new Channel(authorized, status));
     }
 
     private ResearchRun run(int limit, ResearchPilot.Channel channel) throws Exception {
@@ -155,10 +170,12 @@ final class ReferenceAlternativeTest {
     private final class Channel implements ResearchPilot.Channel {
         private final boolean authorized;
         private final String status;
+        private final boolean privateChoice;
 
-        Channel(boolean authorized, String status) {
+        Channel(boolean authorized, String status, boolean privateChoice) {
             this.authorized = authorized;
             this.status = status;
+            this.privateChoice = privateChoice;
         }
 
         @Override public boolean valid() { return true; }
@@ -217,6 +234,10 @@ final class ReferenceAlternativeTest {
             return switch (attempt.number()) {
                 case 1 -> {
                     calls.add("journal");
+                    if (privateChoice) {
+                        yield reply(status, QUESTION, table(ARTICLE).put("playerDecision", "PRIVATE_SCOPE"),
+                                List.of(ARTICLE, RECORD), QUESTION);
+                    }
                     yield reply(status, "初核仍缺原文。", table(ARTICLE), List.of(ARTICLE, RECORD));
                 }
                 case 2 -> {
@@ -260,9 +281,10 @@ final class ReferenceAlternativeTest {
         return data;
     }
 
-    private static Response reply(String status, String text, ObjectNode data, List<String> pages) {
+    private static Response reply(String status, String text, ObjectNode data, List<String> pages, String... gaps) {
         var response = JsonNodeFactory.instance.objectNode().put("status", status).put("summary", text).put("quote", text);
-        response.putArray("gaps");
+        var pending = response.putArray("gaps");
+        for (String gap : gaps) pending.add(gap);
         response.set("data", data);
         return new Response(response.toString(), pages);
     }
