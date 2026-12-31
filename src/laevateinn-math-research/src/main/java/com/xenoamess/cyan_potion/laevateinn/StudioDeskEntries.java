@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
@@ -120,7 +121,7 @@ final class StudioDeskEntries {
         return switch (run.status()) {
             case PAUSED -> "已暂停";
             case UNKNOWN -> "原请求待核对";
-            case BLOCKED -> "当前遇阻";
+            case BLOCKED -> ResearchPilot.awaitingChoice(run) ? "等你选择" : "当前遇阻";
             case PENDING -> switch (current) {
                 case "" -> "原请求待核对";
                 case "新版补审 · 独立审稿与检索", "引用盲核 · 独立查证原文", "独立只读复核与公开检索",
@@ -171,6 +172,8 @@ final class StudioDeskEntries {
             String cause = StudioReview.interruptionNotice(run);
             return "原请求待核对。" + (cause.isEmpty() ? "没有收到本轮结束回执。" : cause);
         }
+        if (index == run.history().size() - 1 && ResearchPilot.awaitingChoice(run))
+            return "已保留当前稿件。请在这里回答莱雯婷的问题，发送后自动继续。";
         String text = StudioTimeline.describe(run.history(), index, 0);
         if (event.action() == Action.QUARANTINE || event.report() == null) return text;
         if (ResearchRun.requiresRevisionProof(event)) text += "\n" + ResearchRun.REVISION_PROOF_GAP;

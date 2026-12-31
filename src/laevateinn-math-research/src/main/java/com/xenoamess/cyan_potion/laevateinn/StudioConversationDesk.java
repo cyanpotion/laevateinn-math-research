@@ -109,6 +109,7 @@ final class StudioConversationDesk implements AutoCloseable {
             id = "desk_decide";
             text = StudioResearch.decisionLabel(run);
         } else if (status == ResearchRun.Status.BLOCKED) {
+            if (ResearchPilot.awaitingChoice(run)) return;
             id = "desk_retry";
             text = "重试本轮";
         } else if (status == ResearchRun.Status.READY) {
@@ -139,6 +140,7 @@ final class StudioConversationDesk implements AutoCloseable {
         String state = choice ? "等你选择" : StudioResources.status(s.run, live);
         c.title("第 " + s.run.step() + " 步  ·  " + state, 69, 201, 21, INK);
         String info = !v.notice.isBlank() ? v.notice : s.automationLine();
+        if (choice && v.notice.isBlank()) info = "请在下方回答，发送后自动继续。";
         if (info.isBlank()) info = StudioReview.interruptionNotice(s.run);
         if (info.isBlank()) info = StudioResearch.attempts(s.run);
         int width = v.collapsed ? 1306 : 846;

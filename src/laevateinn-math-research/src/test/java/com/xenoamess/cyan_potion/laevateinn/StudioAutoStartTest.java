@@ -525,7 +525,9 @@ final class StudioAutoStartTest {
         assertTrue(shown("desk_input"));
         assertEquals(Status.BLOCKED, settle(Status.BLOCKED).status());
         assertFalse(shown("auto_start"));
-        assertTrue(shown("desk_retry"));
+        assertFalse(shown("desk_retry"));
+        assertTrue(shown("desk_input"));
+        assertTrue(StudioDeskEntries.build(room).stream().anyMatch(row -> row.text().contains("发送后自动继续")));
         press("research_record");
         assertTrue(shown("manual_review"));
     }
