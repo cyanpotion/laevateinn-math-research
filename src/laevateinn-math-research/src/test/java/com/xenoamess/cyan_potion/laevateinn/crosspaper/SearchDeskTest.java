@@ -450,10 +450,17 @@ class SearchDeskTest {
         String current = SearchDesk.save(notebook, "A", 2, home, profile, query);
         assertTrue(current.contains(hit), current);
         Files.writeString(local.resolve(storage), "Changed notes\nCheck the saved evidence");
+        String sameExcerpt = SearchDesk.save(notebook, "A", 2, home, profile, query);
+        assertTrue(sameExcerpt.contains(hit) && !sameExcerpt.contains("摘录核准"), sameExcerpt);
+        Files.writeString(local.resolve(storage), "Changed notes\nRecheck the saved evidence");
         String changed = SearchDesk.save(notebook, "A", 2, home, profile, query);
         assertTrue(changed.contains("摘录核准") && !changed.contains(hit), changed);
-        String output = missing + current + changed + SearchDesk.excerpt(notebook, "A", 2, home, profile);
-        for (String hidden : List.of("private-library", "Local notes", "Check the saved evidence", storage))
+        String text = SearchDesk.save(notebook, "A", 2, home, profile, "词句=simplex");
+        assertTrue(text.contains("源码第"), text);
+        String output = missing + current + sameExcerpt + changed + text
+                + SearchDesk.excerpt(notebook, "A", 2, home, profile);
+        for (String hidden : List.of("private-library", "Local notes", "Changed notes",
+                "Compare the prior proof", "Check the saved evidence", "Recheck the saved evidence", protocol, storage))
             assertFalse(output.contains(hidden), output);
         choice.useBundled();
         assertTrue(SearchDesk.save(notebook, "A", 2, home, profile, query).contains(hit));
