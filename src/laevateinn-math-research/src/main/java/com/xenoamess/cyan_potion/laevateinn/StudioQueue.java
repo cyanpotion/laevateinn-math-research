@@ -35,13 +35,14 @@ final class StudioQueue implements AutoCloseable {
     private final Map<String, String> status = new HashMap<>();
     // Keep the selected order and a fast lookup for each displayed row.
     private final LinkedHashMap<Entry, Grant> waiting = new LinkedHashMap<>();
+    private final Map<Entry, String> deferred = new HashMap<>();
     private TopicQueue store;
     private Snapshot snapshot;
     private int page = -1;
     private long ticket;
     private Opening opening;
-    private long budgetRetryAt;
-    private String budgetWait;
+    private long retryAt = System.nanoTime();
+    private boolean roomBudgetWait;
 
     StudioQueue(ResearchSession room, Path profile, Path home, StudioConsent consent) {
         this.room = room;
@@ -80,7 +81,6 @@ final class StudioQueue implements AutoCloseable {
     /** Only scheduled openings constrain model choices. A cancelled opening may still be creating files. */
     List<String> approvedPapers() {
         var ids = new ArrayList<String>();
-        if (opening != null && opening.ticket == ticket) ids.add(Notebook.paperId(opening.grant.card));
         for (Grant grant : waiting.values()) ids.add(Notebook.paperId(grant.card));
         return ids;
     }
@@ -116,7 +116,9 @@ final class StudioQueue implements AutoCloseable {
         if ("F".equals(c.grade())) return "仅可手动开题";
         if (opening != null && opening.grant.entry.equals(entry)) return "正在开题";
         if (waiting.containsKey(entry)) {
-            if (budgetWait != null && entry.equals(waiting.firstEntry().getKey())) return budgetWait;
+            if (roomBudgetWait) return "等待全室预算";
+            var reason = deferred.get(entry);
+            if (reason != null) return reason;
             int parallel = room.schedule.parallel();
             return parallel > 0 && room.delegatedPapers() >= parallel ? "等待空位" : "等待开题";
         }
@@ -168,7 +170,7 @@ final class StudioQueue implements AutoCloseable {
                 room.refreshQueueCards();
                 reload();
                 if (id.equals("queue_open")) page = 0;
-                room.message = active() ? "正在按队列顺序开题。" : "队列保存在本机。点「开始研究」按顺序开题。";
+                room.message = active() ? "暂缓的题卡保留原位，条件恢复后自动重试。" : "队列保存在本机。点「开始研究」按顺序开题。";
             }
             case "queue_back" -> { hide(); room.refreshQueueCards(); }
             case "queue_next" -> page++;
@@ -329,7 +331,7 @@ final class StudioQueue implements AutoCloseable {
                 }
                 for (var grant : list) waiting.put(grant.entry, grant);
             });
-            room.message = "将按顺序研究 " + list.size() + " 篇。"
+            room.message = "已安排研究 " + list.size() + " 篇。暂缓的题卡保留原位，其他题卡依次递补。"
                     + (skipped == 0 ? "" : "已跳过 " + skipped + " 张重复或待核对的题卡。");
         } finally {
             for (var grant : list) {
@@ -340,9 +342,13 @@ final class StudioQueue implements AutoCloseable {
 
     private void pause() {
         ticket++;
-        for (var g : waiting.values()) g.channel.close();
+        for (var g : waiting.values()) {
+            if (opening == null || opening.grant != g) g.channel.close();
+        }
         waiting.clear();
-        budgetWait = null;
+        deferred.clear();
+        roomBudgetWait = false;
+        retryAt = System.nanoTime();
         room.message = "已暂停递补。已开始的论文继续研究，可在各自研究桌暂停。";
     }
 
@@ -353,38 +359,62 @@ final class StudioQueue implements AutoCloseable {
                 && grant.owner.equals(consent.binding(Notebook.paperId(grant.card)));
     }
 
-    // Reserve one room slot and perform repository creation off the frame loop. A second room
-    // must pass the same card comparison inside the opening lock. No model runs on this worker.
+    private String waitReason(Grant grant, StudioBudget.QueueBudget budget) {
+        String id = Notebook.paperId(grant.card);
+        if (!budget.paperAvailable().test(id)) return "等待本篇预算";
+        try {
+            if (StudioGoal.target(profile, id) != grant.priorGoal) {
+                return "本篇目标已变化，恢复到 " + grant.priorGoal + "% 后自动重试";
+            }
+        } catch (IOException unreadable) {
+            return "无法读取本篇目标，等待恢复";
+        }
+        return null;
+    }
+
     boolean tick() {
         if (opening != null) {
             if (!opening.created.isDone()) return false;
             var finished = opening;
             opening = null;
+            waiting.remove(finished.grant.entry);
             settle(finished);
             return true;
         }
         int parallel = room.schedule.parallel();
         if (waiting.isEmpty() || parallel > 0 && room.delegatedPapers() >= parallel) return false;
-        // Wait for an in-flight request or an increased limit without reading the ledger every frame.
-        // Dispatch still reserves each request against the latest budget.
-        if (budgetWait != null && System.nanoTime() - budgetRetryAt < 0) return false;
-        var grant = waiting.firstEntry().getValue();
+        if (System.nanoTime() - retryAt < 0) return false;
+        StudioBudget.QueueBudget budget;
         try {
-            var budget = room.budget.preview(Notebook.paperId(grant.card));
-            if (!budget.room().available() || !budget.paper().available()) {
-                String reason = budget.room().available() ? "等待本篇预算" : "等待全室预算";
-                boolean changed = !reason.equals(budgetWait);
-                budgetWait = reason;
-                budgetRetryAt = System.nanoTime() + 1_000_000_000L;
-                return changed;
-            }
+            budget = room.budget.queueBudget();
         } catch (IOException damaged) {
             pause();
             room.message = "无法核对研究预算，已停止递补。请检查本机预算记录。";
             return true;
         }
-        budgetWait = null;
-        waiting.pollFirstEntry();
+        boolean wasWaiting = roomBudgetWait;
+        roomBudgetWait = !budget.roomAvailable();
+        boolean changed = roomBudgetWait != wasWaiting;
+        if (!roomBudgetWait) {
+            // Leave every grant in its original position until its opening settles. Recheck
+            // from the front whenever a slot is free, using one ledger read for the pass.
+            for (var grant : waiting.values()) {
+                var reason = waitReason(grant, budget);
+                if (reason == null) {
+                    deferred.remove(grant.entry);
+                    open(grant);
+                    return true;
+                }
+                changed |= !reason.equals(deferred.put(grant.entry, reason));
+            }
+        }
+        retryAt = System.nanoTime() + 1_000_000_000L;
+        return changed;
+    }
+
+    // Reserve one room slot and perform repository creation off the frame loop. A second room
+    // must pass the same card comparison inside the opening lock. No model runs on this worker.
+    private void open(Grant grant) {
         try {
             if (!stillValid(grant)) throw new IOException();
             var notebook = room.notebook;
@@ -402,11 +432,9 @@ final class StudioQueue implements AutoCloseable {
                 }
             });
         } catch (IOException | RuntimeException changed) {
-            grant.channel.close();
             pause();
             room.message = "账号、目标、规范或队列已变化，已停止递补。请核对后重新开始。";
         }
-        return true;
     }
 
     private void settle(Opening done) {

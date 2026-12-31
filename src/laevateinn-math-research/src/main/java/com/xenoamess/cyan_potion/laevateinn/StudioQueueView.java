@@ -40,7 +40,7 @@ final class StudioQueueView {
         String load = page.load();
         c.text(load, 103, 203, load.length() > 30 ? 15 : 18, INK);
         if (page.active()) {
-            c.text(page.capacity() < 0 ? "按队列顺序开题" : "有空位时按顺序递补", 651, 203, 17, GOLD);
+            c.text("暂缓项保留原位", 680, 203, 17, GOLD);
         } else {
             if (page.canAddAll()) c.button("queue_add_all", "加入筛选结果", 508, 177, 164, 38, false, false);
             if (count > 0) c.button("queue_edit", "编辑队列", 683, 177, 136, 38, false, true);
@@ -72,7 +72,7 @@ final class StudioQueueView {
         if (page.active()) {
             // A second click at the original Start position must not pause the new batch.
             c.button("queue_pause", "暂停递补", 500, 635, 160, 43, true, false);
-            c.text("暂停后不再启动下一篇，已开始的论文继续研究。", 89, 715, 17, MUTED);
+            c.text("暂缓时自动递补其他题卡，条件恢复后重试。暂停递补不影响已开始的论文。", 89, 715, 17, MUTED);
         } else if (count > 0) {
             if (page.canStart()) c.button("queue_start", "开始研究", 675, 635, 160, 43, true, true);
             c.text("研究会消耗所选账号的用量，每篇论文保存在独立的本机工作目录。", 89, 715, 17, MUTED);

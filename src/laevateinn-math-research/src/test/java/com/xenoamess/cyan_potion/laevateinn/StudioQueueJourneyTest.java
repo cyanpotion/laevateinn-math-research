@@ -259,6 +259,79 @@ final class StudioQueueJourneyTest {
         assertFalse(active());
     }
 
+    @Test void aPaperBudgetDefersOnlyThatCardAndResumesItInPlace() throws Exception {
+        start();
+        var order = room.queue.approvedPapers();
+        var first = order.getFirst();
+        var budget = room.budget;
+        budget.save(first, budget.template(first).replace("本篇累计请求=不限", "本篇累计请求=0"));
+        room.tick();
+        assertEquals(order, room.queue.approvedPapers());
+        assertEquals("等待本篇预算", room.queue.view().rows().getFirst().status());
+        assertEquals("正在开题", room.queue.view().rows().getLast().status());
+        String second = pending(0, SECOND, FIRST);
+        assertEquals(order.getLast(), second);
+        press("queue_refresh");
+        assertEquals(List.of(first), room.queue.approvedPapers());
+        var head = room.queue.view().rows().getFirst();
+        assertEquals("Binary tree leaves", head.title());
+        assertFalse(head.linked());
+        assertEquals("等待本篇预算", head.status());
+        assertEquals(0, budget.preview(first).paper().requests());
+
+        calls.getFirst().release().countDown();
+        await(() -> room.delegatedPapers() == 0);
+        assertWaitingForPlayer(second);
+        assertTrue(active());
+        assertFalse(room.queue.tick());
+        budget.save(first, budget.template(first).replace("本篇累计请求=0", "本篇累计请求=1"));
+        assertEquals(first, pending(1, FIRST, SECOND));
+        assertFalse(active());
+        calls.getLast().release().countDown();
+        await(() -> room.delegatedPapers() == 0);
+        assertWaitingForPlayer(first);
+        assertEquals(2, calls.size());
+    }
+
+    @Test void aChangedPaperGoalIsNeitherOverwrittenNorAllowedToBlockOtherPapers() throws Exception {
+        start();
+        String first = room.queue.approvedPapers().getFirst();
+        StudioGoal.save(profile, first, "85");
+        pending(0, SECOND, FIRST);
+        assertEquals(85, StudioGoal.target(profile, first));
+        assertTrue(room.queue.view().rows().getFirst().status().contains("恢复到 70%"));
+        StudioGoal.save(profile, first, "70");
+        room.tick();
+        assertEquals(1, room.notebook.store().list().size(), "The only parallel slot is still occupied");
+        calls.getFirst().release().countDown();
+        assertEquals(first, pending(1, FIRST, SECOND));
+        assertFalse(active());
+        calls.getLast().release().countDown();
+        await(() -> room.delegatedPapers() == 0);
+    }
+
+    @Test void pausingWhileAllCardsAreDeferredCancelsEveryRetry() throws Exception {
+        start();
+        var ids = room.queue.approvedPapers();
+        var budget = room.budget;
+        for (String id : ids) {
+            budget.save(id, budget.template(id).replace("本篇同时请求=不限", "本篇同时请求=0"));
+        }
+        room.tick();
+        assertTrue(room.queue.view().rows().stream().allMatch(row -> row.status().equals("等待本篇预算")));
+        assertEquals(ids, room.queue.approvedPapers());
+        press("queue_pause");
+        for (String id : ids) {
+            budget.save(id, budget.template(id).replace("本篇同时请求=0", "本篇同时请求=1"));
+        }
+        room.tick();
+        assertTrue(room.queue.approvedPapers().isEmpty());
+        assertFalse(active());
+        assertTrue(room.queue.view().rows().stream().allMatch(row -> row.status().equals("待开始")));
+        assertTrue(calls.isEmpty());
+        assertTrue(room.notebook.store().list().isEmpty());
+    }
+
     @Test void oneLocalStartRunsEachPaperOnceAsCapacityBecomesAvailable() throws Exception {
         var at = startButton();
         assertThrows(IllegalArgumentException.class, () -> press("queue_start"));
