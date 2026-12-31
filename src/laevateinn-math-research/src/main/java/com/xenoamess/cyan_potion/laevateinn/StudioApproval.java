@@ -85,16 +85,7 @@ final class StudioApproval implements ResearchSession.Prompt {
 
     private void decision(String heading, String title, String payload, boolean rebind, Consumer<String> accept) {
         if (showing()) throw new IllegalStateException();
-        String body = payload;
-        if (heading.equals("委托自动研究") || heading.equals("批量委托")) {
-            // Pin the disclosure above even a multi-page alias. Preserve the exact approved text.
-            int at = payload.indexOf(COMMAND_RISK);
-            if (at >= 0) {
-                title = COMMAND_RISK + title;
-                body = payload.substring(0, at) + payload.substring(at + COMMAND_RISK.length());
-            }
-        }
-        panel = new StudioApprovalPanel(heading, title, body, rebind);
+        panel = new StudioApprovalPanel(heading, title, payload, rebind);
         submit = () -> accept.accept(payload);
     }
 

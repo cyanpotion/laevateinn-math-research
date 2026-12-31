@@ -2836,7 +2836,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         message = "本步规范未就绪或已变化，未发送。请核对「本步规范」后重新预览。";
                         return;
                     }
-                    accept.accept(value);
+                    var send = checkedInput(accept);
+                    approval.usage(() -> send.accept(value));
                 });
                 consent.request(this, preview, paper.id(), channel + " · " + rulesAtPreview.label()
                                 + "\n发送框内内容和本步所选规范至 ChatGPT。确认前可删改。",
@@ -2865,7 +2866,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 if (!id.startsWith("draw_")) throw new IllegalArgumentException();
                 int n = Integer.parseInt(id.substring(5));
                 var pool = drawPool;
-                edit(pool.label + "池  ·  可补充选题要求，预览确认后才会联网",
+                edit(pool.label + "池  ·  可补充选题要求，提交后开始联网抽卡",
                         pool == StudioDrawPool.MIXED ? "数学综合" : pool.label,
                         focus -> confirmDraw(n, pool.focus(focus)));
             }
@@ -3130,6 +3131,31 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (expected.step() == 1) channel.previewOpening(expected, current);
             if (expected.step() == 4 || (expected.step() == 5 || expected.step() == 6)
                     && expected.reproveIfChanged(current).step() == 4) channel.previewPriorProof(home, current);
+            if (!defer && allowance.room().available() && allowance.paper().available() && !approval.usageKnown()) {
+                var bound = consent.binding(id);
+                if (bound != null && !selected.id().equals(bound)) {
+                    throw new StudioConsent.Unavailable("论文已关联其他账号。请切回原账号，换号时请逐篇复核。");
+                }
+                var source = notebook;
+                // Do not reserve a channel, change ownership or keep a budget permit while the notice is open.
+                approval.usage(() -> {
+                    try {
+                        if (quit || source != notebook || !current.equals(Stage.revisionOf(source, id))
+                                || !StudioAccountActions.sameProfile(selected, StudioConsent.previewAccount(advisor.profiles()))
+                                || StudioGoal.target(profile, id) != goal) {
+                            throw new IOException();
+                        }
+                        startResearch(expected, goal, approvedOpening);
+                    } catch (IOException | RuntimeException changed) {
+                        message = "论文、账号或研究设置已变化，请重新开始。";
+                        automationStatus.put(id, message);
+                    }
+                }, () -> {
+                    if (source == notebook) forgetStart(id);
+                    automationStatus.put(id, "已取消启动研究，未发送请求。");
+                });
+                return;
+            }
             consent.bind(id, selected, () -> StudioAccounts.approvalBlock(advisor, false).isEmpty()
                     ? advisor.profiles() : List.of(), () -> {
                 if (!channel.valid() || !current.equals(Stage.revisionOf(notebook, id))
@@ -3407,7 +3433,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void editCustomDraw(StudioDrawPool pool, String initial) {
         String hint = initial.isEmpty() ? "首行填目标张数（正整数，如 7）。"
                 : "首行张数无效，请填 1 至 " + Integer.MAX_VALUE + " 的整数。";
-        edit(pool.label + "池  ·  " + hint + "换行可补充选题要求，预览确认后才会联网。", initial, value -> {
+        edit(pool.label + "池  ·  " + hint + "换行可补充选题要求，提交后开始联网抽卡。", initial, value -> {
             String[] parts = value.split("\\R", 2);
             int count;
             try {

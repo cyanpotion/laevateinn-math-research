@@ -145,8 +145,7 @@ final class StudioApprovalJourneyTest {
         assertTrue(BudgetLog.load(room.profile).receipts().isEmpty());
     }
 
-    // Individual transmissions still have a paged preview and a separate rebind confirmation.
-    // Starting automatic research bypasses these panels and cannot rebind an existing paper.
+    // Usage is acknowledged once. Changing the account for an existing paper is a separate decision.
     private void previewTransmission() throws IOException {
         room.accountUpdate(() -> assertDoesNotThrow(() -> room.consent.request(room,
                 room.review("核对本次发送", false), initial.id(), "论文讨论", DISCUSSION, accepted::add)));
@@ -155,7 +154,7 @@ final class StudioApprovalJourneyTest {
         assertTrue(accepted.isEmpty());
     }
 
-    @Test void deskPreviewLocksAutomationWhileLocalArrowsPageAndEscapeCancels() throws Exception {
+    @Test void firstUsageLocksAutomationWithoutPagingAndEscapeCancels() throws Exception {
         press("desk");
         nativePoint("auto_start");
         previewTransmission();
@@ -169,19 +168,11 @@ final class StudioApprovalJourneyTest {
         assertThrows(IllegalArgumentException.class, () -> room.execute("save_draft",
                 JSON.createObjectNode().put("title", "Trees").put("body", "MCP_ONLY")));
         assertNull(control("approval_back"));
-        assertNotNull(control("approval_next"));
+        assertNull(control("approval_next"));
         key("RIGHT");
-        assertNotNull(control("approval_back"));
-        privatePreview();
-        key("LEFT");
-        assertNull(control("approval_back"));
         key("DOWN");
-        assertNotNull(control("approval_back"));
-        key("UP");
         assertNull(control("approval_back"));
-        click("approval_next");
-        click("approval_back");
-        assertNull(control("approval_back"));
+        privatePreview();
         key("ESCAPE");
         assertEquals(ResearchSession.Screen.DESK, room.screen);
         assertTrue(accepted.isEmpty());
@@ -219,40 +210,20 @@ final class StudioApprovalJourneyTest {
         unchanged(null);
     }
 
-    @Test void singleAndBatchPinTheRiskAboveLongAliasesWithoutChangingTheApprovedMaterial() throws IOException {
-        var canvas = new StudioCanvas();
-        canvas.g = canvas.frame.createGraphics();
-        try {
-            assertEquals(List.of(RISK), StudioTransferPanel.wrap(canvas.metrics(18), RISK));
-            String title = "仅本次 · 账号「" + "研究室".repeat(240) + "」\n" + StudioBudget.RESEARCH_COST;
-            String payload = StudioApproval.researchLimits(1, true) + "\n题面\n" + RISK + "\n";
-            assertTrue(payload.startsWith(RISK + "\n"));
-            for (String heading : List.of("委托自动研究", "批量委托")) {
-                var expected = new StudioApprovalPanel(heading, RISK + "\n" + title,
-                        payload.substring(RISK.length() + 1), false);
-                expected.paint(canvas);
-                int[] pinned = canvas.frame.getRGB(78, 181, 766, 66, null, 0, 766);
-                expected.turn(Integer.MAX_VALUE);
-                expected.paint(canvas);
-                int[] last = canvas.frame.getRGB(78, 264, 766, 367, null, 0, 766);
-                var approval = new StudioApproval(null, room.profile);
-                var accepted = new ArrayDeque<String>();
-                approval.review(heading, title, payload, false, accepted::add);
-                approval.paint(canvas);
-                assertArrayEquals(pinned, canvas.frame.getRGB(78, 181, 766, 66, null, 0, 766));
-                while (canvas.find("approval_next") != null) {
-                    approval.press(room, "approval_next");
-                    approval.paint(canvas);
-                }
-                assertArrayEquals(pinned, canvas.frame.getRGB(78, 181, 766, 66, null, 0, 766));
-                assertArrayEquals(last, canvas.frame.getRGB(78, 264, 766, 367, null, 0, 766));
-                assertTrue(accepted.isEmpty());
-                approval.press(room, "approval_confirm");
-                assertEquals(List.of(payload), List.copyOf(accepted));
-            }
-        } finally {
-            canvas.g.dispose();
+    @Test void oneAcknowledgementCoversAllOrdinaryRequestsButNoOtherProfile() throws IOException {
+        previewTransmission();
+        click("approval_cancel");
+        assertFalse(StudioUsageNotice.known(room.profile));
+        previewTransmission();
+        click("approval_confirm");
+        assertTrue(StudioUsageNotice.known(room.profile));
+        assertFalse(StudioUsageNotice.known(home.resolve("other")));
+        var reopened = new StudioApproval(null, room.profile);
+        for (String heading : List.of("抽取选题", "继续核查原题", "预印本对话", "投稿对话")) {
+            reopened.review(heading, "ChatGPT", DRAFT, false, accepted::add);
+            assertFalse(reopened.showing());
         }
+        assertEquals(List.of(DISCUSSION, DRAFT, DRAFT, DRAFT, DRAFT), List.copyOf(accepted));
     }
 
     @Test void handoffShowsFileAccessAndNetworkRiskOnTheFirstPageEvenWithExtraNotices() throws IOException {
@@ -361,7 +332,12 @@ final class StudioApprovalJourneyTest {
     }
 
     private void openSecondConfirmation() throws IOException {
+        boolean firstUse = !room.approval.usageKnown();
         previewTransmission();
+        if (!firstUse) {
+            assertEquals(owner, room.consent.binding(initial.id()));
+            return;
+        }
         var first = nativePoint("approval_confirm");
         assertTrue(room.input("ui_click", first).path("ok").asBoolean());
         privatePreview();

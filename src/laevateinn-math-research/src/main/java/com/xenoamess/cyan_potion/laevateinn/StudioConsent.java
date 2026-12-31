@@ -215,9 +215,9 @@ final class StudioConsent {
             }
             String range = topics ? "选题记录" : "这篇论文";
             String notice = range + "当前关联其他账号。\n\n确认后改用「" + alias
-                    + "」发送刚核对的内容。仅本次有效。"
-                    + "\n\n上一步的发送说明\n" + description
-                    + "\n\n本机只记住此范围关联的注册编号。下次发起任务仍须确认。"
+                    + "」发送资料。此次发送范围仅本次选中的内容。"
+                    + "\n\n本次发送说明\n" + description
+                    + "\n\n本机只记住此范围关联的注册编号。再次换号时需核对资料归属。"
                     + "\n取消将保留原关联，不发送本次资料。";
             rebind.show("确认改用新账号发送", notice, answer -> {
                 if (notice.equals(answer)) {

@@ -206,7 +206,7 @@ final class StudioDrawBanner {
         c.g.setColor(accent);
         c.g.fillRect(63, 609, 1314, 1);
         c.title("联网抽取论文题目", 88, 656, 26, IVORY);
-        c.text("确认后使用 ChatGPT 方案。", 89, 691, 17, GOLD);
+        c.text("抽卡会使用 ChatGPT 额度。", 89, 691, 17, GOLD);
         if (s.drawing() || s.hasDrawResult()) {
             c.button("draw_view", s.hasDrawResult() ? "查看结果" : "查看进度", 1103, 635, 238, 63, true, true);
         } else if (s.progress.isEmpty()) {
