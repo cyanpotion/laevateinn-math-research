@@ -14,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -301,7 +303,9 @@ final class StudioApprovalJourneyTest {
         unchanged(null);
     }
 
-    @Test void approvalExplainsTheFinalReviewAndItsOwnLastBudgetSlot() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void eitherBlindSearchOrFinalReviewMayUseTheLastBudgetSlot(boolean search) throws Exception {
         var local = new ResearchProvider() {
             @Override public String id() { return "test"; }
             @Override public String label() { return "Test"; }
@@ -336,8 +340,8 @@ final class StudioApprovalJourneyTest {
             var message = new Message("Review.", DRAFT);
             channel.sendObserved(UUID.randomUUID(), message, true, true, 6);
             channel.sendObserved(UUID.randomUUID(), message, true, false, 6);
-            assertThrows(IOException.class, () -> channel.sendObserved(UUID.randomUUID(), message, true, true, 6));
-            channel.sendObserved(UUID.randomUUID(), message, false, true, 6);
+            channel.sendObserved(UUID.randomUUID(), message, search, true, 6);
+            assertThrows(IOException.class, () -> channel.sendObserved(UUID.randomUUID(), message, true, false, 6));
             assertThrows(IOException.class, () -> channel.sendObserved(UUID.randomUUID(), message, false, true, 6));
         }
         var receipts = BudgetLog.load(room.profile).receipts();
