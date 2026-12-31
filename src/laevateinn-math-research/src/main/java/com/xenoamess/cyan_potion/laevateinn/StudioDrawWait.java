@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.StudioActivityStyle.Tone;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 
 import java.awt.Color;
@@ -12,8 +13,9 @@ import java.util.StringJoiner;
 /** One draw's window-only public output. The game thread owns both the stream and its viewport. */
 final class StudioDrawWait {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x86501C),
-            MUTED = new Color(0x51645B), RULE = new Color(0xC8AB70), TRACK = new Color(0xD9D4C1);
-    private static final int TEXT = 19, LEFT = 191, WIDTH = 810 - LEFT, VISIBLE = 10, PITCH = 28;
+            MUTED = new Color(0x51645B), RULE = new Color(0xC8AB70);
+    private static final int LEFT = 108, WIDTH = 810 - LEFT - StudioActivityStyle.GUTTER,
+            VISIBLE = 10, PITCH = StudioActivityStyle.PITCH;
     private static final int MAX_ROW = 256;
     private static final long SECOND = 1_000_000_000L;
 
@@ -31,35 +33,12 @@ final class StudioDrawWait {
     private int summaries, notes;
     private View view = View.ALL;
     private long detailRevision;
-    private FontMetrics textMetrics;
+    private FontMetrics textMetrics, toolMetrics;
     private Transcript timeline = new Transcript();
     private Transcript model = new Transcript();
     private Transcript transcript = new Transcript();
 
     private enum View { ALL, MODEL, ANSWER }
-
-    private enum Tone {
-        SERVICE("服务", 0x4A5A69, 0xE6ECF0),
-        SEARCH("检索工具", 0x14615D, 0xD8EDE6),
-        QUERY("检索词", 0x165A72, 0xDBEDF2),
-        PAGE("已打开", 0x315894, 0xE0E9FC),
-        SOURCE("来源", 0x315894, 0xE0E9FC),
-        NOTE("模型说明", 0x68438B, 0xF0E5F6),
-        SUMMARY("模型摘要", 0x8A365F, 0xF8E0EC),
-        INFO("进展", 0x775324, 0xF7EACD),
-        BODY("正文", 0x143E37, 0xE0EFE0),
-        INTERRUPTED("已中断", 0x8B4E3C, 0xF6E3D5),
-        RETRY("重连", 0x922F1F, 0xFBDDD3);
-
-        final String label;
-        final Color ink, tint;
-
-        Tone(String label, int ink, int tint) {
-            this.label = label;
-            this.ink = new Color(ink);
-            this.tint = new Color(tint);
-        }
-    }
 
     StudioDrawWait(int count, long startNanos) {
         this(count, startNanos, false);
@@ -443,7 +422,10 @@ final class StudioDrawWait {
             }
         }
 
-        private Block block(int index) { return blocks.get(index).block.layout(textMetrics); }
+        private Block block(int index) {
+            Block block = blocks.get(index).block;
+            return block.layout(block.tone.model() ? textMetrics : toolMetrics);
+        }
 
         private Row move(Row from, int delta) {
             if (delta <= -length) return new Row(0, 0);
@@ -501,20 +483,7 @@ final class StudioDrawWait {
                             ? Tone.INTERRUPTED : current.tone;
                     int line = y + i * PITCH;
                     boolean first = i == 0 || index == 0 && current.entry;
-                    if (tone == Tone.RETRY) {
-                        g.setColor(tone.tint);
-                        g.fillRoundRect(106, line, 706, PITCH - 1, 9, 9);
-                    }
-                    g.setColor(TRACK);
-                    g.drawLine(96, i == 0 ? line + 13 : line, 96, line + PITCH);
-                    if (first) {
-                        g.setColor(tone.ink);
-                        g.fillOval(92, line + 9, 9, 9);
-                        g.setColor(tone.tint);
-                        g.fillRoundRect(108, line + 1, 73, 24, 10, 10);
-                        c.text(tone.label, 144 - c.width(tone.label, 16) / 2, line + 19, 16, tone.ink);
-                    }
-                    c.text(current.row(index), LEFT, line + 20, TEXT, tone.ink);
+                    StudioActivityStyle.paintStream(c, LEFT, line, tone, first, current.row(index));
                     if (++index == current.rows) {
                         index = 0;
                         page++;
@@ -537,8 +506,11 @@ final class StudioDrawWait {
 
     void paint(StudioCanvas c, ResearchSession s, long now) {
         c.controls.clear();
-        // All views use the same font. A wheel event can follow the switch before the next paint.
-        if (textMetrics == null) textMetrics = c.metrics(TEXT);
+        // A wheel event can follow a view switch before the next paint.
+        if (textMetrics == null) {
+            textMetrics = c.metrics(StudioActivityStyle.MODEL);
+            toolMetrics = c.metrics(StudioActivityStyle.TOOL);
+        }
         long elapsed = Math.max(0, now - start);
         var g = c.g;
         g.setColor(new Color(18, 10, 6, 104));

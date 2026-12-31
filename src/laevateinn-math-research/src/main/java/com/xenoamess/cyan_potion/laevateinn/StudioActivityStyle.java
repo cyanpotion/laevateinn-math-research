@@ -1,0 +1,139 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import java.awt.Color;
+import java.awt.font.LineBreakMeasurer;
+import java.awt.font.TextLayout;
+import java.text.BreakIterator;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/** Shared presentation of already public activity. The original messages remain in their logs. */
+final class StudioActivityStyle {
+    static final int PITCH = 28, GUTTER = 83, MODEL = 20, TOOL = 16;
+    private static final Color INK = new Color(0x123f36), MUTED = new Color(0x52665c),
+            LIGHT = new Color(0xfffbed), WARNING = new Color(0x8b3c27);
+
+    private StudioActivityStyle() {}
+
+    enum Tone {
+        SERVICE("服务", 0xe6ecf0),
+        SEARCH("检索工具", 0xd8ede6),
+        QUERY("检索词", 0xdbedf2),
+        PAGE("已打开", 0xe0e9fc),
+        SOURCE("来源", 0xe2e8f2),
+        NOTE("模型说明", 0x20594f),
+        SUMMARY("模型摘要", 0x34675b),
+        INFO("进展", 0xede7d7),
+        BODY("正文", 0x143e37),
+        INTERRUPTED("已中断", 0xf6e3d5),
+        RETRY("重连", 0xfbddd3);
+
+        final String label;
+        private final Color tint;
+
+        Tone(String label, int tint) {
+            this.label = label;
+            this.tint = new Color(tint);
+        }
+
+        boolean model() { return this == SUMMARY || this == NOTE || this == BODY; }
+        int size() { return model() || this == INTERRUPTED ? MODEL : TOOL; }
+        Color ink() { return model() ? INK : this == INTERRUPTED || this == RETRY ? WARNING : MUTED; }
+    }
+
+    private static Tone tone(String action) {
+        return switch (action) {
+            case "公开摘要", "模型摘要" -> Tone.SUMMARY;
+            case "进度说明", "模型说明" -> Tone.NOTE;
+            case "检索", "检索词", "页内查找" -> Tone.QUERY;
+            case "打开网页", "已打开" -> Tone.PAGE;
+            case "来源" -> Tone.SOURCE;
+            case "网页工具", "检索工具" -> Tone.SEARCH;
+            case "重新连接" -> Tone.RETRY;
+            case "服务", "已发送", "完成" -> Tone.SERVICE;
+            case "工作区", "读取附件", "读取提示", "读取失败", "读取范围", "分批读取", "压缩上下文" -> Tone.SERVICE;
+            default -> Tone.INFO;
+        };
+    }
+
+    /** A research callback joins the action and its public detail with the first separator. */
+    static Block layout(StudioCanvas c, String text, int width) {
+        int split = text.indexOf(" · ");
+        if (split > 0 && split <= 5) {
+            String action = text.substring(0, split);
+            if (tone(action) != Tone.INFO) return layout(c, action, text.substring(split + 3), width);
+        }
+        return layout(c, "", text, width);
+    }
+
+    static Block layout(StudioCanvas c, String action, String detail, int width) {
+        Tone tone = tone(action);
+        String label = tone.model() ? tone.label : action;
+        if (action.isBlank() || action.length() > 5 || action.contains("\n") || c.width(action, 13) > 68) {
+            label = tone.label;
+            if (!action.isBlank()) detail = detail.isEmpty() ? action : action + " · " + detail;
+        }
+        return new Block(c, tone, label, detail, Math.max(1, width - GUTTER));
+    }
+
+    static final class Block {
+        private final Tone tone;
+        private final String label;
+        private final List<TextLayout> lines = new ArrayList<>();
+
+        private Block(StudioCanvas c, Tone tone, String label, String text, int width) {
+            this.tone = tone;
+            this.label = label;
+            var font = c.metrics(tone.size()).getFont();
+            var context = c.g.getFontRenderContext();
+            for (String line : text.replace("\t", "    ").split("\\R", -1)) {
+                if (line.isEmpty()) {
+                    lines.add(null);
+                    continue;
+                }
+                var chars = StudioCard.styled(font, line).getIterator();
+                var measure = new LineBreakMeasurer(chars, BreakIterator.getLineInstance(Locale.CHINESE), context);
+                while (measure.getPosition() < chars.getEndIndex()) {
+                    lines.add(StudioMessageView.questionLine(line, measure, width));
+                }
+            }
+        }
+
+        boolean model() { return tone.model(); }
+        int rows() { return lines.size(); }
+        int height() { return rows() * PITCH; }
+
+        void paint(StudioCanvas c, int x, int y) {
+            var clip = c.g.getClipBounds();
+            int first = clip == null ? 0 : Math.max(0, (clip.y - y) / PITCH);
+            for (int i = first; i < rows(); i++) {
+                int top = y + i * PITCH;
+                if (clip != null && top >= clip.y + clip.height) break;
+                paintLine(c, x, top, i, i == first);
+            }
+        }
+
+        void paintLine(StudioCanvas c, int x, int top, int index, boolean first) {
+            if (first) badge(c, x, top, tone, label);
+            var line = lines.get(index);
+            if (line != null) {
+                c.g.setColor(tone.ink());
+                line.draw(c.g, x + GUTTER, top + 20);
+            }
+        }
+    }
+
+    /** The draw transcript already has incremental line breaks shared with its filtered views. */
+    static void paintStream(StudioCanvas c, int x, int top, Tone tone, boolean first, String line) {
+        if (first) badge(c, x, top, tone, tone.label);
+        c.text(line, x + GUTTER, top + 20, tone.size(), tone.ink());
+    }
+
+    private static void badge(StudioCanvas c, int x, int top, Tone tone, String label) {
+        int size = tone.model() ? 15 : 13;
+        c.g.setColor(tone.tint);
+        c.g.fillRoundRect(x, top + 2, 73, 23, 9, 9);
+        c.text(label, x + (73 - c.width(label, size)) / 2, top + 19, size, tone.model() ? LIGHT : tone.ink());
+    }
+}

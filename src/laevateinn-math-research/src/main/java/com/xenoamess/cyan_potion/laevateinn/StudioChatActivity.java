@@ -4,13 +4,9 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
-import java.awt.Font;
 import java.awt.GradientPaint;
 import java.awt.font.FontRenderContext;
-import java.awt.font.LineBreakMeasurer;
-import java.awt.font.TextLayout;
 import java.awt.geom.RoundRectangle2D;
-import java.text.BreakIterator;
 import java.time.Clock;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -26,7 +22,7 @@ final class StudioChatActivity {
     private static final Color INK = new Color(0x153f38), LIGHT = new Color(0xfff9e9),
             MUTE = new Color(0x546c61), GOLD = new Color(0xe4c183), RULE = new Color(0xd8c299),
             WARM = new Color(0x94602a);
-    private static final int VISIBLE = 20, STRIDE = 31, TEXT_X = 197, WIDTH = 608;
+    private static final int VISIBLE = 22, STRIDE = StudioActivityStyle.PITCH, LEFT = 170, WIDTH = 640;
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
 
     private static final Set<String> PUBLIC = Set.of("已发送", "已读取", "读取附件", "读取范围", "分批读取",
@@ -95,7 +91,7 @@ final class StudioChatActivity {
         }
     }
 
-    private record Row(String time, TextLayout text, boolean heading) { }
+    private record Row(String time, StudioActivityStyle.Block block, int index) { }
 
     private final List<Row> rows = new ArrayList<>();
     private Log log;
@@ -154,28 +150,12 @@ final class StudioChatActivity {
         }
         // Past events do not change. Only measure newly arrived text on a live turn.
         for (var event : log.since(measured)) {
-            wrap(event.time(), event.action(), c.metrics(20).getFont().deriveFont(Font.BOLD), true);
-            if (!event.detail().isBlank()) wrap(null, event.detail(), c.metrics(18).getFont(), false);
+            var block = StudioActivityStyle.layout(c, event.action(), event.detail(), WIDTH);
+            for (int i = 0; i < block.rows(); i++) rows.add(new Row(event.time(), block, i));
             measured++;
         }
         if (follow) first = maximum();
         else first = Math.min(first, maximum());
-    }
-
-    private void wrap(String time, String value, Font font, boolean heading) {
-        for (String line : value.replace("\t", "    ").split("\\R", -1)) {
-            if (line.isEmpty()) {
-                rows.add(new Row(time, null, heading));
-                time = null;
-                continue;
-            }
-            var chars = StudioCard.styled(font, line).getIterator();
-            var measure = new LineBreakMeasurer(chars, BreakIterator.getLineInstance(Locale.CHINESE), context);
-            while (measure.getPosition() < chars.getEndIndex()) {
-                rows.add(new Row(time, StudioChatTranscript.questionLine(line, measure, WIDTH), heading));
-                time = null;
-            }
-        }
     }
 
     void paint(StudioCanvas c) {
@@ -185,24 +165,12 @@ final class StudioChatActivity {
         var g = c.g;
         if (rows.isEmpty()) c.text("本轮还没有活动记录。", 70, 181, 20, MUTE);
         int visible = Math.min(VISIBLE, rows.size() - first);
-        if (visible > 0) {
-            g.setColor(RULE);
-            g.drawLine(174, 151, 174, 151 + STRIDE * visible);
-        }
         for (int i = 0; i < visible; i++) {
             var row = rows.get(first + i);
-            int y = 174 + i * STRIDE;
-            if (row.time() != null) {
-                c.text(row.time(), 154 - c.width(row.time(), 17), y, 17, WARM);
-                g.setColor(GOLD);
-                g.fillOval(168, y - 13, 13, 13);
-                g.setColor(INK);
-                g.fillOval(171, y - 10, 7, 7);
-            }
-            if (row.text() != null) {
-                g.setColor(row.heading() ? INK : MUTE);
-                row.text().draw(g, TEXT_X, y);
-            }
+            int top = 154 + i * STRIDE;
+            boolean start = row.index() == 0 || i == 0;
+            if (start) c.text(row.time(), 154 - c.width(row.time(), 17), top + 20, 17, WARM);
+            row.block().paintLine(c, LEFT, top, row.index(), start);
         }
         if (maximum() > 0) {
             int height = VISIBLE * STRIDE;

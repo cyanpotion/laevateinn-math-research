@@ -30,10 +30,10 @@ final class StudioChatActivityTest {
         view.show(log);
         paint(false);
         var times = pixels(61, 147, 100, 125);
-        // Repainting the expected clock over both rows must leave the image unchanged.
+        // A short tool call and its detail share one row, including its timestamp.
         canvas.g = canvas.frame.createGraphics();
         try {
-            for (int y : new int[]{174, 236}) {
+            for (int y : new int[]{174, 202}) {
                 canvas.text("00:01:02", 154 - canvas.width("00:01:02", 17), y, 17, new Color(0x94602a));
             }
         } finally {
