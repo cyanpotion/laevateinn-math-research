@@ -126,15 +126,25 @@ final class StudioLibraryTest {
             assertEquals(kind, s.kind);
             int[] desk = kind == Kind.IMPORTED ? canvas.frame.getRGB(762, 171, 500, 74, null, 0, 500)
                     : canvas.frame.getRGB(64, 106, 370, 51, null, 0, 370);
-            assertTrue(canvas.find("paper_rename").nativeOnly());
-            assertThrows(IllegalArgumentException.class, () -> press(s, "paper_rename"));
+            assertLocalRename(canvas, s);
             press(s, "reader");
             canvas.paint(s);
-            assertEquals(kind == Kind.NOTES, canvas.find("paper_rename") != null);
+            assertEquals(ResearchSession.Screen.READER, s.screen);
+            assertLocalRename(canvas, s);
+            // Imported PDFs show their title below the button. Research drafts use the PDF tab header.
+            assertEquals(kind == Kind.NOTES, StudioDeskPdf.active(s));
             int[] reader = kind == Kind.IMPORTED ? canvas.frame.getRGB(60, 143, 110, 47, null, 0, 110)
                     : canvas.frame.getRGB(64, 106, 570, 51, null, 0, 570);
             return List.of(cover, caption, desk, reader);
         }
+    }
+
+    private static void assertLocalRename(StudioCanvas canvas, ResearchSession s) {
+        var button = canvas.find("paper_rename");
+        assertNotNull(button);
+        assertTrue(button.nativeOnly());
+        assertEquals("paper_rename", canvas.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));
+        assertThrows(IllegalArgumentException.class, () -> press(s, "paper_rename"));
     }
 
     @Test void unreadableShelfKeepsImportAndRebuildButOnlyPaperToolsOfferTheCheck(@TempDir Path root)
