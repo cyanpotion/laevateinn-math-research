@@ -29,6 +29,32 @@ class PaperDirectoryTest {
         base = home.resolve("research-workspaces");
     }
 
+    @Test void existingPaperAdoptsOnlyItsOwnOldWorkAndContinuesInTheMovedProject() throws Exception {
+        var id = ID.toString();
+        var old = base.resolve("paper-" + id);
+        try (var first = PaperDirectory.acquire(home, shelf, id)) {
+            assertEquals(old, first.root());
+            Files.writeString(old.resolve("check.py"), "original");
+        }
+        var project = new com.xenoamess.cyan_potion.laevateinn.storage.PaperStore(shelf).create(id, "稿件");
+        ProjectWorkspace.prepare(home, shelf, id);
+        Path work = project.directory().resolve("private/workspace");
+        assertEquals("original", Files.readString(work.resolve("check.py")));
+        try (var current = PaperDirectory.acquire(home, shelf, id)) {
+            assertEquals(work, current.root());
+            assertThrows(IOException.class, () -> ProjectWorkspace.checkIdle(project.directory()));
+            Files.writeString(work.resolve("check.py"), "changed");
+        }
+        ProjectWorkspace.checkIdle(project.directory());
+        assertEquals("original", Files.readString(old.resolve("check.py")));
+        var other = Files.createDirectory(temp.resolve("另一库"));
+        var moved = Files.move(project.directory(), other.resolve("已改名"));
+        try (var reopened = PaperDirectory.acquire(home, other, id)) {
+            assertEquals(moved.resolve("private/workspace"), reopened.root());
+            assertEquals("changed", Files.readString(reopened.root().resolve("check.py")));
+        }
+    }
+
     @Test void oneDirectChildPerPaperSurvivesReopenAndMovingTheDefaultShelfWithTheGame() throws IOException {
         Path expected = base.resolve("paper-" + ID);
         try (var first = PaperDirectory.acquire(home, shelf, ID);
@@ -93,12 +119,16 @@ class PaperDirectoryTest {
     }
 
     private int otherProcess() throws Exception {
-        Path java = Path.of(System.getProperty("java.home"), "bin", WINDOWS ? "java.exe" : "java");
-        String cp = Path.of(Contender.class.getProtectionDomain().getCodeSource().getLocation().toURI())
-                + File.pathSeparator + Path.of(PaperDirectory.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-        var builder = new ProcessBuilder(java.toString(), "--enable-native-access=ALL-UNNAMED",
-                "-Djava.io.tmpdir=" + temp, "-Duser.home=" + temp, "-cp", cp, Contender.class.getName(),
+        Path executable = Path.of(System.getProperty("java.home"), "bin", WINDOWS ? "java.exe" : "java");
+        // Directory selection reads paper.json through PaperStore, including in the contender JVM.
+        String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        String cp = java.util.Arrays.stream(classpath.split(java.util.regex.Pattern.quote(File.pathSeparator)))
+                .map(part -> Path.of(part).toAbsolutePath().toString())
+                .collect(java.util.stream.Collectors.joining(File.pathSeparator));
+        var builder = new ProcessBuilder(executable.toString(), "--enable-native-access=ALL-UNNAMED",
+                "-Djava.io.tmpdir=" + temp, "-Duser.home=" + temp, Contender.class.getName(),
                 home.toString(), shelf.toString(), ID.toString()).directory(temp.toFile());
+        builder.environment().put("CLASSPATH", cp);
         for (String name : List.of("TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME"))
             builder.environment().put(name, temp.toString());
         var process = builder.start();

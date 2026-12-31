@@ -306,7 +306,8 @@ class StudioManuscriptJourneyTest {
     @Test void externalCorruptionFailsCollectionWithoutReplacingTheLastCheckpoint() throws Exception {
         publish(ORIGINAL);
         turn(3, tools -> write(tools, FILE, DRAFT));
-        Path disk = home.resolve("research-workspaces/paper-" + id).resolve(FILE);
+        Path disk = room.notebook.store().open(id).directory().resolve("private/workspace").resolve(FILE);
+        assertTrue(Files.notExists(home.resolve("research-workspaces")));
         var unsafe = assertThrows(Unavailable.class, () -> turn(3, tools -> Files.writeString(disk, "bad\0text")));
         assertEquals(Delivery.ACCEPTED, unsafe.delivery());
         assertEquals(Unavailable.Issue.WORKSPACE, unsafe.issue());

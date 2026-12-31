@@ -52,6 +52,10 @@ public final class SubmissionHistory {
             this.label = label;
         }
 
+        String binding(String key) {
+            return this == JOURNAL ? key : key + "/" + folder;
+        }
+
         IOException unavailable() {
             return new IOException("无法安全读写本篇" + label + "历史，请核对工作目录或关闭占用本篇的窗口。");
         }
@@ -100,14 +104,25 @@ public final class SubmissionHistory {
     private final RecoveryFiles.Entry original;
 
     private SubmissionHistory(PaperDirectory paper, Channel channel) throws IOException {
-        // Preserve the v1 journal key. Bind preprints to a distinct key even for the same paper.
-        String key = paper.root().getFileName().toString();
-        workspace = channel == Channel.JOURNAL ? key : key + "/" + channel.folder;
-        directory = paper.state().resolve(channel.folder);
-        try {
-            Files.createDirectory(directory);
-        } catch (FileAlreadyExistsException existing) {
-            // Verify the entire path, including the existing directory, before opening any files.
+        this(paper.state(), channel, paper.id() == null ? paper.root().getFileName().toString()
+                : identity(paper.id()), true);
+    }
+
+    // A manifest ID survives moving the collection. Keep its namespace distinct from all legacy
+    // paper-<key> names, including an opaque ID which itself looks like an old workspace hash.
+    private static String identity(String id) {
+        return "paper-id/" + Objects.requireNonNull(id);
+    }
+
+    private SubmissionHistory(Path state, Channel channel, String key, boolean create) throws IOException {
+        workspace = channel.binding(key);
+        directory = state.resolve(channel.folder);
+        if (create) {
+            try {
+                Files.createDirectory(directory);
+            } catch (FileAlreadyExistsException existing) {
+                // Verify the entire path, including the existing directory, before opening any files.
+            }
         }
         var folder = RecoveryFiles.inspect(directory);
         if (!folder.attributes().isDirectory()) throw new IOException();
@@ -115,6 +130,28 @@ public final class SubmissionHistory {
         file = directory.resolve("history.json");
         original = Files.notExists(file, NOFOLLOW_LINKS) ? null : RecoveryFiles.inspect(file);
         if (original != null && !original.attributes().isRegularFile()) throw new IOException();
+    }
+
+    /** Only on an unpublished migration copy. Authenticate both old channel keys before replacing either file. */
+    static void rebind(Path state, String legacyName, String id) throws IOException {
+        if (Files.notExists(state, NOFOLLOW_LINKS)) return;
+        record Change(SubmissionHistory history, Log log) {}
+        var changes = new ArrayList<Change>();
+        try {
+            if (!RecoveryFiles.inspect(state).attributes().isDirectory()) throw new IOException();
+            for (var channel : Channel.values()) {
+                if (Files.notExists(state.resolve(channel.folder), NOFOLLOW_LINKS)) continue;
+                var history = new SubmissionHistory(state, channel, identity(id), false);
+                if (history.original == null) continue;
+                var saved = history.archive(channel.binding(legacyName));
+                if (!history.workspace.equals(saved.workspace())) {
+                    changes.add(new Change(history, new Log(history.directory, saved.entries())));
+                }
+            }
+            for (var change : changes) change.history().save(change.log());
+        } catch (IOException | RuntimeException invalid) {
+            throw new IOException("无法核对本篇原有的投稿或预印本记录，未迁入工作目录。");
+        }
     }
 
     public static Log read(Path installation, Path collection, String paper) throws IOException {
@@ -221,20 +258,26 @@ public final class SubmissionHistory {
             verifyOriginal();
             return new Log(directory, List.of());
         }
+        return new Log(directory, archive(null).entries());
+    }
+
+    private Archive archive(String legacyBinding) throws IOException {
         Archive saved;
         try (var reader = new InputStreamReader(Files.newInputStream(file, NOFOLLOW_LINKS), UTF_8.newDecoder())) {
             saved = JSON.readValue(reader, Archive.class);
         }
         verifyOriginal();
-        if (saved.version() != 1 || !workspace.equals(saved.workspace()) || saved.entries().isEmpty()
-                || !checksum(saved.entries()).equals(saved.checksum())) throw new IOException();
+        if (saved.version() != 1 || saved.workspace() == null
+                || !(workspace.equals(saved.workspace()) || saved.workspace().equals(legacyBinding))
+                || saved.entries().isEmpty()
+                || !checksum(saved.workspace(), saved.entries()).equals(saved.checksum())) throw new IOException();
         var ids = new HashSet<UUID>();
         for (var entry : saved.entries()) if (!ids.add(entry.id())) throw new IOException();
-        return new Log(directory, saved.entries());
+        return saved;
     }
 
     // Stream the ordered entries into the checksum without allocating another copy of the conversation.
-    private String checksum(List<Entry> entries) throws IOException {
+    private static String checksum(String workspace, List<Entry> entries) throws IOException {
         try {
             var hash = MessageDigest.getInstance("SHA-256");
             hash.update(workspace.getBytes(UTF_8));
@@ -246,7 +289,7 @@ public final class SubmissionHistory {
     }
 
     private void save(Log next) throws IOException {
-        var archive = new Archive(1, workspace, next.entries(), checksum(next.entries()));
+        var archive = new Archive(1, workspace, next.entries(), checksum(workspace, next.entries()));
         verifyOriginal();
         Path temp = directory.resolve(UUID.randomUUID() + ".tmp");
         Object key = null;

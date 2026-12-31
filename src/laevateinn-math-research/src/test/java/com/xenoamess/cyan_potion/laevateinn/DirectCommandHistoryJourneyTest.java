@@ -73,7 +73,7 @@ final class DirectCommandHistoryJourneyTest {
             var paper = book.startReviewed(card, "", 10, Notebook.Harness.DIRECT).id();
             book.saveDraft(paper, 0, "Trees", "A singleton tree has no edges.");
             var revision = Stage.revisionOf(book, paper);
-            var work = home.resolve("research-workspaces/paper-" + paper);
+            var work = book.store().open(paper).directory().resolve("private/workspace");
             try (var channel = new StudioChannel(room, paper, profile, 70, 4)) {
                 var calculate = new Message("Calculate.", "Check the claim.");
                 assertEquals("done", channel.coordinateProof(first, calculate, revision, null).text());
@@ -111,6 +111,7 @@ final class DirectCommandHistoryJourneyTest {
                 assertEquals(7, BudgetLog.load(profile).receipts().size());
                 assertEquals(archive, onlyArchive(work));
                 assertEquals(interrupted.output(), Files.readString(archive));
+                assertTrue(Files.notExists(home.resolve("research-workspaces")));
             }
         } finally {
             server.stop(0);

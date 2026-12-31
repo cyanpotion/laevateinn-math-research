@@ -152,11 +152,13 @@ class StudioExecutionRoutesTest {
         var card = book.topics().add("Trees", "Count the edges of a tree.");
         String id = book.startReviewed(card, "", 10, Notebook.Harness.valueOf(mode.name())).id();
         String revision = Stage.revisionOf(book, id);
+        Path work = book.store().open(id).directory().resolve("private/workspace");
         try (var channel = new StudioChannel(room, id, profile, 70, 2, new ResearchRoutes(List.of(capture)))) {
             for (int step : List.of(2, 7)) {
                 channel.coordinate(UUID.randomUUID(), TASK, step == 2, step, revision, false);
                 var request = capture.requests.getLast();
-                assertEquals("tree", Files.readString(home.resolve("research-workspaces/paper-" + id + "/notes/step-two.txt")));
+                assertEquals("tree", Files.readString(work.resolve("notes/step-two.txt")));
+                assertTrue(Files.notExists(home.resolve("research-workspaces")));
                 assertEquals(step == 2, request.search());
                 assertNotNull(request.tools());
                 String help = request.message().instructions();

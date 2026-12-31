@@ -1,10 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionPackage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.io.IOException;
@@ -145,6 +148,88 @@ class SubmissionHistoryTest {
         assertThrows(IOException.class, () -> appendPreprint(home, shelf, PAPER, submitted.head(), 1, "PUBLISH", PRIVATE));
         assertEquals(-1, Files.mismatch(preprintFile, journalFile));
         assertEquals(submitted, read(home, shelf, PAPER));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void migrationBindsBothChannelsBeforeTheCollectionMoves(boolean external) throws IOException {
+        Path collection = external ? Files.createDirectory(temp.resolve("旧外部集合")) : shelf;
+        String id = external ? PAPER : UUID.randomUUID().toString();
+        byte[] pdf = "%PDF-1.7\nprivate submission\n".getBytes(UTF_8);
+        // No paper.json yet. Write both histories through the installation-relative v1 interface.
+        var first = selectCopy(home, collection, id, null, 1, PRIVATE, pdf);
+        var draft = appendPreprint(home, collection, id, null, 1, "DRAFT", PRIVATE);
+        Path legacy = PaperDirectory.legacyPath(home, collection, id).resolve(PaperDirectory.STATE);
+        assertEquals(legacy.resolve("submissions"), first.directory());
+        assertEquals(legacy.resolve("preprints"), draft.directory());
+        Path oldJournal = first.directory().resolve("history.json");
+        Path oldPreprint = draft.directory().resolve("history.json");
+        byte[] journalBytes = Files.readAllBytes(oldJournal);
+        byte[] preprintBytes = Files.readAllBytes(oldPreprint);
+
+        Path paper = new PaperStore(collection).create(id, "移库前的论文").directory();
+        var restored = read(home, collection, id);
+        assertEquals(paper.resolve("private/workspace/.workspace-state/submissions"), restored.directory());
+        assertEquals(first.entries(), restored.entries());
+        assertArrayEquals(pdf, Files.readAllBytes(selectedFile(restored, restored.entries().getFirst())));
+        // The preprint channel has not been opened, and neither log has been appended since migration.
+        Path moved = Files.createDirectory(temp.resolve("迁入的新集合"));
+        Path otherGame = Files.createDirectory(temp.resolve("换机"));
+        Path renamed = Files.move(paper, moved.resolve("重命名的论文"));
+        var preprint = readPreprints(otherGame, moved, id);
+        assertEquals(renamed.resolve("private/workspace/.workspace-state/preprints"), preprint.directory());
+        assertEquals(draft.entries(), preprint.entries());
+        var journal = read(otherGame, moved, id);
+        assertEquals(first.entries(), journal.entries());
+        assertArrayEquals(pdf, Files.readAllBytes(selectedFile(journal, journal.entries().getFirst())));
+        var next = append(otherGame, moved, id, first.head(), 2, "PLAYER", "下一轮");
+        var approved = appendPreprint(otherGame, moved, id, draft.head(), 1, "APPROVED", "确认");
+        assertThrows(IOException.class, () -> append(otherGame, moved, id, first.head(), 2, "PLAYER", "过期"));
+        assertEquals(next, read(otherGame, moved, id));
+        assertEquals(approved, readPreprints(otherGame, moved, id));
+        assertArrayEquals(journalBytes, Files.readAllBytes(oldJournal));
+        assertArrayEquals(preprintBytes, Files.readAllBytes(oldPreprint));
+        assertArrayEquals(pdf, Files.readAllBytes(selectedFile(first, first.entries().getFirst())));
+    }
+
+    @Test void theCommonWorkspaceLeafCannotSubstituteForPaperOrChannelIdentity() throws IOException {
+        var store = new PaperStore(shelf);
+        store.create(PAPER, "第一篇");
+        store.create("other", "第二篇");
+        var source = append(home, shelf, PAPER, null, 1, "PLAYER", PRIVATE);
+        Path file = source.directory().resolve("history.json");
+        var other = read(home, shelf, "other");
+        var preprints = readPreprints(home, shelf, PAPER);
+        for (var target : List.of(other, preprints)) {
+            Files.copy(file, target.directory().resolve("history.json"));
+        }
+        assertThrows(IOException.class, () -> read(home, shelf, "other"));
+        assertThrows(IOException.class, () -> readPreprints(home, shelf, PAPER));
+        assertThrows(IOException.class, () -> append(home, shelf, "other", source.head(), 1, "PLAYER", PRIVATE));
+        assertThrows(IOException.class, () -> appendPreprint(home, shelf, PAPER, source.head(), 1, "DRAFT", PRIVATE));
+        assertEquals(source, read(home, shelf, PAPER));
+        assertEquals(-1, Files.mismatch(file, other.directory().resolve("history.json")));
+        assertEquals(-1, Files.mismatch(file, preprints.directory().resolve("history.json")));
+    }
+
+    @Test void bothLegacyBindingsAndChecksumsAreCheckedBeforeAnyReplacement() throws IOException {
+        var journal = append(home, shelf, PAPER, null, 1, "PLAYER", PRIVATE);
+        var preprints = appendPreprint(home, shelf, PAPER, null, 1, "DRAFT", PRIVATE);
+        var foreign = appendPreprint(home, shelf, "other", null, 1, "DRAFT", PRIVATE);
+        String name = journal.directory().getParent().getParent().getFileName().toString();
+        Path state = Files.createDirectory(temp.resolve("staging"));
+        Path copy = Files.copy(journal.directory().resolve("history.json"),
+                Files.createDirectory(state.resolve("submissions")).resolve("history.json"));
+        Path second = Files.createDirectory(state.resolve("preprints")).resolve("history.json");
+        String correct = Files.readString(preprints.directory().resolve("history.json"));
+        for (String invalid : List.of(Files.readString(foreign.directory().resolve("history.json")),
+                correct.replace("private note", "altered"), Files.readString(copy))) {
+            Files.writeString(second, invalid);
+            var error = assertThrows(IOException.class, () -> rebind(state, name, PAPER));
+            assertFalse(error.toString().contains("private"));
+            assertNull(error.getCause());
+            assertEquals(-1, Files.mismatch(copy, journal.directory().resolve("history.json")));
+            assertEquals(invalid, Files.readString(second));
+        }
     }
 
     @Test void aLargeMessageAndAnUnknownActionKindRemainIntact() throws IOException {

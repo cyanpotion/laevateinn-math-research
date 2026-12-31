@@ -166,9 +166,12 @@ final class DirectRepairReconnectTest {
         }
         assertEquals(5, posts.size(), run.gaps()::toString);
         assertEquals(1, writes.get());
-        try (var paths = Files.walk(home.resolve("research-workspaces"))) {
+        var reopened = new Notebook(home, profile);
+        var work = reopened.store().open(paper).directory().resolve("private/workspace");
+        assertTrue(Files.notExists(home.resolve("research-workspaces")));
+        try (var paths = Files.walk(reopened.collection())) {
             var notes = paths.filter(p -> p.endsWith(Path.of("notes", "once.txt"))).toList();
-            assertEquals(1, notes.size());
+            assertEquals(List.of(work.resolve("notes/once.txt")), notes);
             assertEquals(NOTE, Files.readString(notes.getFirst()));
         }
         assertEquals(ResearchRun.Status.COLLISION, run.status(), run.gaps()::toString);
@@ -177,7 +180,6 @@ final class DirectRepairReconnectTest {
         var receipt = run.history().getLast().report().receipts().getFirst();
         assertEquals(StepReport.Check.OVERLAP, receipt.check());
         assertEquals(posts.getFirst().id().toString(), receipt.source());
-        var reopened = new Notebook(home, profile);
         assertEquals(run, reopened.run(paper).orElseThrow());
         var path = receipt.location().split("#")[0];
         var evidence = new String(reopened.store().readCommittedEvidence(paper, path, 65536).orElseThrow(), UTF_8);
