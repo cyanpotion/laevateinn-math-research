@@ -6,8 +6,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -110,7 +112,10 @@ class PaperDirectoryTest {
 
     public static final class Contender {
         public static void main(String[] args) {
-            try (var ignored = PaperDirectory.acquire(Path.of(args[0]), Path.of(args[1]), args[2])) {
+            // Keep path arguments ASCII on hosts whose native code page cannot represent the fixture.
+            Path home = Path.of(new String(Base64.getDecoder().decode(args[0]), StandardCharsets.UTF_8));
+            Path shelf = Path.of(new String(Base64.getDecoder().decode(args[1]), StandardCharsets.UTF_8));
+            try (var ignored = PaperDirectory.acquire(home, shelf, args[2])) {
                 // A normal exit means that this second JVM acquired and released the lock.
             } catch (IOException unavailable) {
                 System.exit(2);
@@ -127,7 +132,9 @@ class PaperDirectoryTest {
                 .collect(java.util.stream.Collectors.joining(File.pathSeparator));
         var builder = new ProcessBuilder(executable.toString(), "--enable-native-access=ALL-UNNAMED",
                 "-Djava.io.tmpdir=" + temp, "-Duser.home=" + temp, Contender.class.getName(),
-                home.toString(), shelf.toString(), ID.toString()).directory(temp.toFile());
+                Base64.getEncoder().encodeToString(home.toString().getBytes(StandardCharsets.UTF_8)),
+                Base64.getEncoder().encodeToString(shelf.toString().getBytes(StandardCharsets.UTF_8)),
+                ID.toString()).directory(temp.toFile()).redirectError(ProcessBuilder.Redirect.INHERIT);
         builder.environment().put("CLASSPATH", cp);
         for (String name : List.of("TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME"))
             builder.environment().put(name, temp.toString());
