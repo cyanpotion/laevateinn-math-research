@@ -8,6 +8,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -108,11 +110,12 @@ class ReviewDeskWorkflowTest {
         assertEquals(previous, ReviewDesk.report(book, id, 1, HOME, root));
     }
 
-    @Test void resumedReviewCountsOnlyTheOriginalRequestAndCannotBeReplayed() throws IOException {
+    @ParameterizedTest @ValueSource(ints = {5, 6})
+    void resumedReviewCountsOnlyTheOriginalRequestAndCannotBeReplayed(int step) throws IOException {
         var book = new Notebook(root, root);
         String id = start(book);
         String revision = LessonBook.archivedRevision(book.store(), id, 1);
-        var first = ResearchRun.start(id, 5, 3).dispatch(revision, "rules", ResearchRun.CallIds.random());
+        var first = ResearchRun.start(id, step, 3).dispatch(revision, "rules", ResearchRun.CallIds.random());
         var original = first.pending().calls().independent();
         var run = first.interrupted(first.pending().id(), PRIVATE).recover();
         String reviewer = ResearchRun.automaticReviewer(original.toString());
@@ -122,13 +125,13 @@ class ReviewDeskWorkflowTest {
         for (int i = 0; i < 2; i++) {
             var sent = run.dispatch(revision, "rules", ResearchRun.CallIds.random());
             var attempt = sent.pending();
-            assertEquals(i == 0, sent.interruptedReview().isPresent());
+            assertEquals(i == 0, (step == 5 ? sent.interruptedReview() : sent.interruptedBlindReview()).isPresent());
             run = sent.finish(attempt.id(), report).withInstructionReceipt(attempt,
                     new ResearchRun.InstructionReceipt(attempt.calls().coordinator(), true, List.of(), original));
         }
         book.saveRun(id, run);
         String text = ReviewDesk.report(book, id, 1, HOME, root);
-        assertTrue(text.contains("第 5 步自动审稿 1 轮"), text);
+        assertTrue(text.contains(step == 5 ? "第 5 步自动审稿 1 轮" : "第 6 步补审 1 轮"), text);
         assertFalse(text.contains(PRIVATE) || text.contains(reviewer));
     }
 

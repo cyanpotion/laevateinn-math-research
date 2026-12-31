@@ -41,8 +41,8 @@ final class ReferenceReviewIsolationTest {
     private final List<UUID> readers = new ArrayList<>();
     @TempDir Path home;
     private Path profile;
-    private String id, revision, savedKey;
-    private Sheet savedSheet;
+    private String id, revision, savedKey, supplementKey;
+    private Sheet savedSheet, supplement;
 
     @Test void supplementNeitherBorrowsTheCheckpointNorPairsWithStepFiveOrAcrossAnInterruption() throws Exception {
         assumeTrue(TexCompiler.available());
@@ -79,15 +79,22 @@ final class ReferenceReviewIsolationTest {
         assertUnpaired(first);
         assertEquals(savedSheet, ReviewCheckpoint.load(profile, id, owner, "DIRECT", savedKey, savedSheet.request())
                 .orElseThrow());
+        assertEquals(readers.getLast(), supplement.request());
+        assertEquals(supplement, ReviewCheckpoint.load(profile, id, owner, "DIRECT", 6, supplementKey,
+                supplement.request()).orElseThrow());
 
         var next = delegate(interrupted.recover(), "first-reader");
         assertEquals(Status.LIMIT, next.status(), next.gaps()::toString);
+        assertEquals(supplement.request(), next.history().getLast().instructionReceipt().resumedReview());
+        assertTrue(ReviewCheckpoint.load(profile, id, owner, "DIRECT", 6, supplementKey, supplement.request()).isEmpty());
+        assertEquals(savedSheet, ReviewCheckpoint.load(profile, id, owner, "DIRECT", savedKey, savedSheet.request())
+                .orElseThrow());
         assertUnpaired(next.history().getLast());
         assertTrue(ReferenceStage.reviewDue(context(next)));
         var finished = delegate(next.extend(1), "first-reader");
         assertEquals(6, finished.step());
         assertEquals(Status.LIMIT, finished.status());
-        assertEquals(7, readers.size());
+        assertEquals(6, readers.size());
         assertEquals(readers.size(), readers.stream().distinct().count());
         var last = finished.history().getLast();
         assertEquals(automaticReviewer(readers.getLast().toString()), review(last).source());
@@ -103,7 +110,9 @@ final class ReferenceReviewIsolationTest {
 
     private static void assertUnpaired(ResearchRun.Event event) {
         assertEquals(Action.RETRY, event.action());
-        assertEquals(automaticReviewer(event.attempt().calls().independent().toString()), review(event).source());
+        var resumed = event.instructionReceipt() == null ? null : event.instructionReceipt().resumedReview();
+        var original = resumed == null ? event.attempt().calls().independent() : resumed;
+        assertEquals(automaticReviewer(original.toString()), review(event).source());
         assertTrue(event.report().receipts().stream().noneMatch(r -> r.check() == Check.EQUAL_REVIEWS
                 || r.check() == Check.RECHECKED));
     }
@@ -122,20 +131,32 @@ final class ReferenceReviewIsolationTest {
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
             @Override public boolean workspaces() { return true; }
-            @Override public String reviewModel() { return model; }
-            @Override public Optional<Sheet> loadReview(String key, UUID request) throws IOException {
-                assertEquals(5, book.run(id).orElseThrow().step());
+            @Override public String reviewModel(int step) { return model; }
+            @Override public Optional<Sheet> loadReview(int step, String key, UUID request) throws IOException {
+                assertEquals(step, book.run(id).orElseThrow().step());
                 assertNotEquals(savedKey, key);
-                return ReviewCheckpoint.load(profile, id, owner, "DIRECT", key, request);
+                if (step == 6) assertEquals(supplementKey, key);
+                return ReviewCheckpoint.load(profile, id, owner, "DIRECT", step, key, request);
             }
-            @Override public void saveReview(String key, Sheet sheet) throws IOException {
-                assertEquals(5, book.run(id).orElseThrow().step());
-                assertNull(savedSheet);
-                savedKey = key;
-                savedSheet = sheet;
-                ReviewCheckpoint.save(profile, id, owner, "DIRECT", key, sheet);
+            @Override public void saveReview(int step, String key, Sheet sheet) throws IOException {
+                assertEquals(step, book.run(id).orElseThrow().step());
+                if (step == 5) {
+                    assertNull(savedSheet);
+                    savedKey = key;
+                    savedSheet = sheet;
+                } else {
+                    assertNull(supplement);
+                    assertNotEquals(savedKey, key);
+                    supplementKey = key;
+                    supplement = sheet;
+                }
+                ReviewCheckpoint.save(profile, id, owner, "DIRECT", step, key, sheet);
             }
-            @Override public void clearReview(String key, UUID request) { fail("The saved review was never resumed"); }
+            @Override public void clearReview(int step, String key, UUID request) throws IOException {
+                assertEquals(6, step);
+                assertEquals(supplement.request(), request);
+                assertTrue(ReviewCheckpoint.clear(profile, id, owner, "DIRECT", step, key, request));
+            }
 
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
@@ -165,7 +186,10 @@ final class ReferenceReviewIsolationTest {
                                                         String current, ReviewMaterials review) throws IOException {
                 var pending = book.run(id).orElseThrow().pending();
                 assertEquals(pending.calls().coordinator(), request);
-                assertEquals(readers.getLast(), pending.calls().independent());
+                if (step == 6 && pending.number() == 3) {
+                    assertEquals(supplement.request(), readers.getLast());
+                    assertNotEquals(readers.getLast(), pending.calls().independent());
+                } else assertEquals(readers.getLast(), pending.calls().independent());
                 assertEquals(revision, current);
                 assertTrue(message.input().contains(note()));
                 assertEquals(readers.size() == 1, message.input().contains(ORIGINAL));

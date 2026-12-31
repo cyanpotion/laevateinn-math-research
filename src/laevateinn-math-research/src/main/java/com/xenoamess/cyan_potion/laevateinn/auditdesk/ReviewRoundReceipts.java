@@ -66,13 +66,14 @@ final class ReviewRoundReceipts {
         if (delivery == null) return calls.independent();
         if (!delivery.answered() || !delivery.coordinator().equals(calls.coordinator())) return null;
         if (delivery.resumedReview() == null) return calls.independent();
-        if (event.step() != 5 || !delivery.sameTurn().isEmpty()) return null;
+        if (!delivery.sameTurn().isEmpty()) return null;
         // Only resumed reviews need the workflow's full interruption-chain check on the prefix at dispatch.
         try {
-            var pending = new ResearchRun(run.id(), run.limit(), 5, attempt.group(), attempt.number() - 1,
+            var pending = new ResearchRun(run.id(), run.limit(), event.step(), attempt.group(), attempt.number() - 1,
                     ResearchRun.Status.PENDING, ResearchRun.Hold.NONE, attempt,
                     run.history().get(index - 1).gaps(), run.history().subList(0, index));
-            return pending.interruptedReview().filter(delivery.resumedReview()::equals).orElse(null);
+            var original = event.step() == 5 ? pending.interruptedReview() : pending.interruptedBlindReview();
+            return original.filter(delivery.resumedReview()::equals).orElse(null);
         } catch (IllegalArgumentException inconsistentHistory) {
             return null;
         }
