@@ -94,7 +94,8 @@ final class StudioDrawWaitTest {
         assertEquals("", output.drainTo(wait));
         body(wait);
         assertNull(canvas.find("draw_text"));
-        assertTrue(wait.status().contains("等待正文"));
+        assertTrue(wait.status().contains("收到公开进展"));
+        assertEquals("已收到模型摘要", wait.stage());
         int[] blank = pixels(191, 267 + 2 * 28, 615, 27);
         assertTrue(Arrays.stream(blank).allMatch(p -> p == blank[0]));
         var indented = pixels(191, 267 + 3 * 28, 615, 27);
@@ -122,6 +123,91 @@ final class StudioDrawWaitTest {
         wait.press("draw_events");
         assertArrayEquals(timeline, body(wait));
         assertEquals("本次公开正文。", output.finishTranscript());
+    }
+
+    @Test void modelProgressKeepsEveryPublicParagraphTogetherWhenToolCallsFillTheWindow() {
+        var output = new StudioDraw.Output();
+        wait.press("draw_live");
+        output.activity(Phase.ACCEPTED, START);
+        output.activity(Phase.SEARCHED, START + 1);
+        output.searchQuery("tree **height**");
+        output.drainTo(wait);
+        body(wait);
+        assertNull(canvas.find("draw_progress"));
+        output.drawSummary("**Reading sources**");
+        output.drawCommentary("先看第一篇。\r\n\r\n    **第二段**中比较 x**2。");
+        output.drawSummary("**Checking local 2-height**");
+        output.drawCommentary("__最后__核对范围。");
+        for (int i = 0; i < 20; i++) output.openedPage("https://example.invalid/item/" + i);
+        output.activity(Phase.SEARCHING, START + 2);
+        assertEquals("", output.drainTo(wait));
+        var timeline = body(wait);
+        assertEquals("模型摘要 2 条  ·  模型说明 2 条", wait.transcriptHeader(START + 3));
+        assertEquals("网页检索工具正在工作", wait.stage());
+        assertEquals("检索开始于 0 秒前  ·  已收到模型摘要和说明", wait.activityDetail(START + 3));
+        assertNull(canvas.find("draw_text"));
+        assertNotNull(canvas.find("draw_progress"));
+
+        var reference = new StudioDrawWait(1, START);
+        reference.press("draw_live");
+        reference.detail("模型摘要  ·  Reading sources");
+        reference.detail("模型说明  ·  先看第一篇。\n\n    第二段中比较 x**2。");
+        reference.detail("模型摘要  ·  Checking local 2-height");
+        reference.detail("模型说明  ·  最后核对范围。");
+        var prose = body(reference);
+        wait.press("draw_progress");
+        assertArrayEquals(prose, body(wait));
+        assertNotNull(canvas.find("draw_events"));
+        assertNull(canvas.find("draw_text"));
+        wait.press("draw_events");
+        assertArrayEquals(timeline, body(wait));
+        wait.press("draw_progress");
+        output.activity(Phase.GENERATING, START + 4);
+        output.drainTo(wait);
+        assertEquals("已收到模型摘要和说明", wait.stage());
+        output.accept("正文 **字面量**");
+        output.drainTo(wait);
+        assertArrayEquals(prose, body(wait));
+        assertNotNull(canvas.find("draw_text"));
+        wait.press("draw_text");
+        assertArrayEquals(expected("正文 **字面量**"), body(wait));
+        assertNotNull(canvas.find("draw_progress"));
+        assertEquals("正文 **字面量**", output.finishTranscript());
+    }
+
+    @Test void progressScrollSurvivesToolUpdatesAndRetryOnlyCountsFreshNotes() {
+        wait.press("draw_live");
+        wait.detail("模型说明  ·  " + lines(0, 1_000));
+        wait.detail("检索词  ·  首条查询");
+        wait.press("draw_progress");
+        body(wait);
+        wait.scroll(2);
+        var anchor = body(wait);
+        assertNotNull(canvas.find("draw_latest"));
+        wait.detail("模型摘要  ·  " + lines(1_000, 1_100));
+        wait.append(lines(1_100, 1_120));
+        wait.press("draw_text");
+        assertArrayEquals(expected(lines(1_110, 1_120)), body(wait));
+        wait.press("draw_progress");
+        assertArrayEquals(anchor, body(wait));
+        wait.retry(false, START + 1);
+        assertArrayEquals(anchor, body(wait));
+        assertNull(canvas.find("draw_progress"));
+        assertNull(canvas.find("draw_text"));
+        wait.activity(Phase.ACCEPTED, START + 2);
+        wait.detail("模型说明  ·  新一轮的进度。");
+        assertEquals("模型说明 1 条", wait.transcriptHeader(START + 2));
+        assertArrayEquals(anchor, body(wait));
+        var reference = new StudioDrawWait(1, START);
+        reference.press("draw_live");
+        reference.detail("模型说明  ·  新一轮的进度。");
+        wait.press("draw_progress");
+        assertArrayEquals(body(reference), body(wait));
+        assertTrue(wait.requestCancel());
+        wait.detail("模型说明  ·  迟到的更新。");
+        wait.paint(canvas, room, START + 3);
+        assertNull(canvas.find("draw_progress"));
+        assertNull(canvas.find("draw_events"));
     }
 
     @Test void oneTimelineInterleavesDistinctPublicEntriesAndUnabridgedParagraphs() {
@@ -523,6 +609,7 @@ final class StudioDrawWaitTest {
         output.searchQuery("图论合成检索");
         output.openedPage("https://example.invalid/paths");
         output.drawCommentary("公开的检索说明");
+        output.drawSummary("**核对合成图**");
         long revision = room.revision();
         room.tickDraw(now, output);
         assertEquals(revision + 1, room.revision());
@@ -531,7 +618,16 @@ final class StudioDrawWaitTest {
         assertEquals(revision + 1, room.revision());
         assertArrayEquals(mask, room.screenshot());
         String state = room.state().toString();
-        assertFalse(state.contains("图论合成检索") || state.contains("example.invalid") || state.contains("公开的检索说明"));
+        assertFalse(state.contains("图论合成检索") || state.contains("example.invalid")
+                || state.contains("公开的检索说明") || state.contains("核对合成图"));
+        var progress = room.state().path("controls").valueStream()
+                .filter(c -> "draw_progress".equals(c.path("id").asText())).findFirst().orElseThrow();
+        assertTrue(progress.path("nativeOnly").asBoolean());
+        var at = JSON.createObjectNode().put("x", progress.path("x").asInt()).put("y", progress.path("y").asInt());
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
+        assertTrue(room.input("ui_click", at).path("ok").asBoolean());
+        assertArrayEquals(mask, room.screenshot());
+        assertFalse(room.state().toString().contains("核对合成图"));
         assertEquals("", output.drain(), "Public activity cannot stand in for a completed answer");
     }
 

@@ -27,15 +27,20 @@ final class StudioDrawWait {
     private Long acceptedAt, heartbeatAt, searchAt, generatingAt, textAt;
     private long lastEvent;
     private boolean received, interruptedText, direct, reconnecting;
-    private boolean observing, cancelling, textOnly, hasDetails;
+    private boolean observing, cancelling, hasDetails;
+    private int summaries, notes;
+    private View view = View.ALL;
     private long detailRevision;
     private FontMetrics textMetrics;
     private Transcript timeline = new Transcript();
+    private Transcript model = new Transcript();
     private Transcript transcript = new Transcript();
+
+    private enum View { ALL, MODEL, ANSWER }
 
     private enum Tone {
         SERVICE("服务", 0x4A5A69, 0xE6ECF0),
-        SEARCH("检索", 0x14615D, 0xD8EDE6),
+        SEARCH("检索工具", 0x14615D, 0xD8EDE6),
         QUERY("检索词", 0x165A72, 0xDBEDF2),
         PAGE("已打开", 0x315894, 0xE0E9FC),
         SOURCE("来源", 0x315894, 0xE0E9FC),
@@ -77,13 +82,21 @@ final class StudioDrawWait {
     /** A single public entry selected by the transport. Never pass raw frames or private reasoning. */
     void detail(String text) {
         if (cancelling || text == null || text.isBlank()) return;
-        hasDetails = true;
         Tone tone = text.startsWith("检索词") ? Tone.QUERY : text.startsWith("已打开") ? Tone.PAGE
-                : text.startsWith("来源") ? Tone.SOURCE : text.startsWith("模型说明") ? Tone.NOTE
+                : text.startsWith("来源") ? Tone.SOURCE : text.startsWith("模型说明  ·  ") ? Tone.NOTE
                 : text.startsWith("模型摘要  ·  ") ? Tone.SUMMARY : Tone.INFO;
-        // Move only the local transport label into the margin. Never trim the public payload.
         String label = tone.label + "  ·  ";
-        timeline.append(tone, text.startsWith(label) ? text.substring(label.length()) : text, null);
+        String payload = text.startsWith(label) ? text.substring(label.length()) : text;
+        boolean prose = tone == Tone.SUMMARY || tone == Tone.NOTE;
+        // These are complete, sanitized entries. Leave tool arguments, streamed JSON and replay untouched.
+        if (prose && (payload.contains("**") || payload.contains("__"))) {
+            payload = StudioChatMarkdown.inline(payload).text();
+        }
+        if (payload.isBlank()) return;
+        hasDetails = true;
+        if (tone == Tone.SUMMARY) summaries++;
+        if (tone == Tone.NOTE) notes++;
+        timeline.append(tone, payload, prose ? model : null);
         detailRevision++;
     }
 
@@ -92,13 +105,26 @@ final class StudioDrawWait {
         detailRevision++;
     }
 
-    private Transcript current() { return textOnly ? transcript : timeline; }
+    private Transcript current() {
+        return switch (view) {
+            case ALL -> timeline;
+            case MODEL -> model;
+            case ANSWER -> transcript;
+        };
+    }
+
+    private void resetViews() {
+        view = View.ALL;
+        model = new Transcript();
+        transcript = new Transcript();
+        summaries = notes = 0;
+        hasDetails = false;
+    }
 
     private void clearPreview() {
         if (!timeline.empty()) detailRevision++;
-        transcript = new Transcript();
+        resetViews();
         timeline = new Transcript();
-        hasDetails = textOnly = false;
     }
 
     void progress(String text) {
@@ -118,7 +144,7 @@ final class StudioDrawWait {
             case GENERATING -> "正在接收公开正文";
             case COMPLETED -> "已收到回复，等待审核结果";
             case STALLED -> "等待服务进展超时";
-            case null, default -> hasDetails ? "收到公开进展，等待正文"
+            case null, default -> hasDetails ? "已收到公开进展"
                     : acceptedAt == null ? null : "服务已受理，等待检索进度";
         };
         if (milestone == null) return progress;
@@ -134,12 +160,10 @@ final class StudioDrawWait {
     }
 
     private void restartPreview() {
-        // Both routes replay the answer. Preserve the old rows and their reading position, but
-        // exclude every interrupted fragment from this attempt's answer-only view.
+        // Keep interrupted rows and the reading position in the timeline. Both filters start fresh.
         interruptedText |= textAt != null;
-        timeline.interrupt(transcript, textOnly);
-        transcript = new Transcript();
-        textOnly = hasDetails = false;
+        timeline.interrupt(current());
+        resetViews();
         heartbeatAt = searchAt = generatingAt = textAt = null;
         lastSearch = null;
     }
@@ -194,8 +218,16 @@ final class StudioDrawWait {
         }
     }
 
+    private String receivedProgress() {
+        if (model.empty()) return "已收到公开进展";
+        if (summaries == 0) return "已收到模型说明";
+        return notes == 0 ? "已收到模型摘要" : "已收到模型摘要和说明";
+    }
+
     String stage() {
         if (cancelling) return "正在结束请求";
+        if (hasDetails && textAt == null && (phase == null || phase == Phase.ACCEPTED
+                || phase == Phase.HEARTBEAT || phase == Phase.GENERATING)) return receivedProgress();
         return switch (phase) {
             case null -> "正在准备请求";
             case CONNECTING -> reconnecting ? "正在重新连接，接续本轮请求" : "正在连接服务";
@@ -233,7 +265,7 @@ final class StudioDrawWait {
                     : "等待连接恢复后接收本轮公开正文。";
         }
         if (searchAt == null && textAt == null) {
-            if (hasDetails) return "已收到公开进展，正在等待正文。";
+            if (hasDetails) return receivedProgress();
             if (acceptedAt == null) return "";
             return "受理后已等待 " + clock(Math.max(0, now - acceptedAt) / SECOND) + "  ·  尚无检索进度或公开正文";
         }
@@ -241,7 +273,8 @@ final class StudioDrawWait {
         if (searchAt != null) {
             detail.add((lastSearch == Phase.SEARCHED ? "检索完成于 " : "检索开始于 ") + age(now, searchAt));
         }
-        detail.add(textAt == null ? "等待公开正文" : "上次公开正文 " + age(now, textAt));
+        if (textAt != null) detail.add("上次公开正文 " + age(now, textAt));
+        else detail.add(hasDetails ? receivedProgress() : "等待公开正文");
         if (heartbeatAt != null && (textAt == null || heartbeatAt > textAt)
                 && (searchAt == null || heartbeatAt > searchAt)) detail.add("上次保活 " + age(now, heartbeatAt));
         return detail.toString();
@@ -270,8 +303,9 @@ final class StudioDrawWait {
             case "draw_live" -> observing = true;
             case "draw_animation" -> observing = false;
             case "draw_latest" -> current().follow();
-            case "draw_events" -> textOnly = false;
-            case "draw_text" -> textOnly = textAt != null && !transcript.empty();
+            case "draw_events" -> view = View.ALL;
+            case "draw_progress" -> view = model.empty() ? View.ALL : View.MODEL;
+            case "draw_text" -> view = textAt != null && !transcript.empty() ? View.ANSWER : View.ALL;
             default -> throw new IllegalArgumentException();
         }
     }
@@ -360,21 +394,21 @@ final class StudioDrawWait {
 
         boolean empty() { return blocks.isEmpty(); }
 
-        void interrupt(Transcript answer, boolean readingAnswer) {
+        void interrupt(Transcript active) {
             interruptedBefore = blocks.size();
-            if (readingAnswer && answer.reading != null) {
-                var row = answer.reading;
-                reading = new Row(answer.blocks.get(row.block).block.timelineIndex, row.index);
-                fraction = answer.fraction;
+            if (active != this && active.reading != null) {
+                var row = active.reading;
+                reading = new Row(active.blocks.get(row.block).block.timelineIndex, row.index);
+                fraction = active.fraction;
             }
         }
 
-        // The answer view holds references to the same text and line breaks, with independent
-        // offsets and scroll state. Adjacent deltas continue the same paragraph, even mid-glyph.
-        void append(Tone tone, String delta, Transcript answer) {
+        // The filtered views share the same text and line breaks, with independent scroll state.
+        // Only answer deltas continue the preceding paragraph, even mid-glyph.
+        void append(Tone tone, String delta, Transcript filtered) {
             boolean entry = tone != Tone.BODY || empty() || blocks.getLast().block.tone != Tone.BODY;
-            Transcript decoder = answer == null ? this : answer;
-            if (answer == null) {
+            Transcript decoder = tone == Tone.BODY ? filtered : this;
+            if (tone != Tone.BODY) {
                 carriage = false;
                 high = 0;
             }
@@ -398,14 +432,14 @@ final class StudioDrawWait {
                 if (entry || blocks.getLast().block.full(cp)) {
                     Block block = new Block(tone, blocks.size(), entry);
                     blocks.add(new Span(length, block));
-                    if (answer != null) answer.blocks.add(new Span(answer.length, block));
+                    if (filtered != null) filtered.blocks.add(new Span(filtered.length, block));
                     entry = false;
                 }
                 Block block = blocks.getLast().block;
                 if (cp == '\t') block.text.append("    ");
                 else block.text.appendCodePoint(cp);
                 length = blocks.getLast().offset + block.text.length();
-                if (answer != null) answer.length = answer.blocks.getLast().offset + block.text.length();
+                if (filtered != null) filtered.length = filtered.blocks.getLast().offset + block.text.length();
             }
         }
 
@@ -454,8 +488,8 @@ final class StudioDrawWait {
             int y = 267;
             Row bottom = bottom();
             Row top = reading == null ? bottom : reading;
-            if (reading != null) c.button("draw_latest", "回到底部", 210, 218, 139, 32, false, true);
-            else c.text("跟随最新", 212, 242, 17, GOLD);
+            if (reading != null) c.button("draw_latest", "回到底部", 198, 218, 83, 32, false, true);
+            else c.text("跟随最新", 206, 242, 17, GOLD);
             var g = c.g;
             var clip = g.getClip();
             try {
@@ -503,7 +537,7 @@ final class StudioDrawWait {
 
     void paint(StudioCanvas c, ResearchSession s, long now) {
         c.controls.clear();
-        // Both views use the same font. A wheel event can follow the switch before the next paint.
+        // All views use the same font. A wheel event can follow the switch before the next paint.
         if (textMetrics == null) textMetrics = c.metrics(TEXT);
         long elapsed = Math.max(0, now - start);
         var g = c.g;
@@ -556,6 +590,12 @@ final class StudioDrawWait {
     }
 
     String transcriptHeader(long now) {
+        if (!model.empty()) {
+            var count = new StringJoiner("  ·  ");
+            if (summaries > 0) count.add("模型摘要 " + summaries + " 条");
+            if (notes > 0) count.add("模型说明 " + notes + " 条");
+            return count.toString();
+        }
         if (waitingForText() && acceptedAt != null) {
             return "受理后已等待 " + clock(Math.max(0, now - acceptedAt) / SECOND);
         }
@@ -589,12 +629,19 @@ final class StudioDrawWait {
         g.drawRoundRect(74, 211, 770, 349, 16, 16);
         g.drawLine(96, 255, 821, 255);
         c.title("灵感实录", 96, 243, 23, INK);
-        String scope = textOnly ? "本次正文" : waitingForText() && acceptedAt != null
-                ? transcriptHeader(now) : "完整实录  ·  按接收顺序";
+        String scope = "完整实录  ·  按接收顺序";
+        if (view == View.ANSWER) scope = "本次正文";
+        else if (!model.empty() || waitingForText() && acceptedAt != null) scope = transcriptHeader(now);
         c.text(scope, 821 - c.width(scope, 17), 242, 17, MUTED);
-        if (textOnly || textAt != null && !transcript.empty()) {
-            c.button(textOnly ? "draw_events" : "draw_text", textOnly ? "看全部" : "仅正文",
-                    357, 218, 89, 32, false, true);
+        if (!model.empty()) {
+            boolean active = view == View.MODEL;
+            c.button(active ? "draw_events" : "draw_progress", active ? "看全部" : "模型进度",
+                    287, 218, 84, 32, active, true);
+        }
+        if (textAt != null && !transcript.empty()) {
+            boolean active = view == View.ANSWER;
+            c.button(active ? "draw_events" : "draw_text", active ? "看全部" : "仅正文",
+                    377, 218, 70, 32, active, true);
         }
         if (!current().empty()) {
             current().paint(c);
