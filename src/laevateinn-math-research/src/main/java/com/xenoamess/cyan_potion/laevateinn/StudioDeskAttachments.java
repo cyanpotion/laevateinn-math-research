@@ -4,14 +4,8 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
 import com.xenoamess.cyan_potion.laevateinn.window.ChatFilePicker;
 import java.awt.Color;
 import java.awt.Image;
-import java.awt.Toolkit;
 import java.awt.datatransfer.Clipboard;
-import java.awt.datatransfer.DataFlavor;
-import java.awt.datatransfer.UnsupportedFlavorException;
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.function.Consumer;
@@ -22,7 +16,6 @@ final class StudioDeskAttachments {
     private final StudioChatAttachments selection = new StudioChatAttachments();
     Consumer<ChatFilePicker.Reply> chooser = ChatFilePicker::choose;
     Clipboard clipboard;
-    private String warning = "";
     private Preview preview;
 
     int size() { return selection.count(); }
@@ -31,45 +24,19 @@ final class StudioDeskAttachments {
     boolean privateContent() { return selection.privateContent(); }
     List<ChatDocument> documents() { return selection.documents(); }
     String summary() { return selection.summary(); }
-    String notice() { return warning.isEmpty() ? selection.notice() : warning; }
+    String notice() { return selection.notice(); }
     void add(ChatDocument document) { selection.add(document); }
     void close() { endPreview(); selection.close(); }
-    void clear() { close(); warning = ""; selection.clear(); }
+    void clear() { close(); selection.clear(); }
     void scroll(double offset) {
         if (!open() || busy() || !Double.isFinite(offset) || offset == 0) return;
         if (preview == null) selection.scroll(offset);
         else preview.turn(offset > 0 ? -1 : 1);
     }
 
-    // File lists can also expose text paths. Let only ordinary text fall through to the editor.
     boolean paste(ResearchSession s) {
-        try {
-            var target = clipboard == null ? Toolkit.getDefaultToolkit().getSystemClipboard() : clipboard;
-            var contents = target.getContents(null);
-            if (contents == null) return false;
-            boolean files = contents.isDataFlavorSupported(DataFlavor.javaFileListFlavor);
-            if (!files && !contents.isDataFlavorSupported(DataFlavor.imageFlavor)) return false;
-            if (busy()) return true;
-            warning = "";
-            endPreview();
-            if (files) {
-                var paths = new ArrayList<Path>();
-                if (contents.getTransferData(DataFlavor.javaFileListFlavor) instanceof List<?> items) {
-                    for (var item : items) {
-                        if (!(item instanceof File file)) throw new IOException();
-                        paths.add(file.toPath());
-                    }
-                }
-                if (paths.isEmpty()) throw new IOException();
-                selection.files(s, reply -> reply.complete(paths, ""));
-            } else if (contents.getTransferData(DataFlavor.imageFlavor) instanceof Image image) {
-                selection.screenshot(s, image);
-            } else throw new IOException();
-        } catch (java.awt.HeadlessException unavailable) {
-            return false;
-        } catch (UnsupportedFlavorException | IOException | RuntimeException | java.awt.AWTError unavailable) {
-            warning = "无法读取剪贴板，请重新复制后粘贴。";
-        }
+        if (!selection.paste(s, clipboard, false)) return false;
+        endPreview();
         return true;
     }
 
@@ -82,8 +49,8 @@ final class StudioDeskAttachments {
         if (id.equals("desk_attach_prev")) { scroll(1); return; }
         if (busy() || preview != null) return;
         switch (id) {
-            case "desk_files" -> { warning = ""; selection.files(s, chooser); }
-            case "desk_attach_clear" -> { warning = ""; selection.clear(); }
+            case "desk_files" -> selection.files(s, chooser);
+            case "desk_attach_clear" -> selection.clear();
             default -> {
                 if (id.matches("desk_attach_[0-5]")) selection.toggle(s, id.charAt(id.length() - 1) - '0');
                 else if (id.matches("desk_attach_view_[0-5]")) {

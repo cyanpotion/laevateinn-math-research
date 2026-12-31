@@ -5,6 +5,12 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
 import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages.Passage;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.window.ChatFilePicker;
+import java.awt.Image;
+import java.awt.Toolkit;
+import java.awt.datatransfer.Clipboard;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.UnsupportedFlavorException;
+import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.file.Path;
@@ -357,7 +363,41 @@ final class StudioChatAttachments {
         }
     }
 
-    void screenshot(ResearchSession s, java.awt.Image image) {
+    // File lists can also expose text paths. Let only ordinary text fall through to the editor.
+    boolean paste(ResearchSession s, Clipboard clipboard, boolean running) {
+        try {
+            var target = clipboard == null ? Toolkit.getDefaultToolkit().getSystemClipboard() : clipboard;
+            var contents = target.getContents(null);
+            if (contents == null) return false;
+            boolean files = contents.isDataFlavorSupported(DataFlavor.javaFileListFlavor);
+            if (!files && !contents.isDataFlavorSupported(DataFlavor.imageFlavor)) return false;
+            if (busy()) return true;
+            if (running) {
+                notice = "请在本轮结束后再粘贴附件。";
+                return true;
+            }
+            if (files) {
+                var paths = new ArrayList<Path>();
+                if (contents.getTransferData(DataFlavor.javaFileListFlavor) instanceof List<?> items) {
+                    for (var item : items) {
+                        if (!(item instanceof File file)) throw new IOException();
+                        paths.add(file.toPath());
+                    }
+                }
+                if (paths.isEmpty()) throw new IOException();
+                files(s, reply -> reply.complete(paths, ""));
+            } else if (contents.getTransferData(DataFlavor.imageFlavor) instanceof Image image) {
+                screenshot(s, image);
+            } else throw new IOException();
+        } catch (java.awt.HeadlessException unavailable) {
+            return false;
+        } catch (UnsupportedFlavorException | IOException | RuntimeException | java.awt.AWTError unavailable) {
+            notice = "无法读取剪贴板，请重新复制后粘贴。";
+        }
+        return true;
+    }
+
+    private void screenshot(ResearchSession s, Image image) {
         var notebook = s.notebook;
         int job = start("正在读取截图…");
         Thread.startVirtualThread(() -> {
@@ -365,6 +405,7 @@ final class StudioChatAttachments {
                 var snapshot = ChatDocument.screenshot(image);
                 finish(s, job, notebook, () -> {
                     add(snapshot);
+                    shelf = false;
                     page = pages() - 1;
                 });
             } catch (IOException unavailable) {

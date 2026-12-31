@@ -1,15 +1,21 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
+import java.awt.datatransfer.Transferable;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
@@ -119,6 +125,86 @@ final class StudioChatDesktopTest {
         assertTrue(room.screenshot().length > 0);
         room.chatKey(GLFW_KEY_ESCAPE, 0);
         assertFalse(room.chat.transcript.hasSelection());
+    }
+
+    private static Transferable attachment(DataFlavor preferred, Object contents) {
+        return new StringSelection("private path fallback") {
+            @Override public boolean isDataFlavorSupported(DataFlavor flavor) {
+                return preferred.equals(flavor) || super.isDataFlavorSupported(flavor);
+            }
+
+            @Override public Object getTransferData(DataFlavor flavor)
+                    throws java.awt.datatransfer.UnsupportedFlavorException, IOException {
+                return preferred.equals(flavor) ? contents : super.getTransferData(flavor);
+            }
+        };
+    }
+
+    private void awaitRead(StudioChatAttachments files) throws InterruptedException {
+        while (files.busy()) {
+            room.tick();
+            Thread.sleep(5);
+        }
+    }
+
+    @Test @Timeout(30)
+    void mixedClipboardFilesStayWithTheOriginatingChatAndNeverBecomeText(@TempDir Path home) throws Exception {
+        var clipboard = new Clipboard("isolated");
+        var chat = new StudioChat(clipboard);
+        chat.open(room);
+        var original = chat.attachments();
+        int id = chat.dialogue.current();
+        clipboard.setContents(new StringSelection("保留\r\n问题"), null);
+        chat.key(room, GLFW_KEY_V, GLFW_MOD_CONTROL);
+        assertEquals("保留\n问题", chat.input.text());
+
+        var first = Files.writeString(home.resolve("one.txt"), "first");
+        var second = Files.writeString(home.resolve("two.txt"), "second");
+        clipboard.setContents(attachment(DataFlavor.javaFileListFlavor,
+                List.of(first.toFile(), second.toFile(), first.toFile())), null);
+        chat.key(room, GLFW_KEY_V, GLFW_MOD_CONTROL);
+        assertTrue(original.busy());
+        chat.press(room, "chat_new");
+        awaitRead(original);
+        assertEquals(0, chat.attachments().count());
+        assertTrue(chat.blankDraft());
+        assertEquals(2, original.count());
+        assertEquals("first", original.documents().getFirst().text(1));
+        assertEquals("second", original.documents().getLast().text(1));
+        assertFalse(original.summary().contains(home.toString()));
+        assertFalse(original.notice().contains(home.toString()));
+
+        chat.press(room, "chat_history");
+        chat.key(room, GLFW_KEY_V, GLFW_MOD_CONTROL);
+        assertFalse(chat.attachments().busy());
+        chat.press(room, "chat_pick_" + id);
+        assertSame(original, chat.attachments());
+        assertEquals("保留\n问题", chat.input.text());
+        assertEquals(chat.input.text(), chat.dialogue.draft());
+    }
+
+    @Test @Timeout(30)
+    void pastedScreenshotsWorkInThePanelAndStillRequireAQuestion() throws Exception {
+        var clipboard = new Clipboard("isolated");
+        var chat = new StudioChat(clipboard);
+        chat.open(room);
+        var pixels = new BufferedImage(22, 12, BufferedImage.TYPE_INT_RGB);
+        clipboard.setContents(attachment(DataFlavor.imageFlavor, pixels), null);
+        chat.press(room, "chat_attachments");
+        chat.key(room, GLFW_KEY_V, GLFW_MOD_CONTROL);
+        awaitRead(chat.attachments());
+        assertTrue(chat.attachments().open());
+        chat.press(room, "chat_attach_done");
+        chat.key(room, GLFW_KEY_V, GLFW_MOD_CONTROL);
+        awaitRead(chat.attachments());
+        assertEquals(1, chat.attachments().count());
+        assertEquals(ChatDocument.Kind.IMAGE, chat.attachments().documents().getFirst().kind());
+        assertTrue(chat.blankDraft());
+        chat.key(room, GLFW_KEY_ENTER, 0);
+        assertEquals(ResearchSession.Screen.CHAT, room.screen);
+        assertTrue(chat.question.isEmpty());
+        assertEquals(1, chat.attachments().count());
+        assertFalse(chat.busy());
     }
 
     @Test void anEditionChangeKeepsTheSelectionButANewConversationReleasesIt() throws Exception {

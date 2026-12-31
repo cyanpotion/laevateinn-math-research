@@ -301,9 +301,11 @@ final class StudioChat {
         localEdit(s);
     }
 
-    private boolean editingDraft() {
-        return !history && !sources.open() && !activity.open() && !attachments().open() && thread == dialogue.current();
+    private boolean composerActive() {
+        return !history && !sources.open() && !activity.open() && thread == dialogue.current();
     }
+
+    private boolean editingDraft() { return composerActive() && !attachments().open(); }
 
     private void localEdit(ResearchSession s) {
         cancelDrag();
@@ -325,6 +327,14 @@ final class StudioChat {
         int modifiers = mods & (GLFW_MOD_CONTROL | GLFW_MOD_SHIFT | GLFW_MOD_ALT | GLFW_MOD_SUPER);
         boolean copyReply = key == GLFW_KEY_C && modifiers == GLFW_MOD_CONTROL && transcript.hasSelection();
         boolean scrollReply = key == GLFW_KEY_PAGE_UP || key == GLFW_KEY_PAGE_DOWN;
+        if (key == GLFW_KEY_V && modifiers == GLFW_MOD_CONTROL && composerActive()
+                && attachments().paste(s, clipboard, busy())) {
+            cancelDrag();
+            transcript.deselect();
+            wake();
+            sync(s);
+            return;
+        }
         if (editingDraft() && !copyReply && !scrollReply && input.key(key, mods)) {
             localEdit(s);
             return;
