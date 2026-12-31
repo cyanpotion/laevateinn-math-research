@@ -2,7 +2,7 @@
 
 Set TEMP, TMP and TMPDIR to a dedicated directory such as Z:/cyan_potion/tmp/laevateinn-package.
 For the real-window test, use Temurin 25 JAVA_HOME and set LAEVATEINN_TRAY_SMOKE_ZIP to
-a trusted windows-x64.zip with its adjacent .sha256, then run python.exe test_launch.py -v.
+a trusted Windows ZIP with its adjacent .sha256 or ARCHIVES.sha256, then run python.exe test_launch.py -v.
 The default run only checks arguments with an offline recorder.
 """
 import base64
@@ -135,17 +135,38 @@ TRAY_PROBE = """
 package com.xenoamess.cyan_potion.laevateinn.window;
 import java.awt.EventQueue;
 import java.awt.SystemTray;
+import java.awt.image.BufferedImage;
 import java.nio.file.*;
+import javax.imageio.ImageIO;
+import javax.swing.ImageIcon;
 public class TrayProbe {
+    private static int[] pixels(java.awt.Image image, int w, int h) {
+        var loaded = new ImageIcon(image);
+        if (loaded.getIconWidth() != w || loaded.getIconHeight() != h)
+            throw new AssertionError("Unexpected tray icon dimensions");
+        var frame = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+        var g = frame.createGraphics();
+        try { loaded.paintIcon(null, g, 0, 0); }
+        finally { g.dispose(); }
+        return frame.getRGB(0, 0, w, h, null, 0, w);
+    }
+
     public static void premain(String folder) {
         Thread.ofPlatform().daemon().start(() -> {
             try {
                 Path root = Path.of(folder);
+                var source = ImageIO.read(Path.of("resources/www/icon/laevateinn.png").toFile());
                 while (!Files.exists(root.resolve("quit"))) Thread.sleep(100);
                 EventQueue.invokeAndWait(() -> {
                     for (var icon : SystemTray.getSystemTray().getTrayIcons()) {
                         for (var listener : icon.getMouseListeners()) {
                             if (listener instanceof TrayPopup popup) {
+                                var size = SystemTray.getSystemTray().getTrayIconSize();
+                                int w = size.width, h = size.height;
+                                var expected = source.getScaledInstance(w, h, java.awt.Image.SCALE_AREA_AVERAGING);
+                                if (!java.util.Arrays.equals(pixels(expected, w, h), pixels(icon.getImage(), w, h)))
+                                    throw new AssertionError("Tray image differs from the window icon");
+                                System.out.println("Verified hairpin tray " + w + "x" + h);
                                 var button = popup.item(1);
                                 if (!"保存并退出".equals(button.getText()) && !"Save and Exit".equals(button.getText()))
                                     throw new AssertionError("Unexpected tray action");
@@ -192,8 +213,9 @@ class PrivateDesktop:
         _fields_ = [("times", ct.c_int64 * 4), ("faults", wt.DWORD), ("total", wt.DWORD),
                     ("active", wt.DWORD), ("terminated", wt.DWORD)]
 
-    def __init__(self, test, root):
+    def __init__(self, test, root, folder="windows-x64"):
         self.root = root
+        self.game = root / folder
         self.name = "Laevateinn-" + uuid.uuid4().hex
         self.user = ct.WinDLL("user32", use_last_error=True)
         self.system = ct.WinDLL("kernel32", use_last_error=True)
@@ -243,7 +265,7 @@ class PrivateDesktop:
                         JDK_JAVA_OPTIONS="", _JAVA_OPTIONS=""):
             # CREATE_NO_WINDOW | CREATE_SUSPENDED. Assign the launcher to our private job before it can spawn.
             checked(self.system.CreateProcessW(str(shell), args, None, None, False, 0x08000004, None,
-                                                str(self.root / "windows-x64"), ct.byref(si), ct.byref(pi)))
+                                                str(self.game), ct.byref(si), ct.byref(pi)))
         proc, thread = wt.HANDLE(pi.process), wt.HANDLE(pi.thread)
         try:
             checked(self.system.AssignProcessToJobObject(self.job, proc))
@@ -295,25 +317,33 @@ class PrivateDesktop:
 @unittest.skipUnless(sys.platform == "win32" and os.environ.get("LAEVATEINN_TRAY_SMOKE_ZIP"),
                      "Opt in with LAEVATEINN_TRAY_SMOKE_ZIP pointing to a trusted Windows release")
 class TraySmokeTest(unittest.TestCase):
-    """Run with a preverified windows-x64.zip and its adjacent .sha256. No accounts, MCP, or internet."""
+    """Test a preverified Windows release. No accounts or MCP required."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="tray-", dir=temporary_base())
         self.addCleanup(self.cleanup, tmp)
         self.root = Path(tmp.name)
         archive = Path(os.environ["LAEVATEINN_TRAY_SMOKE_ZIP"])
+        sidecar = archive.with_suffix(".zip.sha256")
+        if sidecar.is_file():
+            hashes = [sidecar.read_text("ascii").split()[0]]
+        else:
+            rows = (archive.parent / "ARCHIVES.sha256").read_text("ascii").splitlines()
+            hashes = [line.partition("  ")[0] for line in rows if line.partition("  ")[2] == archive.name]
         with archive.open("rb") as stream:
-            self.assertEqual(archive.with_suffix(".zip.sha256").read_text("ascii").split()[0],
-                             hashlib.file_digest(stream, "sha256").hexdigest())
+            self.assertEqual([hashlib.file_digest(stream, "sha256").hexdigest()], hashes)
         with ZipFile(archive) as package:
+            folders = [name for name in ("windows", "windows-x64") if f"{name}/Laevateinn.cmd" in package.namelist()]
+            self.assertEqual(1, len(folders), "Expected exactly one Windows game directory")
+            self.folder = folders[0]
             for item in package.infolist():
-                if item.filename.startswith("windows-x64/") and not item.filename.startswith("windows-x64/runtime/codex/"):
+                if item.filename.startswith(self.folder + "/") and not item.filename.startswith(self.folder + "/runtime/codex/"):
                     package.extract(item, self.root)
         self.profile = self.root / "user/.laevateinn"
         studio = self.profile / "studio"
         studio.mkdir(parents=True)
         (studio / "room.txt").write_text("触碰=关\n动态光照=关\n按时问候=关\n安静时段=关\n音乐音量=0\n静音=开\n", "utf-8")
-        self.desktop = PrivateDesktop(self, self.root)
+        self.desktop = PrivateDesktop(self, self.root, self.folder)
 
     @staticmethod
     def cleanup(tmp):
@@ -367,7 +397,7 @@ class TraySmokeTest(unittest.TestCase):
         (self.root / "manifest.txt").write_text(
             "Premain-Class: com.xenoamess.cyan_potion.laevateinn.window.TrayProbe\n", "ascii")
         for name, args in [
-            ("javac", ["-proc:none", "-encoding", "UTF-8", "-cp", "windows-x64/app/laevateinn.jar",
+            ("javac", ["-proc:none", "-encoding", "UTF-8", "-cp", f"{self.folder}/app/laevateinn.jar",
                        "-d", "probe", "TrayProbe.java"]),
             ("jar", ["--create", "--file", "probe.jar", "--manifest", "manifest.txt", "-C", "probe", "."]),
         ]:
@@ -389,7 +419,10 @@ class TraySmokeTest(unittest.TestCase):
         self.expect_room(False, False)
         (self.root / "quit").touch()
         self.exited(self.primary)
-        self.assertIn(b"Pressed Save and Exit", (self.root / "first.log").read_bytes())
+        log = (self.root / "first.log").read_bytes()
+        self.assertIn(b"Pressed Save and Exit", log)
+        self.assertIn(b"Verified hairpin tray ", log)
+        print(next(line.decode("ascii") for line in log.splitlines() if line.startswith(b"Verified hairpin tray ")))
         self.assertFalse(self.desktop.windows("GLFW30"))
         self.assertFalse(self.desktop.windows("SunAwtTrayIcon"))
         self.wait_until(lambda: not self.desktop.active(), "all game and launcher processes to exit")
