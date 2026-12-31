@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
@@ -41,7 +42,7 @@ class StudioTimelineTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"ReviewScorer", StepReport.ADJUDICATION})
-    void matchingScoresDoNotHideUnresolvedReviewComments(String source, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    void pairedReviewsDoNotHideUnresolvedReviewComments(String source, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
         var book = new Notebook(root, root);
         String id = book.start(book.topics().add("Trees", "How many leaves?").id(), "", 3).id();
         book.saveDraft(id, "Trees", "Consider a finite tree.");
@@ -69,40 +70,62 @@ class StudioTimelineTest {
         var reviewed = book.saveRun(id, request.finish(request.pending().id(), report));
         String display = StudioTimeline.report(reviewed, book, root);
         boolean adjudicated = StepReport.ADJUDICATION.equals(source);
-        assertEquals(!adjudicated, display.contains("上次审稿已取得同版同分回执"), display);
-        assertEquals(adjudicated, display.contains("上次审稿原分不同，主笔逐项裁定后同分"), display);
+        assertEquals(!adjudicated, display.contains("上次审稿已取得同版两轮独审回执"), display);
+        assertEquals(adjudicated, display.contains("上次审稿原分不同，主笔已逐项复核"), display);
+        assertFalse(display.contains("同分"), display);
         assertTrue(display.contains("待核对的旧版意见 1 条，本版意见 0 条"), display);
         assertFalse(display.contains(comment) || display.contains(PRIVATE) || display.contains(latest));
         assertFalse(StudioTimeline.report(request, book, root).contains("待核对的旧版意见"));
     }
 
     @Test
-    void pointsToTheLocalComparisonOnlyForAMissingVerifiedScoreMatch() {
+    void pointsToTheLocalComparisonOnlyForAMissingReviewPair() {
         var request = ResearchRun.start(PRIVATE, 5, 2).dispatch("v1", PRIVATE);
-        var equal = StepReport.Check.EQUAL_REVIEWS;
+        var pair = StepReport.Check.EQUAL_REVIEWS;
         for (boolean missing : List.of(true, false)) {
-            var receipts = StepReport.required(5).stream().filter(check -> !missing || check != equal)
+            var receipts = StepReport.required(5).stream().filter(check -> !missing || check != pair)
                     .map(check -> new StepReport.Receipt(check, "v1", PRIVATE, PRIVATE)).toList();
             var report = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
-                    List.of("缺少核验 · " + equal.description(), PRIVATE), receipts);
+                    List.of("缺少核验 · " + pair.description(), PRIVATE), receipts);
             var retry = request.finish(request.pending().id(), report);
             String text = StudioTimeline.report(retry);
             assertEquals(missing, text.contains("研究助手 → 审稿轮次"));
-            assertEquals(missing, text.contains("主笔按证据逐项裁定"));
+            assertEquals(missing, text.contains("主笔按证据逐项复核评分差异，分数可以不同"));
+            assertEquals(missing, text.contains("结论分歧和实质问题须解决后才能通过"));
             assertFalse(text.contains(PRIVATE));
         }
     }
 
-    @Test void oldReviewGapLabelsAreTranslatedOnlyInTheLocalVerifierSuffix() {
-        String old = "缺少核验 · 相邻可比审稿原分逐项相同";
-        String current = "缺少核验 · " + StepReport.Check.EQUAL_REVIEWS.description();
+    @Test void reopeningAnOlderJournalDisplaysTheCurrentRuleWithoutChangingItsStoredGaps() throws Exception {
+        var sent = ResearchRun.start("paper", 5, 2).dispatch("v1", "rules");
+        var report = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, "", List.of(PRIVATE), List.of());
+        var mapper = new ObjectMapper();
+        String old = "同版相邻两轮原分相同或逐项裁定后同分";
+        String current = StepReport.Check.EQUAL_REVIEWS.description();
+        String saved = mapper.writeValueAsString(sent.finish(sent.pending().id(), report)).replace(current, old);
+        var reopened = mapper.readValue(saved, ResearchRun.class);
+        String display = StudioTimeline.report(reopened);
+        assertTrue(display.contains("缺少核验 · " + current), display);
+        assertTrue(display.contains("分数可以不同"), display);
+        assertFalse(display.contains("同分") || display.contains(PRIVATE), display);
+        assertTrue(reopened.gaps().contains("缺少核验 · " + old));
+        assertEquals(saved, mapper.writeValueAsString(reopened));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"相邻可比审稿原分逐项相同", "同版相邻两轮原分相同或逐项裁定后同分"})
+    void oldReviewGapLabelsAreTranslatedOnlyInTheLocalVerifierSuffix(String label) {
+        String old = "缺少核验 · " + label;
+        String current = StepReport.Check.EQUAL_REVIEWS.description();
         var report = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, "", List.of(old), List.of());
-        var saved = new ResearchRun.Event(ResearchRun.Action.RETRY, 5, 1, null, null, report,
-                List.of(old, old, "回执重复 · 相邻可比审稿原分逐项相同"), null);
-        assertEquals(List.of(current, "回执重复 · " + StepReport.Check.EQUAL_REVIEWS.description()),
-                StudioReview.localChecks(saved));
-        assertEquals(old, saved.gaps().get(1));
-        assertEquals(List.of(old), report.unresolved());
+        var gaps = List.of(old, old, "回执重复 · " + label, "回执版本不符 · " + label, old + PRIVATE);
+        for (int step : List.of(5, 6)) {
+            var saved = new ResearchRun.Event(ResearchRun.Action.RETRY, step, 1, null, null, report, gaps, null);
+            assertEquals(List.of("缺少核验 · " + current, "回执重复 · " + current,
+                    "回执版本不符 · " + current, old + PRIVATE), StudioReview.localChecks(saved));
+            assertEquals(gaps, saved.gaps());
+            assertEquals(List.of(old), report.unresolved());
+        }
     }
 
     private static ResearchRun optimization(List<String> unresolved, int localCount) {

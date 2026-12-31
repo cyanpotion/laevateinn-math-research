@@ -278,11 +278,11 @@ final class StudioDesk {
                 ? "\n上轮" + StudioReview.ADJUDICATED + "。"
                 : seen.contains(Check.REVIEW) && seen.contains(Check.NO_IMPROVEMENTS)
                 && missing.contains(Check.EQUAL_REVIEWS)
-                ? "\n上轮无待修项，需确认两轮原分相同或主笔逐项裁定后同分。" : "";
+                ? "\n上轮无待修项。两轮评分可以不同，主笔会逐项复核差异。" : "";
         if (missing.isEmpty()) return reason;
         var names = new java.util.StringJoiner("、");
         if (missing.contains(Check.REVIEW)) names.add("独审原分");
-        if (missing.contains(Check.EQUAL_REVIEWS)) names.add("连续同分");
+        if (missing.contains(Check.EQUAL_REVIEWS)) names.add("两轮独审及分歧复核");
         if (missing.contains(Check.NO_IMPROVEMENTS)) names.add("无待修项");
         if (missing.contains(Check.RECHECKED)) names.add("改动补验");
         return reason + "\n上轮待核回执 · " + names;

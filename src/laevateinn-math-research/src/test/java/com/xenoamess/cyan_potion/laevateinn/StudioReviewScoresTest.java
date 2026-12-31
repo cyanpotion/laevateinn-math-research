@@ -87,7 +87,7 @@ final class StudioReviewScoresTest {
         assertSame(read, StudioDesk.reviewScores(book, profile, active, 1));
         String notice = read.get(20, TimeUnit.SECONDS);
         assertEquals("近两轮原分 11 项中 2 项不同 · 证明完整度 3.5→4.5、贡献新颖性 4.5→3.5", notice);
-        assertTrue(StudioDesk.reviewProgress(active, 1).contains("需确认两轮原分相同或主笔逐项裁定后同分"));
+        assertTrue(StudioDesk.reviewProgress(active, 1).contains("两轮评分可以不同，主笔会逐项复核差异"));
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
         try {
@@ -156,9 +156,10 @@ final class StudioReviewScoresTest {
         var latest = run.history().getLast();
         var ready = run.extend();
         String status = StudioDesk.reviewProgress(ready, 1);
-        assertTrue(status.contains("原分不同，主笔逐项裁定后同分"), status);
+        assertTrue(status.contains("原分不同，主笔已逐项复核"), status);
+        assertFalse(status.contains("同分"), status);
         assertTrue(status.contains("上轮待核回执 · 改动补验"), status);
-        assertTrue(StudioReview.template(ready).contains("同版记录 · 原分不同，主笔逐项裁定后同分"));
+        assertTrue(StudioReview.template(ready).contains("同版记录 · 原分不同，主笔已逐项复核"));
         assertEquals("近两轮原分 11 项中 1 项不同 · 证明完整度 3.5→4",
                 StudioReviewScores.comparison(book, profile, ready, 1));
         var sent = prior.dispatch(revision, rules, latest.attempt().calls());
@@ -172,7 +173,7 @@ final class StudioReviewScoresTest {
             var changed = new StepReport(revision, PRIVATE, StepReport.Meaning.INCOMPLETE, "", List.of(PRIVATE), altered, 1);
             assertEquals(StudioReviewScores.Match.NONE, StudioReviewScores.match(changed));
             assertFalse(StudioDesk.reviewProgress(sent.finish(sent.pending().id(), changed).extend(), 1)
-                    .contains("上轮原分不同，主笔逐项裁定后同分"));
+                    .contains("上轮原分不同，主笔已逐项复核"));
         }
     }
 

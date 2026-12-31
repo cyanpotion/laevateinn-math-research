@@ -40,6 +40,9 @@ final class StudioRulesTest {
         String audit = StudioRules.report(home, 5);
         assertTrue(audit.contains("评分对照脚本未列入本步依赖"));
         assertTrue(audit.contains("analysis/render_review_zh.py"));
+        assertTrue(audit.contains("同版须完成两轮独立审稿"));
+        assertTrue(audit.contains("逐项复核评分差异，分数可以不同"));
+        assertFalse(audit.contains("同分"));
         assertTrue(audit.contains("量表变动后先按新版复评"));
     }
 

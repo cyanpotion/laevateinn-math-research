@@ -65,6 +65,7 @@ class ReviewScorerTest {
         assertFalse(scorer.evaluate(input(" one "), first).sameScores());
         var second = scorer.evaluate(input("two"), first);
         assertTrue(second.sameScores());
+        assertTrue(second.summary().contains("两轮原分与精确综合分一致"));
         assertTrue(second.summary().contains("仍需独立核验"));
         assertTrue(second.differences().isEmpty());
         foundation.put("efficiency", valueOf(3.5));
@@ -72,6 +73,8 @@ class ReviewScorerTest {
         assertFalse(third.sameScores());
         assertEquals(valueOf(4), second.input().foundation().get("efficiency"));
         assertTrue(third.summary().contains("研究效率  4 → 3.5（差值 -0.5）"));
+        assertFalse(third.summary().contains("尚未确认一致"));
+        assertFalse(third.summary(false).contains("尚未确认一致"));
     }
 
     @Test

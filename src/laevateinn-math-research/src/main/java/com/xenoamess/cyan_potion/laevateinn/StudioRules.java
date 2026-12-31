@@ -173,7 +173,7 @@ final class StudioRules {
             case 2 -> "首投推荐还需核对费用、AI 政策和本机在投安排。推荐不触发投稿。";
             case 3 -> "优化目标按本篇设置。主线讲透时可凭依据收束，未达目标仍须注明。";
             case 4 -> "使用本篇锁定的 Lean 版本逐项重放和比较。官方核验未执行，无须公开预印本。";
-            case 5 -> "需两次独立审稿逐项同分且无实质改进。量表变动后先按新版复评。";
+            case 5 -> StudioReview.PAIR_REQUIREMENT + "量表变动后先按新版复评。";
             case 6 -> "初核和独立盲核共用冻结稿与空表。修订后双方重新全量核验，每轮归档到本机 Git。";
             case 7 -> "经验写入游戏目录的 paper_lessons_learned。上架后仍标注跳过和未核实项。";
             default -> throw new IllegalArgumentException();

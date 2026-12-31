@@ -113,7 +113,7 @@ final class StudioDeskReviewProgressTest {
         for (var result : List.of(limited, scored)) {
             var ready = result.extend();
             var pending = dispatch(ready);
-            String message = result == limited ? "本版补审无待修项，需再独立复审。原分不同可由主笔按证据逐项裁定"
+            String message = result == limited ? "本版补审无待修项，需再独立复审。评分差异由主笔逐项复核"
                     : "本版补审已通过，接下来先做引用初核，再做盲核";
             for (var run : List.of(result, ready, pending)) {
                 assertEquals(message, StudioReview.stepNotice(run));
@@ -147,15 +147,15 @@ final class StudioDeskReviewProgressTest {
             assertEquals(6, result.step());
             if (step == 5) {
                 assertEquals(ResearchRun.Action.PASS, result.history().getLast().action());
-                assertTrue(StudioTimeline.report(result).contains("本步验收通过，原分不同，主笔逐项裁定后同分"));
+                assertTrue(StudioTimeline.report(result).contains("本步验收通过，原分不同，主笔已逐项复核"));
                 continue;
             }
             assertEquals(ResearchRun.Action.RETRY, result.history().getLast().action());
             for (var view : List.of(StudioDesk.reviewProgress(result, 3), StudioReview.stepNotice(result),
                     StudioReview.template(result), StudioStepChecklist.report(result), StudioTimeline.report(result))) {
-                assertTrue(view.contains("本版补审已通过。原分不同，主笔逐项裁定后同分"), view);
+                assertTrue(view.contains("本版补审已通过。原分不同，主笔已逐项复核"), view);
                 assertTrue(view.contains("初核引用，再盲核"), view);
-                assertFalse(view.contains("原分逐项相同") || view.contains(PRIVATE), view);
+                assertFalse(view.contains("原分逐项相同") || view.contains("同分") || view.contains(PRIVATE), view);
             }
             assertNoSupplement(first.finish(first.pending().id(), supplement(first, StepReport.ADJUDICATION)));
             var changed = new java.util.ArrayList<>(sealed.receipts());
@@ -273,11 +273,12 @@ final class StudioDeskReviewProgressTest {
         assertEquals("", StudioDesk.reviewActivity(sent.recover(), independent));
     }
 
-    @Test void clearingEditsDoesNotEstablishTwoMatchingScorecardsOrARecheck() {
+    @Test void clearingEditsDoesNotEstablishTwoIndependentReviewsOrARecheck() {
         var ready = reviewed(receipt(Check.REVIEW), receipt(Check.NO_IMPROVEMENTS));
         var sent = ready.dispatch(EDITION, "rules");
         String text = StudioDesk.reviewProgress(sent, 3);
-        assertEquals(CAPTION + "\n上轮无待修项，需确认两轮原分相同或主笔逐项裁定后同分。\n上轮待核回执 · 连续同分、改动补验", text);
+        assertEquals(CAPTION + "\n上轮无待修项。两轮评分可以不同，主笔会逐项复核差异。"
+                + "\n上轮待核回执 · 两轮独审及分歧复核、改动补验", text);
         assertSame(text, StudioDesk.reviewProgress(sent, 3));
         assertEquals("当前稿件 · 第 2 版", StudioDesk.reviewProgress(sent, 2));
         assertEquals("当前稿件 · 第 3 版", StudioDesk.reviewProgress(ready.dispatch(OTHER, "rules"), 3));
@@ -290,7 +291,7 @@ final class StudioDeskReviewProgressTest {
     @Test void rawRepliesDuplicateAndStaleReceiptsCannotManufactureClearance() {
         var ready = reviewed(receipt(Check.REVIEW), receipt(Check.REVIEW),
                 new Receipt(Check.NO_IMPROVEMENTS, OTHER, PRIVATE, PRIVATE));
-        assertEquals(CAPTION + "\n上轮待核回执 · 独审原分、连续同分、无待修项、改动补验",
+        assertEquals(CAPTION + "\n上轮待核回执 · 独审原分、两轮独审及分歧复核、无待修项、改动补验",
                 StudioDesk.reviewProgress(ready, 3));
         var scores = reviewed(receipt(Check.REVIEW), receipt(Check.EQUAL_REVIEWS), receipt(Check.NO_IMPROVEMENTS));
         assertEquals(CAPTION + "\n上轮待核回执 · 改动补验", StudioDesk.reviewProgress(scores, 3));

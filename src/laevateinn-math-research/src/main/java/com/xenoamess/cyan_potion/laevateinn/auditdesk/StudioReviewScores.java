@@ -18,22 +18,22 @@ public final class StudioReviewScores {
 
     public enum Match { NONE, RAW, ADJUDICATED }
 
-    /** Only describes the score receipt. Outstanding comments and the recheck remain separate. */
+    /** How two reviews were paired. A ruling covers each difference without requiring equal scores. */
     public static Match match(StepReport report) {
-        StepReport.Receipt review = null, equal = null;
+        StepReport.Receipt review = null, pair = null;
         for (var receipt : report.receipts()) {
             if (receipt.check() == Check.REVIEW) {
                 if (review != null || !report.revision().equals(receipt.revision())) return Match.NONE;
                 review = receipt;
             } else if (receipt.check() == Check.EQUAL_REVIEWS) {
-                if (equal != null || !report.revision().equals(receipt.revision())) return Match.NONE;
-                equal = receipt;
+                if (pair != null || !report.revision().equals(receipt.revision())) return Match.NONE;
+                pair = receipt;
             }
         }
-        if (review == null || equal == null || !equal.location().equals(review.location())
+        if (review == null || pair == null || !pair.location().equals(review.location())
                 || !review.location().equals("research/reviews/" + review.source() + ".json")) return Match.NONE;
-        if ("ReviewScorer".equals(equal.source())) return Match.RAW;
-        return StepReport.ADJUDICATION.equals(equal.source()) && ReviewStageArchive.automatic(review.source())
+        if ("ReviewScorer".equals(pair.source())) return Match.RAW;
+        return StepReport.ADJUDICATION.equals(pair.source()) && ReviewStageArchive.automatic(review.source())
                 ? Match.ADJUDICATED : Match.NONE;
     }
 

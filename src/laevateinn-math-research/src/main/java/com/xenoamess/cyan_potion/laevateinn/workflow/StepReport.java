@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
 public record StepReport(String revision, String reply, Meaning meaning, String quote,
                          List<String> unresolved, List<Receipt> receipts, int localGapCount) {
 
-    /** Receipt source for two different raw scorecards reconciled against the same evidence. */
+    /** Receipt source for an evidence-based review of every score difference. Scores can still differ. */
     public static final String ADJUDICATION = "ReviewAdjudication";
 
     /** Older records and unassessed replies do not identify the source of any individual gap. */
@@ -50,7 +50,9 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         COST("费用与路线"), ESTIMATE("本稿录用估计及依据"),
         REVISIONS("修订前后证据"), TARGET("同刊估计达标"), EXHAUSTED("主线收束依据与风险"),
         INVENTORY("全文结论清单"), LOCAL_PROOFS("同版 Lean 和本机 Comparator 全量交集"),
-        REVIEW("独立审稿原分"), EQUAL_REVIEWS("同版相邻两轮原分相同或逐项裁定后同分"),
+        REVIEW("独立审稿原分"),
+        // The enum name is part of saved journals and review decision digests.
+        EQUAL_REVIEWS("同版两轮独立审稿及分歧复核"),
         NO_IMPROVEMENTS("无建设性意见及待改项"), RECHECKED("改动影响范围与补验"),
         INITIAL("全量初核表"), BLIND("独立只读全量盲核表"), ALIGNED("两表对齐及分歧裁决"),
         METRICS("七项均达标或有不适用依据"), ZERO_ERRORS("三类错误及待核项清零"),

@@ -85,8 +85,8 @@ final class StudioTimeline {
             text.append("\n\n本步缺口与待核记录  ·  ").append(gaps.count()).append(" 项");
             appendGaps(text, gaps);
             if (run.step() == 5 && gaps.checks().contains("缺少核验 · " + StepReport.Check.EQUAL_REVIEWS.description())) {
-                text.append("\n到「研究助手 → 审稿轮次」核对同版相邻两轮。原分不同可由主笔按证据逐项裁定。")
-                        .append("两轮原分或裁定后的分数及精确综合分须逐项相同。");
+                text.append('\n').append(StudioReview.PAIR_REQUIREMENT)
+                        .append("可在「研究助手 → 审稿轮次」查看记录。");
             }
         }
 
@@ -137,7 +137,7 @@ final class StudioTimeline {
             long prior = pending.values().stream().filter(issue -> issue.edition() < current).count();
             text.append("\n自动审稿  ·  ");
             switch (lastReviewMatch(target, revision)) {
-                case RAW -> text.append("上次审稿已取得同版同分回执。");
+                case RAW -> text.append("上次审稿已取得同版两轮独审回执。");
                 case ADJUDICATED -> text.append("上次审稿").append(StudioReview.ADJUDICATED).append("。");
                 case NONE -> { }
             }

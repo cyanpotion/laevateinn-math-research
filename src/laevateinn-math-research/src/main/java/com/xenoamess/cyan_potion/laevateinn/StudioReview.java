@@ -682,7 +682,9 @@ final class StudioReview {
     }
 
     static final String SOURCE_NOTICE = "上轮缺少可核对的网页检索来源，意见未采用";
-    static final String ADJUDICATED = "原分不同，主笔逐项裁定后同分";
+    static final String PAIR_REQUIREMENT = "同版须完成两轮独立审稿。主笔按证据逐项复核评分差异，分数可以不同。"
+            + "结论分歧和实质问题须解决后才能通过。";
+    static final String ADJUDICATED = "原分不同，主笔已逐项复核";
 
     static String reviewNotice(ResearchRun run) {
         var event = recentReview(run);
@@ -708,7 +710,7 @@ final class StudioReview {
         while (last >= 0 && history.get(last) != latest) last--;
         if (!supplementaryRound(history, last)) return "";
         if (latest.report().receipts().size() == 2) {
-            return "本版补审无待修项，需再独立复审。原分不同可由主笔按证据逐项裁定";
+            return "本版补审无待修项，需再独立复审。评分差异由主笔逐项复核";
         }
         if (!previousSupplementMatches(history, last)) return "";
         return StudioReviewScores.match(latest.report()) == StudioReviewScores.Match.ADJUDICATED
@@ -856,12 +858,18 @@ final class StudioReview {
         var checks = gaps.subList(issues.size(), gaps.size());
         // Older journals stored these verifier labels verbatim. Leave the journal and quoted replies intact.
         if (event.step() != 5 && event.step() != 6) return checks;
-        return checks.stream().map(check -> switch (check) {
-            case "缺少核验 · 相邻可比审稿原分逐项相同" -> "缺少核验 · " + Check.EQUAL_REVIEWS.description();
-            case "回执版本不符 · 相邻可比审稿原分逐项相同" -> "回执版本不符 · " + Check.EQUAL_REVIEWS.description();
-            case "回执重复 · 相邻可比审稿原分逐项相同" -> "回执重复 · " + Check.EQUAL_REVIEWS.description();
-            default -> check;
-        }).toList();
+        return checks.stream().map(StudioReview::currentReviewLabel).toList();
+    }
+
+    private static String currentReviewLabel(String check) {
+        for (String prefix : List.of("缺少核验 · ", "回执版本不符 · ", "回执重复 · ")) {
+            if (check.startsWith(prefix)) return switch (check.substring(prefix.length())) {
+                case "相邻可比审稿原分逐项相同", "同版相邻两轮原分相同或逐项裁定后同分" ->
+                        prefix + Check.EQUAL_REVIEWS.description();
+                default -> check;
+            };
+        }
+        return check;
     }
 
     private static boolean covered(ResearchRun.Event event) {
