@@ -233,7 +233,8 @@ public class CodexRoundProbeTest {
                 var expected = new java.util.HashSet<>(Set.of("read_file", "read_files", "list_files", "search_files",
                         "apply_patch", "write_file", "run_shell", "exec_command", "write_stdin", "stop_command"));
                 if (layout == Layout.PROOF)
-                    expected.addAll(List.of("run_experiment", "apply_patch_and_check", "list_commands"));
+                    expected.addAll(List.of("run_experiment", "apply_patch_and_check", "list_commands",
+                            "read_research_attachment"));
                 assertEquals(expected.size(), names.size());
                 assertEquals(expected, Set.copyOf(names));
                 for (var function : tool.path("tools")) {
