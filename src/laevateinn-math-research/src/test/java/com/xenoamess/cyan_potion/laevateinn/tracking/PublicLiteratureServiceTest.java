@@ -64,9 +64,11 @@ class PublicLiteratureServiceTest {
               {"relationType":"HasVersion","relatedIdentifierType":"URL","relatedIdentifier":"https://private.invalid"}]}}}
             """;
 
-    private record Reply(HttpRequest request, int statusCode, byte[] body)
+    private record Reply(HttpRequest request, int statusCode, byte[] body, HttpHeaders headers)
             implements HttpResponse<byte[]>, HttpResponse.ResponseInfo {
-        public HttpHeaders headers() { return HttpHeaders.of(Map.of(), (k, v) -> true); }
+        Reply(HttpRequest request, int status, byte[] body) {
+            this(request, status, body, HttpHeaders.of(Map.of(), (k, v) -> true));
+        }
         public HttpClient.Version version() { return HttpClient.Version.HTTP_1_1; }
         public URI uri() { return request.uri(); }
         public Optional<SSLSession> sslSession() { return Optional.empty(); }
@@ -169,6 +171,66 @@ class PublicLiteratureServiceTest {
         var search = new Query(Kind.ACTIVE, "trees", "crossref", Instant.EPOCH, 3, false, RULES);
         assertThrows(IOException.class, () -> service.check(search, () -> true));
         assertEquals(List.of("api.crossref.org", "api.datacite.org"), sent);
+    }
+
+    @Test void blindCitationLookupReportsTheFirstHopWithoutFetchingTheTargetOrCountingItAsRead() throws Exception {
+        var sent = new ArrayList<String>();
+        String target = "https://publisher.org/doi/full/10.1234/a+b";
+        var service = service((client, request, handler) -> {
+            assertEquals(HttpClient.Redirect.NEVER, client.followRedirects());
+            assertTrue(client.cookieHandler().isEmpty());
+            sent.add(request.method() + " " + request.uri());
+            return switch (request.uri().getHost()) {
+                case "api.crossref.org" -> response(200, WORK).send(client, request, handler);
+                case "doi.org" -> redirect(request, 302, target);
+                default -> fail("The resolver must never follow a destination");
+            };
+        });
+        var updates = new PublicationUpdates(service, () -> true, true);
+        var review = ResearchTools.citationReview(updates, () -> true);
+        var json = new JsonMapper();
+        var request = json.createObjectNode().put("doi", "10.1234/A+B");
+        var first = json.readTree(review.call("one", "publication_updates", request));
+        assertEquals(first, json.readTree(review.call("two", "publication_updates", request)));
+        var hop = first.path("doiRedirect");
+        assertEquals(target, hop.path("location").asText());
+        assertEquals(302, hop.path("status").intValue());
+        assertEquals("https://doi.org/10.1234/a+b", hop.path("resolver").textValue());
+        assertFalse(hop.path("destinationRead").asBoolean(true));
+        assertDoesNotThrow(() -> Instant.parse(hop.path("checkedAt").textValue()));
+        String registry = "https://api.crossref.org/v1/works/10.1234/a%2Bb";
+        assertEquals(List.of("GET " + registry, "HEAD https://doi.org/10.1234/a+b"), sent);
+        assertEquals(List.of(registry), updates.includeIn(List.of()));
+        assertThrows(IOException.class, () -> service.citationUpdates("10.1234/a+b", () -> false));
+    }
+
+    private static CompletableFuture<HttpResponse<byte[]>> redirect(HttpRequest request, int code, String... targets) {
+        var headers = HttpHeaders.of(Map.of("Location", List.of(targets)), (k, v) -> true);
+        return CompletableFuture.completedFuture(new Reply(request, code, new byte[0], headers));
+    }
+
+    @Test void anUnusableRedirectDoesNotDiscardMetadataOrPreventAnotherLookup() throws Exception {
+        var lookups = new AtomicInteger();
+        String target = "https://publisher.org/article";
+        var service = service((client, request, handler) -> {
+            if ("api.crossref.org".equals(request.uri().getHost())) return response(200, WORK).send(client, request, handler);
+            assertEquals("doi.org", request.uri().getHost());
+            return switch (lookups.incrementAndGet()) {
+                case 1 -> redirect(request, 200, target);
+                case 2 -> redirect(request, 302, target, "https://other.org/");
+                case 3 -> redirect(request, 302, "http://127.0.0.1/");
+                case 4 -> redirect(request, 302, target + "?access_token=invalid");
+                default -> redirect(request, 303, target);
+            };
+        });
+        var json = new JsonMapper();
+        for (int i = 0; i < 4; i++) {
+            var record = json.readTree(service.citationUpdates("10.1234/A+B", () -> true));
+            assertEquals("10.1234/a+b", record.path("DOI").textValue());
+            assertTrue(record.path("doiRedirect").isNull());
+        }
+        assertEquals(target, json.readTree(service.citationUpdates("10.1234/A+B", () -> true))
+                .at("/doiRedirect/location").textValue());
     }
 
     @Test void syntheticReviewBatchKeepsNoticesAndVersionLeadsSeparate() throws Exception {

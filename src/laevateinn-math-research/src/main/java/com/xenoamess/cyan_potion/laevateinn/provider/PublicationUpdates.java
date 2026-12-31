@@ -26,7 +26,12 @@ public final class PublicationUpdates {
     private final LinkedHashSet<String> pages = new LinkedHashSet<>();
 
     public PublicationUpdates(PublicLiteratureService service, BooleanSupplier active) {
-        this(service::publicationUpdates, active);
+        this(service, active, false);
+    }
+
+    /** Only citation audits resolve each registered DOI, separately for each reviewer. */
+    public PublicationUpdates(PublicLiteratureService service, BooleanSupplier active, boolean resolve) {
+        this(resolve ? service::citationUpdates : service::publicationUpdates, active);
     }
 
     PublicationUpdates(Lookup lookup, BooleanSupplier active) {

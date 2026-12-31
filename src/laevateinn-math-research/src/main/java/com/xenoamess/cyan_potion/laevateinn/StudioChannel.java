@@ -314,7 +314,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                 if (firstStep <= 3) text.append("\n第 3 步可沿用本版已核文献，新增、变更或可能过期的资料按需补查。");
                 text.append("\n第 6 步引用初核可沿用本版已核文献，独立盲核和两表对照仍须查新。");
             }
-            text.append("\n第 6 步独立盲核可单独向 Crossref、DataCite 查询公开 DOI，结果发回该复核人。");
+            text.append("\n第 6 步独立盲核可单独向 Crossref、DataCite 查询并通过 doi.org 解析公开 DOI，结果发回该复核人。");
             text.append("\n不启用 web_search　").append(coordinator).append("　");
             text.append(firstStep <= 4 ? "第 4 步形式化、" : "修稿后按需回到第 4 步形式化、");
             if (!routes.coordinatorCanSearch()) {
@@ -720,7 +720,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     if (routes.coordinatorCanSearch() && (citation || review != null && search == WebSearch.OPTIONAL)) {
                         updates = new PublicationUpdates(new PublicLiteratureService(network),
                                 () -> approvedRoute.equals(network.setting()) &&
-                                        canUseMaterials(revision, review != null && review.hasProof(), step, request, false));
+                                        canUseMaterials(revision, review != null && review.hasProof(), step, request, false), citation);
                         tools = tools.withPublicationUpdates(updates);
                         instructions = withPublicationLookup(instructions, citation, search);
                     }
@@ -833,10 +833,16 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     private static Message withPublicationLookup(Message message, boolean citation, WebSearch search) {
-        return new Message(message.instructions() + """
+        String resolution = citation ? """
+
+                请用 research_tools.publication_updates 逐项查本版提供的 DOI。工具还会用公开标识向 doi.org 请求跳转地址。
+                doiRedirect 列出解析时间、状态码和首次跳转目标，未取得时为 null。请把它与登记、刊方和实际引用的版本交叉核对。
+                destinationRead=false 表示该工具未访问目标网页。解析记录不能代替对照原文，也不能证明期刊页已打开。
+                """ : "";
+        return new Message(message.instructions() + resolution + """
 
                 查证更正和撤稿时，可用 research_tools.publication_updates 在 doi 字段逐行填写公开 DOI、
-                带 DOI 的出版页网址、公开书目或 arXiv 标识。只向 Crossref、DataCite 发送提取的标识。
+                带 DOI 的出版页网址、公开书目或 arXiv 标识。查询 Crossref 和 DataCite 时只发送提取的标识。
                 批量查询时逐篇核对 records 和 gaps。预印本和版本关系不能替代期刊更正证据。
                 根据题名核对版本，按 Crossref 的 updated-by 找通知，
                 再查通知 DOI 的 update-to 核实对应关系。结合原文判断影响，记录来源和查证范围。
@@ -856,7 +862,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         if (!activeReview.getAsBoolean()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         // Neither the writer's documents nor their prior lookups belong to this independent request.
         var updates = new PublicationUpdates(new PublicLiteratureService(network),
-                () -> approvedRoute.equals(network.setting()));
+                () -> approvedRoute.equals(network.setting()), true);
         var tools = ResearchTools.citationReview(updates, activeReview);
         var reply = sendObserved(request, withPublicationLookup(message, true, WebSearch.REQUIRED),
                 WebSearch.REQUIRED, true, 6, tools, updates);

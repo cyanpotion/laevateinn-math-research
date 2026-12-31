@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.tracking;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Kind;
 import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Query;
 import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Result;
@@ -45,6 +47,7 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
     private final Clock clock;
     // A service belongs to one grant. A blind reviewer must perform their own lookup.
     private final Map<String, Cached> records = new HashMap<>();
+    private final Map<String, Cached> resolutions = new HashMap<>();
     private record Cached(Instant expires, String result) {
         @Override public String toString() { return "Publication update record"; }
     }
@@ -88,6 +91,42 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
         } catch (RuntimeException invalid) {
             throw new IOException("无法核对公开 DOI 或网络设置。");
         }
+    }
+
+    /** Report the resolver's first hop separately from the registry record. Never visit the returned URL. */
+    public synchronized String citationUpdates(String doi, BooleanSupplier permitted)
+            throws IOException, InterruptedException {
+        String term = WatchTarget.publicationDoi(doi);
+        String metadata = publicationUpdates(term, permitted);
+        var previous = resolutions.get(term);
+        var result = (ObjectNode) JSON.readTree(metadata);
+        if (previous != null && previous.expires().isAfter(clock.instant())) {
+            result.set("doiRedirect", JSON.readTree(previous.result()));
+        } else {
+            var resolver = URI.create("https://doi.org/" + term);
+            try {
+                var reply = transport.head(proxy, resolver, permitted);
+                var locations = reply.headers().allValues("Location");
+                if (redirect(reply.statusCode()) && locations.size() == 1) {
+                    ResponsesClient.exactPublicPage(locations.getFirst()).ifPresent(target -> {
+                        var checked = clock.instant();
+                        var evidence = result.putObject("doiRedirect").put("resolver", resolver.toASCIIString())
+                                .put("status", reply.statusCode()).put("location", target)
+                                .put("checkedAt", checked.toString()).put("destinationRead", false);
+                        resolutions.put(term, new Cached(checked.plus(Duration.ofMinutes(5)), evidence.toString()));
+                    });
+                }
+            } catch (IOException | IllegalArgumentException unavailable) {
+                // Failure of this optional lookup must not erase a valid registry result.
+            }
+        }
+        Transport.requirePermission(permitted);
+        if (!result.has("doiRedirect")) result.putNull("doiRedirect");
+        return result.toString();
+    }
+
+    private static boolean redirect(int status) {
+        return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
     }
 
     private String lookup(String term, boolean crossref, BooleanSupplier permitted)
@@ -149,7 +188,7 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
         // Anonymous pools: Crossref 5 lookups/s (1 search/s), OpenCitations 180/min,
         // DataCite 500/5 min (https://support.datacite.org/docs/rate-limit).
         private final Map<String, Gate> providers = Map.of("api.crossref.org", new Gate(200),
-                "api.opencitations.net", new Gate(334), "api.datacite.org", new Gate(600));
+                "api.opencitations.net", new Gate(334), "api.datacite.org", new Gate(600), "doi.org", new Gate(250));
         private final Sender sender;
         private final Duration timeout;
 
@@ -160,12 +199,29 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
 
         private byte[] get(ProxySelector proxy, URI uri, Kind kind, BooleanSupplier permitted)
                 throws IOException, InterruptedException {
-            Gate gate = providers.get(uri.getHost());
-            if (gate == null) throw new IOException("文献来源不可用。");
             String accept = "api.crossref.org".equals(uri.getHost())
                     ? "application/vnd.crossref-api-message+json, application/json" : "application/json";
             var request = HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", accept)
                     .header("User-Agent", "LaevateinnMathResearch/1.0").GET().build();
+            var response = exchange(proxy, request, kind, permitted);
+            if (response.statusCode() != 200) {
+                throw new IndexUnavailable("公开书目查询失败，HTTP " + response.statusCode() + "。");
+            }
+            return response.body();
+        }
+
+        private HttpResponse<byte[]> head(ProxySelector proxy, URI uri, BooleanSupplier permitted)
+                throws IOException, InterruptedException {
+            var request = HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", "text/html")
+                    .header("User-Agent", "LaevateinnMathResearch/1.0").HEAD().build();
+            return exchange(proxy, request, Kind.PUBLISHED, permitted);
+        }
+
+        private HttpResponse<byte[]> exchange(ProxySelector proxy, HttpRequest request, Kind kind,
+                                              BooleanSupplier permitted) throws IOException, InterruptedException {
+            URI uri = request.uri();
+            Gate gate = providers.get(uri.getHost());
+            if (gate == null) throw new IOException("文献来源不可用。");
             synchronized (gate) {
                 gate.await();
                 requirePermission(permitted);
@@ -181,11 +237,8 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
                         throw unavailable;
                     }
                     gate.received(response.statusCode(), response.headers());
-                    if (response.statusCode() != 200) {
-                        throw new IndexUnavailable("公开书目查询失败，HTTP " + response.statusCode() + "。");
-                    }
                     requirePermission(permitted);
-                    return response.body();
+                    return response;
                 } finally {
                     client.shutdownNow();
                 }
