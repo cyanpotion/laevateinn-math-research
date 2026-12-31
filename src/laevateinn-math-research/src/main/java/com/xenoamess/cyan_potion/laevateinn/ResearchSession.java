@@ -1198,6 +1198,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         render();
+        if (canvas.scrollBar.dragging()) {
+            canvas.scrollBar.drag(y);
+            revision++;
+            return;
+        }
         if (accounts.alias.active() && accounts.alias.drag(x, y)) revision++;
         if (form.showing() && form.drag(x, y)) revision++;
         if (knowledge.filters.drag(x, y)) revision++;
@@ -1215,6 +1220,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** End a native drag without exposing account actions to automation. */
     public void nativeRelease(int x, int y) {
+        if (canvas.scrollBar.dragging()) {
+            render();
+            canvas.scrollBar.drag(y);
+            canvas.scrollBar.cancel();
+            revision++;
+            return;
+        }
         var anchor = poolDrag;
         poolDrag = null;
         if (anchor != null && drawPoolOpen() && !modal() && reveal == null) {
@@ -1305,6 +1317,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Losing native focus must end a drag even if the button is released in another app. */
     public void cancelChatDrag() {
+        if (canvas.scrollBar.dragging()) {
+            canvas.scrollBar.cancel();
+            revision++;
+        }
         poolDrag = null;
         chat.cancelDrag();
         conversation.dragging = false;
@@ -1505,8 +1521,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             switch (command) {
                 case "ui_click" -> {
                     if (local) {
-                        accounts.cancelDrag();
-                        poolDrag = null;
+                        cancelChatDrag();
+                        if (canvas.scrollBar.press(args.get("x").intValue(), args.get("y").intValue())) break;
                     }
                     String id = canvas.hit(args.get("x").intValue(), args.get("y").intValue());
                     if (picker.showing() && local) picker.press(id);

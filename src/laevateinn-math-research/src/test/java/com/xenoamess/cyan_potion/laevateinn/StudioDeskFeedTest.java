@@ -49,6 +49,27 @@ final class StudioDeskFeedTest {
         }
     }
 
+    @Test void draggingTheThumbCanReadEarlierEventsAndResumeFollowing() {
+        var entries = events();
+        paint(entries);
+        var bar = canvas.scrollBar;
+        int x = VIEW.x + VIEW.width - 5;
+        assertTrue(bar.press(x, VIEW.y + VIEW.height - 8));
+        bar.drag(VIEW.y);
+        paint(entries);
+        assertNotNull(canvas.find("desk_version_1"));
+        assertNotNull(canvas.find("desk_latest"));
+        entries.add(event(19));
+        paint(entries);
+        assertNotNull(canvas.find("desk_version_1"));
+        bar.drag(VIEW.y + VIEW.height);
+        bar.cancel();
+        entries.add(event(20));
+        paint(entries);
+        assertNull(canvas.find("desk_latest"));
+        assertNotNull(canvas.find("desk_version_20"));
+    }
+
     @Test void followsTheTailUntilScrolledAndKeepsTheSameMessageInPlaceAcrossUpdates() {
         var entries = events();
         paint(entries);

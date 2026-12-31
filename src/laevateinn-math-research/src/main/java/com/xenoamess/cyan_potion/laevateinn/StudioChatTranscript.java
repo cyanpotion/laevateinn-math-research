@@ -45,6 +45,7 @@ final class StudioChatTranscript {
     private int anchor, caret, selectedIndex;
     private String prompt = "", preview = "";
     private double position, restored = -1;
+    private Object scrollOwner = new Object();
     private long maximum;
 
     StudioChatTranscript() {
@@ -131,6 +132,7 @@ final class StudioChatTranscript {
     }
 
     void clear() {
+        scrollOwner = new Object();
         deselect();
         history = List.of();
         rows.clear();
@@ -261,7 +263,8 @@ final class StudioChatTranscript {
                 }
                 top += pair.height();
             }
-            StudioMessageView.scroll(c, VIEW, position, maximum, "chat_bottom");
+            StudioMessageView.scroll(c, VIEW, position, maximum, "chat_bottom", scrollOwner,
+                    pixel -> position = pixel);
         } finally {
             c.g.dispose();
             c.g = old;

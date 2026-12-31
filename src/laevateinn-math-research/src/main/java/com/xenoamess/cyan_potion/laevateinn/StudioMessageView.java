@@ -111,13 +111,13 @@ final class StudioMessageView {
         c.title("莱雯婷", textX, y + 8, 22, INK);
     }
 
-    static void scroll(StudioCanvas c, Rectangle view, double position, long maximum, String latestId) {
+    static void scroll(StudioCanvas c, Rectangle view, double position, long maximum, String latestId,
+                       Object owner, java.util.function.DoubleConsumer seek) {
         if (maximum <= 0) return;
         int height = (int) Math.max(32, (long) view.height * view.height / (maximum + view.height));
-        int top = view.y + (int) Math.round(position * (view.height - height) / maximum);
+        StudioScrollBar.paint(c, owner, view.x + view.width - 7, view.y, view.height, height,
+                position, maximum, seek);
         var g = c.g;
-        g.setColor(new Color(0x704c776b, true));
-        g.fillRoundRect(view.x + view.width - 7, top, 5, height, 5, 5);
         if (Math.round(position) >= maximum) return;
         int x = view.x + view.width - 46, y = view.y + view.height - 44;
         if (!g.getClipBounds().contains(x, y, 36, 36)) return;

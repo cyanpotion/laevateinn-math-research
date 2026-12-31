@@ -39,7 +39,13 @@ final class StudioDeskFeed {
 
     void scroll(double offset) {
         if (!Double.isFinite(offset) || offset == 0 || maximum == 0) return;
-        position = Math.clamp(position - offset * 84, 0, maximum);
+        seek(position - offset * 84);
+    }
+
+    private void seek(double pixel) {
+        requestedStep = -1;
+        jump = "";
+        position = Math.clamp(pixel, 0, maximum);
         following = position == maximum;
         focus = "";
     }
@@ -192,7 +198,8 @@ final class StudioDeskFeed {
                 if (at >= y + height) break;
                 paintRow(c, row, i, x, at);
             }
-            StudioMessageView.scroll(c, new Rectangle(x, y, width, height), position, maximum, "desk_latest");
+            StudioMessageView.scroll(c, new Rectangle(x, y, width, height), position, maximum,
+                    "desk_latest", this, this::seek);
         } finally {
             c.g.dispose();
             c.g = original;

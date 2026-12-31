@@ -36,6 +36,7 @@ final class StudioCanvas {
     private static final Color INK = new Color(0x143e37), GOLD = new Color(0xffdd95),
             PAPER = new Color(0xfff7e2), HONEY = new Color(0x794a15);
     Graphics2D g;
+    final StudioScrollBar scrollBar = new StudioScrollBar();
     boolean compactReader;
     boolean hovered(String id) { return id.equals(hover); }
 
@@ -238,6 +239,7 @@ final class StudioCanvas {
     void paint(ResearchSession s, LocalDateTime now) {
         if (s.screen != readingScreen) readingPages = null;
         g = frame.createGraphics();
+        scrollBar.beginFrame();
         try {
             hover = s.hovered;
             controls.clear();
@@ -291,6 +293,7 @@ final class StudioCanvas {
             if (reveal != null) reveal.paintOverView(this, frameTime, s.revision());
             if (s.picker.showing()) s.picker.paint(this);
         } finally {
+            scrollBar.endFrame(s.picker.showing() || s.reveal != null);
             g.dispose();
         }
     }
