@@ -51,6 +51,8 @@ final class StudioDeskRestartTest {
 
     @BeforeEach void prepare() throws Exception {
         profile = home.resolve("profile");
+        // The returning player has seen the usage notice. Paper bindings and resume entries are still independent.
+        StudioUsageNotice.remember(profile);
         new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, DIRECT);
         Path rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("opening.md"), "Check the original question.");
@@ -184,6 +186,7 @@ final class StudioDeskRestartTest {
             room.budget.save(null, room.budget.template(null).replace("全室累计请求=1", "全室累计请求=2"));
             while (room.delegatedPapers() == 0) {
                 room.tick();
+                assertFalse(room.approval.showing(), "Restoring the budget should not require another confirmation");
                 Thread.sleep(10);
             }
             try {
