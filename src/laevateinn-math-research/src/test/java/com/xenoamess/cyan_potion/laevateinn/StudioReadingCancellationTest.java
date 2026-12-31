@@ -1,8 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -32,7 +35,10 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(90)
 final class StudioReadingCancellationTest {
     private static final List<String> TEXT = List.of("First example.", "Second example.", "Last example.");
+    private static final String GOOD = "{\"translation\":\"例子\",\"note\":\"核对\"}";
     private final List<String> sent = new CopyOnWriteArrayList<>();
+    private final List<JsonNode> requests = new CopyOnWriteArrayList<>();
+    private volatile List<String> replies = List.of();
     private final CountDownLatch waiting = new CountDownLatch(1), release = new CountDownLatch(1);
     private volatile int hold;
     @TempDir Path home;
@@ -44,18 +50,21 @@ final class StudioReadingCancellationTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", exchange -> {
             try (exchange) {
-                var input = JSON.readTree(exchange.getRequestBody()).at("/input/0/content").asText();
+                var request = JSON.readTree(exchange.getRequestBody());
+                requests.add(request);
+                var input = request.at("/input/0/content").asText();
                 sent.add(JSON.readTree(input).path("original").textValue());
                 if (sent.size() == hold) {
                     waiting.countDown();
                     if (!release.await(30, TimeUnit.SECONDS)) return;
                 }
+                String reply = sent.size() > replies.size() ? GOOD : replies.get(sent.size() - 1);
                 byte[] body = """
-                        data: {"type":"response.completed","response":{"status":"completed","output":[
+                        data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":9,"output_tokens":4},"output":[
                         data: {"type":"message","role":"assistant","status":"completed","content":[
-                        data: {"type":"output_text","text":"{\\"translation\\":\\"例子\\",\\"note\\":\\"核对\\"}"}]}]}}
+                        data: {"type":"output_text","text":%s}]}]}}
 
-                        """.getBytes(UTF_8);
+                        """.formatted(JSON.writeValueAsString(reply)).getBytes(UTF_8);
                 exchange.sendResponseHeaders(200, body.length);
                 exchange.getResponseBody().write(body);
             } catch (InterruptedException stopped) {
@@ -133,6 +142,110 @@ final class StudioReadingCancellationTest {
 
     private StudioReadingArchive archive() throws IOException {
         return StudioReadingArchive.open(room.profile, room.collection, room.paper.id(), 1, hash);
+    }
+
+    @Test void completedInvalidRepliesAreRepairedAfterOtherPassagesWithIsolatedMeteredPrompts() throws Exception {
+        replies = List.of("{\"translation\":\"PRIVATE\"}", GOOD, GOOD.replace("核对", "PRIVATE@example.org"));
+        hold = 4;
+        preview();
+        click("approval_confirm");
+        waitForRequest();
+        var partial = archive();
+        assertNull(partial.get(1, 1, TEXT.getFirst()));
+        assertEquals("例子", partial.get(2, 1, TEXT.get(1)).translation());
+        assertNull(partial.get(3, 1, TEXT.getLast()));
+        release.countDown();
+        settle();
+        assertEquals(List.of(TEXT.getFirst(), TEXT.get(1), TEXT.getLast(), TEXT.getFirst(), TEXT.getLast()), sent);
+        assertEquals(requests.getFirst().path("input"), requests.get(3).path("input"));
+        assertEquals(requests.get(2).path("input"), requests.get(4).path("input"));
+        assertTrue(requests.get(3).path("instructions").asText().contains("两个字段"));
+        assertTrue(requests.get(4).path("instructions").asText().contains("隐私"));
+        for (var request : requests) {
+            assertFalse(request.toString().contains("PRIVATE"));
+            assertTrue(request.path("tools").isEmpty());
+            assertEquals(1, request.path("input").size());
+        }
+        var receipts = BudgetLog.load(room.profile).receipts();
+        assertEquals(5, receipts.size());
+        assertEquals(5, receipts.stream().map(row -> row.request().requestId()).distinct().count());
+        for (var row : receipts) assertEquals(new Usage(Outcome.COMPLETED, 9, 4), row.usage());
+        var complete = archive();
+        for (int i = 0; i < TEXT.size(); i++) assertEquals("核对", complete.get(i + 1, 1, TEXT.get(i)).note());
+        assertTrue(room.message.contains("已保存 3 / 3 段。其中补译 2 段"), () -> room.message);
+    }
+
+    @Test void repeatedFailureLeavesOnlyThatGapAndFreshApprovalSkipsCachedTranslations() throws Exception {
+        replies = List.of("PRIVATE", GOOD, GOOD, "PRIVATE");
+        preview();
+        click("approval_confirm");
+        settle();
+        assertEquals(List.of(TEXT.getFirst(), TEXT.get(1), TEXT.getLast(), TEXT.getFirst()), sent);
+        assertNull(archive().get(1, 1, TEXT.getFirst()));
+        assertTrue(room.message.contains("已保存 2 / 3 段。仍有 1 段"), () -> room.message);
+        assertTrue(room.message.contains("第 1 页第 1 段"), () -> room.message);
+        assertFalse(room.message.contains("PRIVATE"));
+        preview();
+        click("approval_confirm");
+        settle();
+        assertEquals(5, sent.size());
+        assertEquals(TEXT.getFirst(), sent.getLast());
+        assertEquals("例子", archive().get(1, 1, TEXT.getFirst()).translation());
+    }
+
+    @Test void newIssuesAccumulateOnlySafeHintsAndKeepThePlayersRevisionLocal() throws Exception {
+        click("reading_edit");
+        room.chatText("我的私有译文");
+        click("form_confirm");
+        settle();
+        replies = List.of("PRIVATE", "{\"note\":\"PRIVATE\"}");
+        click("reading_translate");
+        settle();
+        click("approval_confirm");
+        settle();
+        assertEquals(List.of(TEXT.getFirst(), TEXT.getFirst(), TEXT.getFirst()), sent);
+        var instructions = requests.getLast().path("instructions").asText();
+        assertTrue(instructions.contains("去掉代码围栏"));
+        assertTrue(instructions.contains("两个字段"));
+        for (var request : requests) {
+            assertFalse(request.toString().contains("我的私有译文"));
+            assertFalse(request.toString().contains("PRIVATE"));
+            assertEquals(requests.getFirst().path("input"), request.path("input"));
+        }
+        var entry = archive().get(1, 1, TEXT.getFirst());
+        assertEquals("我的私有译文", entry.revision());
+        assertEquals("例子", entry.translation());
+    }
+
+    @Test void repairRequiresAnotherBudgetSlotAndNeverDisplacesAnUnsentPassage() throws Exception {
+        replies = List.of("invalid");
+        var id = room.paper.id();
+        room.budget.save(id, room.budget.template(id).replace("本篇累计请求=不限", "本篇累计请求=3"));
+        preview();
+        click("approval_confirm");
+        settle();
+        assertEquals(TEXT, sent);
+        assertEquals(3, BudgetLog.load(room.profile).receipts().size());
+        assertNull(archive().get(1, 1, TEXT.getFirst()));
+        assertEquals("例子", archive().get(3, 1, TEXT.getLast()).translation());
+        assertTrue(room.message.contains("本篇累计请求"), () -> room.message);
+    }
+
+    @Test void cancellingARepairStopsOtherRepairsAndKeepsPreviouslySavedTranslations() throws Exception {
+        replies = List.of("invalid", "invalid");
+        hold = 4;
+        preview();
+        click("approval_confirm");
+        waitForRequest();
+        click("cancel");
+        release.countDown();
+        settle();
+        assertEquals(List.of(TEXT.getFirst(), TEXT.get(1), TEXT.getLast(), TEXT.getFirst()), sent);
+        assertEquals(4, BudgetLog.load(room.profile).receipts().size());
+        var saved = archive();
+        assertNull(saved.get(1, 1, TEXT.getFirst()));
+        assertNull(saved.get(2, 1, TEXT.get(1)));
+        assertEquals("例子", saved.get(3, 1, TEXT.getLast()).translation());
     }
 
     @Test void cancellingDuringASendKeepsOnlySavedPassagesAndResumesAfterFreshApproval() throws Exception {

@@ -27,6 +27,29 @@ final class StudioTranslation {
         @Override public String toString() { return "Translation[reading aid]"; }
     }
 
+    // Only these fixed hints can accompany an approved passage. Never forward a rejected reply
+    // or a parser diagnostic, both of which may contain private data or instructions.
+    enum Issue {
+        EMPTY("上次伴读回复为空，请完整返回本段译文和讲解。"),
+        JSON_OBJECT("请只返回一个完整的 JSON 对象，去掉代码围栏、额外文字和重复字段。"),
+        FIELDS("请只保留 translation 和 note 两个字段，译文和讲解都必须是非空字符串。"),
+        PRIVACY("上次回复未通过隐私或字符检查。请勿添加私人信息、凭据或隐藏字符。");
+
+        private final String hint;
+
+        Issue(String hint) { this.hint = hint; }
+    }
+
+    static final class InvalidReply extends IOException {
+        private static final long serialVersionUID = 1L;
+        final Issue issue;
+
+        private InvalidReply(Issue issue) {
+            super(issue.hint);
+            this.issue = issue;
+        }
+    }
+
     static String prompt(int page, int part, String original) {
         if (page < 1 || part < 1 || !valid(original) || original.length() > ORIGINAL) {
             throw new IllegalArgumentException("请核对页码、段号和原文，每段最多 " + ORIGINAL + " 个字符。");
@@ -51,7 +74,7 @@ final class StudioTranslation {
 
     static Translation parse(String reply) throws IOException {
         if (reply == null || reply.isBlank()) {
-            throw new IOException("伴读回复为空，请重新翻译本段。");
+            throw new InvalidReply(Issue.EMPTY);
         }
         try {
             return decoded(reply);
@@ -66,15 +89,25 @@ final class StudioTranslation {
             root = JSON.readTree(reply);
         } catch (IOException | RuntimeException malformed) {
             // Parser diagnostics can quote manuscript text or credentials.
-            throw new IOException("伴读回复须为单个完整的 JSON 对象，不能有重复字段或额外文字。");
+            throw new InvalidReply(Issue.JSON_OBJECT);
         }
         String translation = root.path("translation").textValue();
         String note = root.path("note").textValue();
         if (!root.isObject() || root.size() != 2 || !valid(translation) || !valid(note)) {
-            throw new IOException("伴读回复须仅含非空的译文和讲解。");
+            throw new InvalidReply(Issue.FIELDS);
         }
-        return new Translation(StudioAssistantActions.checkedExcerpt(translation),
-                StudioAssistantActions.checkedExcerpt(note));
+        try {
+            return new Translation(StudioAssistantActions.checkedExcerpt(translation),
+                    StudioAssistantActions.checkedExcerpt(note));
+        } catch (IOException unsafe) {
+            throw new InvalidReply(Issue.PRIVACY);
+        }
+    }
+
+    static String repair(String prompt, Iterable<Issue> issues) {
+        var instructions = new StringBuilder("请按以下要求修正本段伴读。\n");
+        for (Issue issue : issues) instructions.append(issue.hint).append('\n');
+        return instructions.append(prompt).toString();
     }
 
     private static boolean valid(String value) {

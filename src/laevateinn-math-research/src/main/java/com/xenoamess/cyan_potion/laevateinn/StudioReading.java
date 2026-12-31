@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.StudioReadingArchive.Entry;
+import com.xenoamess.cyan_potion.laevateinn.StudioTranslation.Issue;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages;
@@ -10,8 +11,11 @@ import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.TreeMap;
 
 /** A private reader for one displayed edition. No translations become paper evidence. */
 final class StudioReading {
@@ -302,24 +306,55 @@ final class StudioReading {
         active = channel;
         s.async("正在翻译第 1 / " + batch.size() + " 段…", () -> {
             int count = 0;
+            int repaired = 0;
             String status = "请对照原文核对公式和数学含义。";
             try (channel) {
                 check(s, selected);
                 // One full verification at the consent boundary. Never derive a new prompt from a later file.
                 visit.verifiedPdf();
-                for (var item : batch) {
-                    check(s, selected);
-                    var result = StudioTranslation.parse(channel.send(item.prompt));
-                    check(s, selected);
+                var pending = new ArrayDeque<>(batch);
+                var corrections = new TreeMap<Integer, EnumSet<Issue>>();
+                while (!pending.isEmpty()) {
+                    var item = pending.removeFirst();
                     var p = parts.get(item.at);
+                    var issues = corrections.get(item.at);
+                    String prompt = item.prompt;
+                    if (issues != null) {
+                        prompt = StudioTranslation.repair(prompt, issues);
+                        s.accountUpdate(() -> {
+                            if (!cancelled && active == channel && stillReading(s, selected)) {
+                                s.progress = "正在补译第 " + p.page() + " 页第 " + p.part() + " 段…";
+                            }
+                        });
+                    }
+                    check(s, selected);
+                    String reply = channel.send(prompt);
+                    StudioTranslation.Translation result;
+                    try {
+                        result = StudioTranslation.parse(reply);
+                    } catch (StudioTranslation.InvalidReply invalid) {
+                        check(s, selected);
+                        // First attempts take priority over repairs. An unchanged correction would
+                        // repeat a paid request with no new guidance, so leave that gap for review.
+                        if (corrections.computeIfAbsent(item.at, ignored -> EnumSet.noneOf(Issue.class))
+                                .add(invalid.issue)) pending.addLast(item);
+                        continue;
+                    }
+                    check(s, selected);
                     var entry = new Entry(result.translation(), result.note(), item.revision);
                     archive.save(p.page(), p.part(), p.text(), entry);
+                    if (corrections.remove(item.at) != null) repaired++;
                     int done = ++count;
                     s.accountUpdate(() -> {
                         if (!stillReading(s, selected) || active != channel) return;
                         saved(item.at, entry);
                         if (!cancelled) s.progress = "已保存 " + done + " / " + batch.size() + " 段…";
                     });
+                }
+                if (!corrections.isEmpty()) {
+                    var firstGap = parts.get(corrections.firstKey());
+                    status = "仍有 " + corrections.size() + " 段回复未通过格式或隐私检查，原有译注已保留。"
+                            + "请从第 " + firstGap.page() + " 页第 " + firstGap.part() + " 段开始核对。";
                 }
             } catch (InterruptedException interrupted) {
                 status = PAUSED;
@@ -328,7 +363,8 @@ final class StudioReading {
             } catch (IOException | RuntimeException failure) {
                 status = "未取得完整译注或无法保存，请核对原稿、预算、网络和档案。未重发。";
             }
-            String total = "已保存 " + count + " / " + batch.size() + " 段。";
+            String total = "已保存 " + count + " / " + batch.size() + " 段。"
+                    + (repaired == 0 ? "" : "其中补译 " + repaired + " 段。");
             boolean updated = count > 0;
             String result = status;
             return () -> {

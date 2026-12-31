@@ -116,7 +116,8 @@ final class StudioReadingChannelTest {
         room.budget.save(id, room.budget.template(id).replace("本篇累计请求=不限", "本篇累计请求=2"));
         try (var channel = StudioReadingChannel.preview(room)) {
             untouched();
-            for (String label : List.of("合成账号", "Responses", "不检索", "chosen", "high", "全室", "本篇", "0/2")) {
+            for (String label : List.of("合成账号", "Responses", "不检索", "chosen", "high", "全室", "本篇", "0/2",
+                    "每次补译另计请求")) {
                 assertTrue(channel.description().contains(label), label);
             }
             assertEquals("Raw answer", channel.send(FIRST));

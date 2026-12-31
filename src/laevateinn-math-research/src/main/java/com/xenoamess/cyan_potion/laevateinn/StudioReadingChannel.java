@@ -75,6 +75,7 @@ final class StudioReadingChannel implements AutoCloseable {
         description = "账号第 " + StudioAccounts.chatPosition(room.advisor.profiles()) + " 位" + name
                 + " · " + routes.description() + " " + path + " · 不检索\n模型 " + model.slug() + " · 推理强度 "
                 + model.effort() + "\n每段单独请求，计入全室和本篇预算，可能消耗 ChatGPT 方案用量。"
+                + "\n回复未通过格式或隐私检查时，先译其余段落，再用原文单独补译。每次补译另计请求。"
                 + (mode == StudioExecution.Mode.CODEX ? "Codex 可能在单轮内重试。" : "\n" + StudioBudget.DIRECT_RECONNECT)
                 + "\n" + summaries.apply(null) + "\n" + summaries.apply(id);
         if (!valid()) throw new StudioConsent.Unavailable(CHANGED);
