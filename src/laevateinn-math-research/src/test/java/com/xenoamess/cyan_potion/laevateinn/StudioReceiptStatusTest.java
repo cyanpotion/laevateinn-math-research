@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -183,6 +184,81 @@ class StudioReceiptStatusTest {
         var dialog = new Dialog();
         StudioDecisions.handle(s, s.profile, "reconcile", dialog);
         return dialog;
+    }
+
+    private ResearchRun single(Path profile, UUID request, boolean paused) throws IOException {
+        var notebook = new Notebook(home, profile);
+        var card = notebook.topics().add("Distances", "How many distances occur in a path?");
+        String id = notebook.start(card.id(), "stable", 1).id();
+        notebook.saveDraft(id, card.title(), "Let P be a path.");
+        var pending = notebook.saveRun(id, notebook.run(id).orElseThrow().dispatch("draft", "rules"));
+        var grant = new StudioDeskResume.Entry(id, owner, StudioExecution.Mode.CODEX, 70, Instant.now());
+        new StudioDispatchReceipt(profile, notebook.collection(), grant).observe(notebook, request, false);
+        if (!paused) {
+            StudioDeskResume.remember(profile, notebook.collection(), grant);
+            return pending;
+        }
+        // A pause withdraws the automatic start. The request still belongs to the same reservation.
+        return notebook.saveRun(id, pending.pause().resume());
+    }
+
+    @Test
+    void singleRequestReceiptStillProtectsAPaidTurnAfterPauseAndReopening() throws IOException {
+        var profile = home.resolve("profile");
+        var request = UUID.randomUUID();
+        var pending = single(profile, request, true);
+        var first = start(profile, pending.id(), pending.step(), false, request);
+        first.finish(Outcome.UNKNOWN);
+        try (var s = new ResearchSession(home, profile, false)) {
+            var dialog = open(s);
+            assertTrue(dialog.text.contains("首个请求 受理未知"));
+            first.reconnect(UUID.randomUUID()).finish(Outcome.COMPLETED);
+            dialog.choose("确认未受理");
+            assertTrue(s.message.contains("回执已变化"));
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            assertTrue(dialog.text.contains("首个请求 已受理"));
+            assertTrue(dialog.text.contains("不可选「确认未受理」"));
+            assertFalse(dialog.text.contains(request.toString()));
+            assertFalse(dialog.text.contains(owner.toString()));
+            dialog.choose("确认未受理");
+            assertTrue(s.message.contains("不能释放"));
+            assertEquals(pending, s.notebook.run(pending.id()).orElseThrow());
+            dialog.choose("保持未知");
+            assertEquals(Status.UNKNOWN, s.run.status());
+            assertEquals(pending.pending(), s.run.pending());
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            dialog.choose("确认结果丢失");
+            assertEquals(Status.BLOCKED, s.run.status());
+            assertEquals(1, s.run.used());
+            assertEquals(2, BudgetLog.load(profile).receipts().size());
+        }
+    }
+
+    @Test
+    void singleRequestCanBeSettledManuallyOnlyAfterTheDispatchLeaseIsReleased() throws IOException {
+        var profile = home.resolve("profile");
+        var request = UUID.randomUUID();
+        var pending = single(profile, request, false);
+        try (var ticket = start(profile, pending.id(), 1, false, request);
+             var s = new ResearchSession(home, profile, false)) {
+            var dialog = open(s);
+            dialog.choose("确认未受理");
+            assertTrue(s.message.contains("未释放名额"));
+            assertEquals(pending, s.notebook.run(pending.id()).orElseThrow());
+            ticket.finish(Outcome.UNKNOWN);
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            assertEquals(1, StudioDeskResume.read(profile, s.collection).size());
+            dialog.choose("保持未知");
+            assertEquals(Status.UNKNOWN, s.run.status());
+            assertEquals(pending.pending(), s.run.pending());
+            assertTrue(StudioDeskResume.read(profile, s.collection).isEmpty());
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            assertTrue(dialog.text.contains("首个请求 受理未知"));
+            dialog.choose("确认未受理");
+            assertEquals(Status.BLOCKED, s.run.status());
+            assertEquals(0, s.run.used());
+            assertEquals(1, BudgetLog.load(profile).receipts().size());
+        }
     }
 
     @Test

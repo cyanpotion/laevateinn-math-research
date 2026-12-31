@@ -158,7 +158,8 @@ final class StudioDecisions {
 
         void reconcile(Dialog dialog) {
             if (!canReconcile()) return;
-            String template = StudioReview.receiptTemplate(run, StudioReceiptStatus.read(s.profile, run));
+            var status = StudioReceiptStatus.read(s.profile, notebook.collection(), run);
+            String template = StudioReview.receiptTemplate(run, status);
             requestDecision(dialog, template, template, "核对请求  ·  请先确认其他窗口和后台都已停止处理本篇");
         }
 
@@ -234,7 +235,7 @@ final class StudioDecisions {
                 if (!current()) return;
                 boolean receipt = StudioReview.awaitingReceipt(run);
                 if (receipt && !canReconcile()) return;
-                var status = receipt ? StudioReceiptStatus.read(s.profile, run) : null;
+                var status = receipt ? StudioReceiptStatus.read(s.profile, notebook.collection(), run) : null;
                 if (receipt && !template.equals(StudioReview.receiptTemplate(run, status))) {
                     s.message = "本轮预算回执已变化，名额仍保留。请重新点「核对请求」。";
                     return;
@@ -271,8 +272,7 @@ final class StudioDecisions {
                         s.message = "请先暂停研究，待本轮结束后再重核引用。";
                         return;
                     }
-                    if (receipt && run.pending().calls() != null
-                            && next.history().getLast().action() == ResearchRun.Action.REJECT) {
+                    if (receipt && next.history().getLast().action() == ResearchRun.Action.REJECT) {
                         if (!release(next, status)) {
                             s.message = "预算记录正在使用、已变化或无法核对。未释放名额，请稍后重新核对。";
                             return;
@@ -283,13 +283,15 @@ final class StudioDecisions {
                     next = s.run;
                     s.kind = notebook.kind(paper.id());
                 }
+                // A deliberate "keep unknown" also withdraws any scheduled check after restart.
+                if (receipt && next.status() == ResearchRun.Status.UNKNOWN) s.forgetStart(next.id());
                 s.message = decisionMessage(next);
             });
         }
 
         private boolean release(ResearchRun next, StudioReceiptStatus expected) throws IOException {
             return s.budget.tryConfirmRelease(log -> {
-                var current = StudioReceiptStatus.match(log, run);
+                var current = StudioReceiptStatus.match(s.profile, notebook.collection(), run, log);
                 if (!current.equals(expected) || !current.releaseBlock().isEmpty()) return false;
                 s.checkpoint(next);
                 return true;

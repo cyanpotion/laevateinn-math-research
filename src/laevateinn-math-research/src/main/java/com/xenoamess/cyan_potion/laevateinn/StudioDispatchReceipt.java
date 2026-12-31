@@ -18,21 +18,27 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Bind the first admitted POST of a reservation to this local delegation. Only the budget settles it. */
 record StudioDispatchReceipt(Path profile, Path collection, StudioDeskResume.Entry grant) {
     private static final String DIRECTORY = "desk-dispatch";
-    private static final int SIZE = 36 + 1 + 64 + 1;
+    private static final int SIZE = 36 + 1 + 64 + 1 + 64 + 1;
 
     private String scope() throws IOException {
         return StudioDeskTimes.scope(profile, collection, grant.paperId(), DIRECTORY);
     }
 
-    // One replaceable pointer per paper. No manuscript text, model data or account details on disk.
-    private byte[] encode(String scope, ResearchRun.Attempt attempt, UUID request) {
+    private String delegation() {
+        String key = grant.owner() + "\0" + grant.started() + "\0" + grant.mode() + "\0" + grant.goal();
+        return StudioReadTools.hash(key.getBytes(UTF_8));
+    }
+
+    // Retain a digest of the delegation. A pause withdraws it from the restart index, but the
+    // player can still verify a receipt for this exact reservation. No account details on disk.
+    private static byte[] encode(String scope, ResearchRun.Attempt attempt, UUID request, String delegation) {
         var calls = attempt.calls();
-        String binding = scope + "\0" + grant.owner() + "\0" + grant.started() + "\0" + grant.mode()
-                + "\0" + grant.goal() + "\0" + attempt.id() + "\0" + attempt.step() + "\0" + attempt.group()
+        String binding = scope + "\0" + delegation + "\0" + attempt.id() + "\0" + attempt.step() + "\0" + attempt.group()
                 + "\0" + attempt.number() + "\0" + attempt.instructionCount() + "\0" + attempt.revision()
                 + "\0" + attempt.rulesVersion() + "\0" + (calls == null ? "" : calls.independent() + "\0" + calls.coordinator())
                 + "\0" + request;
-        return (request + "\t" + StudioReadTools.hash(binding.getBytes(UTF_8)) + "\n").getBytes(US_ASCII);
+        return (request + "\t" + delegation + "\t" + StudioReadTools.hash(binding.getBytes(UTF_8)) + "\n")
+                .getBytes(US_ASCII);
     }
 
     void observe(Notebook source, UUID request, boolean independent) {
@@ -48,7 +54,7 @@ record StudioDispatchReceipt(Path profile, Path collection, StudioDeskResume.Ent
             // recovery chain intact until the pilot has committed the reuse receipt.
             if (!independent && (run.step() == 5 || run.interruptedBlindReview().isPresent())) return;
             String scope = scope();
-            ProfileFiles.update(profile, DIRECTORY, scope, ignored -> encode(scope, pending, request));
+            ProfileFiles.update(profile, DIRECTORY, scope, ignored -> encode(scope, pending, request, delegation()));
         } catch (IOException | RuntimeException unavailable) {
             // The budget reservation already exists. No pointer means no automatic release.
         }
@@ -60,12 +66,23 @@ record StudioDispatchReceipt(Path profile, Path collection, StudioDeskResume.Ent
         int index = run.history().size() - 1;
         if (last.action() == ResearchRun.Action.UNKNOWN && last.instructionReceipt() == null) index--;
         if (index < 0 || run.history().get(index).action() != ResearchRun.Action.DISPATCH) return Optional.empty();
-        String scope = scope();
+        return read(profile, scope(), run.pending(), delegation());
+    }
+
+    static Optional<UUID> forReview(Path profile, Path collection, ResearchRun run) throws IOException {
+        String scope = StudioDeskTimes.scope(profile, collection, run.id(), DIRECTORY);
+        return read(profile, scope, run.pending(), null);
+    }
+
+    private static Optional<UUID> read(Path profile, String scope, ResearchRun.Attempt pending, String expected)
+            throws IOException {
         var bytes = ProfileFiles.read(profile, DIRECTORY, scope, SIZE).orElse(null);
         if (bytes == null || bytes.length != SIZE) return Optional.empty();
         try {
             var request = UUID.fromString(new String(bytes, 0, 36, US_ASCII));
-            return Arrays.equals(bytes, encode(scope, run.pending(), request))
+            String recorded = new String(bytes, 37, 64, US_ASCII);
+            return (expected == null || expected.equals(recorded))
+                    && Arrays.equals(bytes, encode(scope, pending, request, recorded))
                     ? Optional.of(request) : Optional.empty();
         } catch (IllegalArgumentException corrupt) {
             return Optional.empty();

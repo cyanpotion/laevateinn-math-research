@@ -45,6 +45,27 @@ record StudioReceiptStatus(Chain independent, Chain coordinator) {
         }
     }
 
+    static StudioReceiptStatus read(Path profile, Path collection, ResearchRun run) {
+        if (StudioReview.mayHaveTwoRequests(run)) return read(profile, run);
+        try {
+            return match(profile, collection, run, null);
+        } catch (IOException | RuntimeException failure) {
+            var damaged = new Chain(Mark.UNREADABLE, 0, 0);
+            return new StudioReceiptStatus(damaged, damaged);
+        }
+    }
+
+    // Re-read the same local pointer under the budget lease before confirming a refusal.
+    static StudioReceiptStatus match(Path profile, Path collection, ResearchRun run, BudgetLog locked)
+            throws IOException {
+        if (StudioReview.mayHaveTwoRequests(run)) return match(locked, run);
+        var first = StudioDispatchReceipt.forReview(profile, collection, run);
+        if (first.isEmpty()) return unavailable(run);
+        var log = locked == null ? BudgetLog.load(profile) : locked;
+        return new StudioReceiptStatus(new Chain(Mark.SINGLE, 0, 0),
+                match(log, run, "coordinator", first.get()));
+    }
+
     static StudioReceiptStatus match(BudgetLog log, ResearchRun run) {
         var calls = run.pending().calls();
         if (calls == null) return unavailable(run);
@@ -83,7 +104,8 @@ record StudioReceiptStatus(Chain independent, Chain coordinator) {
 
     String summary() {
         return switch (independent.mark()) {
-            case SINGLE -> "";
+            case SINGLE -> coordinator.mark() == Mark.SINGLE ? ""
+                    : "# 本机预算回执 · 首个请求 " + coordinator.text() + "\n";
             case LEGACY -> "# 旧记录未预留分项编号，无法关联本机预算回执。请人工核对本轮所有请求。\n";
             case UNREADABLE -> "# 本机预算记录无法读取，请先核对本机档案。\n";
             default -> "# 本机预算回执 · 独立请求 " + independent.text() + " · 协调请求 " + coordinator.text() + "\n"
