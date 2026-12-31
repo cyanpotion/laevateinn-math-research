@@ -180,7 +180,34 @@ class StudioExecutionRoutesTest {
     }
 
     @ParameterizedTest @EnumSource(Mode.class)
-    void onlyCodexSearchAddsPageOpeningInstructionsForBothRoles(Mode mode) throws Exception {
+    void registeredSourcesAllowOptionalSearchOnlyForOptimizationAndFirstCitationAudit(Mode mode) throws Exception {
+        room.execution.save(RESEARCH, mode);
+        var capture = new Capture();
+        capture.sources = List.of();
+        var book = room.notebook;
+        var card = book.topics().add("Trees", "Count the edges of a tree.");
+        String id = book.startReviewed(card, "", 10, Notebook.Harness.valueOf(mode.name())).id();
+        book.saveDraft(id, 0, "Trees", "A singleton tree has no edges.");
+        String revision = Stage.revisionOf(book, id);
+        try (var channel = new StudioChannel(room, id, profile, 70, 3, new ResearchRoutes(List.of(capture)))) {
+            assertTrue(channel.canSearchOnDemand());
+            for (int step : List.of(3, 6)) {
+                assertTrue(channel.coordinate(UUID.randomUUID(), TASK, false, step, revision, false)
+                        .searchSources().isEmpty());
+                var sent = capture.requests.getLast();
+                assertEquals(ResearchProvider.WebSearch.OPTIONAL, sent.searchMode());
+                assertTrue(sent.message().instructions().contains("按需使用 web_search"));
+                assertFalse(sent.independent());
+            }
+            var missing = assertThrows(ResearchPilot.Unavailable.class,
+                    () -> channel.coordinate(UUID.randomUUID(), TASK, true, 6, revision, false));
+            assertEquals(ResearchPilot.Delivery.ACCEPTED, missing.delivery());
+            assertEquals(ResearchProvider.WebSearch.REQUIRED, capture.requests.getLast().searchMode());
+        }
+    }
+
+    @ParameterizedTest @EnumSource(Mode.class)
+    void onlyCodexSearchAddsSourceInstructionsForBothRoles(Mode mode) throws Exception {
         room.execution.save(RESEARCH, mode);
         var capture = new Capture();
         try (var channel = new StudioChannel(room, "trees", profile, 70, 5, new ResearchRoutes(List.of(capture)))) {
@@ -193,7 +220,8 @@ class StudioExecutionRoutesTest {
                 if (mode == Mode.CODEX) {
                     String instructions = request.message().instructions();
                     assertTrue(instructions.startsWith(TASK.instructions()));
-                    assertTrue(instructions.contains("web_search") && instructions.contains("open_page"));
+                    assertTrue(instructions.contains("web_search") && instructions.contains("可复查来源"));
+                    assertFalse(instructions.contains("open_page"));
                 } else assertEquals(TASK, request.message());
             }
             channel.sendObserved(UUID.randomUUID(), TASK, false, false, 7);

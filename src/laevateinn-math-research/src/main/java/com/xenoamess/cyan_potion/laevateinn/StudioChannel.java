@@ -43,9 +43,8 @@ import java.util.function.BooleanSupplier;
 /** Pin the account and manuscript for the delegation. Resolve model preferences once per round. */
 final class StudioChannel implements ResearchPilot.Channel {
     private static final String CODEX_SEARCH = """
-            本轮须先调用 web_search 搜索公开资料，再用 open_page 打开相关公开来源网页，核对内容后再回答。
-            仅列出网址或搜索结果不算打开来源。请用完整的公开 HTTPS 原文链接执行 open_page，
-            若页面无法打开，改查可访问的原始来源。查阅本机副本不能替代公开检索。
+            本轮须用 web_search 搜索公开资料，查阅相关公开原文，核对内容并保留工具返回的可复查来源。
+            仅列出网址、搜索结果或本机副本无法核实本轮查新。若页面无法打开，改查可访问的原始来源。
             不得把未公开的稿件或私人资料放进检索词。""";
     private final ResearchSession room;
     private final Advisor advisor;
@@ -309,9 +308,11 @@ final class StudioChannel implements ResearchPilot.Channel {
                 text.append("\n按需检索　").append(coordinator).append("　");
                 if (firstStep <= 5) text.append("第 5 步协调修稿、");
                 text.append("第 6 步补审主笔。可不检索，检索来源保存在本篇本机记录中。")
-                        .append("\n审稿和引用核验时，主笔可向 Crossref 匿名查询公开期刊 DOI 的更正和撤稿记录，结果发回模型。");
+                        .append("\n审稿和引用核验时，主笔可向 Crossref、DataCite 查询公开 DOI（含 arXiv 对应的 DOI），核查更正、撤稿和版本关系，结果发回模型。");
+                if (firstStep <= 3) text.append("\n第 3 步可沿用本版已核文献，新增、变更或可能过期的资料按需补查。");
+                text.append("\n第 6 步引用初核可沿用本版已核文献，独立盲核和两表对照仍须查新。");
             }
-            text.append("\n第 6 步独立盲核可单独向 Crossref 查询公开期刊 DOI，结果发回该复核人。");
+            text.append("\n第 6 步独立盲核可单独向 Crossref、DataCite 查询公开 DOI，结果发回该复核人。");
             text.append("\n不启用 web_search　").append(coordinator).append("　");
             text.append(firstStep <= 4 ? "第 4 步形式化、" : "修稿后按需回到第 4 步形式化、");
             if (!routes.coordinatorCanSearch()) {
@@ -324,7 +325,8 @@ final class StudioChannel implements ResearchPilot.Channel {
                 .append("同账号、同通道、模型和材料不变时，重新授权后可接着处理这份报告。");
         if (firstStep < 7) {
             text.append("\n第 6 步主笔对照前，完整盲核表与检索记录暂存本机。主笔中断结算后，")
-                    .append("同账号、同通道、同模型和同版核验材料重新授权时，可接用原表。结果未知时须先核对请求。");
+                    .append("同账号、同通道、同模型和同版核验材料重新授权时，可接用原表。结果未知时须先核对请求。")
+                    .append("补审时主笔受预算限制也可暂存独审报告，重启后核对委托、规范和证据再继续。");
             text.append("\n必搜轮次须搜索并核实公开网页。只打开链接或检索完成后缺少可核对的来源时，")
                     .append("在有效委托内自动补查，可能额外消耗用量。");
         }
@@ -470,6 +472,8 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     @Override public boolean carryRegisteredSources() { return true; }
 
+    @Override public boolean canSearchOnDemand() { return routes.coordinatorCanSearch(); }
+
     @Override public Optional<ResearchPilot.Preprints> preprints() {
         if (firstStep > 6) return Optional.empty();
         return Optional.of((origin, active) -> {
@@ -540,7 +544,9 @@ final class StudioChannel implements ResearchPilot.Channel {
     @Override public ResearchPilot.Response coordinate(UUID request, Message message, boolean search,
                                                        int step, String revision, boolean proofFiles)
             throws IOException, InterruptedException {
-        return coordinateInWorkspace(request, message, WebSearch.forRequirement(search), step, revision, proofFiles, null, null);
+        var lookup = !search && (step == 3 || step == 6) && canSearchOnDemand()
+                ? WebSearch.OPTIONAL : WebSearch.forRequirement(search);
+        return coordinateInWorkspace(request, message, lookup, step, revision, proofFiles, null, null);
     }
 
     @Override public ResearchPilot.Response coordinateProof(UUID request, Message message, String revision,
@@ -674,19 +680,20 @@ final class StudioChannel implements ResearchPilot.Channel {
                             tools = tools.withEvidence(review.documents(), () -> canReadReview(review, step, request, false));
                         instructions = withReview(instructions, review);
                 }
-                boolean citation = review == null && step == 6 && firstStep <= step && search == WebSearch.REQUIRED
+                boolean citation = review == null && step == 6 && firstStep <= step && search != WebSearch.DISABLED
                         && canUseMaterials(revision, false, step, request, false);
                 if (routes.coordinatorCanSearch() && (citation || review != null && search == WebSearch.OPTIONAL)) {
                     updates = new PublicationUpdates(new PublicLiteratureService(network),
                             () -> approvedRoute.equals(network.setting()) &&
                                     canUseMaterials(revision, review != null && review.hasProof(), step, request, false));
                     tools = tools.withPublicationUpdates(updates);
-                    instructions = withPublicationLookup(instructions, citation);
+                    instructions = withPublicationLookup(instructions, citation, search);
                 }
                 sending = true;
                     response = sendObserved(request, instructions, search, false, step, tools, updates);
-                // deliver() verifies required provider search before appending any local metadata.
-                if (updates != null) response = new ResearchPilot.Response(response.text(),
+                // A metadata-only lookup cannot become a web receipt when a registered source later changes.
+                if (updates != null && (!citation || !response.searchSources().isEmpty()))
+                    response = new ResearchPilot.Response(response.text(),
                         updates.includeIn(response.searchSources()), response.sources(), response.manuscript());
                 } catch (IOException failure) {
                     // A tool can finish before a continuation loses its connection or budget. Recover
@@ -777,18 +784,21 @@ final class StudioChannel implements ResearchPilot.Channel {
         ReviewCheckpoint.clear(profile, id, owner.id().toString(), mode.name(), step, basis, request);
     }
 
-    private static Message withPublicationLookup(Message message, boolean citation) {
+    private static Message withPublicationLookup(Message message, boolean citation, WebSearch search) {
         return new Message(message.instructions() + """
 
-                查证更正和撤稿时，可用 research_tools.publication_updates 查询 Crossref。
-                只填从公开来源核实过的期刊 DOI。根据题名核对版本，按 updated-by 找通知，
+                查证更正和撤稿时，可用 research_tools.publication_updates 在 doi 字段逐行填写公开 DOI、
+                带 DOI 的出版页网址、公开书目或 arXiv 标识。只向 Crossref、DataCite 发送提取的标识。
+                批量查询时逐篇核对 records 和 gaps。预印本和版本关系不能替代期刊更正证据。
+                根据题名核对版本，按 Crossref 的 updated-by 找通知，
                 再查通知 DOI 的 update-to 核实对应关系。结合原文判断影响，记录来源和查证范围。
                 查不到更新只表示该索引未列出。同刊另发的更正可能未关联原 DOI。请用公开题名、刊名或 ISSN
                 配合 correction、erratum、retraction 等检索同刊通知，核对公告所指的题名、版本和 DOI，排除相近题名。
                 出版方页面受限时，换查刊方公告、卷期目录、作者公开版本和其他登记记录。说明实际查到的范围、日期和局限。
                 未发现通知不能声称出版方保证有效。仍有疑点时，保留待核编号并说明下一步要找的具体证据。
                 这些记录不能代替引用原文或第 6 步的独立核验。
-                """ + (citation ? "本轮仍须使用 web_search 检索并打开相关公开来源。请在 basis 中说明证据和局限。"
+                """ + (search == WebSearch.REQUIRED ? "本轮仍须使用 web_search 检索并核对相关公开来源。" : "")
+                + (citation ? "请在 basis 中说明证据和局限。"
                         : "返回的 url 可原样用于 sourceUrls。"), message.input());
     }
 
@@ -800,7 +810,8 @@ final class StudioChannel implements ResearchPilot.Channel {
         var updates = new PublicationUpdates(new PublicLiteratureService(network),
                 () -> approvedRoute.equals(network.setting()));
         var tools = ResearchTools.citationReview(updates, activeReview);
-        var reply = sendObserved(request, withPublicationLookup(message, true), WebSearch.REQUIRED, true, 6, tools, updates);
+        var reply = sendObserved(request, withPublicationLookup(message, true, WebSearch.REQUIRED),
+                WebSearch.REQUIRED, true, 6, tools, updates);
         // deliver() already required search evidence from this reviewer before any DOI URLs are appended.
         return new ResearchPilot.Response(reply.text(), updates.includeIn(reply.searchSources()));
     }
@@ -870,7 +881,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                             本轮主笔可按需使用 web_search 补查公开文献。依据充分时无需检索。
                             检索词只用公开学术概念，不得发送未公开稿件、证明、私人资料或本机路径。
                             使用检索时须核实公开原文并说明依据和局限。未查清的事项如实列入 gaps。
-                            """ + (mode == StudioExecution.Mode.CODEX ? "如检索，请用 open_page 打开相关公开来源网页。" : ""),
+                            """ + (mode == StudioExecution.Mode.CODEX ? "如检索，请保留工具返回的可复查来源。" : ""),
                             message.input());
                 } else if (search == WebSearch.REQUIRED && mode == StudioExecution.Mode.CODEX) {
                     message = new Message(message.instructions() + "\n" + CODEX_SEARCH, message.input());
