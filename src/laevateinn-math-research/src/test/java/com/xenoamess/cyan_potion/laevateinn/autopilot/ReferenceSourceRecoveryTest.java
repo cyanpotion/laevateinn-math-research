@@ -59,16 +59,21 @@ final class ReferenceSourceRecoveryTest {
     @ParameterizedTest @EnumSource(value = Meaning.class, names = {"INCOMPLETE", "BLOCKED"})
     void failedPublicLookupCanResumeOnlyWithAnUnfinishedInitialAudit(Meaning first, @TempDir Path home)
             throws Exception {
-        checkRecovery(first, home, new IOException(PRIVATE), RETRY);
+        checkRecovery(first, false, home, new IOException(PRIVATE), RETRY);
+    }
+
+    @Test void privateSourceChoiceStopsBeforeAdoptingTheInitialAudit(@TempDir Path home) throws Exception {
+        checkRecovery(Meaning.BLOCKED, true, home, new IOException(PRIVATE), RETRY);
     }
 
     @Test
     void remoteTimeoutSurvivesReopenForTheSameEdition(@TempDir Path home) throws Exception {
         var failure = PublicPreprintFailureTest.failure(PublicPreprint.Failure.TIMEOUT);
-        checkRecovery(Meaning.INCOMPLETE, home, failure, "R1 获取公开原文超时，请重试同一版本。");
+        checkRecovery(Meaning.INCOMPLETE, false, home, failure, "R1 获取公开原文超时，请重试同一版本。");
     }
 
-    private void checkRecovery(Meaning first, Path home, IOException failure, String expected) throws Exception {
+    private void checkRecovery(Meaning first, boolean playerChoice, Path home, IOException failure, String expected)
+            throws Exception {
         assumeTrue(TexCompiler.available());
         AuditJourneyTest.copyRules(home, 6);
         Path profile = home.resolve("profile");
@@ -84,7 +89,7 @@ final class ReferenceSourceRecoveryTest {
             run = run.finish(run.pending().id(), StepReport.unverified(revision, "未核实"));
         }
         run = book.saveRun(id, LegacySkip.skip(run));
-        boolean blocked = first == Meaning.BLOCKED;
+        String question = "是否允许改用私人原件？";
         var calls = new ArrayList<String>();
         var channel = new ResearchPilot.Channel() {
             int downloads;
@@ -118,10 +123,15 @@ final class ReferenceSourceRecoveryTest {
                     assertReminder(new ReferenceStage().context(context), expected);
                     assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(reopened, id, 1, profile, PREPRINT));
                 }
-                String summary = blocked ? "初核受阻，需要玩家补充原件。" : "本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。";
-                var reply = JSON.createObjectNode().put("status", first.name()).put("summary", summary).put("quote", summary);
-                reply.putArray("gaps").add(blocked ? "需要玩家补充原件。" : "仍需独立盲核及对照。");
-                reply.set("data", AuditJourneyTest.audit("核对树的连通性定义", PREPRINT));
+                Meaning status = turn == 1 ? first : Meaning.INCOMPLETE;
+                String gap = playerChoice ? question : status == Meaning.BLOCKED
+                        ? "暂未取得公开原文。" : "仍需独立盲核及对照。";
+                String summary = (status == Meaning.BLOCKED ? "初核受阻，" : "本版全篇参考文献及引用初核已完成，") + gap;
+                var reply = JSON.createObjectNode().put("status", status.name()).put("summary", summary).put("quote", summary);
+                reply.putArray("gaps").add(gap);
+                var audit = AuditJourneyTest.audit("核对树的连通性定义", PREPRINT);
+                if (playerChoice) audit.put("playerDecision", "PRIVATE_SCOPE");
+                reply.set("data", audit);
                 return reply.toString();
             }
 
@@ -140,23 +150,29 @@ final class ReferenceSourceRecoveryTest {
         assertEquals(6, result.step());
         var attempts = result.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();
         var initial = attempts.getFirst();
-        assertEquals(blocked ? Action.BLOCK : Action.RETRY, initial.action(), initial.gaps()::toString);
-        assertEquals(first, initial.report().meaning());
-        assertEquals(List.of(Check.COMMIT), initial.report().receipts().stream().map(StepReport.Receipt::check).toList());
-        var packet = ReferenceStageArchive.committed(reopened, id, initial);
-        var gaps = initial.report().localGaps();
-        assertEquals(JSON.valueToTree(gaps), packet.path("sourceGaps"));
-        assertFalse(packet.toString().contains(PRIVATE));
-        assertFalse(packet.path("sealed").asBoolean());
-        assertEquals(blocked, gaps.stream().anyMatch(gap -> gap.contains("登记资料")));
-        assertEquals(!blocked, gaps.contains(expected));
-        if (blocked) {
+        assertFalse(initial.gaps().toString().contains(PRIVATE));
+        assertEquals(playerChoice, ResearchPilot.awaitingChoice(result));
+        if (playerChoice) {
+            assertEquals(Action.BLOCK, initial.action());
+            assertEquals(Meaning.BLOCKED, initial.report().meaning());
+            assertTrue(initial.gaps().contains(question));
+            assertTrue(initial.report().receipts().isEmpty());
+            assertTrue(reopened.store().readEvidence(id, ReferenceStageArchive.path(initial.attempt().id())).isEmpty());
             assertEquals(List.of("main1", "fetch"), calls);
             assertEquals(Status.BLOCKED, result.status());
             assertEquals(1, attempts.size());
             assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(reopened, id, 1, profile, PREPRINT));
             return;
         }
+        assertEquals(Action.RETRY, initial.action(), initial.gaps()::toString);
+        assertEquals(Meaning.INCOMPLETE, initial.report().meaning());
+        assertEquals(List.of(Check.COMMIT), initial.report().receipts().stream().map(StepReport.Receipt::check).toList());
+        var packet = ReferenceStageArchive.committed(reopened, id, initial);
+        assertEquals(JSON.valueToTree(List.of(expected)), packet.path("sourceGaps"));
+        assertFalse(packet.toString().contains(PRIVATE));
+        assertFalse(packet.path("sealed").asBoolean());
+        assertEquals(first == Meaning.BLOCKED ? List.of(expected, ResearchPilot.AUTO_RETRY) : List.of(expected),
+                initial.report().localGaps());
         assertEquals(List.of("main1", "fetch", "main2", "fetch"), calls);
         assertEquals(Status.LIMIT, result.status(), result.gaps()::toString);
         assertEquals(2, attempts.size());
