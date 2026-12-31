@@ -25,9 +25,15 @@ final class JournalRetryContextTest {
     }
 
     @Test void reportTheRejectedColumnWithoutTheSourceOrUnadoptedDraft() throws Exception {
+        checkRetryPrompt("https://synthetic.invalid/private", "2025-09-01",
+                "第一栏请填公开的 HTTPS 或 HTTP 网页地址，去掉登录信息、私人路径和敏感参数。");
+        checkRetryPrompt("https://synthetic.invalid/evidence", "bad date", "第三栏核查日请按 YYYY-MM-DD 填写真实日期。");
+    }
+
+    private void checkRetryPrompt(String address, String checked, String hint) throws Exception {
         var data = JournalStageTest.sample();
         ((ObjectNode) data.at("/routes/1")).put("费用来源",
-                "https://synthetic.invalid/private | private finding | bad date | 2025-10-01");
+                address + " | private finding | " + checked + " | 2025-10-01");
         var answer = new Stage.Answer(data, "survey", true, Instant.EPOCH, Instant.EPOCH, false,
                 StepReport.Meaning.INCOMPLETE);
         var failed = stage.apply(context(pending), answer, null);
@@ -35,9 +41,9 @@ final class JournalRetryContextTest {
         var retry = retry(failed.gaps().getFirst(), 1);
         var next = context(retry.dispatch("v1", "rules"));
         String contract = stage.format(next, false);
-        assertTrue(contract.contains("第 2 条的费用来源未通过字段检查。第三栏核查日请按 YYYY-MM-DD 填写真实日期。"));
-        assertFalse(contract.contains("private") || contract.contains("Example 2"));
-        assertFalse(contract.contains("bad date") || contract.contains("2025-10-01"));
+        assertTrue(contract.contains("第 2 条的费用来源未通过字段检查。" + hint));
+        for (String hidden : List.of("synthetic.invalid", "private", "Example 2", checked, "2025-10-01"))
+            assertFalse(contract.contains(hidden));
         String forged = failed.gaps().getFirst() + "private";
         assertEquals(stage.format(false), stage.format(context(retry(forged, 1).dispatch("v1", "rules")), false));
         assertEquals(stage.format(true), stage.format(next, true));

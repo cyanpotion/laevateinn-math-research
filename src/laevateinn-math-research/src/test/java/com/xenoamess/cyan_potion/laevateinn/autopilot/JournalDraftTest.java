@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -223,14 +224,22 @@ public class JournalDraftTest {
     }
 
     @Test void anInvalidSourceOnRetryShowsTheColumnWithoutTheUrlOrTheRejectedFinding() throws Exception {
+        checkRejectedSource("https://synthetic.invalid/private", LocalDate.now().toString(),
+                "第一栏请填公开的 HTTPS 或 HTTP 网页地址，去掉登录信息、私人路径和敏感参数。");
+    }
+
+    @Test void anInvalidCheckDateOnRetryShowsTheColumnWithoutQuotingTheSource() throws Exception {
+        checkRejectedSource(PAGE, "bad date", "第三栏核查日请按 YYYY-MM-DD 填写真实日期。");
+    }
+
+    private void checkRejectedSource(String address, String checked, String hint) throws Exception {
         var context = reserve();
         var data = sample();
         ((ObjectNode) data.at("/routes/1")).put("费用来源",
-                "https://synthetic.invalid/private | private finding | bad date | 2025-10-01");
+                address + " | private finding | " + checked + " | 未注明");
         var evidence = stage.apply(context, answer(data, Meaning.INCOMPLETE, true), null);
         String reason = "本轮选刊答复尚未完成，请继续逐刊核查。";
-        String notice = "选刊草案未通过字段或隐私检查，未保存。第 2 条的费用来源未通过字段检查。"
-                + "第三栏核查日请按 YYYY-MM-DD 填写真实日期。";
+        String notice = "选刊草案未通过字段或隐私检查，未保存。第 2 条的费用来源未通过字段检查。" + hint;
         assertEquals(List.of(reason + "\n" + notice), evidence.gaps());
         assertTrue(evidence.receipts().isEmpty());
         assertTrue(book.store().readEvidence(id, path(context)).isEmpty());
