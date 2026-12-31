@@ -104,6 +104,7 @@
 | --- | --- |
 | `topics/pool.json` 和整个 `topics/` | 可能丢失题卡、[待核题及核查记录](../thought-pool.md#继续核查待核题)、[F 废牌与捞回记录](../thought-pool.md#查看和捞回-f-废牌)、抽取批次。仅切换集合时原卡仍会绑定原论文，在新集合找不到对应原稿时需切回 |
 | 旧档中的 `topic-weights.txt` | 保存旧版领域配比。缺少该文件不影响新抽卡，备份旧档时可随档案原样保留 |
+| `studio/openai-usage.txt` | 仅标记本档案已确认[首次额度提醒](../desktop.md#在游戏内核对授权)。缺失或不可读时，下次使用额度会再提醒。这里不保存账号或登录信息 |
 | `studio/card-skin.txt` | [卡牌外观](../thought-pool.md#更换卡牌外观)按玩家档案保存。复制或迁移整个论文集合也不会带走这项设置。新档案缺少该文件时使用「晨昏学院」 |
 | `career/shelf.json`、`career/achievements.json` | 分别保存首次上架记录和[成就](../career.md#桌面开发版怎样查看成就)的首次登记时间、补登标记。同档切换论文库会保留。只备份论文库可能丢失这些记录，旧档补登无法还原原始解锁时间 |
 | `studio/room.txt`、`calendar.txt`、`last-reading.tsv`、`goals/`、`lean.txt` | 研究室设置、提醒、阅读位置、个人目标或新论文工具偏好可能缺失 |
