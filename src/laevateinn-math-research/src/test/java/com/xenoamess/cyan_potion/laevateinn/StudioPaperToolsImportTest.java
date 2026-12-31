@@ -34,13 +34,19 @@ class StudioPaperToolsImportTest {
         try (var session = new ResearchSession(root, root.resolve("player"), false)) {
             var canvas = new StudioCanvas();
             showTools(session, canvas, 0);
-            int[] checks = canvas.frame.getRGB(85, 319, 740, 55, null, 0, 740);
-            int[] export = canvas.frame.getRGB(85, 630, 740, 32, null, 0, 740);
+            int[] checks = canvas.frame.getRGB(68, 410, 701, 55, null, 0, 701);
+            int[] export = canvas.frame.getRGB(824, 303, 551, 60, null, 0, 551);
+            assertTrue(hasInk(checks));
+            assertTrue(hasInk(export));
 
             showTools(session, canvas, 1);
-            assertArrayEquals(checks, canvas.frame.getRGB(85, 319, 740, 55, null, 0, 740));
-            assertArrayEquals(export, canvas.frame.getRGB(85, 630, 740, 32, null, 0, 740));
+            assertArrayEquals(checks, canvas.frame.getRGB(68, 410, 701, 55, null, 0, 701));
+            assertArrayEquals(export, canvas.frame.getRGB(824, 303, 551, 60, null, 0, 551));
         }
+    }
+
+    private static boolean hasInk(int[] pixels) {
+        return java.util.Arrays.stream(pixels).anyMatch(pixel -> (pixel >> 16 & 255) < 128);
     }
 
     private static void showTools(ResearchSession session, StudioCanvas canvas, int index) {

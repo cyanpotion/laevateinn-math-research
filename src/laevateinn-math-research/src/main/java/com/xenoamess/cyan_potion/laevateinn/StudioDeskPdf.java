@@ -34,35 +34,11 @@ final class StudioDeskPdf {
         return 0;
     }
 
-    static void currentTab(StudioCanvas c, String label, int x) {
-        c.g.setColor(new Color(0xffe3ae));
-        c.g.fillRoundRect(x, 110, 145, 45, 14, 14);
-        c.g.setColor(INK);
-        c.g.fillRoundRect(x + 12, 152, 121, 3, 3, 3);
-        c.text(label, x + (145 - c.width(label, 22)) / 2, 141, 22, INK);
-    }
-
-    static void paperTitle(StudioCanvas c, ResearchSession s, int renameX) {
-        var clip = c.g.getClip();
-        try {
-            c.g.clipRect(64, 106, renameX - 76, 51);
-            c.lines(StudioPool.preview(s.displayTitle(s.paper)), 67, 142, renameX - 98, 25, 1, INK);
-        } finally {
-            c.g.setClip(clip);
-        }
-        c.button("paper_rename", "改名", renameX, 110, 80, 45, false, true);
-    }
-
     static void paint(StudioCanvas c, ResearchSession s, boolean visible) {
         boolean busy = !s.progress.isEmpty();
-        paperTitle(c, s, 646);
-        c.button("reader_close", "研究对话", 740, 110, 145, 45, false, false);
-        currentTab(c, "论文 PDF", 895);
-        c.button("paper_tools", "版本与工具", 1055, 110, 143, 45, false, false);
+        StudioPaperHeader.paint(c, s, StudioPaperHeader.Tab.PDF);
         if (visible) {
-            String lecture = "单独" + StudioCanvas.chatLabel(s);
-            if (busy) c.disabledButton(lecture, 1210, 110, 165, 45);
-            else c.button("chat", lecture, 1210, 110, 165, 45, false, true);
+            c.publicationButton(s, "chat", "单独讲解", 1276, 680, 104, 40, false);
             String status = s.edition < s.paper.versions().size() ? "历史版只读"
                     : s.kind == Notebook.Kind.COMPLETED ? "已上架" : "最新存档";
             c.text(status, 64, 241, 16, GOLD);
@@ -75,7 +51,10 @@ final class StudioDeskPdf {
         if (!visible) {
             String hint = latest == 0 ? "还没有生成 PDF" : "本版暂无 PDF";
             c.text(hint, 720 - c.width(hint, 24) / 2, 474, 24, MUTED);
-            if (latest == 0) return;
+            if (latest == 0) {
+                footer(c, s, busy, false);
+                return;
+            }
         }
         c.g.setColor(RULE);
         c.g.drawLine(60, 801, 1380, 801);
@@ -85,6 +64,10 @@ final class StudioDeskPdf {
         else c.disabledButton("下一版", 184, 812, 112, 44);
         if (s.edition > 1) c.button("diff", "对比前版原稿", 308, 812, 126, 44, false, false);
         if (latest > 0 && latest != s.edition) c.text("第 " + latest + " 版可读", 456, 841, 20, GOLD);
+        footer(c, s, busy, visible);
+    }
+
+    private static void footer(StudioCanvas c, ResearchSession s, boolean busy, boolean visible) {
         String message = busy ? s.progress : s.message;
         int y = message.contains("\n") || c.width(message, 16) > 532 ? 829 : 840;
         c.lines(message, 640, y, 538, 16, 2, MUTED);

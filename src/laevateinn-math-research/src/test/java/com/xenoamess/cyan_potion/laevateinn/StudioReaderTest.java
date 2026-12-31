@@ -246,7 +246,8 @@ final class StudioReaderTest {
         boolean desk = StudioDeskPdf.active(session);
         for (var button : canvas.controls) {
             assertEquals(Set.of("folder", "reader_jump", "reader_find", "reader_mark", "reading_open",
-                            "desk_cite", "chat", "cancel", "paper_rename")
+                            "desk_cite", "chat", "cancel", "paper_rename", "project_zip", "auto_start", "pause",
+                            "desk_retry", "desk_receipt", "desk_decide", "desk_resume")
                     .contains(button.id()), button.nativeOnly());
             var bounds = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(new Rectangle(48, 100, 1344, desk ? 770 : 638).contains(bounds));

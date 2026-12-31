@@ -26,7 +26,8 @@ final class StudioDeskPdfTest {
             s.run = ResearchRun.start(s.paper.id(), 1);
             s.kind = Notebook.Kind.NOTES;
             assertTrue(StudioDeskPdf.active(s));
-            assertEquals(Set.of("reader_close", "paper_tools", "paper_rename"), paint(new StudioCanvas(), s));
+            assertEquals(Set.of("reader_close", "paper_tools", "paper_rename", "project_zip", "auto_start"),
+                    paint(new StudioCanvas(), s));
             assertEquals(0, StudioDeskPdf.latest(s));
             s.kind = Notebook.Kind.IMPORTED;
             assertFalse(StudioDeskPdf.active(s));
@@ -49,8 +50,8 @@ final class StudioDeskPdfTest {
             var controls = paint(canvas, s);
             assertTrue(controls.containsAll(Set.of("reader_close", "paper_tools", "reader_whole", "reader_fit",
                     "reader_find", "reader_mark", "reader_jump", "reading_open", "previous", "next",
-                    "scroll_up", "scroll_down", "desk_cite", "chat")));
-            for (String button : List.of("desk_cite", "chat", "paper_rename")) {
+                    "scroll_up", "scroll_down", "desk_cite", "chat", "project_zip", "auto_start")));
+            for (String button : List.of("desk_cite", "chat", "paper_rename", "project_zip", "auto_start")) {
                 assertTrue(canvas.find(button).nativeOnly());
                 assertThrows(IllegalArgumentException.class, () -> press(s, button));
             }
