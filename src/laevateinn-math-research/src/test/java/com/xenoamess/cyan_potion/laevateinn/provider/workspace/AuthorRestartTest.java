@@ -5,10 +5,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +25,7 @@ class AuthorRestartTest {
     private static final String PAPER = "41b490eb-80df-4d56-bb42-afd29c694713";
     private static final String OTHER = "a1480478-b14b-4c74-8e65-bcef5655d804";
     private static final String NOTE = "核对零值情形。\n";
+    private static final String BASELINE = "Original baseline.";
     private static final String BODY = "An unfinished argument.\n";
     private static final String CONTINUED = "The zero case follows by reflexivity.\n";
     private static final ProofScratch.Draft PROOF = new ProofScratch.Draft(
@@ -39,20 +43,43 @@ class AuthorRestartTest {
         assertEquals(CRASH, launch(game, "write"));
         assertEquals(BODY, Files.readString(paper.resolve("manuscript/main.tex")));
         assertEquals(NOTE, Files.readString(paper.resolve("notes.txt")));
-        assertTrue(Files.notExists(paper.resolve("history")));
+        var baseline = new Snapshot("patches/manuscript/main.tex", BASELINE);
+        assertHistory(paper, baseline);
 
         assertEquals(0, launch(game, "resume"));
         assertEquals("Second edition.", Files.readString(paper.resolve("manuscript/main.tex")));
         assertEquals("v2", Files.readString(paper.resolve(".workspace-state/revision")));
-        try (var files = Files.list(paper.resolve("history"))) {
-            var copies = files.toList();
-            assertEquals(1, copies.size());
-            assertEquals(BODY + CONTINUED, Files.readString(copies.getFirst()));
-        }
+        assertHistory(paper, baseline, new Snapshot("patches/manuscript/main.tex", BODY),
+                new Snapshot("patches/lean/Solution.lean", PROOF.solution()),
+                new Snapshot("main.tex", BODY + CONTINUED));
         assertEquals("Other paper.", Files.readString(other.resolve("manuscript/main.tex")));
         assertEquals("Other notes.", Files.readString(other.resolve("notes.txt")));
         assertEquals("unrelated", Files.readString(other.resolve("request.txt")));
         assertTrue(Files.notExists(other.resolve("history")));
+    }
+
+    private record Snapshot(String path, String content) {}
+
+    // Overwrites back up the previous file by batch. Only a revision change archives a top-level draft.
+    private static void assertHistory(Path paper, Snapshot... expected) throws IOException {
+        var remaining = new HashSet<>(List.of(expected));
+        Path history = paper.resolve("history");
+        try (var paths = Files.walk(history)) {
+            for (var file : paths.filter(p -> !Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
+                assertTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS));
+                Path relative = history.relativize(file);
+                String name = relative.toString().replace('\\', '/');
+                if (relative.startsWith("patches") && relative.getNameCount() > 2) {
+                    name = "patches/" + relative.subpath(2, relative.getNameCount()).toString().replace('\\', '/');
+                } else {
+                    assertTrue(name.matches("main-[0-9a-f-]+\\.tex"));
+                    name = "main.tex";
+                }
+                // Reject extra files and mismatched content without printing private text on failure.
+                assertTrue(remaining.remove(new Snapshot(name, Files.readString(file))), "Unexpected history entry");
+            }
+        }
+        assertTrue(remaining.isEmpty(), "Missing history entry");
     }
 
     private static int launch(Path game, String phase) throws Exception {
@@ -95,7 +122,7 @@ class AuthorRestartTest {
                 }
                 // Deliberately leave the workspace and file lock open at process termination.
                 var first = open(game, PAPER, "v1", "first request");
-                first.restoreManuscript("Original baseline.");
+                first.restoreManuscript(BASELINE);
                 write(first, "notes.txt", NOTE);
                 write(first, "manuscript/main.tex", BODY);
                 write(first, "lean/Challenge.lean", PROOF.challenge());
@@ -106,7 +133,7 @@ class AuthorRestartTest {
             assertEquals("resume", args[1]);
             String nextProof = PROOF.solution() + "-- Checked the zero case.\n";
             try (var resumed = open(game, PAPER, "v1", "new request")) {
-                resumed.restoreManuscript("Original baseline.");
+                resumed.restoreManuscript(BASELINE);
                 resumed.restore(new ProofScratch.Draft("old question", "old answer", "[]"));
                 assertEquals("new request", read(resumed, "request.txt"));
                 assertEquals(NOTE, read(resumed, "notes.txt"));
