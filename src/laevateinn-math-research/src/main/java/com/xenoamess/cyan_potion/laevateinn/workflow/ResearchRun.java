@@ -396,7 +396,10 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         var receipt = passed.instructionReceipt;
         if (receipt == null || !receipt.answered || !receipt.sameTurn.isEmpty() || receipt.resumedReview == null
                 || !passed.attempt.calls.coordinator.equals(receipt.coordinator)) return Optional.empty();
-        return interruptedReview(history.lastIndexOf(passed) - 1, passed.attempt).filter(receipt.resumedReview::equals);
+        int pass = history.lastIndexOf(passed);
+        int sent = beforePlayerHolds(pass);
+        if (sent < 0 || !validReviewHolds(sent, pass, passed.attempt)) return Optional.empty();
+        return interruptedReview(sent, passed.attempt).filter(receipt.resumedReview::equals);
     }
 
     private Optional<UUID> interruptedReview(int dispatch, Attempt next) {
@@ -406,21 +409,21 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                         .filter(event -> event.action == Action.INSTRUCT).count()) return Optional.empty();
         UUID origin = null;
         while (dispatch > 0) {
-            // Only the recovery of this interruption and a possible group rollover may intervene.
-            int i = dispatch - 1;
+            // Validate player controls separately. A pause can straddle the settlement or recovery,
+            // or be cleared while the request is still in flight.
+            int i = beforePlayerHolds(dispatch);
+            if (i < 0) return Optional.empty();
             boolean extended = history.get(i).action == Action.EXTEND;
             int priorGroup = extended ? next.group - 1 : next.group;
-            if (extended && !reviewControl(history.get(i--), task, priorGroup)) return Optional.empty();
-            boolean resumed = i >= 0 && history.get(i).action == Action.RESUME;
-            if (resumed && !reviewControl(history.get(i--), task, priorGroup)) return Optional.empty();
-            if (i < 0 || history.get(i).action != Action.RECOVER || !reviewControl(history.get(i--), task, priorGroup))
-                return Optional.empty();
-            if (!resumed && i >= 0 && history.get(i).action == Action.RESUME) {
-                resumed = true;
-                if (!reviewControl(history.get(i--), task, priorGroup)) return Optional.empty();
+            if (extended) {
+                if (!reviewControl(history.get(i), task, priorGroup)) return Optional.empty();
+                i = beforePlayerHolds(i);
             }
+            if (i < 0 || history.get(i).action != Action.RECOVER || !reviewControl(history.get(i), task, priorGroup))
+                return Optional.empty();
+            i = beforePlayerHolds(i);
             if (i < 1) return Optional.empty();
-            var interrupted = history.get(i--);
+            var interrupted = history.get(i);
             var prior = interrupted.attempt;
             // A writer rejected after loading a sheet has consumed no new round. Only a
             // recorded reuse can bridge a rejection, never start a new chain of its own.
@@ -438,22 +441,16 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
             var receipt = interrupted.instructionReceipt;
             // Only citation audits checkpoint before the coordinator starts. UNKNOWN alone
             // never releases the reservation. A later explicit loss decision settles it.
-            if (task == 6 && history.get(i).action == Action.UNKNOWN) {
-                var unknown = history.get(i--);
+            i = beforePlayerHolds(i);
+            if (task == 6 && i >= 0 && history.get(i).action == Action.UNKNOWN) {
+                var unknown = history.get(i);
                 if (unknown.step != task || unknown.group != priorGroup || !prior.equals(unknown.attempt)
                         || unknown.instruction != null || unknown.report != null || receipt != null)
                     return Optional.empty();
                 receipt = unknown.instructionReceipt;
+                i = beforePlayerHolds(i);
             }
-            if (resumed) {
-                if (i < 0) return Optional.empty();
-                // A held request can settle before the player resumes and clears the block.
-                var held = history.get(i--);
-                if (held.action != Action.PAUSE && held.action != Action.STOP || held.step != task
-                        || held.group != priorGroup || !prior.equals(held.attempt) || held.report != null
-                        || held.instruction != null || held.instructionReceipt != null) return Optional.empty();
-            }
-            if (!reviewDispatch(i, prior)) return Optional.empty();
+            if (!reviewDispatch(i, prior) || !validReviewHolds(i, dispatch, prior)) return Optional.empty();
             if (receipt != null && (receipt.answered || !prior.calls.coordinator.equals(receipt.coordinator)
                     || !receipt.sameTurn.isEmpty()))
                 return Optional.empty();
@@ -467,6 +464,52 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
             dispatch = i;
         }
         return Optional.empty();
+    }
+
+    private int beforePlayerHolds(int index) {
+        while (--index >= 0) {
+            switch (history.get(index).action) {
+                case PAUSE, STOP, RESUME -> { }
+                default -> { return index; }
+            }
+        }
+        return index;
+    }
+
+    // A hold never changes the attempt, group or gaps. A completed local check may settle
+    // while held, but another dispatch always requires a matching player resume.
+    private boolean validReviewHolds(int sent, int end, Attempt prior) {
+        Hold state = Hold.NONE;
+        Attempt active = prior;
+        int group = prior.group;
+        for (int i = sent + 1; i < end; i++) {
+            var event = history.get(i);
+            switch (event.action) {
+                case PAUSE -> {
+                    if (state != Hold.NONE) return false;
+                    state = Hold.PAUSED;
+                }
+                case STOP -> {
+                    if (state == Hold.STOPPED) return false;
+                    state = Hold.STOPPED;
+                }
+                case RESUME -> {
+                    if (state == Hold.NONE) return false;
+                    state = Hold.NONE;
+                }
+                case INTERRUPT, REJECT -> { active = null; continue; }
+                case EXTEND -> {
+                    if (state != Hold.NONE) return false;
+                    group++;
+                    continue;
+                }
+                default -> { continue; }
+            }
+            if (event.step != prior.step || event.group != group || !Objects.equals(event.attempt, active)
+                    || event.report != null || event.instruction != null || event.instructionReceipt != null
+                    || !event.gaps.equals(history.get(i - 1).gaps)) return false;
+        }
+        return state == Hold.NONE || history.get(end).action == Action.PASS;
     }
 
     private boolean reviewDispatch(int index, Attempt attempt) {

@@ -29,6 +29,76 @@ class ResearchInterruptedReviewTest {
         return sent.interrupted(sent.pending().id(), "中断");
     }
 
+    @Test void aSettledReviewSurvivesPlayerHoldsOnEitherSideOfTheInterruption() throws Exception {
+        for (int step : List.of(5, 6)) {
+            var first = dispatch(ResearchRun.start("paper", step, 2));
+            var original = first.pending().calls().independent();
+            var held = first.pause();
+            assertTrue(held.interruptedReview().isEmpty());
+            assertTrue(held.interruptedBlindReview().isEmpty());
+            for (var ready : List.of(interrupt(held.resume()).recover(),
+                    interrupt(first).pause().resume().recover(),
+                    interrupt(held.stop()).recover().resume(),
+                    interrupt(first).recover().pause().resume(),
+                    interrupt(held.resume().pause()).resume().recover().pause().resume())) {
+                var restored = JSON.readValue(JSON.writeValueAsBytes(ready), ResearchRun.class);
+                var next = dispatch(restored);
+                assertEquals(Optional.of(original), step == 5 ? next.interruptedReview() : next.interruptedBlindReview());
+                assertEquals(1, next.total());
+                assertEquals(2, next.pending().number());
+                var changed = dispatch(restored.instruct("new", "请以新条件复核。"));
+                assertTrue(changed.interruptedReview().isEmpty());
+                assertTrue(changed.interruptedBlindReview().isEmpty());
+            }
+        }
+    }
+
+    @Test void blindReviewRequiresReconciliationBeforeAnyPausedUnknownCanContinue() throws Exception {
+        var first = dispatch(ResearchRun.start("paper", 6, 1));
+        var unknown = first.uncertain(first.pending().id()).pause().resume();
+        assertEquals(ResearchRun.Status.UNKNOWN, unknown.status());
+        assertTrue(unknown.interruptedBlindReview().isEmpty());
+        var ready = interrupt(unknown.pause()).resume().recover().extend().pause().resume();
+        var next = dispatch(ready);
+        var original = first.pending().calls().independent();
+        assertEquals(Optional.of(original), next.interruptedBlindReview());
+        var checks = StepReport.required(6).stream().map(check -> new Receipt(check, "v1",
+                check == Check.BLIND ? original.toString() : check.name(), "records/" + check)).toList();
+        String conclusion = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+        var report = new StepReport("v1", conclusion, Meaning.COMPLETE, conclusion, List.of(), checks);
+        for (var pending : List.of(next, next.pause(), next.pause().resume())) {
+            var finished = pending.finish(next.pending().id(), report)
+                    .withInstructionReceipt(next.pending(), receipt(next, true, original));
+            var reopened = JSON.readValue(JSON.writeValueAsBytes(finished), ResearchRun.class);
+            var passed = reopened.history().getLast();
+            assertEquals(pending.hold(), reopened.hold());
+            assertEquals(Optional.of(original), reopened.resumedBlindReview(passed));
+            assertEquals(7, reopened.resume().step());
+            assertEquals(Optional.of(original), reopened.resume().resumedBlindReview(passed));
+        }
+    }
+
+    @Test void editedHoldHistoryCannotBridgeTwoReviews() throws Exception {
+        var first = dispatch(ResearchRun.start("paper", 5, 2));
+        var retry = dispatch(interrupt(first.pause().resume()).recover().pause().resume());
+        assertTrue(retry.interruptedReview().isPresent());
+        for (String change : List.of("unbalanced", "missing", "group", "attempt", "gaps", "receipt")) {
+            ObjectNode copy = JSON.valueToTree(retry);
+            var events = copy.path("history");
+            var pause = (ObjectNode) events.get(1);
+            var resume = (ObjectNode) events.get(6);
+            switch (change) {
+                case "unbalanced" -> resume.put("action", "STOP");
+                case "missing" -> pause.put("action", "RESUME");
+                case "group" -> pause.put("group", 2);
+                case "attempt" -> resume.set("attempt", pause.get("attempt"));
+                case "gaps" -> pause.putArray("gaps").add("修改前提");
+                case "receipt" -> pause.set("instructionReceipt", JSON.valueToTree(receipt(first, false, null)));
+            }
+            assertTrue(JSON.treeToValue(copy, ResearchRun.class).interruptedReview().isEmpty(), change);
+        }
+    }
+
     @Test void aBlindReaderSurvivesOnlySettledInterruptionsAndAnUnchangedReservationChain() {
         var first = dispatch(ResearchRun.start("paper", 6, 1));
         UUID original = first.pending().calls().independent();

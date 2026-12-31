@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Each approval opens a new pilot, channel and notebook. The channel uses synthetic model replies. */
 @Timeout(120)
 final class ReviewResumeTest {
-    private enum Scenario { SAME, REJECTED, RATE_LIMIT, SECOND_BUDGET_STOP, NOT_SENT, EDITION, INSTRUCTION, RULES, ACCOUNT, MODEL, OTHER_FAILURE }
+    private enum Scenario { SAME, RESUMED, REJECTED, RATE_LIMIT, SECOND_BUDGET_STOP, NOT_SENT, EDITION, INSTRUCTION, RULES, ACCOUNT, MODEL, OTHER_FAILURE }
     private static final String EXPLANATION = "There is no pair of distinct vertices.";
     private static final String BODY = AuditJourneyTest.SECOND + "\n" + EXPLANATION;
     private static final String FIRST = "首审核对唯一顶点没有邻边。";
@@ -193,6 +193,11 @@ final class ReviewResumeTest {
                 return;
             }
             case EDITION -> book.saveDraft(id, 1, "Trees", BODY + "\nWe use simple graphs.");
+            case RESUMED -> {
+                var paused = book.saveRun(id, book.run(id).orElseThrow().pause());
+                assertEquals(Status.PAUSED, paused.status());
+                book.saveRun(id, paused.resume());
+            }
             case INSTRUCTION -> book.saveRun(id, book.run(id).orElseThrow().instruct("edit", "核对无自环约定。"));
             case RULES -> Files.writeString(home.resolve("math_research_public/docs/research/ITERATION_PROTOCOL.md"),
                     "\nRecheck all boundary cases.\n", StandardOpenOption.APPEND);
@@ -205,7 +210,7 @@ final class ReviewResumeTest {
         assertEquals(finished, reopened.run(id).orElseThrow());
         assertEquals(Status.LIMIT, finished.status(), finished.gaps()::toString);
         boolean reused = switch (scenario) {
-            case SAME, REJECTED, RATE_LIMIT, SECOND_BUDGET_STOP -> true;
+            case SAME, RESUMED, REJECTED, RATE_LIMIT, SECOND_BUDGET_STOP -> true;
             default -> false;
         };
         assertEquals(reused ? 1 : 2, readers.size());
