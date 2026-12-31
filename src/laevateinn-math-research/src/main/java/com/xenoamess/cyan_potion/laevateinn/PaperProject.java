@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.reproduce.ProjectFiles;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ProjectZip;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.storage.ProjectGit;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -43,6 +44,16 @@ final class PaperProject {
         ProjectWorkspace.checkIdle(paper.directory());
         adopt(book, home, profile, paper.id());
         return new PaperProject(book, profile, paper);
+    }
+
+    /** Bind to the edition actually saved at the turn boundary. Never migrate a running project. */
+    static PaperProject settled(Notebook book, Path profile, Paper selected) throws IOException {
+        var saved = book.store().open(selected.id());
+        if (!saved.directory().equals(selected.directory())) throw new IOException("论文目录已变化。");
+        if (book.run(saved.id()).orElseThrow(IOException::new).status() == ResearchRun.Status.PENDING)
+            throw new IOException("本轮研究仍未保存。");
+        ProjectWorkspace.checkIdle(saved.directory());
+        return new PaperProject(book, profile, saved);
     }
 
     private PaperProject(Notebook book, Path profile, Paper paper) throws IOException {
@@ -123,14 +134,22 @@ final class PaperProject {
     }
 
     String summary(Path target) {
-        return String.format(Locale.ROOT, """
+        return summary(paper, target, String.format(Locale.ROOT, "全部 %d 版 · 共 %d 个文件 · 压缩前 %.2f MiB",
+                paper.versions().size(), originals.size() + generated.size(), size / 1048576.0));
+    }
+
+    static String liveSummary(Paper paper, Path target) {
+        return summary(paper, target, "本轮保存后导出全部版本。无需暂停研究，等待时可切换页面。");
+    }
+
+    private static String summary(Paper paper, Path target, String scope) {
+        return """
                 %s
-                全部 %d 版 · 共 %d 个文件 · 压缩前 %.2f MiB
+                %s
                 含本篇 Git 历史、工作草稿、脚本、已保存的对话与研究记录。
                 可能含署名、私人笔记及未发表材料。仅保存在本机，请勿直接公开。
                 解压后打开 private/handoff/README.md
-                %s""", paper.title(), paper.versions().size(), originals.size() + generated.size(),
-                size / 1048576.0, target);
+                %s""".formatted(paper.title(), scope, target);
     }
 
     void export(Path target) throws IOException {

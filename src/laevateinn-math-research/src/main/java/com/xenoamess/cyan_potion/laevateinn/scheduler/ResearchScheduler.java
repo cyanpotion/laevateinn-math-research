@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -23,6 +24,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.ToLongFunction;
@@ -177,6 +179,45 @@ public final class ResearchScheduler implements AutoCloseable {
                     return notebook.saveRun(id, next);
                 }
                 return next;
+            }
+        }
+    }
+
+    @FunctionalInterface
+    public interface Snapshot<T> {
+        T read() throws IOException, InterruptedException;
+    }
+
+    // A reader queued during a turn must see its settled checkpoint before the next
+    // preparation. Match Local.key across windows but never hold CLAIMS during a read.
+    private static final Map<Path, Boundary> BOUNDARIES = new HashMap<>();
+    private static final class Boundary {
+        final ReentrantLock lock = new ReentrantLock(true);
+        int users;
+    }
+
+    /** Read an entire paper off the UI thread without pausing or rescheduling its research. */
+    public static <T> T betweenTurns(Path paperDirectory, Snapshot<T> snapshot)
+            throws IOException, InterruptedException {
+        return atBoundary(paperDirectory.toRealPath(), snapshot);
+    }
+
+    private static <T> T atBoundary(Path key, Snapshot<T> action) throws IOException, InterruptedException {
+        Boundary boundary;
+        synchronized (BOUNDARIES) {
+            boundary = BOUNDARIES.computeIfAbsent(key, ignored -> new Boundary());
+            boundary.users++;
+        }
+        try {
+            boundary.lock.lockInterruptibly();
+            try {
+                return action.read();
+            } finally {
+                boundary.lock.unlock();
+            }
+        } finally {
+            synchronized (BOUNDARIES) {
+                if (--boundary.users == 0) BOUNDARIES.remove(key);
             }
         }
     }
@@ -475,7 +516,7 @@ public final class ResearchScheduler implements AutoCloseable {
         int instructions;
         try {
             if (job.key == null && !claim(id, job)) return;
-            state = execute(id, job);
+            state = job.key instanceof Path key ? atBoundary(key, () -> execute(id, job)) : execute(id, job);
             delay = state.status() == Status.READY ? retrySeconds.applyAsLong(state) : 0;
             instructions = delay > 0 ? state.instructions().size() : 0;
         } catch (Exception | Error failure) {

@@ -99,6 +99,15 @@ final class StudioProjectExportTest {
         click("form_confirm");
         finish();
         assertTrue(room.message.contains("论文工程已导出"), room.message);
+        assertEquals(target, room.projectExport.destination());
+        assertTrue(room.projectExport.status().contains("论文工程已导出"));
+        assertFalse(room.state().toString().contains(target.getFileName().toString()));
+        click("project_status");
+        assertTrue(room.formOpen());
+        assertFalse(room.state().toString().contains(target.getFileName().toString()));
+        click("form_cancel", "project_dismiss");
+        assertTrue(room.projectExport.status().isEmpty());
+        assertNull(room.projectExport.destination());
         assertEquals(1, room.edition);
         assertFalse(Files.exists(replaced));
         String root = "paper-" + paperId + "/";

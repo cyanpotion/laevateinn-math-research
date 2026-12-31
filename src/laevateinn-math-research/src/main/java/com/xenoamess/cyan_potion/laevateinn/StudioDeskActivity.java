@@ -35,7 +35,7 @@ final class StudioDeskActivity implements AutoCloseable {
     private ProjectDeskRecords.Current saved;
     private int written;
     private long revision;
-    private boolean failed, closed;
+    private boolean failed, closed, snapshot;
     private Thread writer;
 
     private record Note(UUID id, int historySize, int step, Instant at, String text) {
@@ -133,6 +133,7 @@ final class StudioDeskActivity implements AutoCloseable {
             while (true) {
                 List<Note> batch;
                 synchronized (this) {
+                    while (snapshot) wait();
                     if (written == notes.size()) return;
                     if (!closed) wait(150);
                     batch = List.copyOf(notes.subList(written, notes.size()));
@@ -166,6 +167,27 @@ final class StudioDeskActivity implements AutoCloseable {
                 writer = null;
                 notifyAll();
                 if (!failed && written < notes.size()) writer = Thread.startVirtualThread(this::flush);
+            }
+        }
+    }
+
+    @FunctionalInterface
+    interface Reader { void read() throws IOException; }
+
+    /** Flush received progress. New UI callbacks may still append while we read the saved project. */
+    void readSaved(Reader action) throws IOException, InterruptedException {
+        synchronized (this) {
+            notifyAll();
+            while (writer != null || snapshot) wait();
+            if (failed || written != notes.size()) throw new IOException(INVALID);
+            snapshot = true;
+        }
+        try {
+            action.read();
+        } finally {
+            synchronized (this) {
+                snapshot = false;
+                notifyAll();
             }
         }
     }
