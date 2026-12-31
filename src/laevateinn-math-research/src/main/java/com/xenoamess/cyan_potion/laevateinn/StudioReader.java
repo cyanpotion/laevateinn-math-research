@@ -82,7 +82,8 @@ final class StudioReader {
         if (desk) StudioDeskPdf.paint(c, s, visible);
         else {
             c.button("reader_close", "关闭阅读", 1276, 113, 104, 40, true, false);
-            c.title("论文阅读", 64, 135, 22, INK);
+            if (s.paper != null) c.button("paper_rename", "改名", 60, 103, 104, 36, false, true);
+            else c.title("论文阅读", 64, 135, 22, INK);
             if (!visible) c.text("当前没有可阅读的书页。", 610, 426, 20, INK);
         }
         if (!visible) return;
@@ -130,7 +131,7 @@ final class StudioReader {
         try {
             // Combining marks and fallback glyphs can extend past a measured line.
             c.g.clipRect(60, 143, 110, 47);
-            c.lines(StudioPool.preview(s.paper.title()), 61, 159, 102, 15, 2, INK);
+            c.lines(StudioPool.preview(s.displayTitle(s.paper)), 61, 159, 102, 15, 2, INK);
         } finally {
             c.g.setClip(clip);
         }

@@ -123,6 +123,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     Consumer<PdfFilePicker.Reply> directoryChooser = DirectoryPicker::choose;
     BiConsumer<LocalFilePicker.Kind, PdfFilePicker.FilesReply> fileChooser = LocalFilePicker::choose;
     Consumer<PdfFilePicker.Reply> pdfChooser = PdfFilePicker::choose;
+    Object pdfImportVisit;
     Consumer<PdfFilePicker.FilesReply> pdfImportChooser = PdfFilePicker::chooseFiles;
     final StudioChoiceMenu picker = new StudioChoiceMenu();
     private int secretScope;
@@ -372,6 +373,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     StudioCardSkin cardSkin = StudioCardSkin.CAMPUS;
     final StudioSkinGallery gallery = new StudioSkinGallery();
     List<Paper> papers = List.of();
+    private final java.util.Map<String, String> shelfNames = new java.util.HashMap<>();
     List<Notebook.Kind> kinds = List.of();
     boolean trash;
     boolean discards;
@@ -697,8 +699,20 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void applyShelf(StudioCollectionSwitch.Shelf loaded) {
         unavailable = loaded.unavailable();
         papers = loaded.papers();
+        shelfNames.clear();
+        for (var book : papers) loadDisplayTitle(book);
         kinds = loaded.kinds();
         shelf = Math.clamp(shelf, 0, Math.max(0, (papers.size() - 1) / 6));
+    }
+
+    private void loadDisplayTitle(Paper book) {
+        String title = StudioPaperNames.title(notebook.store(), book);
+        if (book.title().equals(title)) shelfNames.remove(book.id());
+        else shelfNames.put(book.id(), title);
+    }
+
+    String displayTitle(Paper book) {
+        return shelfNames.getOrDefault(book.id(), book.title());
     }
 
     private StudioExecution.Mode newPaperMode() throws IOException {
@@ -764,6 +778,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
         }
         boolean another = paper == null || !paper.id().equals(book.id());
+        pdfImportVisit = null;
+        if (another) loadDisplayTitle(book);
         paper = book;
         run = state;
         if (another) {
@@ -899,6 +915,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void navigate(Screen next) throws IOException {
+        if (next != Screen.LIBRARY) pdfImportVisit = null;
         poolDrag = null;
         conversation.bookmark(this);
         conversation.blur();
@@ -2470,6 +2487,24 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         message = result.message();
     }
 
+    private void renameOnShelf() {
+        if (paper == null || (screen != Screen.DESK && screen != Screen.READER)) throw new IllegalStateException();
+        var book = paper;
+        String before = displayTitle(book);
+        edit("修改书架名称  ·  仅改变显示名称，原文件和论文正文不变。最多 256 字。", before, value -> {
+            try {
+                StudioPaperNames.rename(notebook.store(), book, before, value);
+                loadDisplayTitle(book);
+                message = "已保存书架名称，所有版本共用此名称。";
+            } catch (IOException invalid) {
+                loadDisplayTitle(book);
+                String reason = invalid.getMessage();
+                message = reason != null && (reason.startsWith("书架名称") || reason.startsWith("请填写可见")
+                        || reason.startsWith("旧项目历史副本")) ? reason : "未能改名，请检查本篇的本地存档。";
+            }
+        });
+    }
+
     private void openPaperFolder() throws IOException {
         var directory = notebook.store().open(paper.id()).directory();
         if (!directory.equals(paper.directory()) || !Files.isDirectory(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -2696,29 +2731,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                             message = "已将后续问题加入思维池。原来的导入稿仍在书架上。";
                         });
             }
-            case "import" -> {
-                edit("导入 PDF  ·  可多选文件或粘贴绝对路径，每行一份。确认后保存只读副本，原件不变。", "", value -> {
-                    var entries = value.lines().filter(line -> !line.isBlank()).toList();
-                    if (entries.size() > 1) {
-                        StudioPdfImport.batch(this, entries, this::applyShelf);
-                        return;
-                    }
-                    Paper imported;
-                    try {
-                        imported = notebook.importPdf(StudioPdfImport.path(entries.getFirst()));
-                    } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
-                        message = "未能导入 PDF。请重新选择可读、未加密的本机原件，并检查论文目录能否写入。";
-                        return;
-                    }
-                    refresh();
-                    open(imported, 0, 0);
-                });
-                if (editor == approval && form.showing()) {
-                    form.pdfFiles(picked -> pdfImportChooser.accept((paths, warning) ->
-                            accountUpdate(() -> picked.complete(paths, warning))),
-                            researchInProgress() ? null : () -> StudioLegacy.request(this, this::refresh));
+            case "import" -> StudioPdfImport.choose(this, this::applyShelf, imported -> open(imported, 0, 0));
+            case "import_legacy" -> {
+                if (researchInProgress() || pdfImportVisit != null) {
+                    message = "请先完成当前任务，再导入旧稿。";
+                    return;
                 }
+                StudioLegacy.request(this, this::refresh);
             }
+            case "paper_rename" -> renameOnShelf();
             case "folder" -> openPaperFolder();
             case "usage" -> Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));
             case "zotero_search" -> {
@@ -3778,6 +3799,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     @Override public void close() {
+        pdfImportVisit = null;
         leanRefresh.close();
         closeSubmission();
         leaveReading();

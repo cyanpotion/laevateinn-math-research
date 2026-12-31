@@ -42,15 +42,20 @@ final class StudioDeskPdf {
         c.text(label, x + (145 - c.width(label, 22)) / 2, 141, 22, INK);
     }
 
-    static void paint(StudioCanvas c, ResearchSession s, boolean visible) {
-        boolean busy = !s.progress.isEmpty();
+    static void paperTitle(StudioCanvas c, ResearchSession s, int renameX) {
         var clip = c.g.getClip();
         try {
-            c.g.clipRect(64, 106, 660, 51);
-            c.lines(StudioPool.preview(s.paper.title()), 67, 142, 655, 25, 1, INK);
+            c.g.clipRect(64, 106, renameX - 76, 51);
+            c.lines(StudioPool.preview(s.displayTitle(s.paper)), 67, 142, renameX - 98, 25, 1, INK);
         } finally {
             c.g.setClip(clip);
         }
+        c.button("paper_rename", "改名", renameX, 110, 80, 45, false, true);
+    }
+
+    static void paint(StudioCanvas c, ResearchSession s, boolean visible) {
+        boolean busy = !s.progress.isEmpty();
+        paperTitle(c, s, 646);
         c.button("reader_close", "研究对话", 740, 110, 145, 45, false, false);
         currentTab(c, "论文 PDF", 895);
         c.button("paper_tools", "版本与工具", 1055, 110, 143, 45, false, false);

@@ -31,15 +31,16 @@ final class StudioLibrary {
         int count = s.papers.size();
         c.title("论文书架", 90, 146, 27, INK);
         c.text((s.unavailable == 0 ? "共 " : "可见 ") + count + " 篇", 91, 171, 16, GOLD);
-        if (StudioKnowledge.available(s)) c.button("shelf_knowledge", "数学知识库", 211, 130, 180, 42, false, true);
-        else c.disabledButton("数学知识库", 211, 130, 180, 42);
+        if (StudioKnowledge.available(s)) c.button("shelf_knowledge", "数学知识库", 211, 130, 158, 42, false, true);
+        else c.disabledButton("数学知识库", 211, 130, 158, 42);
         if (s.papers.stream().anyMatch(book -> book.versions().stream().anyMatch(v -> v.pdf().isPresent()))) {
-            c.button("last_page", "接着上次读", 407, 130, 180, 42, false, false);
+            c.button("last_page", "接着上次读", 383, 130, 158, 42, false, false);
         } else if (count == 0 && s.progress.isEmpty()) {
             // A recipient with no readable papers cannot reach the desk's paper tools.
-            c.button("verify_zip", "独立复编", 407, 130, 180, 42, false, true);
+            c.button("verify_zip", "独立复编", 383, 130, 158, 42, false, true);
         }
-        c.button("import", "导入 PDF（可多选）", 603, 130, 231, 42, true, true);
+        c.button("import", "导入文档", 555, 130, 132, 42, true, true);
+        c.button("import_legacy", "导入旧稿", 701, 130, 132, 42, false, true);
 
         Graphics2D g = (Graphics2D) c.g.create();
         try {
@@ -56,8 +57,9 @@ final class StudioLibrary {
                 String id = "book_" + index;
                 boolean hover = id.equals(s.hovered);
                 var paper = s.papers.get(index);
+                String title = s.displayTitle(paper);
                 String code = shortId(s.papers, index);
-                cover(c, g, x, hover ? y - 5 : y, s.kinds.get(index), paper, code, hover);
+                cover(c, g, x, hover ? y - 5 : y, s.kinds.get(index), paper, title, code, hover);
                 String reading = position(s, paper);
                 if (!reading.isEmpty()) {
                     position = "研究桌   " + code + "   " + reading;
@@ -69,7 +71,7 @@ final class StudioLibrary {
                 if (hover) {
                     g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 16));
                     String hint = reading.isEmpty() ? hint(s.kinds.get(index), paper) : reading;
-                    detail = caption(g.getFontMetrics(), hint.isEmpty() ? code : code + "   " + hint, paper.title());
+                    detail = caption(g.getFontMetrics(), hint.isEmpty() ? code : code + "   " + hint, title);
                 }
                 c.area(id, x, y - 5, WIDTH, HEIGHT + 5, false);
             }
@@ -224,7 +226,7 @@ final class StudioLibrary {
     }
 
     private static void cover(StudioCanvas c, Graphics2D g, int x, int y, Kind kind, Paper paper,
-                              String code, boolean hover) {
+                              String title, String code, boolean hover) {
         Color cloth = leather(kind);
         g.setColor(new Color(26, 9, 2, 70));
         for (int i = 2; i <= 8; i += 3) g.fillRoundRect(x + i, y + i / 2, WIDTH, HEIGHT, 7, 7);
@@ -249,7 +251,7 @@ final class StudioLibrary {
         diamond(g, x + 92, y + 47, 4);
         g.setFont(COVER_FONT);
         g.setColor(PAPER);
-        var lines = titleLines(g, paper.title());
+        var lines = titleLines(g, title);
         int baseline = y + 95 - 9 * (lines.size() - 1);
         for (String line : lines) {
             g.drawString(line, x + 92 - g.getFontMetrics().stringWidth(line) / 2, baseline);
@@ -352,8 +354,10 @@ final class StudioLibrary {
             c.text("请在「研究设置」中核对当前论文目录。", 307, 501, 17, GOLD);
         } else {
             c.title("书架暂无可读论文", 357, 423, 26, INK);
-            c.text("在思维池确认开题，或导入本机的 PDF。", 300, 469, 18, INK);
-            c.text("可多选 PDF，每份单独保存为只读副本。", 295, 501, 17, GOLD);
+            String start = "在思维池开题，或点「导入文档」添加一份或多份 PDF。";
+            String legacy = "点「导入旧稿」可从旧工作区收录只读副本。";
+            c.text(start, 461 - c.width(start, 18) / 2, 469, 18, INK);
+            c.text(legacy, 461 - c.width(legacy, 17) / 2, 501, 17, GOLD);
         }
     }
 }

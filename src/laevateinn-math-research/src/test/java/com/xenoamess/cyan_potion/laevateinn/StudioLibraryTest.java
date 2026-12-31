@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Kind;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -13,6 +15,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -77,14 +80,60 @@ final class StudioLibraryTest {
                     Kind.NOTES, Kind.COMPLETED, Kind.IMPORTED);
             session.hovered = "book_0";
             var canvas = new StudioCanvas();
-            assertEquals(Set.of("import", "next", "book_0", "book_1", "book_2", "book_3", "book_4", "book_5"),
+            assertEquals(Set.of("import", "import_legacy", "next", "book_0", "book_1", "book_2", "book_3",
+                            "book_4", "book_5"),
                     paint(canvas, session));
-            assertTrue(canvas.find("import").nativeOnly());
             assertEquals("book_0", canvas.hit(135, 207));
             session.shelf = 1;
             session.hovered = "book_6";
-            assertEquals(Set.of("import", "previous", "book_6"), paint(canvas, session));
+            assertEquals(Set.of("import", "import_legacy", "previous", "book_6"), paint(canvas, session));
             assertEquals("book_6", canvas.hit(135, 212));
+        }
+    }
+
+    @Test void displayNameReachesCoverHoverDeskAndReaderForBothKinds(@TempDir Path root) throws IOException {
+        for (Kind kind : List.of(Kind.IMPORTED, Kind.NOTES)) {
+            Path home = Files.createDirectory(root.resolve(kind.name()));
+            Path profile = home.resolve("profile");
+            var notebook = new Notebook(home, profile);
+            Paper paper;
+            if (kind == Kind.IMPORTED) {
+                paper = notebook.importPdf(Files.write(home.resolve("sample.pdf"), PaperPdf.draft("Paths", "A path.")));
+            } else {
+                var card = notebook.topics().add("Paths", "How many edges?");
+                paper = notebook.saveDraft(notebook.start(card.id(), "stable").id(), "Paths", "A path.");
+            }
+            var original = displayedTitles(home, profile, kind);
+            StudioPaperNames.rename(notebook.store(), paper, paper.title(), "我的读书笔记");
+            var renamed = displayedTitles(home, profile, kind);
+            for (int i = 0; i < original.size(); i++) {
+                assertFalse(Arrays.equals(original.get(i), renamed.get(i)), kind + " unchanged title region " + i);
+            }
+        }
+    }
+
+    private static List<int[]> displayedTitles(Path root, Path profile, Kind kind) throws IOException {
+        try (var s = new ResearchSession(root, profile, false)) {
+            var canvas = new StudioCanvas();
+            press(s, "library");
+            s.hovered = "book_0";
+            canvas.paint(s);
+            int[] cover = canvas.frame.getRGB(161, 260, 126, 74, null, 0, 126);
+            int[] caption = canvas.frame.getRGB(92, 696, 740, 26, null, 0, 740);
+            assertNull(canvas.find("paper_rename"));
+            press(s, "book_0");
+            canvas.paint(s);
+            assertEquals(kind, s.kind);
+            int[] desk = kind == Kind.IMPORTED ? canvas.frame.getRGB(762, 171, 500, 74, null, 0, 500)
+                    : canvas.frame.getRGB(64, 106, 370, 51, null, 0, 370);
+            assertTrue(canvas.find("paper_rename").nativeOnly());
+            assertThrows(IllegalArgumentException.class, () -> press(s, "paper_rename"));
+            press(s, "reader");
+            canvas.paint(s);
+            assertEquals(kind == Kind.NOTES, canvas.find("paper_rename") != null);
+            int[] reader = kind == Kind.IMPORTED ? canvas.frame.getRGB(60, 143, 110, 47, null, 0, 110)
+                    : canvas.frame.getRGB(64, 106, 570, 51, null, 0, 570);
+            return List.of(cover, caption, desk, reader);
         }
     }
 
@@ -100,12 +149,13 @@ final class StudioLibraryTest {
             assertFalse(s.message.contains("导出原稿快照"));
             assertTrue(s.papers.isEmpty());
             var canvas = new StudioCanvas();
-            assertEquals(Set.of("verify_zip", "import"), paint(canvas, s));
+            assertEquals(Set.of("verify_zip", "import", "import_legacy"), paint(canvas, s));
             assertTrue(canvas.find("verify_zip").nativeOnly());
             assertEquals("verify_zip", canvas.hit(520, 151));
             assertNull(canvas.find("check_library"));
             assertThrows(IllegalArgumentException.class, () -> press(s, "check_library"));
             assertThrows(IllegalArgumentException.class, () -> press(s, "legacy_import"));
+            assertThrows(IllegalArgumentException.class, () -> press(s, "import_legacy"));
 
             var another = s.notebook.topics().add("Stars", "Count leaves.");
             s.notebook.start(another.id(), "stable");
@@ -207,6 +257,21 @@ final class StudioLibraryTest {
         canvas.g = canvas.frame.createGraphics();
         try {
             StudioLibrary.paint(canvas, session);
+            assertNull(canvas.find("paper_rename"));
+            for (var id : List.of("import", "import_legacy")) {
+                var button = canvas.find(id);
+                assertNotNull(button, id);
+                assertTrue(button.nativeOnly(), id);
+                assertEquals(id, canvas.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));
+                assertTrue(button.x() + button.w() <= 834);
+                assertTrue(button.y() + button.h() < 190);
+            }
+            var documents = canvas.find("import");
+            assertTrue(documents.x() + documents.w() < canvas.find("import_legacy").x());
+            for (var id : List.of("last_page", "verify_zip", "shelf_knowledge")) {
+                var other = canvas.find(id);
+                if (other != null) assertTrue(other.x() + other.w() < documents.x(), id);
+            }
             return canvas.controls.stream().map(StudioCanvas.Control::id).collect(Collectors.toSet());
         } finally {
             canvas.g.dispose();

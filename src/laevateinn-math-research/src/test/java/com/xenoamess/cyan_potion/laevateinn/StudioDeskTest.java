@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.awt.Rectangle;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,6 +40,7 @@ final class StudioDeskTest {
             canvas.paint(s);
             assertEquals(1, s.pages);
             assertNotNull(canvas.find("reader"));
+            renamePixels(canvas);
             assertNull(canvas.find("check_library"));
             complete = pixels(canvas, 764, 394, 594, 3);
         }
@@ -55,6 +57,7 @@ final class StudioDeskTest {
                 assertNull(canvas.find(id), id);
             }
             assertNotNull(canvas.find("folder"));
+            renamePixels(canvas);
             assertTrue(report(s, "check_library").contains("存档文件缺失"));
             assertTrue(Files.notExists(archive));
             assertArrayEquals(pdf, Files.readAllBytes(original));
@@ -77,6 +80,7 @@ final class StudioDeskTest {
                 s.question = "Any shared edges?";
                 canvas.paint(s);
                 int[] title = pixels(canvas, 64, 106, 660, 51);
+                int[] conversationRename = renamePixels(canvas);
                 int[] question = pixels(canvas, 88, 260, 800, 100);
                 int[] tabs = pixels(canvas, 730, 102, 650, 61);
                 int[] status = pixels(canvas, 65, 167, 850, 47);
@@ -92,6 +96,7 @@ final class StudioDeskTest {
                 int[] margin = pixels(canvas, 1358, 170, 82, 250);
                 int[] comparison = pixels(canvas, 1205, 213, 153, 42);
                 int[] heading = pixels(canvas, 762, 171, 596, 35);
+                int[] manuscriptRename = renamePixels(canvas);
                 for (String part : List.of("𝔽⌈x⌉♟🌿", "x" + "\u0301".repeat(24))) {
                     String longText = part.repeat(200);
                     s.paper = new Paper("p", longText, home, versions);
@@ -99,6 +104,7 @@ final class StudioDeskTest {
                     s.manuscriptTools = false;
                     canvas.paint(s);
                     assertFalse(Arrays.equals(title, pixels(canvas, 64, 106, 660, 51)));
+                    assertArrayEquals(conversationRename, renamePixels(canvas));
                     assertFalse(Arrays.equals(question, pixels(canvas, 88, 260, 800, 100)));
                     assertArrayEquals(tabs, pixels(canvas, 730, 102, 650, 61));
                     assertArrayEquals(status, pixels(canvas, 65, 167, 850, 47));
@@ -109,6 +115,7 @@ final class StudioDeskTest {
                     s.manuscriptTools = true;
                     canvas.paint(s);
                     assertFalse(Arrays.equals(heading, pixels(canvas, 762, 171, 596, 35)));
+                    assertArrayEquals(manuscriptRename, renamePixels(canvas));
                     assertArrayEquals(toolbar, pixels(canvas, 730, 115, 670, 55));
                     assertArrayEquals(progress, pixels(canvas, 730, 421, 670, 125));
                     assertArrayEquals(margin, pixels(canvas, 1358, 170, 82, 250));
@@ -117,6 +124,18 @@ final class StudioDeskTest {
                 }
             }
         }
+    }
+
+    private static int[] renamePixels(StudioCanvas canvas) {
+        var rename = canvas.find("paper_rename");
+        assertNotNull(rename);
+        assertTrue(rename.nativeOnly());
+        var area = new Rectangle(rename.x(), rename.y(), rename.w(), rename.h());
+        assertEquals(rename.id(), canvas.hit((int) area.getCenterX(), (int) area.getCenterY()));
+        for (var other : canvas.controls) {
+            if (other != rename) assertFalse(area.intersects(other.x(), other.y(), other.w(), other.h()), other.id());
+        }
+        return pixels(canvas, area.x, area.y, area.width, area.height);
     }
 
     private static int[] pixels(StudioCanvas canvas, int x, int y, int width, int height) {

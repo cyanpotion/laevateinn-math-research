@@ -60,6 +60,7 @@ final class StudioDesk {
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
+        if (s.paper == null) return;
         if (StudioConversationDesk.active(s)) {
             s.conversation.paint(c, s);
             return;
@@ -80,9 +81,10 @@ final class StudioDesk {
         c.text(category, 764, 139, 17, GOLD);
         c.text(edition, 764, 163, 16, MUTED);
         c.button("paper_tools", "工具", s.pages > 0 ? 908 : 1104, 121, 98, 45, false, false);
-        if (s.edition > 1) c.button("diff", "对比前版", 1205, 213, 153, 42, false, false);
         c.button("folder", "打开目录", 1220, 121, 138, 45, false, true);
-        preview(c, s.paper.title(), 762, 199, 28, s.edition > 1 ? 1 : 2);
+        preview(c, s.displayTitle(s.paper), 762, 199, 500, 28, s.edition > 1 ? 1 : 2);
+        c.button("paper_rename", "改名", 1278, 174, 80, 35, false, true);
+        if (s.edition > 1) c.button("diff", "对比前版", 1205, 218, 153, 38, false, false);
         c.g.setColor(RULE);
         c.g.drawLine(764, 266, 1358, 266);
 
@@ -96,7 +98,7 @@ final class StudioDesk {
             String channel = legacy ? "旧版研究通道" : paperChannel(s.activePaperMode);
             c.text(channel, 1358 - c.width(channel, 16), 303, 16, INK);
         }
-        preview(c, s.question.isBlank() ? "本篇没有关联题卡。" : s.question, 764, 342, 20, 3);
+        preview(c, s.question.isBlank() ? "本篇没有关联题卡。" : s.question, 764, 342, 594, 20, 3);
         c.g.setColor(RULE);
         c.g.drawLine(764, 421, 1358, 421);
         c.title("研究进展", 764, 461, 23, GOLD);
@@ -402,12 +404,11 @@ final class StudioDesk {
 
     // Use the same composite font to measure and draw fallback glyphs. Keep tall combining
     // marks inside the field so they cannot cover the surrounding buttons.
-    private static void preview(StudioCanvas c, String value, int x, int baseline, int size, int rows) {
+    private static void preview(StudioCanvas c, String value, int x, int baseline, int width, int size, int rows) {
         String text = StudioPool.preview(value);
         if (text.isEmpty()) return;
         Graphics2D g = (Graphics2D) c.g.create();
         try {
-            int width = 1358 - x;
             g.clipRect(x, baseline - size, width, rows * (size + 8) + 2);
             g.setColor(INK);
             g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, size));
