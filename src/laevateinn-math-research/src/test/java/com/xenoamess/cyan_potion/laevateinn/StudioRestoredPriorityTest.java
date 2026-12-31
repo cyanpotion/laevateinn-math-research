@@ -109,6 +109,7 @@ class StudioRestoredPriorityTest {
                 click(room, "chat");
                 assertTrue(room.chat.input.text().isEmpty());
                 assertTrue(room.chat.dialogue.context().isEmpty());
+                assertTrue(room.approval.usageKnown());
                 room.chatText("backup-only");
                 click(room, "chat_send");
                 assertEquals(3, requests.size());
@@ -168,6 +169,9 @@ class StudioRestoredPriorityTest {
                 click(room, "chat", "chat_new");
                 room.chatText("owner-only");
                 click(room, "chat_send");
+                assertTrue(room.approval.showing());
+                assertTrue(room.chat.dialogue.context().isEmpty());
+                click(room, "approval_confirm");
                 assertEquals(1, room.chat.dialogue.context().size());
                 room.chatText("paused-draft");
                 click(room, "chat_send");
