@@ -92,6 +92,8 @@ class StudioChatInterruptTest {
         });
         server.start();
         var profile = home.resolve("profile");
+        // Enter must reach the interrupted stream without an extra click in the recorded events.
+        StudioUsageNotice.remember(profile);
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, true, advisor);
         room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
