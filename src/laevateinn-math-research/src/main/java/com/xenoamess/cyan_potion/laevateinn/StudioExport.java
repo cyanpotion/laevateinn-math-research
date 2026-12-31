@@ -11,9 +11,11 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
@@ -26,16 +28,15 @@ final class StudioExport {
         void edit(String title, String initial, ResearchSession.Edit accept);
     }
 
-    static void request(ResearchSession s) throws IOException {
-        request(s, (title, initial, accept) ->
-                s.editPath(title, initial, StudioPathPicker.Kind.SNAPSHOT_ZIP, accept), s::edit);
+    static void request(ResearchSession s, StudioCanvas.Control anchor) {
+        request(s, s::edit, s.editor == s.approval ? anchor : null);
     }
 
-    static void request(ResearchSession s, Dialog dialog) throws IOException {
-        request(s, dialog, dialog);
+    static void request(ResearchSession s, Dialog dialog) {
+        request(s, dialog, null);
     }
 
-    private static void request(ResearchSession s, Dialog pathDialog, Dialog confirmation) throws IOException {
+    private static void request(ResearchSession s, Dialog dialog, StudioCanvas.Control anchor) {
         var paper = s.paper;
         int edition = s.edition;
         if (paper == null || edition < 1 || edition > paper.versions().size()) {
@@ -53,68 +54,82 @@ final class StudioExport {
             available.add(Material.PDF);
         }
         boolean choose = available.size() == 2;
-        // If a choice is possible, preflight just the chosen materials. A private TeX
-        // comment must neither travel with a PDF-only export nor block that selection.
-        var single = choose ? null : preview(s, available);
-        if (!choose && single == null) return;
+        // Custom editors expect single-material failures before receiving their path prompt.
+        var single = anchor == null && !choose ? preview(s, available) : null;
+        if (anchor == null && !choose && single == null) return;
         s.message = "第 " + edition + " 稿尚未导出。核对清单并确认后才会保存到本机。";
-        String prompt = "导出原稿快照 · 选择保存位置或在首行填新 ZIP 绝对路径"
-                + (choose ? " · 默认两份，第二行可填「仅 PDF」或「仅源码」"
-                : available.contains(Material.PDF) ? " · 仅 PDF" : " · 仅源码");
-        pathDialog.edit(prompt, "", value -> {
+        ResearchSession.Edit picked = value -> {
             if (!current.getAsBoolean()) {
                 s.message = "当前稿件已切换，请重新选择导出版本。";
                 return;
             }
             if (value == null) return;
-            String[] lines = value.replace("\r\n", "\n").stripTrailing().split("\n", -1);
-            Set<Material> selected = available;
-            if (lines.length > 1) {
-                if (lines.length != 2) {
-                    s.message = "请核对本版可导出的材料和输入行数，未导出。";
-                    return;
-                }
-                selected = switch (lines[1].strip().toUpperCase(Locale.ROOT)) {
-                    case "仅 PDF", "仅PDF" -> Set.of(Material.PDF);
-                    case "仅源码" -> Set.of(Material.SOURCE);
-                    default -> Set.of();
-                };
-                if (selected.isEmpty()) {
-                    s.message = "第二行请填写「仅 PDF」或「仅源码」。未确认材料范围，未导出。";
-                    return;
-                }
-                if (!available.containsAll(selected)) {
-                    s.message = "本版不提供所选材料，请核对版号和材料范围，未导出。";
-                    return;
-                }
-            }
+            String[] lines = anchor == null ? value.replace("\r\n", "\n").stripTrailing().split("\n", -1)
+                    : new String[]{value};
             Path target;
             Object folder;
             try {
                 target = destination(lines[0], paper.directory().getParent());
                 folder = directoryKey(target);
             } catch (InvalidPathException | IOException invalid) {
-                s.message = "请填写论文集合外的新 ZIP 绝对路径，目标文件夹须已存在。";
+                s.message = "请在论文集合外已有的本机文件夹中选择新 ZIP 文件。";
                 return;
             }
             if (!checkArchiveName(s, target)) return;
-            var bundle = choose ? preview(s, selected) : single;
-            if (bundle == null) return;
-            String summary = summary(bundle, selected, target);
-            confirmation.edit("授权导出原稿及可能包含的署名 · 不同意请取消", summary, approved -> {
-                if (!current.getAsBoolean() || !summary.equals(approved)) {
-                    s.message = "稿件或确认内容已变化，未导出。请重新核对。";
+            Consumer<Set<Material>> review = selected -> {
+                if (!current.getAsBoolean()) {
+                    s.message = "当前稿件已切换，请重新选择导出版本。";
                     return;
                 }
-                try {
-                    if (!folder.equals(directoryKey(target))) throw new IOException();
-                    bundle.export(target, new ReproductionBundle.Approval(bundle.receipt().archiveSha256(), true));
-                    s.message = "第 " + edition + " 版原稿快照已在本机保存并核对。未上传，未运行复现实验。";
-                } catch (IOException failure) {
-                    s.message = "导出未完成，本次确认已失效。请核对存档、文件名及权限后重新预览。";
+                // A private TeX comment must neither travel with a PDF-only export nor block it.
+                var bundle = single == null ? preview(s, selected) : single;
+                if (bundle == null) return;
+                String summary = summary(bundle, selected, target);
+                dialog.edit("授权导出原稿及可能包含的署名 · 不同意请取消", summary, approved -> {
+                    if (!current.getAsBoolean() || !summary.equals(approved)) {
+                        s.message = "稿件或确认内容已变化，未导出。请重新核对。";
+                        return;
+                    }
+                    try {
+                        if (!folder.equals(directoryKey(target))) throw new IOException();
+                        bundle.export(target, new ReproductionBundle.Approval(bundle.receipt().archiveSha256(), true));
+                        s.message = "第 " + edition + " 版原稿快照已在本机保存并核对。未上传，未运行复现实验。";
+                    } catch (IOException failure) {
+                        s.message = "导出未完成，本次确认已失效。请核对存档、文件名及权限后重新预览。";
+                    }
+                });
+            };
+            if (anchor != null && choose) {
+                var scopes = List.of(available, Set.of(Material.PDF), Set.of(Material.SOURCE));
+                s.picker.dropdown("选择导出材料", List.of("源码和 PDF", "仅 PDF", "仅源码"), 0, anchor,
+                        index -> review.accept(scopes.get(index)));
+            } else if (lines.length == 1) {
+                review.accept(available);
+            } else if (lines.length == 2) {
+                var selected = switch (lines[1].strip().toUpperCase(Locale.ROOT)) {
+                    case "仅 PDF", "仅PDF" -> Set.of(Material.PDF);
+                    case "仅源码" -> Set.of(Material.SOURCE);
+                    default -> Set.<Material>of();
+                };
+                if (selected.isEmpty()) {
+                    s.message = "第二行请填写「仅 PDF」或「仅源码」。未确认材料范围，未导出。";
+                } else if (!available.containsAll(selected)) {
+                    s.message = "本版不提供所选材料，请核对版号和材料范围，未导出。";
+                } else {
+                    review.accept(selected);
                 }
-            });
-        });
+            } else {
+                s.message = "请核对本版可导出的材料和输入行数，未导出。";
+            }
+        };
+        if (anchor != null) {
+            s.editPath("导出原稿快照", "", StudioPathPicker.Kind.SNAPSHOT_ZIP, picked);
+        } else {
+            String prompt = "导出原稿快照 · 首行填新 ZIP 绝对路径"
+                    + (choose ? " · 默认两份，第二行可填「仅 PDF」或「仅源码」"
+                    : available.contains(Material.PDF) ? " · 仅 PDF" : " · 仅源码");
+            dialog.edit(prompt, "", picked);
+        }
     }
 
     static void rebuild(ResearchSession s, Path home) {
@@ -128,7 +143,7 @@ final class StudioExport {
         int edition = s.edition;
         var origin = s.screen;
         s.message = "第 " + edition + " 版脱敏包尚未导出。核对正文并确认后才会重建。";
-        s.editPath("脱敏复现包 · 在论文集合外选择保存位置或填写新 ZIP 绝对路径", "", StudioPathPicker.Kind.SAVE_ZIP, value -> {
+        s.editPath("脱敏复现包 · 在论文集合外选择新 ZIP 文件", "", StudioPathPicker.Kind.SAVE_ZIP, value -> {
             if (value == null || value.isBlank()) return;
             Path target;
             Object folder;
@@ -136,7 +151,7 @@ final class StudioExport {
                 target = destination(value, paper.directory().getParent());
                 folder = directoryKey(target);
             } catch (IOException | InvalidPathException invalid) {
-                s.message = "请选择论文集合外已有的本机文件夹，并填写全新的 ZIP 文件绝对路径。";
+                s.message = "请在论文集合外已有的本机文件夹中选择新 ZIP 文件。";
                 return;
             }
             if (!checkArchiveName(s, target)) return;
@@ -170,13 +185,13 @@ final class StudioExport {
     }
 
     static void verify(ResearchSession s, Path home) {
-        s.editPath("核验脱敏复现包 · 选择已有 ZIP 或填写绝对路径", "", StudioPathPicker.Kind.OPEN_ZIP, value -> {
+        s.editPath("核验脱敏复现包 · 选择已有 ZIP 文件", "", StudioPathPicker.Kind.OPEN_ZIP, value -> {
             if (value == null || value.isBlank()) return;
             Path file;
             try {
                 file = destination(value, null);
             } catch (InvalidPathException invalid) {
-                s.message = "请填写已有脱敏复现包的本机 ZIP 绝对路径。";
+                s.message = "请选择已有的本机脱敏复现包 ZIP 文件。";
                 return;
             }
             runLocal(s, "正在核对本机 ZIP 摘要…", () -> {

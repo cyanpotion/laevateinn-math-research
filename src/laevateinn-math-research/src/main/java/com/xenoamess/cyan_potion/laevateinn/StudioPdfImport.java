@@ -31,7 +31,7 @@ final class StudioPdfImport {
 
     static void choose(ResearchSession room, Consumer<StudioCollectionSwitch.Shelf> refresh, Open open) {
         var visit = new Visit(room.notebook, room.collection);
-        if (room.pdfImportVisit != null || !visit.current(room)) return;
+        if (room.pdfImportVisit != null || room.pathVisit != null || !visit.current(room)) return;
         room.pdfImportVisit = visit;
         try {
             room.pdfImportChooser.accept((paths, warning) -> {

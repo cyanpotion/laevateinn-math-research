@@ -48,10 +48,6 @@ class StudioLegacyTest {
         room.nativeEditor();
         room.directoryChooser = reply -> reply.complete(source, "");
         local(room, "import_legacy");
-        assertTrue(room.formOpen());
-        local(room, "form_choose_directory");
-        room.tick();
-        local(room, "form_confirm");
         assertFalse(room.formOpen());
         room.editor = legacyEditor;
         await(room);

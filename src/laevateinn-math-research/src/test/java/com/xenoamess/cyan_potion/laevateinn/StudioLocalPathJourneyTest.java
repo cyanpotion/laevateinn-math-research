@@ -27,8 +27,8 @@ final class StudioLocalPathJourneyTest {
             room.pdfImportChooser = ignored -> fail("An old workspace must not open the PDF chooser");
             room.directoryChooser = reply -> reply.complete(source, "");
             click(room, "library", "import_legacy");
-            choose(room, "form_choose_directory", source);
-            click(room, "form_confirm");
+            assertFalse(room.formOpen());
+            room.tick();
             finish(room);
             assertEquals(ResearchSession.Screen.REPORT, room.screen, room.message);
             assertTrue(room.report.contains("未发现候选旧稿"), room.report);
@@ -36,7 +36,7 @@ final class StudioLocalPathJourneyTest {
         }
     }
 
-    @Test void retainedRulePanelDoesNotSwitchLibrariesUntilConfirmed() throws Exception {
+    @Test void retainedRulePanelUsesTheSelectedDirectoryDirectly() throws Exception {
         var home = Files.createDirectory(root.resolve("game"));
         var profile = root.resolve("player");
         var source = Files.createDirectory(root.resolve("私人规范 Læ"));
@@ -50,9 +50,9 @@ final class StudioLocalPathJourneyTest {
             room.screen = ResearchSession.Screen.RULE_LIBRARY; // The settings shortcut stays hidden.
             room.directoryChooser = reply -> reply.complete(source, "");
             click(room, "rule_choose");
-            choose(room, "form_choose_directory", source);
+            assertFalse(room.formOpen());
             assertNull(selection.status().root());
-            click(room, "form_confirm");
+            room.tick();
             finish(room);
             assertEquals(source, selection.status().root(), room.message);
         }
@@ -66,46 +66,40 @@ final class StudioLocalPathJourneyTest {
         book.saveDraft(paper.id(), "Counting edges", "A path with one vertex has no edges.");
         try (var room = new ResearchSession(root, profile, false)) {
             room.nativeEditor();
-            click(room, "library", "book_0", "paper_tools", "export_zip");
-            room.chatText("replace.zip\n仅 PDF");
+            click(room, "library", "book_0", "paper_tools");
             Path snapshot = root.resolve("原稿 快照.zip");
-            reviewZip(room, LocalFilePicker.Kind.SAVE_ZIP, snapshot);
+            reviewZip(room, "export_zip", LocalFilePicker.Kind.SAVE_ZIP, snapshot);
             assertFalse(Files.exists(snapshot));
             click(room, "form_confirm");
             try (var zip = new ZipFile(snapshot.toFile())) {
                 assertNotNull(zip.getEntry("paper/main.pdf"));
                 assertNull(zip.getEntry("paper/main.tex"));
             }
-            click(room, "verify_zip");
-            reviewZip(room, LocalFilePicker.Kind.OPEN_ZIP, snapshot);
-            click(room, "form_cancel", "rebuild_zip");
+            reviewZip(room, "verify_zip", LocalFilePicker.Kind.OPEN_ZIP, snapshot);
+            click(room, "form_cancel");
             Path rebuilt = root.resolve("脱敏 副本.zip");
-            reviewZip(room, LocalFilePicker.Kind.SAVE_ZIP, rebuilt);
+            reviewZip(room, "rebuild_zip", LocalFilePicker.Kind.SAVE_ZIP, rebuilt);
             click(room, "form_cancel");
             assertFalse(Files.exists(rebuilt));
         }
     }
 
-    private static void reviewZip(ResearchSession room, LocalFilePicker.Kind expected, Path file)
+    private static void reviewZip(ResearchSession room, String action, LocalFilePicker.Kind expected, Path file)
             throws InterruptedException {
         room.fileChooser = (kind, reply) -> {
             assertEquals(expected, kind);
             reply.complete(List.of(file), "");
         };
-        choose(room, "form_choose_file", file);
-        click(room, "form_confirm");
+        assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", action)));
+        click(room, action);
+        assertFalse(room.formOpen());
+        room.tick();
+        if (action.equals("export_zip")) click(room, "choice_1");
+        assertFalse(room.state().toString().contains(file.getFileName().toString()));
         finish(room);
         assertTrue(room.formOpen(), room.message);
         assertFalse(room.state().path("controls").valueStream()
                 .anyMatch(c -> c.path("id").asText().equals("form_choose_file")));
-    }
-
-    private static void choose(ResearchSession room, String id, Path picked) {
-        assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", id)));
-        click(room, id);
-        room.tick();
-        assertTrue(room.formOpen());
-        assertFalse(room.state().toString().contains(picked.getFileName().toString()));
     }
 
     private static void click(ResearchSession room, String... ids) {

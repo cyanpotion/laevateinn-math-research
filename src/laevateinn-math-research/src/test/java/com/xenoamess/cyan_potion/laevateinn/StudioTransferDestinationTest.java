@@ -47,7 +47,7 @@ final class StudioTransferDestinationTest {
 
     @Test void invalidOrReservedLocationsExplainHowToRetryWithoutEchoingTheInput() throws Exception {
         var relative = choose("相对路径");
-        assertTrue(relative.contains("本机绝对路径"), relative);
+        assertTrue(relative.contains("本机父目录"), relative);
         Path reserved = root.resolve("安装目录/target/副本");
         var blocked = choose(reserved.toString());
         assertTrue(blocked.contains("构建输出"), blocked);

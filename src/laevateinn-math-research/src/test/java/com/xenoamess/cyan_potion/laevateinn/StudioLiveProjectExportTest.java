@@ -74,14 +74,12 @@ final class StudioLiveProjectExportTest {
                 call.getRequestBody().readAllBytes();
                 assertTrue(room.automating());
                 for (boolean cancel : List.of(true, false)) {
+                    room.fileChooser = (kind, reply) -> reply.complete(cancel ? List.of() : List.of(target), "");
                     click(room, "project_zip");
-                    assertTrue(room.formOpen(), room.message);
-                    room.chatText(target.toString());
-                    click(room, "form_confirm");
-                    assertTrue(room.formOpen(), room.message);
-                    assertFalse(export.busy());
+                    assertFalse(room.formOpen());
+                    room.tick();
+                    assertFalse(room.formOpen());
                     assertFalse(Files.exists(target));
-                    click(room, cancel ? "form_cancel" : "form_confirm");
                     assertEquals(!cancel, export.busy());
                 }
                 assertTrue(room.progress.isEmpty());

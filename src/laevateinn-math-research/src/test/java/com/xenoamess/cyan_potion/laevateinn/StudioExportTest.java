@@ -4,6 +4,8 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
+import com.xenoamess.cyan_potion.laevateinn.window.LocalFilePicker;
+import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,9 +15,12 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipFile;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -66,6 +71,57 @@ final class StudioExportTest {
 
     @AfterEach void close() {
         session.close();
+    }
+
+    private void click(String id) {
+        var button = session.state().path("controls").valueStream()
+                .filter(c -> id.equals(c.path("id").asText())).findFirst().orElseThrow(() -> new AssertionError(id));
+        assertTrue(button.path("nativeOnly").asBoolean());
+        var point = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
+        assertTrue(session.input("ui_click", point).path("ok").asBoolean(), id);
+    }
+
+    @Test void desktopPicksTheFileFirstAndOnlyOffersMaterialsWhenThereIsAChoice() throws IOException {
+        session.nativeEditor();
+        session.screen = ResearchSession.Screen.PAPER_TOOLS;
+        var choices = new ArrayDeque<PdfFilePicker.FilesReply>();
+        session.fileChooser = (kind, reply) -> {
+            assertEquals(LocalFilePicker.Kind.SAVE_ZIP, kind);
+            assertFalse(session.form.showing() || session.picker.showing());
+            choices.add(reply);
+        };
+        click("export_zip");
+        choices.remove().complete(List.of(), "");
+        session.tick();
+        assertFalse(session.form.showing() || session.picker.showing());
+
+        Path target = output.resolve("selected.zip");
+        click("export_zip");
+        choices.remove().complete(List.of(target), "");
+        session.tick();
+        assertTrue(session.picker.showing());
+        assertFalse(session.form.showing());
+        session.picker.key("ESCAPE");
+        assertFalse(session.form.showing() || Files.exists(target));
+
+        click("export_zip");
+        choices.remove().complete(List.of(target), "");
+        session.tick();
+        click("choice_2");
+        assertFalse(Files.exists(target));
+        click("form_confirm");
+        assertEquals(ReproductionBundle.preview(session.notebook.store(), "a", 1, Set.of(Material.SOURCE)).receipt(),
+                ReproductionBundle.verify(target));
+
+        session.kind = Notebook.Kind.IMPORTED;
+        Path pdf = output.resolve("imported.zip");
+        click("export_zip");
+        choices.remove().complete(List.of(pdf), "");
+        session.tick();
+        assertFalse(session.picker.showing() || Files.exists(pdf));
+        click("form_confirm");
+        assertEquals(ReproductionBundle.preview(session.notebook.store(), "a", 1, Set.of(Material.PDF)).receipt(),
+                ReproductionBundle.verify(pdf));
     }
 
     @Test void exactOlderEditionAndDisclosureAreShownBeforeWriting() throws IOException {

@@ -10,8 +10,6 @@ import java.nio.file.Path;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.lwjgl.glfw.GLFW.GLFW_KEY_END;
-import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 
 @Timeout(60)
 final class StudioTransferPickerTest {
@@ -49,15 +47,14 @@ final class StudioTransferPickerTest {
         assertEquals("原文", Files.readString(file));
     }
 
-    @Test void aCollisionAfterPreviewAllowsRepickingEditingAndCancellingTheSwitch() throws Exception {
+    @Test void aCollisionAfterPreviewAllowsRepickingAndCancellingTheSwitch() throws Exception {
         Path parent = Files.createDirectory(root.resolve("本地 备份"));
         Files.createDirectory(parent.resolve("论文库副本"));
         Path occupied = parent.resolve("论文库副本 2");
-        Path edited = parent.resolve("论文库副本 3 自定名称");
+        Path next = parent.resolve("论文库副本 3");
         Path profile = root.resolve("profile");
         try (var room = new ResearchSession(root.resolve("game"), profile, true)) {
             room.nativeEditor();
-            room.directoryChooser = reply -> reply.accept(parent);
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
             room.execute("add_topic", JSON.createObjectNode().put("title", "Paths").put("question", "Count the edges"));
             room.execute("press", JSON.createObjectNode().put("id", "start"));
@@ -66,10 +63,14 @@ final class StudioTransferPickerTest {
             Path paper = room.paper.directory().getFileName();
             room.execute("press", JSON.createObjectNode().put("id", "settings"));
 
+            room.directoryChooser = reply -> reply.accept(null);
             click(room, "copy_collection");
-            click(room, "form_choose_directory");
+            assertFalse(room.formOpen());
+            assertTrue(Files.notExists(occupied));
+
+            room.directoryChooser = reply -> reply.accept(parent);
+            click(room, "copy_collection");
             assertFalse(room.state().toString().contains(parent.getFileName().toString()));
-            click(room, "form_confirm");
             assertTrue(room.form.showing(), room.message);
             assertTrue(Files.notExists(occupied));
             Files.writeString(occupied, "另一程序的文件");
@@ -79,21 +80,38 @@ final class StudioTransferPickerTest {
             assertEquals(source, room.collection);
 
             click(room, "copy_collection");
-            click(room, "form_choose_directory");
-            room.form.key(GLFW_KEY_END, GLFW_MOD_CONTROL);
-            room.form.type(" 自定名称");
-            room.directoryChooser = reply -> reply.accept(null);
-            click(room, "form_choose_directory");
-            click(room, "form_confirm");
             assertTrue(room.form.showing(), room.message);
-            assertTrue(Files.notExists(edited));
+            assertTrue(Files.notExists(next));
             click(room, "form_confirm");
-            assertTrue(Files.isDirectory(edited.resolve(paper).resolve(".git")), room.message);
-            assertTrue(Files.notExists(parent.resolve("论文库副本 3")));
+            assertTrue(Files.isDirectory(next.resolve(paper).resolve(".git")), room.message);
+            assertEquals("另一程序的文件", Files.readString(occupied));
             click(room, "form_cancel");
             assertEquals(source, room.collection);
             assertTrue(Files.isDirectory(source.resolve(paper).resolve(".git")));
             assertTrue(Files.notExists(profile.resolve("collection.txt")));
+        }
+    }
+
+    @Test void switchingOpensTheSelectedCollectionWithoutAPathForm() throws Exception {
+        Path destination = Files.createDirectory(root.resolve("另一个论文库 Læ"));
+        Path profile = root.resolve("profile");
+        try (var room = new ResearchSession(root.resolve("game"), profile, true)) {
+            room.nativeEditor();
+            room.execute("press", JSON.createObjectNode().put("id", "settings"));
+            Path source = room.collection;
+            room.directoryChooser = reply -> reply.accept(null);
+            click(room, "collection");
+            assertFalse(room.formOpen());
+            assertEquals(source, room.collection);
+            assertTrue(Files.notExists(profile.resolve("collection.txt")));
+
+            room.directoryChooser = reply -> reply.accept(destination);
+            click(room, "collection");
+            assertFalse(room.formOpen());
+            assertEquals(destination, room.collection, room.message);
+        }
+        try (var reopened = new ResearchSession(root.resolve("game"), profile, false)) {
+            assertEquals(destination, reopened.collection);
         }
     }
 

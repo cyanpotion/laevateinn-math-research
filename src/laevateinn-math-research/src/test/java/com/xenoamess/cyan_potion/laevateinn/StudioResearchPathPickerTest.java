@@ -119,17 +119,24 @@ final class StudioResearchPathPickerTest {
                 recorded.delivery().attachmentSha256());
     }
 
-    @Test void publicDataSelectionAppendsToManualPathsBeforeThePreview() throws Exception {
-        Path manual = Files.writeString(home.resolve("manual.csv"), "1");
+    @Test void optionalPublicDataCanBeSkippedOrSelectedDirectlyWithoutAPathEditor() throws Exception {
         Path a = Files.writeString(home.resolve("data files.csv"), "2");
         Path b = Files.writeString(home.resolve("目录.csv"), "3");
         var previews = new ArrayList<List<Path>>();
         StudioZenodo.editDataFiles(room, () -> true, previews::add);
-        replaceText(manual.toString());
-        chooseFiles(a, b);
-        assertTrue(previews.isEmpty());
-        click("form_confirm");
-        assertEquals(List.of(List.of(manual, a, b)), previews);
+        room.picker.press("choice_0");
+        assertEquals(List.of(List.of()), previews);
+        for (var selected : List.of(List.<Path>of(), List.of(a, b))) {
+            room.fileChooser = (kind, reply) -> {
+                assertEquals(LocalFilePicker.Kind.ATTACHMENTS, kind);
+                reply.complete(selected, "");
+            };
+            StudioZenodo.editDataFiles(room, () -> true, previews::add);
+            room.picker.press("choice_1");
+            room.tick();
+            assertFalse(room.formOpen());
+        }
+        assertEquals(List.of(List.of(), List.of(a, b)), previews);
     }
 
     @Test void sourcePickerCompletesOnlyThePdfFieldOfTheCurrentRecord() throws Exception {

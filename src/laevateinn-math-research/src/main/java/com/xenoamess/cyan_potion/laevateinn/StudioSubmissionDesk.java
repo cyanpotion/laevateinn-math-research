@@ -70,11 +70,11 @@ final class StudioSubmissionDesk implements AutoCloseable {
             }
             case "submit_copy" -> {
                 if (thread.uncertain()) return;
-                s.editPdfPath("选择投稿副本  ·  本机 PDF，仅用于本版投稿，不会改动书架原稿或上传", value -> {
+                s.editPath("选择投稿副本", "", StudioPathPicker.Kind.OPEN_PDF, value -> {
                     if (value == null || !active()) return;
                     Path pdf = Path.of(value.strip().replaceAll("^\"|\"$", ""));
                     if (!pdf.isAbsolute()) {
-                        s.message = "请选择本机 PDF 或填写完整路径。";
+                        s.message = "请选择本机 PDF 文件。";
                         return;
                     }
                     updateCopy(pdf);

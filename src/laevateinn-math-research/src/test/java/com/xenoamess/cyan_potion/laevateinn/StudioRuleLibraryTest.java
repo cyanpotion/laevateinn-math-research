@@ -160,6 +160,22 @@ final class StudioRuleLibraryTest {
         assertEquals("SETTINGS", room.state().path("screen").asText());
     }
 
+    @Test void cancellingTheDirectoryChooserKeepsExistingApprovals() throws Exception {
+        open(true);
+        var source = choose("PrivateAlpha", FIRST);
+        var proposed = preview(FIRST);
+        submit(proposed, proposed.text + "\n核准");
+        room.nativeEditor();
+        room.directoryChooser = reply -> reply.accept(null);
+        assertTrue(room.input("ui_click", desktopButton("rule_choose")).path("ok").asBoolean());
+        room.tick();
+        finish();
+        assertFalse(room.formOpen());
+        assertEquals(source, selection.status().root());
+        assertEquals(Map.of(FILE, "2"), selection.status().approvals());
+        assertPrivate();
+    }
+
     @Test void approvalRevokeAndReturnToBundledTakeEffectInTheAlreadyOpenRoom() throws Exception {
         open(true);
         var source = choose("PrivateAlpha", FIRST);

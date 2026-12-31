@@ -26,7 +26,7 @@ public final class LocalFilePicker {
     public enum Kind { OPEN_ZIP, SAVE_ZIP, ATTACHMENTS }
 
     private static final AtomicBoolean OPEN = new AtomicBoolean();
-    private static final Selection UNAVAILABLE = warning("无法打开文件选择器，请填写本机文件的绝对路径。");
+    private static final Selection UNAVAILABLE = warning("无法打开系统文件选择器，请重试。");
     private static final Selection INVALID = warning("请选择有效的本机文件。");
 
     private LocalFilePicker() {}

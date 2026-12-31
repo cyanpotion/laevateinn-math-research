@@ -111,12 +111,12 @@ public final class PdfFilePicker {
     }
 
     private record Selection(List<Path> paths, String warning) {}
-    private static final Selection UNAVAILABLE = new Selection(List.of(), "无法使用文件选择器，请填写 PDF 的绝对路径。");
+    private static final Selection UNAVAILABLE = new Selection(List.of(), "无法打开系统文件选择器，请重试。");
 
     static void choose(Reply callback, Supplier<Dialog> dialogs) {
         chooseFiles((paths, warning) -> {
             if (paths.size() > 1 || !paths.isEmpty() && !warning.isEmpty()) {
-                callback.complete(null, "请选择一个 PDF 文件，或填写 PDF 的绝对路径。");
+                callback.complete(null, "请选择一个 PDF 文件。");
             } else {
                 callback.complete(paths.isEmpty() ? null : paths.getFirst(), warning);
             }

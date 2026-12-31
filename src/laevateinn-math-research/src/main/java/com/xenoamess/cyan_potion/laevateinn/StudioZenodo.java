@@ -136,22 +136,23 @@ final class StudioZenodo {
     }
 
     static void editDataFiles(ResearchSession s, BooleanSupplier visible, Consumer<List<Path>> confirm) {
-        String hint = "# 将公开归档主稿、源码和同版可核对的证明材料。下一页逐项核对。\n"
-                + "# 可多选公开数据文件，或每行填一个文件的绝对路径。没有数据可直接确认。\n"
-                + "# 请勿填写账号、令牌、工作区或私人资料。确认发布前不会上传。\n";
-        s.editPath("发布预印本  ·  添加公开数据", hint, StudioPathPicker.Kind.DATA_FILES, value -> {
-            if (value == null || !visible.getAsBoolean()) return;
-            List<Path> files;
-            try {
-                files = value.lines().map(String::strip).filter(line -> !line.isEmpty() && !line.startsWith("#"))
-                        .map(Path::of).toList();
-                if (files.stream().anyMatch(path -> !path.isAbsolute())) throw new IllegalArgumentException();
-            } catch (IllegalArgumentException invalid) {
-                s.message = "每行填写一个完整的本机文件路径，或留空。";
-                return;
-            }
-            confirm.accept(files);
-        });
+        s.picker.open("预印本附件", List.of("只用本版归档材料", "添加公开数据文件…"), 0,
+                458, 286, 388, 44, index -> {
+                    if (!visible.getAsBoolean()) return;
+                    if (index == 0) {
+                        confirm.accept(List.of());
+                        return;
+                    }
+                    s.editPath("添加公开数据", "", StudioPathPicker.Kind.DATA_FILES, value -> {
+                        if (value == null || !visible.getAsBoolean()) return;
+                        var files = value.lines().map(Path::of).toList();
+                        if (files.isEmpty() || files.stream().anyMatch(path -> !path.isAbsolute())) {
+                            s.message = "请选择本机数据文件。";
+                            return;
+                        }
+                        confirm.accept(files);
+                    });
+                });
     }
 
     private static void request(ResearchSession s, Selection selection, Conversation previous, List<Path> data,

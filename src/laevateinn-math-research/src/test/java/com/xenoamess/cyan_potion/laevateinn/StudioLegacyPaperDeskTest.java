@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle;
+import com.xenoamess.cyan_potion.laevateinn.window.LocalFilePicker;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -91,9 +92,13 @@ final class StudioLegacyPaperDeskTest {
                     assertThrows(StudioConsent.Unavailable.class, () -> room.paperMode(id)).getMessage());
             click(room, "paper_tools");
             var snapshot = home.resolve("local.zip");
+            room.fileChooser = (kind, reply) -> {
+                assertEquals(LocalFilePicker.Kind.SAVE_ZIP, kind);
+                reply.complete(List.of(snapshot), "");
+            };
             click(room, "export_zip");
-            room.chatText(snapshot.toString());
-            click(room, "form_confirm");
+            room.tick();
+            click(room, "choice_0");
             click(room, "form_confirm");
             var manifest = ReproductionBundle.verify(snapshot).manifest();
             assertEquals(id, manifest.paperId());

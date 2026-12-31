@@ -124,7 +124,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     Consumer<PdfFilePicker.Reply> directoryChooser = DirectoryPicker::choose;
     BiConsumer<LocalFilePicker.Kind, PdfFilePicker.FilesReply> fileChooser = LocalFilePicker::choose;
     Consumer<PdfFilePicker.Reply> pdfChooser = PdfFilePicker::choose;
-    Object pdfImportVisit;
+    Object pdfImportVisit, pathVisit;
     Consumer<PdfFilePicker.FilesReply> pdfImportChooser = PdfFilePicker::chooseFiles;
     final StudioChoiceMenu picker = new StudioChoiceMenu();
     private int secretScope;
@@ -921,6 +921,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void navigate(Screen next) throws IOException {
         if (next != Screen.LIBRARY) pdfImportVisit = null;
+        pathVisit = null;
         poolDrag = null;
         conversation.bookmark(this);
         conversation.blur();
@@ -2478,39 +2479,24 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     // The project includes all editions. A new edition may arrive while choosing a ZIP.
-    void editProject(String title, String initial, StudioPathPicker.Kind kind, Edit edit) {
-        pickPath(title, initial, kind, checkedInput(edit, true));
+    void chooseProject(Edit edit) {
+        pickPath("导出论文工程", "", StudioPathPicker.Kind.PROJECT_ZIP, checkedInput(edit, true));
     }
 
     private void pickPath(String title, String initial, StudioPathPicker.Kind kind, Consumer<String> answer) {
-        if (form.showing()) return;
-        editor.request(title, initial, answer);
-        if (kind == null || editor != approval || !form.showing()) return;
-        form.pathPicker(kind, picked -> {
-            PdfFilePicker.FilesReply reply = (paths, warning) ->
-                    accountUpdate(() -> picked.complete(paths, warning));
-            PdfFilePicker.Reply single = (path, warning) ->
-                    reply.complete(path == null ? List.of() : List.of(path), warning);
-            switch (kind) {
-                case DIRECTORY, COPY_DIRECTORY, PACKAGE_DIRECTORY -> directoryChooser.accept(single);
-                case SOURCE_PDF -> pdfChooser.accept(single);
-                case OPEN_ZIP -> fileChooser.accept(LocalFilePicker.Kind.OPEN_ZIP, reply);
-                case SAVE_ZIP, SNAPSHOT_ZIP -> fileChooser.accept(LocalFilePicker.Kind.SAVE_ZIP, reply);
-                case DATA_FILES, SUBMISSION_ATTACHMENTS -> fileChooser.accept(LocalFilePicker.Kind.ATTACHMENTS, reply);
-            }
-        });
+        if (formOpen() || pathVisit != null || pdfImportVisit != null) return;
+        if (editor != approval) {
+            editor.request(title, initial, answer);
+        } else if (kind.embedded()) {
+            editor.request(title, initial, answer);
+            form.pathPicker(kind, picked -> StudioPathPicker.open(this, kind, picked));
+        } else {
+            StudioPathPicker.choose(this, kind, answer);
+        }
     }
 
     void editKnowledge(Edit edit) {
         knowledge.filters.open(papers, picker, checkedInput(edit));
-    }
-
-    void editPdfPath(String title, Edit edit) {
-        edit(title, "", edit);
-        if (editor == approval && form.showing()) {
-            form.pdfPicker(picked -> pdfChooser.accept((path, warning) ->
-                    accountUpdate(() -> picked.complete(path, warning))));
-        }
     }
 
     private Consumer<String> checkedInput(Edit edit) {
@@ -2834,7 +2820,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "calendar_edit" -> StudioCalendarPage.open(this, true);
             case "excerpt" -> prepareExcerpt();
             case "project_zip" -> StudioProjectExport.request(this, home, profile);
-            case "export_zip" -> StudioExport.request(this);
+            case "export_zip" -> StudioExport.request(this, canvas.find(id));
             case "rebuild_zip" -> StudioExport.rebuild(this, home);
             case "verify_zip" -> StudioExport.verify(this, home);
             case "tools_scan" -> inspect(id);
@@ -2878,7 +2864,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "import" -> StudioPdfImport.choose(this, this::applyShelf, imported -> open(imported, 0, 0));
             case "import_legacy" -> {
-                if (researchInProgress() || pdfImportVisit != null) {
+                if (researchInProgress() || pdfImportVisit != null || pathVisit != null) {
                     message = "请先完成当前任务，再导入旧稿。";
                     return;
                 }
@@ -2896,7 +2882,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 StudioProofSettings.open(this, profile);
             }
             case "copy_collection" -> StudioTransfer.request(this, home, profile);
-            case "collection" -> editDirectory("切换论文目录 · 输入现有论文库的绝对路径。仅切换，不搬移文件。\n" + StudioTransfer.SWITCH_NOTE,
+            case "collection" -> editDirectory("切换论文目录 · 选择现有论文库。仅切换，不搬移文件。\n" + StudioTransfer.SWITCH_NOTE,
                     collection.toString(), false, value -> beginCollectionSwitch(Path.of(value.strip()), null));
             case "identity" -> {
                 var identity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(profile);
@@ -3977,7 +3963,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     @Override public void close() {
         projectExport.close();
-        pdfImportVisit = null;
+        pdfImportVisit = pathVisit = null;
         leanRefresh.close();
         closeSubmission();
         leaveReading();

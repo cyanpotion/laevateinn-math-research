@@ -20,7 +20,7 @@ import static org.lwjgl.util.nfd.NativeFileDialog.*;
 public final class DirectoryPicker {
     private static final AtomicBoolean OPEN = new AtomicBoolean();
     private static final Selection INVALID = new Selection(null, "请选择已存在的本机目录。");
-    private static final String UNAVAILABLE = "无法打开目录选择器，请填写本机目录的绝对路径。";
+    private static final String UNAVAILABLE = "无法打开系统目录选择器，请重试。";
 
     private DirectoryPicker() {}
 

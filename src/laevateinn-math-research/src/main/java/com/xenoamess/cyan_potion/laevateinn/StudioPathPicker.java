@@ -1,32 +1,86 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.window.LocalFilePicker;
+import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
+
 import java.io.IOException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
-/** Fill an editable draft only. The original action still validates and confirms the final contents. */
+/** File-only actions go straight to the OS. Record editors may also have a file field. */
 final class StudioPathPicker {
     enum Kind {
-        DIRECTORY, COPY_DIRECTORY, PACKAGE_DIRECTORY, OPEN_ZIP, SAVE_ZIP, SNAPSHOT_ZIP,
-        DATA_FILES, SUBMISSION_ATTACHMENTS, SOURCE_PDF
+        DIRECTORY, COPY_DIRECTORY, PACKAGE_DIRECTORY, OPEN_ZIP, SAVE_ZIP, PROJECT_ZIP, SNAPSHOT_ZIP,
+        DATA_FILES, SUBMISSION_ATTACHMENTS, SOURCE_PDF, OPEN_PDF;
+
+        boolean embedded() {
+            return this == PACKAGE_DIRECTORY || this == SUBMISSION_ATTACHMENTS || this == SOURCE_PDF;
+        }
     }
 
     private StudioPathPicker() {}
+
+    static void open(ResearchSession room, Kind kind, PdfFilePicker.FilesReply callback) {
+        PdfFilePicker.FilesReply reply = (paths, warning) -> room.accountUpdate(() -> callback.complete(paths, warning));
+        PdfFilePicker.Reply single = (path, warning) ->
+                reply.complete(path == null ? List.of() : List.of(path), warning);
+        switch (kind) {
+            case DIRECTORY, COPY_DIRECTORY, PACKAGE_DIRECTORY -> room.directoryChooser.accept(single);
+            case SOURCE_PDF, OPEN_PDF -> room.pdfChooser.accept(single);
+            case OPEN_ZIP -> room.fileChooser.accept(LocalFilePicker.Kind.OPEN_ZIP, reply);
+            case SAVE_ZIP, PROJECT_ZIP, SNAPSHOT_ZIP -> room.fileChooser.accept(LocalFilePicker.Kind.SAVE_ZIP, reply);
+            case DATA_FILES, SUBMISSION_ATTACHMENTS -> room.fileChooser.accept(LocalFilePicker.Kind.ATTACHMENTS, reply);
+        }
+    }
+
+    static void choose(ResearchSession room, Kind kind, Consumer<String> answer) {
+        var visit = new Object();
+        room.pathVisit = visit;
+        try {
+            open(room, kind, (paths, warning) -> {
+                if (room.pathVisit != visit) return;
+                room.pathVisit = null;
+                if (room.quitting() || room.formOpen() || room.picker.showing() || room.approval.showing()
+                        || room.handoff.showing() || room.drawVisible() || !room.progress.isEmpty()) return;
+                if (paths == null || warning != null && !warning.isBlank()) {
+                    notice(room, kind, kind == Kind.PROJECT_ZIP || kind == Kind.SAVE_ZIP || kind == Kind.SNAPSHOT_ZIP
+                            ? "未能保存，请在系统窗口选择新的 ZIP 文件名，已有文件不会被覆盖。"
+                            : "未完成选择，请检查系统窗口和所选位置后重试。");
+                    return;
+                }
+                if (paths.isEmpty()) return;
+                try {
+                    answer.accept(fill(kind, "", paths));
+                } catch (IOException | RuntimeException invalid) {
+                    notice(room, kind, "所选文件或目录不可用，请重新选择本机路径。");
+                }
+            });
+        } catch (RuntimeException | LinkageError | java.awt.AWTError unavailable) {
+            room.pathVisit = null;
+            notice(room, kind, "无法打开系统选择器，请检查桌面环境后重试。");
+        }
+    }
+
+    private static void notice(ResearchSession room, Kind kind, String message) {
+        if (kind == Kind.PROJECT_ZIP) StudioProjectExport.notice(room, message);
+        else room.message = message;
+    }
 
     static String label(Kind kind) {
         return switch (kind) {
             case DIRECTORY -> "选择目录";
             case COPY_DIRECTORY, PACKAGE_DIRECTORY -> "选择父目录";
             case OPEN_ZIP -> "选择ZIP";
-            case SAVE_ZIP, SNAPSHOT_ZIP -> "保存ZIP";
+            case SAVE_ZIP, PROJECT_ZIP, SNAPSHOT_ZIP -> "保存ZIP";
             case DATA_FILES -> "添加数据";
             case SUBMISSION_ATTACHMENTS -> "选择附件";
-            case SOURCE_PDF -> "选择PDF";
+            case SOURCE_PDF, OPEN_PDF -> "选择PDF";
         };
     }
 
@@ -50,7 +104,7 @@ final class StudioPathPicker {
             }
             case COPY_DIRECTORY -> StudioTransfer.suggest(first).toString();
             case PACKAGE_DIRECTORY -> field(before, "新目录", StudioTransfer.suggest(first, "投稿包").toString());
-            case OPEN_ZIP, SAVE_ZIP -> first.toString();
+            case OPEN_ZIP, SAVE_ZIP, PROJECT_ZIP, OPEN_PDF -> first.toString();
             case SNAPSHOT_ZIP -> first + before.substring(before.lines().findFirst().orElse("").length());
             case DATA_FILES -> {
                 String separator = before.contains("\r\n") ? "\r\n" : before.contains("\r") ? "\r" : "\n";

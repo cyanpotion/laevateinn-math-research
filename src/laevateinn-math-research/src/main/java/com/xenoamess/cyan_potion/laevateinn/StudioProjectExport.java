@@ -16,7 +16,7 @@ import java.util.function.BooleanSupplier;
 final class StudioProjectExport implements AutoCloseable {
     private static final String WAITING = "已安排导出，等待本轮保存。可以切换页面。";
     private static final String WRITING = "正在写入并逐项核对论文工程 ZIP…";
-    private static final String SAVED = "论文工程已导出。解压后从 private/handoff/README.md 开始。";
+    private static final String SAVED = "论文工程已导出，含私人对话。解压后从 private/handoff/README.md 开始。";
     private static final String FAILED = "未导出。请核对本篇工作记录、Git 历史和 ZIP 保存位置后重试。";
     private record Pending(Path target, Thread worker) {}
 
@@ -56,39 +56,33 @@ final class StudioProjectExport implements AutoCloseable {
                 : s.paper == paper && !s.automating());
         if (!ready(s, current)) return;
         notice(s, "");
-        s.editProject("导出论文工程 · 选择新的 ZIP 保存位置", "", StudioPathPicker.Kind.SAVE_ZIP, value -> {
+        s.chooseProject(value -> {
             if (value == null || value.isBlank() || !ready(s, current)) return;
-            Path target;
-            Object folder;
-            Object source;
+            Plan plan;
             try {
-                target = StudioExport.destination(value, paper.directory().getParent());
-                if (target.startsWith(profile.toAbsolutePath().normalize())
-                        || target.startsWith(home.toAbsolutePath().normalize().resolve("research-workspaces")))
-                    throw new IOException();
-                folder = StudioExport.directoryKey(target);
-                source = RecoveryFiles.fileKey(paper.directory());
-                ReproductionBundle.checkArchiveName(target);
+                plan = Plan.select(paper, value, home, profile);
             } catch (IOException | InvalidPathException invalid) {
                 notice(s, "请选择论文库与游戏档案以外的新 ZIP 文件，不会覆盖已有文件。");
                 return;
             }
-            var plan = new Plan(paper, source, target, folder);
-            if (live) {
-                review(s, current, PaperProject.liveSummary(paper, target), () -> exports.schedule(s, plan, profile));
-            } else {
-                local(s, "正在整理稿件、对话和 Git 历史…", () -> {
-                    var project = PaperProject.preview(book, home, profile, paper);
-                    return () -> review(s, current, project.summary(target), () -> local(s, WRITING, () -> {
-                        plan.write(project);
-                        return () -> notice(s, SAVED, target);
-                    }));
-                });
-            }
+            if (live) exports.schedule(s, plan, profile);
+            else local(s, WRITING, () -> {
+                plan.write(PaperProject.preview(book, home, profile, paper));
+                return () -> notice(s, SAVED, plan.target);
+            });
         });
     }
 
-    private record Plan(Paper paper, Object source, Path target, Object folder) {
+    record Plan(Paper paper, Object source, Path target, Object folder) {
+        static Plan select(Paper paper, String value, Path home, Path profile) throws IOException {
+            Path target = StudioExport.destination(value, paper.directory().getParent());
+            if (target.startsWith(profile.toAbsolutePath().normalize())
+                    || target.startsWith(home.toAbsolutePath().normalize().resolve("research-workspaces")))
+                throw new IOException();
+            ReproductionBundle.checkArchiveName(target);
+            return new Plan(paper, RecoveryFiles.fileKey(paper.directory()), target, StudioExport.directoryKey(target));
+        }
+
         void check() throws IOException {
             if (!folder.equals(StudioExport.directoryKey(target))
                     || !source.equals(RecoveryFiles.fileKey(paper.directory()))) throw new IOException();
@@ -98,16 +92,6 @@ final class StudioProjectExport implements AutoCloseable {
             check();
             project.export(target);
         }
-    }
-
-    private static void review(ResearchSession s, BooleanSupplier current, String summary, Runnable submit) {
-        if (!ready(s, current)) return;
-        s.projectExport.dismiss();
-        s.editProject("导出私人论文工程 · 请核对内容和位置", summary, null, answer -> {
-            if (!ready(s, current)) return;
-            if (!summary.equals(answer)) notice(s, "确认内容已更改，未导出。请重新选择保存位置。");
-            else submit.run();
-        });
     }
 
     private void schedule(ResearchSession s, Plan plan, Path profile) {
@@ -168,7 +152,7 @@ final class StudioProjectExport implements AutoCloseable {
         });
     }
 
-    private static void notice(ResearchSession s, String message) {
+    static void notice(ResearchSession s, String message) {
         notice(s, message, null);
     }
 

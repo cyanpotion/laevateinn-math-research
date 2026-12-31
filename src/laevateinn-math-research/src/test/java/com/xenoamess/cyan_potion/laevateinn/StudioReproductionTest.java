@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.reproduce.LocalReproduction;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.window.LocalFilePicker;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -72,10 +74,13 @@ class StudioReproductionTest {
     }
 
     private static void reviewArchive(ResearchSession room, Path archive) throws InterruptedException {
+        room.fileChooser = (kind, reply) -> {
+            assertEquals(LocalFilePicker.Kind.OPEN_ZIP, kind);
+            assertFalse(room.form.showing());
+            reply.complete(List.of(archive), "");
+        };
         click(room, "verify_zip");
-        assertTrue(room.formOpen());
-        room.chatText(archive.toString());
-        click(room, "form_confirm");
+        room.tick();
         awaitIdle(room);
         assertTrue(room.formOpen(), room.report);
         assertFalse(room.state().toString().contains(archive.getFileName().toString()));

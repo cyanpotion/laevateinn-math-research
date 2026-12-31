@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
+import com.xenoamess.cyan_potion.laevateinn.window.LocalFilePicker;
+import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoVersionTest.Sandbox;
 import org.junit.jupiter.api.Test;
@@ -12,7 +14,9 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen.*;
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.*;
@@ -115,22 +119,60 @@ class StudioPreprintEntryTest {
 
     @Test void nativeDraftPreviewCanBeCancelledOrExportedWithoutAnAccountOrAnyPublication() throws Exception {
         try (var s = room()) {
+            var choices = new ArrayDeque<PdfFilePicker.FilesReply>();
+            s.fileChooser = (kind, reply) -> {
+                assertEquals(LocalFilePicker.Kind.SAVE_ZIP, kind);
+                assertFalse(s.form.showing());
+                choices.add(reply);
+            };
             click(s, "preprint_open");
             click(s, "preprint_export");
             assertTrue(s.form.showing(), s.message);
             click(s, "form_cancel");
             assertFalse(s.form.showing());
+            assertTrue(choices.isEmpty());
+            click(s, "preprint_export");
+            s.chatText("edited");
+            click(s, "form_confirm");
+            assertTrue(choices.isEmpty());
+            assertTrue(s.message.contains("未导出"), s.message);
             Path target = home.resolve("draft.zip");
             click(s, "preprint_export");
-            s.chatKey(GLFW_KEY_HOME, GLFW_MOD_CONTROL);
-            s.chatText(target.toString());
             click(s, "form_confirm");
+            choices.remove().complete(List.of(), "");
+            settle(s);
+            assertFalse(s.form.showing());
+            assertTrue(s.message.contains("尚未导出"), s.message);
+            assertFalse(Files.exists(target));
+            click(s, "preprint_export");
+            click(s, "form_confirm");
+            choices.remove().complete(List.of(target), "");
+            s.tick();
+            settle(s);
             assertTrue(Files.isRegularFile(target), s.message);
             assertTrue(s.message.contains("未上传或发布"), s.message);
             assertFalse(s.zenodoCredentials.showing());
             assertFalse(Files.exists(s.profile.resolve("publications")));
             assertFalse(Files.exists(s.profile.resolve("preprint-drafts")));
             assertFalse(s.state().toString().contains(target.toString()));
+        }
+    }
+
+    @Test void customDraftEditorKeepsTheOriginalPreviewAndPathContract() throws Exception {
+        try (var s = room()) {
+            click(s, "preprint_open");
+            var target = home.resolve("custom.zip");
+            var prompts = new ArrayDeque<Consumer<String>>();
+            s.editor = (title, details, accept) -> {
+                assertTrue(details.startsWith("\n"));
+                assertTrue(details.contains("main.pdf  SHA-256"));
+                prompts.add(path -> accept.accept(path + details));
+            };
+            s.fileChooser = (kind, reply) -> fail("Custom editor supplies the path");
+            click(s, "preprint_export");
+            prompts.remove().accept(target.toString());
+            settle(s);
+            assertTrue(Files.isRegularFile(target), s.message);
         }
     }
 

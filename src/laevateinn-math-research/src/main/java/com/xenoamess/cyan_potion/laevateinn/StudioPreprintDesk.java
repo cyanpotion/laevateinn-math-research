@@ -82,29 +82,49 @@ final class StudioPreprintDesk {
             }
             return () -> {
                 if (!active() || s.notebook != book) return;
-                String details = "\n" + draft.review();
-                s.editPath("仅供本机核对 · 首行选新 ZIP 路径。含原 PDF、预检表及所列附件，可能保留署名，取消只预览。",
-                        details, StudioPathPicker.Kind.SNAPSHOT_ZIP, input -> {
-                            if (!active() || s.notebook != book || input == null) return;
-                            Path target;
-                            try {
-                                int split = input.indexOf('\n');
-                                if (split < 1 || !details.equals(input.substring(split))) throw new IOException();
-                                target = StudioExport.destination(input.substring(0, split), book.collection());
-                            } catch (IOException | InvalidPathException invalid) {
-                                s.message = "未导出。请保留预览原文，在首行指定论文库和档案外的新 ZIP 绝对路径。";
-                                return;
-                            }
-                            s.async("正在核对本版文件并导出本机草稿…", () -> {
-                                try {
-                                    draft.export(target);
-                                    return () -> s.message = "已导出第 " + edition + " 版预印本草稿。仅存本机，未上传或发布。";
-                                } catch (IOException | IllegalArgumentException invalid) {
-                                    return () -> s.message = "未导出。请核对新文件名和目录权限，重新预览最新稿件与附件。";
-                                }
-                            });
-                        });
+                String disclosure = "含原 PDF、预检表及所列附件，可能保留署名。取消只预览。";
+                if (s.editor == s.approval) {
+                    s.message = "第 " + edition + " 版预印本草稿仅在本机预览，本次尚未导出。";
+                    s.edit("仅供本机核对 · " + disclosure + "确认后选择 ZIP 保存位置。", draft.review(), input -> {
+                        if (!active() || s.notebook != book || input == null) return;
+                        if (!draft.review().equals(input)) {
+                            s.message = "预览内容已改动，未导出。请重新核对并保持预览原样。";
+                            return;
+                        }
+                        s.editPath("导出本机草稿", "", StudioPathPicker.Kind.SAVE_ZIP, path -> export(draft, path));
+                    });
+                } else {
+                    String details = "\n" + draft.review();
+                    s.edit("仅供本机核对 · 首行填新 ZIP 路径。" + disclosure, details, input -> {
+                        if (!active() || s.notebook != book || input == null) return;
+                        int split = input.indexOf('\n');
+                        if (split < 1 || !details.equals(input.substring(split))) {
+                            s.message = "未导出。请保留预览原文，在首行指定论文库和档案外的新 ZIP 绝对路径。";
+                            return;
+                        }
+                        export(draft, input.substring(0, split));
+                    });
+                }
             };
+        });
+    }
+
+    private void export(LocalPreprint draft, String path) {
+        if (!active() || path == null || path.isBlank()) return;
+        Path target;
+        try {
+            target = StudioExport.destination(path, s.notebook.collection());
+        } catch (InvalidPathException invalid) {
+            s.message = "未导出。请在论文库和玩家档案外选择新 ZIP 文件。";
+            return;
+        }
+        s.async("正在核对本版文件并导出本机草稿…", () -> {
+            try {
+                draft.export(target);
+                return () -> s.message = "已导出第 " + edition + " 版预印本草稿。仅存本机，未上传或发布。";
+            } catch (IOException | IllegalArgumentException invalid) {
+                return () -> s.message = "未导出。请核对新文件名和目录权限，重新预览最新稿件与附件。";
+            }
         });
     }
 

@@ -42,7 +42,7 @@ final class StudioTransfer {
         return suggest(parent, "论文库副本");
     }
 
-    /** A picker suggestion reserves nothing. Preview and copy both recheck the edited destination. */
+    /** A picker suggestion reserves nothing. Preview and copy both recheck the destination. */
     static Path suggest(Path parent, String name) throws IOException {
         try {
             if (parent == null || !local(parent) || name == null || name.isBlank()) throw new IOException();
@@ -60,15 +60,15 @@ final class StudioTransfer {
         } catch (IOException | InvalidPathException | SecurityException unavailable) {
             // A file-system exception can contain the private path.
         }
-        throw new IOException("请选择已有且可写的本机父目录，或手填新目录的绝对路径。");
+        throw new IOException("请选择已有且可写的本机父目录。");
     }
 
     private static String targetIssue(Path home, Path profile, Path target) {
         try {
             DesktopPaths.checkCollection(home, profile, target);
-            if (Files.exists(target, NOFOLLOW_LINKS)) return "目标已存在，空目录也不能使用。请另填一个新目录名。";
+            if (Files.exists(target, NOFOLLOW_LINKS)) return "目标已存在。请重新选择父目录，游戏会自动避开重名。";
             if (!Files.isDirectory(target.getParent(), NOFOLLOW_LINKS) || !Files.isWritable(target.getParent())) {
-                return "请先建好可写的父目录，最后一级新目录留给游戏创建。";
+                return "请选择已有且可写的父目录，游戏会在其中创建副本目录。";
             }
             return null;
         } catch (IOException | SecurityException unavailable) {
@@ -104,12 +104,12 @@ final class StudioTransfer {
     static void request(ResearchSession room, Path home, Path profile) {
         Path source = room.collection;
         if (!idle(room, source)) return;
-        room.editDirectory("复制论文库 · 选择父目录后自动填入可修改的副本名，也可手填尚不存在的新目录绝对路径。",
+        room.editDirectory("复制论文库 · 选择父目录，核对后复制到新的子目录。",
                 "", true, input -> {
             if (!idle(room, source)) return;
             Path target = localTarget(input);
             if (target == null) {
-                room.message = "请填写新目录的本机绝对路径，勿使用网络共享路径。";
+                room.message = "请选择本机父目录，勿使用网络共享路径。";
                 return;
             }
             room.async("归档会话并核对论文库、Git 历史和目标空间…", () -> {

@@ -10,16 +10,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.List;
-import java.util.function.Consumer;
+import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
 import java.util.zip.ZipFile;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
-import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 
 @Timeout(90)
 final class StudioProjectExportTest {
@@ -76,28 +73,17 @@ final class StudioProjectExportTest {
         assertTrue(controlExists("project_zip"));
     }
 
-    @Test void historicalVersionExportsBothEditionsToTheChosenZipOnlyAfterConfirmation() throws Exception {
+    @Test void historicalVersionExportsBothEditionsDirectlyFromTheNativeSaveDialog() throws Exception {
         room.notebook.saveDraft(paperId, "Short path", "The first path has three edges.");
         var paper = room.notebook.saveDraft(paperId, "Long path", "The second path has four edges.");
         assertEquals(2, paper.versions().size());
         click("library", "book_0", "reader", "older", "paper_tools");
         assertEquals(1, room.edition);
         assertTrue(controlExists("export_zip"));
-        Path replaced = output.resolve("unused.zip");
         Path target = output.resolve("我的研究 工程.zip");
-        room.fileChooser = (kind, reply) -> {
-            assertEquals(LocalFilePicker.Kind.SAVE_ZIP, kind);
-            reply.complete(List.of(target), "");
-        };
-        click("project_zip");
-        room.chatText(replaced.toString());
-        click("form_choose_file");
-        room.tick();
-        assertFalse(room.state().toString().contains(target.getFileName().toString()));
-        review(target);
-        assertFalse(Files.exists(replaced));
-        click("form_confirm");
+        choose(target);
         finish();
+        assertFalse(room.formOpen());
         assertTrue(room.message.contains("论文工程已导出"), room.message);
         assertEquals(target, room.projectExport.destination());
         assertTrue(room.projectExport.status().contains("论文工程已导出"));
@@ -109,7 +95,6 @@ final class StudioProjectExportTest {
         assertTrue(room.projectExport.status().isEmpty());
         assertNull(room.projectExport.destination());
         assertEquals(1, room.edition);
-        assertFalse(Files.exists(replaced));
         String root = "paper-" + paperId + "/";
         try (var zip = new ZipFile(target.toFile())) {
             assertTrue(zip.stream().allMatch(entry -> entry.getName().startsWith(root)));
@@ -123,75 +108,74 @@ final class StudioProjectExportTest {
         }
     }
 
-    @Test void cancellingOrChangingTheReviewedDestinationDoesNotWriteEitherFile() throws Exception {
+    @Test void cancelFailureAndDuplicateCallbacksStayOnTheDeskWithoutWriting() throws Exception {
         click("library", "book_0");
-        Path target = output.resolve("original.zip");
-        Path other = output.resolve("replacement.zip");
-        choose(target);
-        click("form_cancel");
+        var dialogs = new java.util.ArrayList<PdfFilePicker.FilesReply>();
+        room.fileChooser = (kind, reply) -> dialogs.add(reply);
+        click("project_zip", "project_zip");
         assertFalse(room.formOpen());
+        assertEquals(1, dialogs.size());
+        dialogs.getFirst().complete(List.of(), "");
+        room.tick();
+        assertEquals(ResearchSession.Screen.DESK, room.screen);
+        assertFalse(room.formOpen());
+        Path target = output.resolve("original.zip");
+        click("project_zip");
+        dialogs.getFirst().complete(List.of(target), "");
+        dialogs.getLast().complete(List.of(target), "private details");
+        room.tick();
+        assertFalse(room.message.contains("private details"));
+        assertTrue(room.projectExport.status().contains("不会被覆盖"));
         assertFalse(Files.exists(target));
-        choose(target);
-        room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
-        room.chatText(other.toString());
-        click("form_confirm");
-        finish();
-        assertTrue(room.message.contains("确认内容已更改"), room.message);
-        assertFalse(Files.exists(target));
-        assertFalse(Files.exists(other));
+        assertFalse(room.formOpen());
+        room.fileChooser = (kind, reply) -> { throw new IllegalStateException(); };
+        click("project_zip");
+        assertNull(room.pathVisit);
+        assertFalse(room.formOpen());
+        assertTrue(room.message.contains("系统选择器"), room.message);
     }
 
-    @Test void neverOverwritesAFileThatExistsBeforeOrAfterReview() throws Exception {
+    @Test void neverOverwritesAFileThatExistsBeforeOrAfterSelection() throws Exception {
         click("library", "book_0");
         Path target = output.resolve("occupied.zip");
-        choose(target);
+        var plan = StudioProjectExport.Plan.select(room.paper, target.toString(), home, room.profile);
+        var project = PaperProject.preview(room.notebook, home, room.profile, room.paper);
         Files.writeString(target, "keep this file");
-        click("form_confirm");
-        finish();
-        assertTrue(room.message.contains("未导出"), room.message);
+        assertThrows(IOException.class, () -> plan.write(project));
         assertEquals("keep this file", Files.readString(target));
-        click("project_zip");
-        room.chatText(target.toString());
-        click("form_confirm");
+        choose(target);
         finish();
         assertFalse(room.formOpen());
         assertTrue(room.message.contains("不会覆盖"), room.message);
         assertEquals("keep this file", Files.readString(target));
     }
 
-    @Test void replacingTheChosenFolderInvalidatesItsConfirmation() throws Exception {
+    @Test void replacingTheChosenFolderInvalidatesItsSelection() throws Exception {
         click("library", "book_0");
         Path folder = Files.createDirectory(output.resolve("chosen"));
         Path target = folder.resolve("project.zip");
-        choose(target);
+        var plan = StudioProjectExport.Plan.select(room.paper, target.toString(), home, room.profile);
+        var project = PaperProject.preview(room.notebook, home, room.profile, room.paper);
         Path original = Files.move(folder, output.resolve("original"));
         Files.createDirectory(folder);
-        click("form_confirm");
-        finish();
-        assertTrue(room.message.contains("未导出"), room.message);
+        assertThrows(IOException.class, () -> plan.write(project));
         assertFalse(Files.exists(target));
         assertFalse(Files.exists(original.resolve(target.getFileName())));
     }
 
-    @Test void delayedApprovalCannotFollowThePlayerToAnotherPaperOnTheSameDesk() throws Exception {
+    @Test void delayedSelectionCannotFollowThePlayerToAnotherPaperOrBack() throws Exception {
         var other = room.notebook.start(room.notebook.topics().add("Trees", "How many leaves?").id(), "stable");
-        record Prompt(String text, Consumer<String> accept) {}
-        var prompts = new ArrayDeque<Prompt>();
-        room.editor = (title, text, accept) -> prompts.add(new Prompt(text, accept));
+        var prompts = new java.util.ArrayDeque<PdfFilePicker.FilesReply>();
+        room.fileChooser = (kind, reply) -> prompts.add(reply);
         openPaper(paperId);
         Path target = output.resolve("first-paper.zip");
         click("project_zip");
-        prompts.remove().accept().accept(target.toString());
-        finish();
-        assertEquals(1, prompts.size(), room.message);
-        var review = prompts.remove();
-        assertTrue(review.text().contains(room.paper.title()));
-        assertTrue(review.text().contains(target.toString()));
-        assertFalse(Files.exists(target));
         openPaper(other.id());
-        review.accept().accept(review.text());
+        openPaper(paperId);
+        prompts.remove().complete(List.of(target), "");
+        room.tick();
         finish();
-        assertEquals(other.id(), room.paper.id());
+        assertEquals(paperId, room.paper.id());
         assertTrue(prompts.isEmpty());
         assertFalse(Files.exists(target));
     }
@@ -211,18 +195,16 @@ final class StudioProjectExportTest {
         }
     }
 
-    private void choose(Path target) throws InterruptedException {
+    private void choose(Path target) {
+        room.fileChooser = (kind, reply) -> {
+            assertEquals(LocalFilePicker.Kind.SAVE_ZIP, kind);
+            reply.complete(List.of(target), "");
+        };
         click("project_zip");
-        room.chatText(target.toString());
-        review(target);
-    }
-
-    private void review(Path target) throws InterruptedException {
-        click("form_confirm");
-        finish();
-        assertTrue(room.formOpen(), room.message);
-        assertFalse(controlExists("form_choose_file"));
-        assertFalse(Files.exists(target));
+        assertFalse(room.formOpen());
+        assertNotNull(room.pathVisit);
+        room.tick();
+        assertFalse(room.formOpen());
     }
 
     private boolean controlExists(String id) {
