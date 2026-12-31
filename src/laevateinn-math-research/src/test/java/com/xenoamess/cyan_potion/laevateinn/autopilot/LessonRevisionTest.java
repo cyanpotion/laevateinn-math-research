@@ -275,6 +275,24 @@ final class LessonRevisionTest {
         }
     }
 
+    @Test void aVerifiedRevisionCodeResolvesBothArchivedRangesWithoutRequiringAnExcerpt() throws Exception {
+        var c = reserve(ready("wrapped"));
+        var prompt = stage.context(c);
+        assertTrue(prompt.contains("修订定位码 【V1-V2】"));
+        assertTrue(prompt.contains("【V3-S0-P1】"));
+        for (String wrong : List.of("【V2-V3】", "【V1-V3】", "【V2-V1】", "【V1-S0-P1】")) {
+            var rejected = stage.apply(c, LessonsStageTest.approved(data(prompt).put("anchor", wrong), "local"), null);
+            assertTrue(rejected.receipts().isEmpty());
+        }
+        assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
+        var reply = LessonsStageTest.approved(data(prompt).put("anchor", "【V1-V2】"), "local");
+        var saved = stage.apply(c, reply, null);
+        assertEquals(3, saved.receipts().size(), saved.gaps()::toString);
+        var reopened = new Notebook(home, c.profile());
+        var lesson = new LessonBook(home).inspect(reopened.store(), c.id(), 3).lessons().getFirst();
+        assertEquals("第 1 版正文第 3 至 4 行，修订后第 2 版正文第 2 至 3 行", lesson.evidence());
+    }
+
     @Test void theLocatorMustMatchTheOfferedOldQuoteExactlyAndRemainBoundThroughSave() throws Exception {
         var ready = ready("valid");
         String prompt = stage.context(ready);
@@ -289,6 +307,9 @@ final class LessonRevisionTest {
         }
         c.notebook().store().saveEvidence(c.id(), PATH, JSON.writeValueAsBytes(Map.of("changed", true)));
         assertFalse(stage.context(c).contains(BEFORE));
+        var stale = stage.apply(c, LessonsStageTest.approved(data(prompt).put("anchor", "【V1-V2】"), "local"), null);
+        assertTrue(stale.receipts().isEmpty());
+        assertTrue(stale.gaps().getFirst().contains("绑定码"));
         var refused = stage.apply(c, LessonsStageTest.approved(data(prompt), "local"), null);
         assertTrue(refused.receipts().isEmpty());
         assertTrue(refused.gaps().getFirst().contains("绑定码"));
@@ -304,6 +325,9 @@ final class LessonRevisionTest {
         var prompt = stage.context(c);
         assertFalse(prompt.contains("修订前摘句") || prompt.contains(BEFORE) || prompt.contains(AFTER)
                 || prompt.contains("private@example") || prompt.contains(PRIVATE));
+        assertFalse(prompt.contains("【V1-V2】"));
+        var wrong = LessonsStageTest.approved(data(prompt).put("anchor", "【V1-V2】"), "local");
+        assertTrue(stage.apply(c, wrong, null).receipts().isEmpty());
         assertTrue(stage.apply(c, LessonsStageTest.approved(data(prompt), "local"), null).receipts().isEmpty());
         assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
     }

@@ -168,6 +168,75 @@ class LessonsStageTest {
         assertEquals(3, stage.apply(context, answer(fields), null).receipts().size());
     }
 
+    @Test void pilotShelvesARepeatedWrappedParagraphInOneReplyUsingOnlyItsOfferedCode() throws Exception {
+        String paragraph = "A singleton tree\r\n   has no edges.";
+        String body = "# Abstract\r\n" + paragraph + "\r\n## Proof\r\nTrees are connected.\r\n\r\n"
+                + paragraph + "\r\n# References\r\n[1] A reference.";
+        var ready = afterAudit("Trees", false, body);
+        String code = "【V1-S2-P2】";
+        String context = stage.context(ready);
+        assertTrue(context.contains("【V1-S1-P1】 第2至3行"));
+        assertTrue(context.contains(code + " 第7至8行"));
+        assertFalse(context.contains("A singleton") || context.contains("【V1-S3-"));
+        var calls = new AtomicInteger();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertEquals(7, step);
+                assertEquals(1, calls.incrementAndGet());
+                assertFalse(search || independent);
+                assertTrue(message.instructions().contains("无需附原文或行号"));
+                assertTrue(message.input().contains(code + " 第7至8行"));
+                var fields = proposal(message.input()).put("anchor", code);
+                fields.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
+                return """
+                        {"status":"COMPLETE","summary":"研究经验整理完成。","quote":"研究经验整理完成。","gaps":[],"data":%s}
+                        """.formatted(fields);
+            }
+        };
+        try (var pilot = new ResearchPilot(ready.notebook(), home, ready.profile(), 1, Map.of(7, stage), ignored -> {})) {
+            var done = pilot.start(ready.run(), 50, ready.revision(), channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
+            assertEquals(3, done.history().getLast().report().receipts().size());
+        }
+        var reopened = new Notebook(home, ready.profile());
+        assertEquals(Notebook.Kind.COMPLETED, reopened.kind(ready.id()));
+        var stored = new LessonBook(home).inspect(reopened.store(), ready.id(), 1);
+        assertEquals("第 1 版正文第 7 至 8 行", stored.lessons().getFirst().evidence());
+        for (String file : List.of(ready.id() + ".md", "README.md", "paper_checklist.md")) {
+            String text = Files.readString(home.resolve("paper_lessons_learned").resolve(file));
+            assertFalse(text.contains("A singleton") || text.contains(code));
+        }
+    }
+
+    @Test void onlyBoundPublicBodyParagraphsCanBeSelectedAndNoLabelsAreShared() throws Exception {
+        var c = reserve("Trees", false, "Author: Alice Example\n\n" + ANCHOR
+                + "\n\n123\n# References\n[1] A reference.");
+        var fields = proposal(c);
+        String prompt = stage.context(c);
+        String code = "【V1-S0-P2】";
+        assertTrue(prompt.contains(code + " 第3行"));
+        assertFalse(prompt.contains("Alice") || prompt.contains("【V1-S0-P1】") || prompt.contains("【V1-S0-P3】"));
+        for (String wrong : List.of("【V1-S0-P1】", "【V1-S0-P3】", "【V1-S1-P1】", "【V2-S0-P2】", "【V1-V2】")) {
+            var result = stage.apply(c, answer(fields.deepCopy().put("anchor", wrong)), null);
+            assertTrue(result.receipts().isEmpty());
+            assertFalse(result.requiresPlayer());
+            assertTrue(result.gaps().getFirst().contains("定位码"));
+        }
+        var valid = fields.put("anchor", code);
+        var copied = valid.deepCopy().put("scope", "先查" + code);
+        assertTrue(stage.apply(c, answer(copied), null).receipts().isEmpty());
+        assertTrue(stage.apply(c, answer(valid.deepCopy().put("binding", "stale")), null).receipts().isEmpty());
+        assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
+        var reply = answer(valid);
+        var result = stage.apply(c, reply, null);
+        assertEquals(3, result.receipts().size(), result.gaps()::toString);
+        assertEquals(result, stage.apply(c, reply, null));
+        var stored = new LessonBook(home).inspect(c.notebook().store(), c.id(), 1);
+        assertEquals(1, stored.lessons().size());
+        assertEquals("第 1 版正文第 3 行", stored.lessons().getFirst().evidence());
+    }
+
     @Test void finalAdviceUsesTheCurrentBuildAndSelectedRouteWithoutAddingAShelfCondition() throws Exception {
         assumeTrue(TexCompiler.available(), "Requires locally provisioned pdfLaTeX");
         AuditJourneyTest.copyRules(home, 2);

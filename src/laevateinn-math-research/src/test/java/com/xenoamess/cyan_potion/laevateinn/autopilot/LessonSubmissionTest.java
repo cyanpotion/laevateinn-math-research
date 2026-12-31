@@ -64,7 +64,19 @@ class LessonSubmissionTest {
         assertEquals(before, data);
     }
 
-    @Test void aLineIsOptionalButCannotReplaceTheLiteralEnglishQuote() throws Exception {
+    @Test void aListedCodeIsAnAlternativeToAQuoteAndMustStandAlone() throws Exception {
+        for (String code : List.of("【V1-S0-P1】", "【V25-S2-P11】", "【V1-V2】")) {
+            var anchor = LessonSubmission.checkedAnchor(proposal().put("anchor", code));
+            assertTrue(anchor.locator());
+            assertEquals(code, anchor.quote());
+        }
+        for (String bad : List.of("【V0-S1-P1】", "【V1-S1-P0】", "【V1-S1-P01】", "【V1-V2】PRIVATE",
+                "【V1-S0-P1】【V1-S0-P2】", "【V1-S0-P1】One vertex.")) {
+            assertTrue(rejected(proposal().put("anchor", bad)).contains("data.anchor"));
+        }
+    }
+
+    @Test void anOptionalLinePrefixStillRequiresTheLiteralEnglishQuote() throws Exception {
         assertEquals(new LessonSubmission.Anchor(0, "One vertex."), LessonSubmission.checkedAnchor(proposal()));
         var located = proposal().put("anchor", "【正文第12行】 PRIVATE quote. ");
         var before = located.deepCopy();

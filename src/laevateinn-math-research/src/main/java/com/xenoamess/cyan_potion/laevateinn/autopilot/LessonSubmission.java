@@ -16,13 +16,16 @@ final class LessonSubmission {
     private static final Pattern CHINESE = Pattern.compile("\\p{IsHan}");
     private static final Pattern LINE = Pattern.compile(
             "【(?:第([1-9][0-9]*+)版)?正文第([1-9][0-9]*+)(?:至([1-9][0-9]*+))?行】");
+    static final Pattern LOCATOR = Pattern.compile(
+            "【V[1-9][0-9]*+-(?:S(?:0|[1-9][0-9]*+)-P[1-9][0-9]*+|V[1-9][0-9]*+)】");
 
     private LessonSubmission() {}
 
-    /** A zero line asks the stage to find a single match across the whole body. */
+    /** A zero line requests either a listed location or a unique quote in the current body. */
     record Anchor(int edition, int line, int lastLine, String quote) {
         Anchor(int edition, int line, String quote) { this(edition, line, line, quote); }
         Anchor(int line, String quote) { this(0, line, quote); }
+        boolean locator() { return line == 0 && LOCATOR.matcher(quote).matches(); }
         String lines(String separator) {
             return line == lastLine ? Integer.toString(line) : line + separator + lastLine;
         }
@@ -44,13 +47,15 @@ final class LessonSubmission {
             }
         }
         check(data, "binding", "原样填写本轮经验绑定码", null, errors);
-        check(data, "anchor", "摘录英文正文，重复时标明【正文第N行】，折行时标明【正文第N至M行】，或照录本轮列出的修订前摘句和定位", ENGLISH, errors);
+        check(data, "anchor", "选择本轮列出的段落或修订定位码，或摘录可定位的英文正文", ENGLISH, errors);
         check(data, "judgment", "用中文说明当时的判断", CHINESE, errors);
         check(data, "discovery", "用中文说明实际发现或修正", CHINESE, errors);
         check(data, "scope", "用中文说明适用边界", CHINESE, errors);
         check(data, "nextCheck", "用中文说明下一篇的具体检查办法", CHINESE, errors);
         if (!errors.isEmpty()) throw new IOException(String.join("", errors));
         String text = data.get("anchor").textValue();
+        if (text.startsWith("【V") && !LOCATOR.matcher(text).matches())
+            throw new IOException("data.anchor 请只填本轮列出的一个定位码，保留括号，无需附原文。");
         if (!text.startsWith("【正文第") && !text.startsWith("【第")) return new Anchor(0, text);
         var prefix = LINE.matcher(text);
         if (prefix.lookingAt()) {
@@ -64,7 +69,7 @@ final class LessonSubmission {
                 // The input and the parser's exception can contain private text.
             }
         }
-        throw new IOException("data.anchor 须用【正文第N行】或【正文第N至M行】，从 1 起算且 M 大于 N，紧接英文原文。旧稿照录本轮含版号的定位和摘句。");
+        throw new IOException("data.anchor 可直接填本轮定位码。若用摘句，须在【正文第N行】或【正文第N至M行】后紧接英文原文，行号从 1 起算且 M 大于 N。");
     }
 
     static boolean singleLine(String value) {
