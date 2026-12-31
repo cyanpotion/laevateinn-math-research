@@ -67,6 +67,45 @@ class ResearchSchedulerShutdownTest {
     }
 
     @Test
+    void shutdownAfterReservationButBeforeTransportLeavesTheSameSlotReadyOnRestart() throws Exception {
+        var persisted = new CountDownLatch(1);
+        var release = new CompletableFuture<Void>();
+        var calls = new AtomicInteger();
+        ResearchScheduler.Checkpoints delayed = (id, transition) -> {
+            var saved = store.update(id, transition);
+            if (saved.phase() == Status.PENDING) {
+                persisted.countDown();
+                release.orTimeout(10, TimeUnit.SECONDS).join();
+            }
+            return saved;
+        };
+        ResearchScheduler.Planner planner = ready -> new Prepared("v1", "rules", (run, text) -> {
+            calls.incrementAndGet();
+            return Result.unknown();
+        });
+        var queue = new ResearchScheduler(delayed, 1, planner);
+        try (queue) {
+            var job = queue.schedule("A");
+            assertTrue(persisted.await(5, TimeUnit.SECONDS));
+            var original = states.get("A").pending();
+            queue.close();
+            release.complete(null);
+            var saved = await(job);
+            assertEquals(Status.READY, saved.status());
+            assertEquals(0, saved.used());
+            assertEquals(0, calls.get());
+            try (var reopened = new ResearchScheduler(store, 1, planner)) {
+                var retry = await(reopened.schedule("A"));
+                assertEquals(1, calls.get());
+                assertEquals(original.number(), retry.pending().number());
+                assertFalse(original.id().equals(retry.pending().id()));
+            }
+        } finally {
+            release.complete(null);
+        }
+    }
+
+    @Test
     void playerChangesAfterReservationButBeforeTransportPreventAnObsoleteSend() throws Exception {
         for (String id : new String[]{"stop", "edit"}) {
             var persisted = new CountDownLatch(1);

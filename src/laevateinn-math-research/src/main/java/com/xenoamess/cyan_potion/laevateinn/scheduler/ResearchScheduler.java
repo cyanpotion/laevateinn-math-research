@@ -493,7 +493,11 @@ public final class ResearchScheduler implements AutoCloseable {
 
     private Result invoke(Prepared prepared, ResearchRun reservation) {
         if (closed) {
-            return Result.rejected("停机前尚未发出请求");
+            // This worker still owns an unsent reservation. Preserve a concurrent hold or
+            // settlement, and never infer permission to retry from an old rejection message.
+            return new Result((run, id) -> reservation.equals(run)
+                    ? run.reject(id, "停机前尚未发出请求").recover()
+                    : run.releaseUnsent(reservation, "停机前尚未发出请求"));
         }
         try {
             return Objects.requireNonNull(prepared.worker().send(reservation, continuation(reservation)));
