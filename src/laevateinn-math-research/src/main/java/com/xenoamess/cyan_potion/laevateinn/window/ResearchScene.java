@@ -15,9 +15,11 @@ import com.xenoamess.cyan_potion.mcp.AutomationBridge;
 import java.awt.EventQueue;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.IntBuffer;
+import javax.imageio.ImageIO;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
@@ -72,7 +74,10 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                 exit -> warning.deferExit(session.exitConfirmationRequired(), exit),
                 () -> previousClose.invoke(window.getWindow()));
         // Only a separate native dialog owns focus. Embedded forms are restored with the room itself.
-        tray = new RoomTray(window, inputs::add, warning::showing, warning::reveal, close::requestExit);
+        var iconFile = new File(game.getDataCenter().getGameSettings().getIconFilePath());
+        var icon = ImageIO.read(iconFile);
+        if (icon == null) throw new IOException("Cannot decode the research room icon");
+        tray = new RoomTray(window, icon, inputs::add, warning::showing, warning::reveal, close::requestExit);
         if (game.sessionFile == null) session.nativeCollision(tray::collision);
         guardedClose = handle -> close.windowClose(game.sessionFile != null,
                 () -> glfwSetWindowShouldClose(handle, false), () -> inputs.add(tray::park));

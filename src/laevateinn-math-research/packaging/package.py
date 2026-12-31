@@ -256,7 +256,8 @@ def public_assets(stage, source_han_font):
     stage_public_rules(stage / "math_research_public")
     stage_source_han(stage, source_han_font)
     copy(HERE / "text.x8l", stage / "resources/text/text.x8l")
-    copy(ROOT / "resources/www/icon/icon.png", stage / "resources/www/icon/icon.png")
+    icon = "resources/www/icon/laevateinn.png"
+    copy(ROOT / icon, stage / icon)
     for shader in ("gui.vs", "gui.fs", "shader.vs", "shader.fs"):
         copy(ROOT / "resources/shaders" / shader, stage / "resources/shaders" / shader)
     game_license(stage)
@@ -266,6 +267,14 @@ def public_assets(stage, source_han_font):
                  "script/LWJGL3/url.txt", "script/JOML/LICENSE",
                  "script/JXINPUT/LICENSE", "script/log4j/LICENSE"):
         copy(ENGINE / "licenses" / path, stage / "licenses" / path)
+
+
+def windows_assets(stage):
+    icon = "resources/www/icon/laevateinn.ico"
+    copy(ROOT / icon, stage / icon)
+    script = "Create-Shortcut.cmd"
+    template = codex.checked_path(HERE / script, directory=False)
+    (stage / script).write_text(template.read_text("ascii"), encoding="ascii", newline="\r\n")
 
 
 def check_music(stream, track):
@@ -687,6 +696,7 @@ def build(stage, args):
     (stage / launcher).write_text(template.read_text("utf-8"), encoding="utf-8", newline=newline)
     if windows:
         windows_crt_notice(stage)
+        windows_assets(stage)
         copy(HERE / "launch.ps1", stage / "app/launch.ps1")
     else:
         (stage / launcher).chmod(0o755)

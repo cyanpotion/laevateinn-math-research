@@ -9,7 +9,9 @@ Mathematical Days with Dr. Lævateinn
 启动研究室
 
 请将整个发行目录放在你可以写入的位置，在发行目录运行 {launcher}。
-Windows 可双击 Laevateinn.cmd。Linux 若未保留执行权限，请在发行目录执行
+Windows 可双击 Laevateinn.cmd。要使用金色双环发夹图标，双击 Create-Shortcut.cmd，
+再用同目录生成的 Laevateinn.lnk 启动。移动游戏目录后可重新生成快捷方式。
+Linux 若未保留执行权限，请在发行目录执行
 chmod +x runtime/java/bin/java runtime/java/lib/jspawnhelper
 chmod +x runtime/codex/{codex}/bin/codex runtime/codex/{codex}/bin/codex-code-mode-host runtime/codex/{codex}/bin/codex-exec-server
 chmod +x runtime/codex/{codex}/codex-path/rg runtime/codex/{codex}/codex-resources/bwrap runtime/codex/{codex}/codex-resources/voice/bin/codex-voice-host
@@ -280,7 +282,8 @@ runtime/codex/{codex}/codex-resources/voice/sources.json。
 - laevateinn/music/ 下有 theme.wav、question.wav、study.wav、draw.wav、gold.wav 和暮钟 bells.wav。
   制作记录将这六段声音追溯到 Sound 录音，原始录音的文件摘要未知。
 
-图标在发行目录的 resources/www/icon/icon.png。更早的演示项目也用过这张图，作者和最初来源未知。
+窗口和托盘共用 resources/www/icon/laevateinn.png。Windows 快捷方式使用同目录的
+laevateinn.ico。两者均取自为本游戏生成的莱雯婷金色双环发夹原图。
 
 要核对画面、图标和声音的制作记录与 SHA-256，请解压同批 Laevateinn-game-sources.zip，
 打开 src/laevateinn-math-research/docs/asset-provenance.md。无需登录 GitHub。

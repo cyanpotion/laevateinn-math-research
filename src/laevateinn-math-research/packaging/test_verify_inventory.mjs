@@ -523,7 +523,8 @@ test('an empty required notice cannot be approved by listing the matching SHA-25
   await assert.rejects(copy(manifest), { message: 'Empty required release file: ' + notice });
 });
 
-for (const missing of ['Laevateinn.cmd', 'licenses/runtime/WINDOWS-CRT.md', 'README.txt', 'math_research_public/rules.json', ...journalRules,
+for (const missing of ['resources/www/icon/laevateinn.png', 'resources/www/icon/laevateinn.ico',
+  'Create-Shortcut.cmd', 'Laevateinn.cmd', 'licenses/runtime/WINDOWS-CRT.md', 'README.txt', 'math_research_public/rules.json', ...journalRules,
   ...engineAndRuntimeNotices, ...codexNotices, ...voiceNotices, ...voiceSamples,
   'runtime/codex/0.180.0/bin/codex.exe', 'runtime/codex/0.180.0/codex-path/rg.exe']) {
   test('requires ' + missing + ' even when missing from both disk and inventory', async t => {

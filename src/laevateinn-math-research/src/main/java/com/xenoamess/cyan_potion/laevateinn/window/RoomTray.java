@@ -2,10 +2,10 @@ package com.xenoamess.cyan_potion.laevateinn.window;
 
 import com.xenoamess.cyan_potion.base.GameWindow;
 import java.awt.AWTException;
-import java.awt.Color;
 import java.awt.EventQueue;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
+import java.awt.Image;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
 import java.awt.image.BufferedImage;
@@ -28,6 +28,7 @@ import static org.lwjgl.glfw.GLFW.glfwSetWindowAttrib;
 final class RoomTray implements AutoCloseable {
     private enum IconState { NEW, INSTALLING, READY, UNAVAILABLE }
     private final GameWindow window;
+    private final BufferedImage emblem;
     private final Consumer<Runnable> gameQueue;
     private final BooleanSupplier editing;
     private final Runnable revealEditor;
@@ -60,9 +61,10 @@ final class RoomTray implements AutoCloseable {
         }
     }
 
-    RoomTray(GameWindow window, Consumer<Runnable> gameQueue, BooleanSupplier editing, Runnable revealEditor,
-             Runnable requestExit) {
+    RoomTray(GameWindow window, BufferedImage emblem, Consumer<Runnable> gameQueue, BooleanSupplier editing,
+             Runnable revealEditor, Runnable requestExit) {
         this.window = window;
+        this.emblem = emblem;
         this.gameQueue = gameQueue;
         this.editing = editing;
         this.revealEditor = revealEditor;
@@ -192,7 +194,9 @@ final class RoomTray implements AutoCloseable {
             var text = menuText(GraphicsEnvironment.getLocalGraphicsEnvironment()
                     .getAvailableFontFamilyNames(Locale.ENGLISH));
             popup = new TrayPopup(text, () -> gameQueue.accept(this::restore), () -> gameQueue.accept(this::quit));
-            icon = new TrayIcon(notebook(), "Mathematical Days with Dr. Lævateinn");
+            var size = owner.getTrayIconSize();
+            var scaled = emblem.getScaledInstance(size.width, size.height, Image.SCALE_AREA_AVERAGING);
+            icon = new TrayIcon(scaled, "Mathematical Days with Dr. Lævateinn");
             icon.setImageAutoSize(true);
             icon.addMouseListener(popup);
             icon.addActionListener(event -> gameQueue.accept(this::openReminder));
@@ -261,22 +265,6 @@ final class RoomTray implements AutoCloseable {
     private void finishRestore() {
         restoring = window.isIconified();
         if (!restoring) window.focusWindow();
-    }
-
-    private static BufferedImage notebook() {
-        var image = new BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB);
-        var g = image.createGraphics();
-        try {
-            g.setColor(new Color(0x134739));
-            g.fillRoundRect(3, 1, 26, 30, 6, 6);
-            g.setColor(new Color(0xf8d890));
-            g.fillRect(7, 2, 2, 28);
-            g.fillRect(14, 9, 10, 2);
-            g.fillRect(14, 15, 6, 2);
-        } finally {
-            g.dispose();
-        }
-        return image;
     }
 
     @Override public void close() {

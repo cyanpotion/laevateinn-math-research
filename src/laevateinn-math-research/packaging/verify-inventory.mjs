@@ -5,7 +5,7 @@ import { constants, copyFile, lstat, mkdir, open, readFile, readdir, realpath, r
 import { dirname, join, resolve } from 'node:path';
 
 const roots = ['app', 'engine', 'lib', 'licenses', 'math_research_public', 'runtime', 'settings', 'resources'];
-const top = ['LICENSE', 'README.txt', 'Laevateinn.cmd', 'Laevateinn.sh'];
+const top = ['LICENSE', 'README.txt', 'Laevateinn.cmd', 'Create-Shortcut.cmd', 'Laevateinn.sh'];
 const controlled = new Set([...roots, ...top].map(name => name.toLowerCase()));
 const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
@@ -118,7 +118,7 @@ const commonFiles = [
   ...publicRules.map(name => 'math_research_public/' + name),
   ...['gui.vs', 'gui.fs', 'shader.vs', 'shader.fs'].map(name => 'resources/shaders/' + name),
   'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
-  'resources/www/icon/icon.png', sourceHan,
+  'resources/www/icon/laevateinn.png', sourceHan,
   'runtime/java/lib/modules', `${codexRoot}/codex-package.json`,
 ];
 export const LINUX_REQUIRED_FILES = Object.freeze([
@@ -141,7 +141,8 @@ export const LINUX_REQUIRED_FILES = Object.freeze([
   ].map(name => `${voiceRoot}/lib/gstreamer-1.0/${name}`),
 ]);
 export const REQUIRED_FILES = Object.freeze([
-  ...commonFiles, 'licenses/runtime/WINDOWS-CRT.md', 'Laevateinn.cmd', 'app/launch.ps1', 'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
+  ...commonFiles, 'resources/www/icon/laevateinn.ico', 'Create-Shortcut.cmd',
+  'licenses/runtime/WINDOWS-CRT.md', 'Laevateinn.cmd', 'app/launch.ps1', 'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
   `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`,
   `${voiceRoot}/sources.json`, `${voiceRoot}/windows-crt.json`,
   // Pin the host and libraries from the 0.180.0 Windows voice manifest independently of the release inventory.

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
 import com.xenoamess.cyan_potion.base.GameWindow;
+import java.awt.image.BufferedImage;
 import java.awt.EventQueue;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
@@ -416,7 +417,8 @@ final class RoomTrayTest {
         private int editorRequests;
         private int exitRequests;
         private Runnable requestExit = () -> exitRequests++;
-        private final RoomTray tray = new RoomTray(this, queue::add, () -> editing,
+        private final RoomTray tray = new RoomTray(this, new BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB),
+                queue::add, () -> editing,
                 () -> editorRequests++, () -> requestExit.run());
 
         TestWindow() {

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
 import com.xenoamess.cyan_potion.base.GameWindow;
+import java.awt.image.BufferedImage;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -97,7 +98,8 @@ final class RoomTrayRestoreTest {
         boolean iconified = true;
         boolean editing;
         int restores, focuses, editorRequests;
-        final RoomTray tray = new RoomTray(this, task -> fail(), () -> editing, () -> editorRequests++, () -> fail());
+        final RoomTray tray = new RoomTray(this, new BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB),
+                task -> fail(), () -> editing, () -> editorRequests++, () -> fail());
 
         Window() {
             super(null);

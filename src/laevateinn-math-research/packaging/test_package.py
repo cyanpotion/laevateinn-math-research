@@ -566,6 +566,12 @@ class PackageTest(unittest.TestCase):
                 self.assertNotIn("research-workspaces", (stage / "SHA256SUMS").read_text("utf-8"))
                 self.assertFalse((stage / "research-workspaces").exists())
                 windows = platform == "windows"
+                for item in ("resources/www/icon/laevateinn.ico", "Create-Shortcut.cmd"):
+                    self.assertEqual(windows, (stage / item).is_file(), item)
+                if windows:
+                    shortcut = (stage / "Create-Shortcut.cmd").read_bytes()
+                    self.assertIn(b"\r\n", shortcut)
+                    self.assertNotIn(b"\n", shortcut.replace(b"\r\n", b""))
                 launcher = stage / ("Laevateinn.cmd" if windows else "Laevateinn.sh")
                 entry = launcher.read_text("utf-8")
                 if windows:

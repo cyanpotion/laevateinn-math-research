@@ -26,7 +26,7 @@ JAR_POM = "META-INF/maven/com.xenoamess.cyan_potion/laevateinn-math-research/pom
 GAME_FILES = (
     "LICENSE", "lombok.config", "mvnw", "mvnw.cmd", ".mvn/wrapper/maven-wrapper.properties",
     "scripts/build-laevateinn.ps1", "scripts/package-laevateinn.ps1", "scripts/laevateinn-paths.ps1",
-    "scripts/invoke-maven-wrapper.ps1", "settings/LaevateinnSettings.x8l", "resources/www/icon/icon.png",
+    "scripts/invoke-maven-wrapper.ps1", "settings/LaevateinnSettings.x8l",
     *(f"resources/shaders/{name}" for name in ("gui.fs", "gui.vs", "shader.fs", "shader.vs")),
     *(f"{GAME}/{name}" for name in (
         "pom.xml", "src/main/java", "src/main/resources", "tools/install_codex.py", "tools/sync_public_rules.py",
@@ -306,7 +306,15 @@ def write(stream, commit, windows, linux):
         add("RUNTIME.sha256", hashes)
         add("pom.xml", POM)
         add("verify_rebuild.py", VERIFY_REBUILD)
-        for name, mode, data in sources(ROOT, commit, GAME_FILES, OPTIONAL):
+        icons = ()
+        if "settings/LaevateinnSettings.x8l" in GAME_FILES:
+            # Historical releases used the demo icon and had no shortcut helper.
+            if git(ROOT, "ls-tree", commit, "--", f"{GAME}/packaging/Create-Shortcut.cmd"):
+                icons = ("resources/www/icon/laevateinn.png", "resources/www/icon/laevateinn.ico",
+                         f"{GAME}/packaging/Create-Shortcut.cmd", f"{GAME}/packaging/BuildIcon.java")
+            else:
+                icons = ("resources/www/icon/icon.png",)
+        for name, mode, data in sources(ROOT, commit, (*GAME_FILES, *icons), OPTIONAL):
             add(name, data, mode)
         for name, mode, data in sources(ROOT / ENGINE, engine, ENGINE_FILES):
             add(f"{ENGINE}/{name}", data, mode)

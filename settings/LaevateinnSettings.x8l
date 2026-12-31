@@ -3,6 +3,7 @@
         gameName=LaevateinnMathResearch
         gameVersion=0.1.0
         titleTextID=0
+        iconFilePath=resources/www/icon/laevateinn.png
         language=english
         defaultFontResourceURI=["com.xenoamess.cyan_potion.base.visual.Font","ttfFile","engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"]
         gameWindowClassName=com.xenoamess.cyan_potion.base.GameWindow

@@ -2,7 +2,7 @@
 
 核对已取得的发行包时，先查看平台目录中 `README.txt` 的「画面与声音」。按同批 `SOURCE-MATERIALS.md` 或发布页标明的「游戏提交」打开该版的 `src/laevateinn-math-research/docs/asset-provenance.md`。若未标明游戏提交，请向提供方索取。同一个开发版号可能对应多次构建。
 
-Windows 和 Linux 共用 71 份素材。用解压工具打开 `app/laevateinn.jar`，按表中路径可找到三张研究室图片、十张选题卡图集、十张 F 牌、32 张学科立绘、九张场景和六段声音。它们的路径与[游戏资源目录](../src/main/resources)中的相对路径相同。另一个文件是图标，由[打包脚本](../packaging/package.py)从仓库根目录按原路径复制到发行目录。
+Windows 和 Linux 共用 71 份素材。用解压工具打开 `app/laevateinn.jar`，按表中路径可找到三张研究室图片、十张选题卡图集、十张 F 牌、32 张学科立绘、九张场景和六段声音。它们的路径与[游戏资源目录](../src/main/resources)中的相对路径相同。[打包脚本](../packaging/package.py)另从仓库根目录按原路径复制窗口图标。Windows 还附带一份多尺寸 ICO。
 
 表中「资源提交」指仓库中可取到同一份成品的 Git 提交，可能早于本次游戏提交。核对 SHA-256 时，对解压出的单个文件或发行目录中的图标计算摘要。制作记录和文件摘要用于追溯来源，无法据此确认作者身份或授权范围。
 
@@ -105,14 +105,15 @@ Windows 和 Linux 共用 71 份素材。用解压工具打开 `app/laevateinn.ja
 
 三张研究室 PNG 的 `caBX` 数据均含 `OpenAI`、`ChatGPT` 和 `trainedAlgorithmicMedia` 标记。未验证签名，创作者和参考图来源未知。下表链接仅说明使用位置。
 
-图标在较早的演示项目 `f0fd46cbb` 中已有相同内容，路径为 `src/demo/src/main/resources/www/icon/icon.png`。该文件与现路径的 Git 对象均为 `358760e7191ec3636fb8eaa85174a927d6f4972f`。作者和更早的外部来源未知。
+莱雯婷金色双环发夹由内置 ImageGen 按本作人物饰品生成。窗口和系统托盘使用同一份 256 像素 PNG，Windows 快捷方式另含九种尺寸。[制作记录与原图](art/gold-hairpin.md)列出完整提示词、转换方法和校验值。其他游戏使用的演示图标保留原样。
 
 | 发行路径 | 本地记录 | 资源提交 | SHA-256 |
 | --- | --- | --- | --- |
 | `art/studio.png` | [序章背景](prologue-script.md) | `922474abb` | `6aaceb72bfc5410fedef6e12746acc70e98268b3e6e8763d91e01229db7d01b1` |
 | `art/studio-laugh.png` | [笑脸表情](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioCanvas.java) | `de44e9f86` | `a5b8e20aa3889b2eaf98c45deeeddc03e3ced8e51d3c1b2772927f6c68217feb` |
 | `art/studio-puzzle.png` | [疑惑表情](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioCanvas.java) | `de44e9f86` | `68c5363ac3a2f99596b45524ff5692144e1191840eb30c1bae88d1fd03320d37` |
-| `resources/www/icon/icon.png` | [打包时复制的图标](../../../resources/www/icon/icon.png) | `d99a769c1` | `d8aeb49094211a77bd1eb78b5c3baa5fa54e2a0690124c311c2718a994c643ea` |
+| `resources/www/icon/laevateinn.png` | [窗口与托盘](art/gold-hairpin.md) | `5fc3e366f` | `38bb26d154a608cea488655abbb8a3a0cef0d6ebbec55c0513707d194d5b6137` |
+| `resources/www/icon/laevateinn.ico` | [Windows 快捷方式](art/gold-hairpin.md) | `5fc3e366f` | `a35e78c52e269d26b38631b2cabd608e587d4b81786007fc591f3cc248d1e5a6` |
 
 ## 维护
 

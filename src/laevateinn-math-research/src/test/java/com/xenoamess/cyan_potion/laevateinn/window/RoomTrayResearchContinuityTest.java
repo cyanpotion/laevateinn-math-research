@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.awt.image.BufferedImage;
 import java.awt.EventQueue;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -77,7 +78,8 @@ final class RoomTrayResearchContinuityTest {
         var window = new Window();
         var inputs = new ArrayDeque<Runnable>();
         try (var room = open(home, profile, server.getAddress().getPort());
-             var tray = new RoomTray(window, inputs::add, () -> false, () -> fail(), () -> fail())) {
+             var tray = new RoomTray(window, new BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB),
+                inputs::add, () -> false, () -> fail(), () -> fail())) {
             room.nativeCollision(action -> fail("An ordinary block is not a collision"));
             click(room, "library", "book_0", "research_record");
             assertEquals(0, sends.get());
@@ -175,7 +177,8 @@ final class RoomTrayResearchContinuityTest {
         var window = new Window();
         var messages = new ConcurrentLinkedQueue<String>();
         try (var room = open(home, home.resolve("profile"), server.getAddress().getPort());
-             var tray = new RoomTray(window, task -> fail(), () -> false, () -> fail(), () -> fail())) {
+             var tray = new RoomTray(window, new BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB),
+                task -> fail(), () -> false, () -> fail(), () -> fail())) {
             room.nativeCollision(review -> tray.collision(review, (title, body) -> messages.add(title + " / " + body)));
             click(room, "library", "book_0", "research_record", "auto_start", "approval_confirm");
             assertTrue(firstWaiting.await(15, TimeUnit.SECONDS));
