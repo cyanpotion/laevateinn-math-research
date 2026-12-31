@@ -296,7 +296,9 @@ class ResearchInstructionsTest {
         assertTrue(instructions.indexOf("本轮引用核验的分工") > instructions.indexOf("协调者末尾校验"));
         assertTrue(instructions.contains("调度器另派独立会话盲核"));
         assertTrue(instructions.contains("游戏负责正式稿 PDF 的编译与冻结"));
-        assertTrue(instructions.contains("所引文献的原文仍须自行检索核对"));
+        assertTrue(instructions.contains("所引文献的原文仍须自行核对"));
+        assertTrue(instructions.contains("不要求玩家重复确认"));
+        assertFalse(blind.instructions().contains("同名 .pdf.url"));
         assertTrue(blind.instructions().indexOf("本轮只交独立核验表") > blind.instructions().indexOf("## 仅核验"));
         assertFalse(blind.instructions().contains("本轮引用核验的分工"));
         assertEquals(material.frozen(), blind.input());
