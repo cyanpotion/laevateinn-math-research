@@ -851,6 +851,9 @@ public final class CodexAppServer implements AutoCloseable {
         String finalMessage = null;
         // A streamed answer can finish after a steer or retry even though it began before it.
         var starts = new HashMap<String, MessageStart>();
+        // A draw message can first identify itself as commentary or partial_answer at completion.
+        // Do not expose an unclassified fragment as candidate JSON, even provisionally.
+        var unphasedDraw = draw == null ? null : new HashMap<String, StringBuilder>();
         var anonymous = AnonymousPreview.NONE;
         long answerStarted = 0;
         long lastRetry = 0;
@@ -1038,6 +1041,7 @@ public final class CodexAppServer implements AutoCloseable {
                     if (notification != null && notification.diagnosticOnly() && notification.httpStatus() == 0
                             && notification.connectionFailure() == ConnectionFailure.NONE) notification = null;
                     if (summaries != null) summaries.retry();
+                    if (unphasedDraw != null) unphasedDraw.clear();
                     if (searchTimers != null) searchTimers.clear();
                     // An earlier, settled tool round stays in the native input. The interrupted
                     // POST itself cannot supply evidence, even with both web item completions.
@@ -1077,9 +1081,13 @@ public final class CodexAppServer implements AutoCloseable {
                     } else if (draw != null || chatting) {
                         // An identifiable item can report its phase only at completion.
                         var start = starts.get(id);
-                        if (start == null || start.sequence() <= progressAfter || !start.possibleAnswer()
-                                || chatting && start.phase() == null)
+                        if (start == null || start.sequence() <= progressAfter || !start.possibleAnswer()) continue;
+                        if (start.phase() == null) {
+                            if (unphasedDraw != null && !interruptRequested) {
+                                unphasedDraw.computeIfAbsent(id, ignored -> new StringBuilder()).append(delta);
+                            }
                             continue;
+                        }
                     }
                     if (!interruptRequested && frame.sequence() > previewAfter) onDelta.accept(delta);
                 }
@@ -1122,32 +1130,44 @@ public final class CodexAppServer implements AutoCloseable {
                     }
                     accepted |= modelMessage(item);
                     var started = starts.remove(id);
+                    var draft = unphasedDraw == null ? null : unphasedDraw.remove(id);
                     long firstFrame = started == null ? frame.sequence() : started.sequence();
                     var preview = anonymous;
                     if (firstFrame > progressAfter) anonymous = AnonymousPreview.NONE;
+                    String phase = item.path("phase").textValue();
+                    if (draw != null && started != null && !started.possibleAnswer() && !item.hasNonNull("phase")) {
+                        phase = started.phase();
+                    }
+                    boolean complete = !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")
+                            && (!item.hasNonNull("status") || "completed".equals(item.path("status").textValue()));
                     // Check complete public messages so a secret split across deltas cannot leak.
                     if ((draw != null || chat != null) && !interruptRequested && firstFrame > progressAfter
-                            && "commentary".equals(item.path("phase").textValue())
-                            && (started == null || started.phase() == null || "commentary".equals(started.phase()))
-                            && !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")
-                            && (!item.hasNonNull("status") || "completed".equals(item.path("status").textValue()))) {
+                            && ("commentary".equals(phase) || draw != null && "partial_answer".equals(phase))
+                            && (started == null || started.phase() == null || started.phase().equals(phase))
+                            && complete) {
                         String text = item.path("text").textValue();
                         var visible = ResponsesClient.publicProgress(text);
                         if (research && chat != null && visible.isEmpty() && text != null && !text.isBlank())
                             chat.accept("进度说明", "已隐藏可能含有私人信息的内容。");
                         else visible.ifPresent(draw != null ? draw::drawCommentary : value -> chat.accept("进度说明", value));
                     }
-                    if (!phased && item.hasNonNull("phase")) {
+                    if (!phased && (item.hasNonNull("phase") || phase != null)) {
                         phased = true;
                         finalMessage = null;
                         answerStarted = 0;
                     }
-                    if (chatting && (started != null && !started.possibleAnswer()
-                            || preview == AnonymousPreview.HIDDEN && !item.hasNonNull("phase"))) continue;
+                    if ((draw != null || chatting) && started != null && !started.possibleAnswer()) continue;
+                    if (chatting && preview == AnonymousPreview.HIDDEN && !item.hasNonNull("phase")) continue;
                     if (firstFrame > answerStarted && (!phased || "final_answer".equals(item.path("phase").textValue()))) {
                         finalMessage = item.path("text").textValue();
                         answerId = id;
                         answerStarted = firstFrame;
+                        if (draft != null && complete && !interruptRequested && firstFrame > progressAfter
+                                && finalMessage != null) {
+                            // StudioCodexDraw supplies the confirmed suffix once the turn succeeds.
+                            String prefix = draft.toString();
+                            if (finalMessage.startsWith(prefix)) onDelta.accept(prefix);
+                        }
                         if (chatting && preview != AnonymousPreview.SHOWN && !interruptRequested && firstFrame > progressAfter
                                 && (started == null || started.phase() == null) && modelMessage(item)) {
                             onDelta.accept(finalMessage);

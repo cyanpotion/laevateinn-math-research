@@ -151,7 +151,7 @@ class StudioCodexDrawTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void unphasedAnswerStreamsBeforeCompletionAndOnlyTheMissingSuffixIsAppended(boolean started) throws Exception {
+    void unphasedAnswerKeepsTheConfirmedPrefixAndAddsTheMissingSuffixOnce(boolean started) throws Exception {
         var draft = new ArrayList<String>();
         var draw = draw(1, "", new ResponseActivity() {
             @Override public void activity(Phase phase) { }
@@ -170,6 +170,30 @@ class StudioCodexDrawTest {
         var result = draw.run(draw.preview(), ignored -> {});
         assertEquals(1, result.batch().registered(), result.message());
         assertEquals(List.of(first, ANSWER.substring(first.length())), draft);
+    }
+
+    @Test void latePhasesKeepPublicNotesAndPartialAnswersOutOfTheCandidateJson() throws Exception {
+        var notes = new ArrayList<String>();
+        var draft = new ArrayList<String>();
+        var preview = new ResponseActivity() {
+            @Override public void accept(String text) { draft.add(text); }
+            @Override public void activity(Phase phase) { }
+            @Override public void drawCommentary(String text) { notes.add(text); }
+        };
+        var paragraph = "继续核对图的边界条件。".repeat(1024) + "仍需查阅原文。";
+        var plan = draw(1, """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"n","text":""}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"n","delta":"请联系 x@"}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"n","delta":"example.org"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"n","phase":"commentary","text":"请联系 x@example.org"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"p","delta":"继续核对"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"p","phase":"partial_answer","text":"%s"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"bad","phase":"partial_answer","text":"invalid","status":"incomplete"}}}
+                """.formatted(paragraph) + OPEN.formatted(PAGE), preview);
+        var result = plan.run(plan.preview(), ignored -> {});
+        assertEquals(1, result.batch().registered(), result::message);
+        assertEquals(List.of("请联系 （内容已隐藏）", paragraph), notes);
+        assertEquals(List.of(ANSWER), draft);
     }
 
     @Test void privateOrForeignMessagesAndUnpairedPageEventsDoNotReachTheDraw() throws Exception {

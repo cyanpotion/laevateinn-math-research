@@ -66,6 +66,44 @@ class CodexAppServerTest {
     }
 
     @Test
+    void drawStreamsAnExplicitFinalBeforeCompletionButNeverSubstitutesAPartialAnswer(@TempDir Path root)
+            throws Exception {
+        var prefix = new CompletableFuture<String>();
+        var notes = new ArrayList<String>();
+        var preview = new CodexAppServer.DrawPreview() {
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String text) { assertTrue(prefix.complete(text)); }
+            @Override public void drawCommentary(String text) { notes.add(text); }
+        };
+        String progress = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"p","phase":"partial_answer","text":""}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"p","delta":"部分"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"p","phase":"partial_answer","text":"部分结论"}}}
+                """;
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send(progress + DONE);
+            var result = server.awaitCompletion(Duration.ofSeconds(2), preview);
+            assertEquals(CodexAppServer.FailureKind.NO_FINAL_ANSWER, result.failureKind());
+            assertEquals("", result.text());
+            assertEquals(List.of("部分结论"), notes);
+            assertFalse(prefix.isDone());
+        }
+        wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send("""
+                    {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":""}}}
+                    {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":"old "}}
+                    """);
+            var turn = new FutureTask<>(() -> server.awaitCompletion(Duration.ofSeconds(5), preview));
+            Thread.startVirtualThread(turn);
+            assertEquals("old ", prefix.get(3, TimeUnit.SECONDS));
+            wire.send(FINAL + DONE);
+            assertEquals("old answer", turn.get(3, TimeUnit.SECONDS).text());
+        }
+    }
+
+    @Test
     void accountHintsStayWithinAcknowledgedTurnAndCannotAbortTheAnswer(@TempDir Path root) throws IOException {
         String update = """
                 {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":37,"windowDurationMins":300}}},"emittedAtMs":1798346285796}
