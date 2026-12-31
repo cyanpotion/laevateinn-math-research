@@ -156,8 +156,7 @@ public final class CodexJourney {
             assertEquals("namespace", tools.at("/0/type").asText());
             assertEquals("research_tools", tools.at("/0/name").asText());
             boolean evidence = calls.stream().anyMatch(call -> call.name().equals("read_evidence"));
-            boolean proofTrial = calls.stream().anyMatch(call -> call.name().equals("run_shell"));
-            ResponsesJourney.checkTools(tools.at("/0/tools"), "inputSchema", independent, evidence, true, proofTrial, citation);
+            ResponsesJourney.checkTools(tools.at("/0/tools"), "inputSchema", independent, evidence, true, citation);
         }
         for (int i = 0; i < calls.size(); i++) {
             var result = server.pipe.sent(2 + i);

@@ -189,11 +189,11 @@ public final class ResponsesJourney implements AutoCloseable {
     }
 
     static void checkTools(JsonNode definitions, String schema, boolean independent, boolean evidence,
-                           boolean typeset, boolean proofTrial, boolean citation) {
+                           boolean typeset, boolean citation) {
         var expected = new ArrayList<String>();
         if (!independent) expected.addAll(List.of("apply_patch", "list_files", "read_file", "read_files",
-                "run_shell", "search_files", "write_file", "exec_command", "write_stdin", "stop_command"));
-        if (proofTrial) expected.addAll(List.of("run_experiment", "apply_patch_and_check"));
+                "run_shell", "search_files", "write_file", "exec_command", "write_stdin", "stop_command",
+                "run_experiment", "apply_patch_and_check"));
         if (evidence) expected.add("read_evidence");
         if (citation || evidence && !independent) {
             expected.add("publication_updates");
@@ -270,7 +270,7 @@ public final class ResponsesJourney implements AutoCloseable {
         boolean typeset = evidence && room.notebook.store().readBuildRecord(id,
                 room.notebook.store().open(id).versions().size(), 64 * 1024).isPresent();
         tools.ifPresent(namespace -> checkTools(namespace.path("tools"), "parameters", independent, evidence,
-                typeset, step == 4 && !independent, citation));
+                typeset, citation));
         assertEquals(step <= 3 || step == 5 || step == 6 && !referenceOpinion, search);
         if (step == 5) assertEquals(independent, "required".equals(body.path("tool_choice").asText()));
         posts.add(new Post(request, step, independent));

@@ -387,7 +387,7 @@ class StudioWorkspaceJourneyTest {
             assertNull(editor.sources());
         }
         var store = new ProofScratch(profile, id, revision, owner.toString(), "DIRECT");
-        assertEquals(PROOF, store.load().orElseThrow().solution());
+        assertEquals(expected.get(), store.load().orElseThrow().solution());
         assertTrue(room.notebook.store().readEvidence(id, SOLUTION).isEmpty());
         assertEquals(expected.get(), proof(tools -> assertEquals(expected.get(), read(tools, SOLUTION))).sources().solution());
     }

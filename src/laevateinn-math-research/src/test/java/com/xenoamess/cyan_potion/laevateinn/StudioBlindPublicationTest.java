@@ -221,7 +221,7 @@ class StudioBlindPublicationTest {
         assertEquals("research_tools", namespace.path("name").asText());
         var functions = namespace.path("tools");
         assertEquals(1, functions.size());
-        if (role.citation()) ResponsesJourney.checkTools(functions, schema, true, false, false, false, true);
+        if (role.citation()) ResponsesJourney.checkTools(functions, schema, true, false, false, true);
         else assertEquals("read_evidence", functions.get(0).path("name").asText());
     }
 }

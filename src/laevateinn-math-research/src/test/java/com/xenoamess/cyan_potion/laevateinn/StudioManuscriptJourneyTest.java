@@ -107,8 +107,10 @@ class StudioManuscriptJourneyTest {
                         assertThrows(IOException.class, () -> control.posts().beforeTool(1, 1));
                         return new Result("review", LINKS, 13, 7);
                     }
-                    assertEquals(step == 1 || step == 3 || step == 5 || step == 6,
-                            request.message().instructions().contains(FILE));
+                    assertTrue(request.message().instructions().contains(FILE));
+                    assertEquals(step == 4, request.tools().proofSubmission());
+                    var names = request.tools().definitions().stream().map(ResearchTools.Definition::name).toList();
+                    assertTrue(names.containsAll(List.of("run_experiment", "apply_patch_and_check")));
                     assertEquals(expectedInput, request.message().input());
                     assertFalse(request.message().instructions().contains(DRAFT));
                     control.posts().beforeTool(10, 3);
@@ -230,6 +232,8 @@ class StudioManuscriptJourneyTest {
                 write(tools, FILE, edited);
             });
             assertNull(ignored.manuscript());
+            assertEquals(edited, new ManuscriptScratch(profile, id, revision, owner.toString(), "DIRECT", step)
+                    .load().orElseThrow());
             current = edited;
         }
         String latest = current;
