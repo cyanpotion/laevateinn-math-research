@@ -70,12 +70,17 @@ final class CodexWebEvidence {
         if (call == null) call = settled.get(id); // A contrary terminal snapshot can still veto a page.
         if (call == null || call.fault != null) return;
         JsonNode action = item.path("action");
-        String type = action.path("type").textValue();
+        // Compare the access reported by both frames, independent of which frame
+        // uses the app-server or Responses spelling. A URL by itself is never access.
+        String type = switch (action.path("type").textValue()) {
+            case "open_page", "openPage" -> "openPage";
+            case "find_in_page", "findInPage" -> "findInPage";
+            case "search" -> "search";
+            case null, default -> null;
+        };
         String page = action.path("url").textValue();
-        if (type != null && switch (type) {
-            case "open_page", "openPage", "find_in_page", "findInPage" -> true;
-            default -> false;
-        }) call.pageAction = true;
+        boolean query = "search".equals(type);
+        if (type != null && !query) call.pageAction = true;
         // A completed envelope can contain a failed search or page action. Reject the
         // call itself so neither research nor a later retry can use it as evidence.
         if (unsuccessful(item) || unsuccessful(action)) {
@@ -87,12 +92,6 @@ final class CodexWebEvidence {
                 return;
             }
             call.raw = true;
-            type = switch (type) {
-                case "open_page" -> "openPage";
-                case "find_in_page" -> "findInPage";
-                case "search" -> "search";
-                case null, default -> null;
-            };
         } else if ("item/completed".equals(method)) {
             if (call.completed) {
                 call.fault = Fault.CONFLICT;
@@ -103,14 +102,13 @@ final class CodexWebEvidence {
         // The native server can emit the UI completion before the raw status or vice versa.
         // A terminal snapshot can veto the pair, but cannot supply either missing event.
         // Queries can support a chat citation. They never prove a page was opened.
-        boolean query = "search".equals(type);
         String normalized = query ? null : ResponsesClient.publicPage(page).orElse(null);
         if (!query && normalized == null) {
             call.fault = page == null || !page.contains("://") ? Fault.NO_URL : Fault.FILTERED;
             return;
         }
-        if (!query && !("openPage".equals(type) || "findInPage".equals(type))
-                || call.action != null && (!call.action.equals(type) || !java.util.Objects.equals(call.page, normalized))) {
+        if (type == null || call.action != null
+                && (!call.action.equals(type) || !java.util.Objects.equals(call.page, normalized))) {
             call.fault = Fault.CONFLICT;
             return;
         }

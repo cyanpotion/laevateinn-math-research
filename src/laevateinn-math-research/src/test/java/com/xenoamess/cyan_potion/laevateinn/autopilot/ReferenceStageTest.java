@@ -234,7 +234,7 @@ class ReferenceStageTest {
 
     @Test void multipleWorksCannotBeSmuggledIntoOneBibliographyRow() throws IOException {
         for (String addition : List.of(" [2] B. Example. Paths. 2024. https://example.org/paths",
-                " https://example.org/paths")) {
+                " http://example.org/paths")) {
             String body = BODY + addition;
             assertThrows(IOException.class, () -> ReferenceStageInventory.checkStructure(body));
         }
@@ -850,6 +850,14 @@ class ReferenceStageTest {
     }
 
     @Test void automaticRevisionCarriesOnlyRegisteredPagesAndRepeatsBothAudits() throws Exception {
+        auditRevision(false);
+    }
+
+    @Test void registeredPagesSupportInitialAuditsWithoutInventingSearchesOrExcusingFinalReview() throws Exception {
+        auditRevision(true);
+    }
+
+    private void auditRevision(boolean reuse) throws Exception {
         AuditJourneyTest.copyRules(root, 6);
         var c = ready(true, BODY, 4);
         var book = c.notebook();
@@ -865,20 +873,22 @@ class ReferenceStageTest {
         var script = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
             @Override public boolean carryRegisteredSources() { return true; }
+            @Override public boolean canSearchOnDemand() { return reuse; }
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
                 var pending = book.run(id).orElseThrow().pending();
                 String input = message.input();
                 assertFalse(input.contains("PrivateSourceOnly"));
                 assertFalse(input.contains(pdf.getFileName().toString()));
-                if (step == 6 && !search) {
-                    assertTrue(independent);
+                if (step == 6 && independent && !search) {
                     assertEquals(4, pending.number());
                     assertTrue(input.contains("I1-C1-EDIT"));
                     calls.add("opinion");
                     return ReferenceVerdictTest.pass(input);
                 }
-                assertEquals(step == 6, search);
+                boolean local = reuse && step == 6 && !independent && pending.number() % 2 == 1;
+                assertEquals(step == 6 && !local, search);
+                assertEquals(local, message.instructions().contains("本版书目的登记原文均有可核对的文字页"));
                 String role = step + "." + pending.number() + (independent ? ".blind" : ".main");
                 calls.add(role);
                 String summary;
@@ -926,6 +936,9 @@ class ReferenceStageTest {
         var rounds = done.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();
         assertEquals(4, rounds.size());
         var audit = ReferenceStage.verifiedPublication(reopened, id, rounds.getLast());
+        assertEquals(!reuse, audit.seal().at("/coordinator/searched").booleanValue());
+        assertTrue(audit.comparison().at("/blind/searched").booleanValue());
+        assertTrue(audit.comparison().at("/coordinator/searched").booleanValue());
         var initial = rounds.get(2).attempt();
         var blind = rounds.getLast().attempt().calls().independent();
         assertEquals(initial.id(), audit.comparison().path("initialAttempt").textValue());

@@ -125,6 +125,38 @@ final class CodexWebEvidenceTest {
         assertTrue(evidence.pages(5, 7).isEmpty());
     }
 
+    @Test void eitherWireSpellingCanConfirmAccessButAnAddressOrResultListCannot(@TempDir Path root)
+            throws Exception {
+        var stream = new StringBuilder(TURN);
+        for (String id : List.of("opened", "found", "query", "unknown")) {
+            var address = switch (id) {
+                case "opened" -> FIRST;
+                case "found" -> SECOND;
+                default -> FIRST + "/unread";
+            };
+            var visible = ui(id, address);
+            var nativeItem = raw(id, address);
+            for (var frame : List.of(visible, nativeItem)) {
+                var action = frame.withObject("/action");
+                action.put("type", switch (id) {
+                    case "opened" -> "open_page";
+                    case "found" -> "findInPage";
+                    case "query" -> "search";
+                    default -> "unknown";
+                });
+                if (id.equals("query")) action.putArray("sources").addObject().put("type", "url").put("url", address);
+            }
+            stream.append(frame(START, start(id))).append(frame(RAW, nativeItem)).append(frame(UI, visible));
+        }
+        try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, stream + PENDING_ANSWER + SUMMARY, true)) {
+            server.startRoundThread("chosen", "Check the source.");
+            server.startTurn("Read the public material.", "high");
+            var result = server.awaitCompletion(Duration.ofSeconds(5), ignored -> {});
+            assertTrue(result.successful());
+            assertEquals(List.of(FIRST, SECOND), result.searchSources());
+        }
+    }
+
     @Test void missingOrCrossedEventsCannotBeFilledByATerminalSnapshot() {
         observe(UI, ui("orphan", FIRST));
         observe(RAW, raw("orphan", FIRST));
