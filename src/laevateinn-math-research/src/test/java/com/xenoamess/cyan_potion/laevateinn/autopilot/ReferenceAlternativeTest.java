@@ -37,7 +37,7 @@ final class ReferenceAlternativeTest {
     private static final String RECORD = "https://api.crossref.org/v1/works/" + DOI;
     private static final String ORIGINAL = FIRST + "\n" + SECOND + "\n# References\n[1] " + CITATION + " " + ARTICLE;
     private static final String REVISED = ORIGINAL.replace(ARTICLE, "doi:" + DOI + ". Citing preprint v2. " + PREPRINT);
-    private static final String ADVICE = "R1 本机不能直接下载该站的原文，继续查证公开版本。";
+    private static final String ADVICE = "R1 未能取得可核对的公开原文，继续查证。";
     private static final List<String> SOURCES = List.of(PREPRINT, PREPRINT + "/history", RECORD);
 
     @TempDir Path home;
@@ -46,10 +46,44 @@ final class ReferenceAlternativeTest {
     private String id;
     private final List<String> calls = new ArrayList<>();
 
-    @Test void authorMustReviseTheCitationBeforeThePublicVersionCanBeUsed() throws Exception {
+    @Test void authorCanSupplyTheSamePublishedWorkWithoutEditingTheManuscript() throws Exception {
+        var data = table(ARTICLE);
+        ((ObjectNode) data.at("/rows/0")).putArray("sources").add(PREPRINT);
+        var result = run(1, new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public Optional<ResearchPilot.Preprints> preprints() {
+                return Optional.of((url, active) -> {
+                    if (url.equals(ARTICLE)) return Optional.empty();
+                    assertEquals(PREPRINT, url);
+                    return Optional.of(PublicPreprint.verify(url, PublicPreprintTest.stamped("2401.12345v2",
+                            "Trees\nA. Example (2025)\nDOI " + DOI + "\n" + QUOTE + ".")));
+                });
+            }
+            @Override public String send(UUID request, Message message, boolean search, boolean blind, int step) {
+                return fail("Expected an observed initial audit");
+            }
+            @Override public Response sendObserved(UUID request, Message message, boolean search, boolean blind, int step) {
+                assertEquals(6, step);
+                assertFalse(blind);
+                assertTrue(search);
+                return reply("INCOMPLETE", "本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。",
+                        data, List.of(ARTICLE, RECORD));
+            }
+        });
+        var event = result.history().getLast();
+        assertEquals(Action.RETRY, event.action(), result.gaps()::toString);
+        assertTrue(event.report().receipts().stream().anyMatch(receipt -> receipt.check() == StepReport.Check.INITIAL));
+        assertEquals(1, book.store().open(id).versions().size());
+        assertEquals(ORIGINAL, book.draft(id, 1).orElseThrow().body());
+        var packet = ReferenceStageArchive.committed(book, id, event);
+        assertEquals(SourceDesk.matchQuote(book, id, 1, profile, ARTICLE, QUOTE, 1).orElseThrow(),
+                packet.at("/sourcePages/C1").textValue());
+    }
+
+    @Test void aDifferentEditionStillNeedsARevisionIfTheJournalCopyIsUnavailable() throws Exception {
         var result = run(true, "INCOMPLETE");
         assertEquals(ResearchRun.Status.SHELVED, result.status(), result.gaps()::toString);
-        assertEquals(List.of("journal", "revise", "initial", "fetch", "blind", "compare", "verdict"), calls);
+        assertEquals(List.of("journal", "doi", "revise", "initial", "fetch", "blind", "compare", "verdict"), calls);
         var reopened = new Notebook(home, profile);
         assertEquals(result, reopened.run(id).orElseThrow());
         assertEquals(ORIGINAL, reopened.draft(id, 1).orElseThrow().body());
@@ -83,7 +117,7 @@ final class ReferenceAlternativeTest {
     void noPermissionOrExplicitBlockRequiresThePlayer(boolean authorized, String status) throws Exception {
         var result = run(authorized, status);
         assertEquals(ResearchRun.Status.BLOCKED, result.status(), result.gaps()::toString);
-        assertEquals(List.of("journal"), calls);
+        assertEquals(authorized ? List.of("journal", "doi") : List.of("journal"), calls);
         assertEquals(1, result.used());
         assertEquals(Action.BLOCK, result.history().getLast().action());
         assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("登记资料")));
@@ -92,24 +126,28 @@ final class ReferenceAlternativeTest {
     }
 
     private ResearchRun run(boolean authorized, String status) throws Exception {
+        return run(4, new Channel(authorized, status));
+    }
+
+    private ResearchRun run(int limit, ResearchPilot.Channel channel) throws Exception {
         assumeTrue(TexCompiler.available());
         copyRules(home, 6);
         profile = home.resolve("profile");
         book = new Notebook(home, profile);
-        id = book.start(book.topics().add("Trees", "Are trees connected?").id(), "", 4).id();
+        id = book.start(book.topics().add("Trees", "Are trees connected?").id(), "", limit).id();
         book.saveArticle(id, 0, "Trees", ORIGINAL);
         String revision = Stage.revisionOf(book, id);
-        var run = afterProofSkip(id, revision, 4);
+        var run = afterProofSkip(id, revision, limit);
         while (run.status() == ResearchRun.Status.READY) {
             var pending = run.dispatch(revision, "fixture");
             run = pending.finish(pending.pending().id(), StepReport.unverified(revision, "未审稿"));
         }
         var ready = book.saveRun(id, run.skip());
-        assertFalse(PublicPreprint.supports(ARTICLE));
+        assertTrue(PublicPreprint.supports(ARTICLE));
         assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(book, id, 1, profile, ARTICLE));
         try (var pilot = new ResearchPilot(book, home, profile, 1,
                 Map.of(6, new ReferenceStage(), 7, new LessonsStage()), ignored -> {})) {
-            return pilot.start(ready, 70, revision, new Channel(authorized, status))
+            return pilot.start(ready, 70, revision, channel)
                     .toCompletableFuture().get(180, TimeUnit.SECONDS);
         }
     }
@@ -128,6 +166,13 @@ final class ReferenceAlternativeTest {
         @Override public Optional<ResearchPilot.Preprints> preprints() {
             if (!authorized) return Optional.empty();
             return Optional.of((origin, active) -> {
+                if (ARTICLE.equals(origin)) {
+                    if (book.store().open(id).versions().size() == 1) {
+                        assertTrue(active.getAsBoolean());
+                        calls.add("doi");
+                    }
+                    return Optional.empty();
+                }
                 assertTrue(active.getAsBoolean());
                 assertEquals(PREPRINT, origin);
                 assertEquals(REVISED, book.draft(id, 2).orElseThrow().body());

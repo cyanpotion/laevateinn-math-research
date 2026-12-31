@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceSourceCandidates.Work;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
@@ -8,10 +9,14 @@ import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk.Availability;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -53,10 +58,14 @@ final class ReferenceStageSources {
         }
     }
 
-    // Only the compiled bibliography chooses destinations. Ignore every URL in the model response.
     static Map<String, Missing> obtain(Context c, ResearchPilot.Preprints lookup, BooleanSupplier active, Consumer<String> progress)
             throws InterruptedException {
-        var absent = new HashMap<String, Missing>();
+        return obtain(c, null, lookup, active, progress);
+    }
+
+    static Map<String, Missing> obtain(Context c, Stage.Answer answer, ResearchPilot.Preprints lookup,
+                                       BooleanSupplier active, Consumer<String> progress) throws InterruptedException {
+        if (answer != null && (answer.blindReadOnly() || !ReferenceSubmission.isAudit(answer.data()))) return Map.of();
         BooleanSupplier current = () -> {
             try {
                 return active.getAsBoolean() && c.notebook().run(c.id()).filter(c.run()::equals).isPresent();
@@ -65,44 +74,15 @@ final class ReferenceStageSources {
             }
         };
         try {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (!current.getAsBoolean()) return Map.of();
             var index = ReferenceStageInventory.read(c);
-            for (int i = 0; i < index.origins().size(); i++) {
-                String origin = index.origins().get(i);
-                String id = index.works().get(i).id();
-                if (!PublicPreprint.supports(origin)) {
-                    absent.put(id, Missing.OTHER_SITE);
-                    continue;
-                }
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                if (!current.getAsBoolean()) return Map.of();
-                if (!SourceDesk.canRegisterPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin)) continue;
-                progress.accept("正在从 " + PublicPreprint.provider(origin) + " 获取 " + id + " 的公开原文");
-                c.ensureCurrent();
-                PublicPreprint file;
-                try {
-                    var result = lookup.fetch(origin, current);
-                    if (result.isEmpty()) {
-                        absent.put(id, Missing.FETCH);
-                        continue;
-                    }
-                    file = result.get();
-                } catch (IOException unavailable) {
-                    // A remote failure belongs to this work. Keep notebook, grant and disk failures
-                    // outside this catch so they still stop the entire acquisition.
-                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                    if (!current.getAsBoolean()) return Map.of();
-                    Missing reason = Missing.from(unavailable);
-                    absent.put(id, reason);
-                    progress.accept(id + " " + reason.detail);
-                    continue;
-                }
-                c.ensureCurrent();
-                if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) return Map.of();
-                if (SourceDesk.registerPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin, file)) {
-                    progress.accept("已登记 " + id + " 的公开原文，继续核对引用");
-                }
+            c.ensureCurrent();
+            if (!current.getAsBoolean()) return Map.of();
+            if (SourceDesk.collectWorkspace(c.notebook(), c.id(), c.edition(), c.profile()) > 0) {
+                progress.accept("已收录主笔取得的 PDF，继续核对出处和版本");
             }
-            return Map.copyOf(absent);
+            return new Acquisition(c, lookup, current, progress).run(index, answer);
         } catch (InterruptedException cancelled) {
             if (Thread.currentThread().isInterrupted() || current.getAsBoolean()) throw cancelled;
         } catch (IOException | SecurityException unavailable) {
@@ -110,6 +90,118 @@ final class ReferenceStageSources {
             progress.accept("未能自动取得全部公开原文，继续核对已有资料");
         }
         return Map.of();
+    }
+
+    private static final class Acquisition {
+        private final Context c;
+        private final ResearchPilot.Preprints lookup;
+        private final BooleanSupplier current;
+        private final Consumer<String> progress;
+        private final Set<Work> obtained = ConcurrentHashMap.newKeySet();
+        private final Map<String, Missing> absent = new ConcurrentHashMap<>();
+
+        Acquisition(Context c, ResearchPilot.Preprints lookup, BooleanSupplier current, Consumer<String> progress) {
+            this.c = c;
+            this.lookup = lookup;
+            this.current = current;
+            this.progress = progress;
+        }
+
+        Map<String, Missing> run(ReferenceStageInventory index, Stage.Answer answer)
+                throws IOException, InterruptedException {
+            var sites = ReferenceSourceCandidates.sites(index, answer);
+            for (int i = 0; i < index.works().size(); i++) {
+                if (!PublicPreprint.supports(index.origins().get(i))) {
+                    absent.put(index.works().get(i).id(), Missing.OTHER_SITE);
+                }
+            }
+            try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+                var tasks = new ExecutorCompletionService<Void>(workers);
+                try {
+                    for (var site : sites.values()) tasks.submit(() -> {
+                        for (var candidate : site) fetch(candidate);
+                        return null;
+                    });
+                    for (int i = 0; i < sites.size(); i++) tasks.take().get();
+                } catch (ExecutionException failed) {
+                    switch (failed.getCause()) {
+                        case InterruptedException cancelled -> throw cancelled;
+                        case IOException unavailable -> throw unavailable;
+                        case RuntimeException unexpected -> throw unexpected;
+                        case Error error -> throw error;
+                        default -> throw new IOException();
+                    }
+                } finally {
+                    workers.shutdownNow();
+                }
+            }
+            obtained.forEach(work -> absent.remove(work.id()));
+            return current.getAsBoolean() ? Map.copyOf(absent) : Map.of();
+        }
+
+        private synchronized void report(String message) {
+            progress.accept(message);
+        }
+
+        private void check() throws IOException, InterruptedException {
+            if (Thread.currentThread().isInterrupted() || !current.getAsBoolean()) throw new InterruptedException();
+            c.ensureCurrent();
+        }
+
+        private boolean eligible(Work work, String address) throws IOException {
+            return !obtained.contains(work) && SourceDesk.canRegisterPublic(c.notebook(), c.id(), c.edition(),
+                    c.profile(), work.origin(), address);
+        }
+
+        private void fetch(ReferenceSourceCandidates candidate) throws IOException, InterruptedException {
+            check();
+            String address = candidate.address();
+            var targets = new ArrayList<Work>();
+            for (var work : candidate.works()) {
+                if (eligible(work, address)) targets.add(work);
+            }
+            if (targets.isEmpty()) return;
+            report("正在从 " + PublicPreprint.provider(address) + " 获取 " + targets.getFirst().id() + " 的公开原文");
+            check();
+            // A source can be withdrawn during the progress notification without pausing the run.
+            for (var iterator = targets.iterator(); iterator.hasNext();) {
+                if (!eligible(iterator.next(), address)) iterator.remove();
+            }
+            BooleanSupplier needed = () -> !obtained.containsAll(targets) && current.getAsBoolean();
+            if (!needed.getAsBoolean()) return;
+            PublicPreprint file = null;
+            Missing failure;
+            try {
+                file = lookup.fetch(address, needed).orElse(null);
+                failure = file == null ? Missing.FETCH : Missing.DOCUMENT;
+            } catch (IOException unavailable) {
+                failure = Missing.from(unavailable);
+                if (needed.getAsBoolean()) {
+                    String measurement = unavailable instanceof PublicPreprint.FetchException transfer
+                            && (transfer.transferredBytes() > 0 || transfer.elapsedMillis() > 0)
+                            ? "（已接收 " + transfer.transferredBytes() + " 字节，用时 " + transfer.elapsedMillis() + " 毫秒）"
+                            : "";
+                    report(targets.getFirst().id() + " " + failure.detail + measurement);
+                }
+            } catch (InterruptedException cancelled) {
+                // A verified copy on another site can retire this particular download.
+                if (obtained.containsAll(targets) && !Thread.currentThread().isInterrupted()) return;
+                throw cancelled;
+            }
+            for (var work : targets) {
+                check();
+                if (obtained.contains(work)) continue;
+                if (file != null && SourceDesk.registerPublic(c.notebook(), c.id(), c.edition(), c.profile(),
+                        work.origin(), address, file)) {
+                    obtained.add(work);
+                    report("已登记 " + work.id() + " 的公开原文，继续核对引用");
+                } else if (eligible(work, address)) {
+                    // A rejected mirror is a lead to pursue, never proof of the cited version.
+                    if (address.equals(work.origin())) absent.put(work.id(), failure);
+                    else absent.putIfAbsent(work.id(), failure);
+                }
+            }
+        }
     }
 
     // Printed page numbers, ranges and prose are not evidence of a physical PDF page.
@@ -200,7 +292,7 @@ final class ReferenceStageSources {
             if (gaps.isEmpty()) gaps.add(id + " 缺原文");
             byCause.computeIfAbsent(state, unused -> new StringJoiner("、")).add(id);
             Missing reason = absent.get(id);
-            if (state == Availability.MISSING && reason != null) {
+            if ((state == Availability.MISSING || state == Availability.STALE) && reason != null) {
                 repairable.computeIfAbsent(reason, unused -> new StringJoiner("、")).add(id);
             } else needsPlayer = true;
         }
