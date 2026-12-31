@@ -163,9 +163,16 @@ class StudioChatUsageTest {
                 room.tick();
                 Thread.sleep(10);
             }
+            boolean first = true;
             for (var question : List.of("请解释一个例子。", "请再举一个例子。")) {
                 room.chatText(question);
                 room.chat.press(room, "chat_send");
+                if (first) {
+                    assertFalse(room.chat.busy());
+                    assertEquals(0, calls.get());
+                    click(room, "approval_confirm");
+                    first = false;
+                }
                 assertTrue(room.chat.busy(), room.chat.hint);
                 while (room.chat.busy()) {
                     room.tick();
@@ -178,13 +185,8 @@ class StudioChatUsageTest {
             assertTrue(usage.detail(owner).contains("输入 token  已报 112358，1 轮未知"));
             assertTrue(room.advisor.profiles().getFirst().windows().isEmpty());
             assertTrue(BudgetLog.load(profile).receipts().isEmpty());
-            for (var id : List.of("chat_login", "account_limits")) {
-                var button = room.state().path("controls").valueStream()
-                        .filter(c -> c.path("id").asText().equals(id)).findFirst().orElseThrow();
-                assertTrue(button.path("nativeOnly").asBoolean());
-                assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", button.get("x").intValue())
-                        .put("y", button.get("y").intValue())).path("ok").asBoolean(), id);
-            }
+            click(room, "chat_login");
+            click(room, "account_limits");
             assertEquals("用量详情", room.reportTitle);
             assertTrue(room.report.contains(usage.detail(owner)));
             assertTrue(room.report.contains("模型已更新 · 无窗口读数"), room.report);
@@ -202,5 +204,13 @@ class StudioChatUsageTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    private static void click(ResearchSession room, String id) {
+        var button = room.state().path("controls").valueStream()
+                .filter(c -> c.path("id").asText().equals(id)).findFirst().orElseThrow();
+        assertTrue(button.path("nativeOnly").asBoolean());
+        assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", button.get("x").intValue())
+                .put("y", button.get("y").intValue())).path("ok").asBoolean(), id);
     }
 }

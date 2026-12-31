@@ -74,6 +74,8 @@ final class StudioChatSavePageTest {
         room.chatText("仅用于离线绘图的提问");
         // The loopback endpoint is offline. Paint before ticking the queued failure.
         click("chat_send");
+        assertFalse(room.chat.busy());
+        click("approval_confirm");
         assertTrue(room.chat.busy(), room.chat.hint);
         canvas.paint(room);
         assertReadOnlyMode(toggle);

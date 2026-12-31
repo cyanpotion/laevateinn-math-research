@@ -98,6 +98,8 @@ final class StudioChatSearchPageTest {
         canvas.paint(room);
         var toggle = button("chat_search");
         click("chat_send");
+        assertFalse(room.chat.busy());
+        click("approval_confirm");
         // The synthetic endpoint is offline. Draw both phases before ticking the queued failure.
         assertTrue(room.chat.busy(), room.chat.hint);
         canvas.paint(room);
