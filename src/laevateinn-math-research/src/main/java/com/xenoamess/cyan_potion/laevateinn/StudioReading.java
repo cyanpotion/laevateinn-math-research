@@ -83,13 +83,13 @@ final class StudioReading {
     static void open(ResearchSession s, String digest) {
         var visit = new Visit(s.notebook, s.paper, s.edition, s.page, digest);
         var collection = s.collection;
-        s.async("正在本机整理 PDF 文字，尚未发送…", () -> {
+        s.async("正在本机整理 PDF 文字并识别扫描页，尚未发送…", () -> {
             StudioReading book;
             try {
                 var version = visit.paper.versions().get(visit.edition - 1);
                 var files = List.of(Stamp.read(version.pdf().orElseThrow()),
                         Stamp.read(visit.paper.directory().resolve("paper.json")));
-                var doc = ReadingPassages.extract(visit.verifiedPdf());
+                var doc = ReadingPassages.companion(visit.verifiedPdf());
                 if (doc.passages().isEmpty()) return () -> {
                     if (visit.current(s)) s.message = "本版没有可辨认的文字，请查看原页。";
                 };
@@ -107,6 +107,7 @@ final class StudioReading {
                 s.reading = book;
                 s.message = book.document.page(visit.start + 1).isEmpty()
                         ? "当前页没有可辨认的文字，已定位到可读段落。"
+                        : book.current().scan() != null ? "本机识别仅供伴读，请点「返回原页」核对公式。尚未发送。"
                         : "左右键换段，上下键翻阅。只有确认后才会发送选中的原文。";
             };
         });
@@ -140,12 +141,21 @@ final class StudioReading {
         if (!stillReading(s, index) || active != null || !s.progress.isEmpty()) return;
         var selected = current();
         if (s.page != selected.page() - 1) s.showPage(selected.page() - 1);
+        if (selected.scan() != null) {
+            // Return to the scanned rows. Chat can use the actual page, never a purported original excerpt.
+            var scan = selected.scan();
+            s.readOffset = StudioReader.matchOffset(s.pdf, s.readZoom, (scan.top() + scan.bottom()) / 2000f);
+            s.readTools.locate(null, visit.digest());
+            return;
+        }
         s.readTools.locate(selected, visit.digest());
     }
 
     void paint(StudioCanvas c, ResearchSession s) {
         page.paint(c, current(), entries[index], mode, index, parts.size(), completed,
                 document.unreadablePages(), s.progress.isEmpty());
+        if (current().scan() != null)
+            c.text("本机识别，公式待核对", 245, 207, 16, new java.awt.Color(0x963F2A));
     }
 
     void scroll(double delta) { page.turn(delta > 0 ? -1 : 1); }
@@ -265,13 +275,20 @@ final class StudioReading {
             var p = parts.get(i);
             try {
                 var prompt = StudioTranslation.prompt(p.page(), p.part(), p.text());
+                if (p.scan() != null) {
+                    prompt = "本段为本机识别的扫描文字，未经核对。保留公式，疑似识别错误请在 note 中单列。\n" + prompt;
+                }
                 pending.add(new Submission(i, prompt, prior == null ? "" : prior.revision()));
             } catch (IllegalArgumentException unsafe) {
                 excluded++;
                 continue;
             }
-            material.append("第 ").append(p.page()).append(" 页 · 第 ").append(p.part())
-                    .append(" 段\n").append(p.text()).append("\n\n");
+            material.append("第 ").append(p.page()).append(" 页 · 第 ").append(p.part()).append(" 段");
+            if (p.scan() != null) {
+                material.append(" · 本机识别，未经核对（").append(p.scan().position()).append("）")
+                        .append("\n仅发送下方识别文字，页图和位置留在本机。请核对公式、私人信息和误识别。");
+            }
+            material.append("\n").append(p.text()).append("\n\n");
         }
         if (pending.isEmpty()) {
             return message(s, selected, excluded == 0 ? "可读段落均有译文。"

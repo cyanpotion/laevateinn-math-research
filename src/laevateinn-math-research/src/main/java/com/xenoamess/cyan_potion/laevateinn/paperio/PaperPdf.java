@@ -248,33 +248,45 @@ public final class PaperPdf {
     }
 
     private static Preview preview(byte[] bytes, int pageIndex, int width, Kind kind) throws IOException {
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-        if (width < 1 || width > 4096) {
-            throw new IOException("PDF preview width must be between 1 and 4096 pixels.");
-        }
-        Reader<Preview> render = document -> {
-            int count = document.getNumberOfPages();
-            if (pageIndex < 0 || pageIndex >= count) {
-                throw new IOException("Page outside the document.");
-            }
-            try {
-                float scale = previewScale(document.getPage(pageIndex), width);
-                var renderer = new PreviewRenderer(document, pageIndex);
-                var image = renderer.renderImage(pageIndex, scale);
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-                return new Preview(image, count);
-            } catch (InterruptedIOException stopped) {
-                throw stopped;
-            } catch (IOException | RuntimeException failed) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-                throw new ImageUnavailable(pageIndex);
-            }
-        };
+        checkPreview(width);
+        Reader<Preview> render = document -> renderPage(document, pageIndex, width);
         return switch (kind) {
             case BOOK -> readBook(bytes, render);
             case DRAFT, COMPILED -> readManuscript(bytes, kind, render);
             default -> read(bytes, kind, render);
         };
+    }
+
+    private static void checkPreview(int width) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        if (width < 1 || width > 4096) {
+            throw new IOException("PDF preview width must be between 1 and 4096 pixels.");
+        }
+    }
+
+    /** Render one zero-based, authorized page inside a validated book or reference reader. */
+    public static Preview previewPage(PDDocument document, int pageIndex, int width) throws IOException {
+        checkPreview(width);
+        return renderPage(document, pageIndex, width);
+    }
+
+    private static Preview renderPage(PDDocument document, int pageIndex, int width) throws IOException {
+        int count = document.getNumberOfPages();
+        if (pageIndex < 0 || pageIndex >= count) {
+            throw new IOException("Page outside the document.");
+        }
+        try {
+            float scale = previewScale(document.getPage(pageIndex), width);
+            var renderer = new PreviewRenderer(document, pageIndex);
+            var image = renderer.renderImage(pageIndex, scale);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            return new Preview(image, count);
+        } catch (InterruptedIOException stopped) {
+            throw stopped;
+        } catch (IOException | RuntimeException failed) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            throw new ImageUnavailable(pageIndex);
+        }
     }
 
     private static float previewScale(PDPage page, int width) throws IOException {

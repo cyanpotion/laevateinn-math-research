@@ -5,6 +5,7 @@ import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDFont;
@@ -23,6 +24,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.RandomAccess;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /** Local text-layer preview of one PDF snapshot. Review the exact passages before authorizing any disclosure. */
@@ -38,14 +40,16 @@ public final class ReadingPassages {
     private final long characters;
 
     /** Both the PDF page and the part within that page start at one. */
-    public record Passage(int page, int part, String text) {
+    public record Passage(int page, int part, String text, ScanRegion scan) {
+        public Passage(int page, int part, String text) { this(page, part, text, null); }
+
         @Override public String toString() {
             return "Passage[page=" + page + ", part=" + part + "]";
         }
     }
 
     // Keep checked text once per page. Only materialize the requested part and reuse it while painting.
-    private record Slice(int page, int part, String source, int start, int end) {
+    private record Slice(int page, int part, String source, int start, int end, ScanRegion scan) {
         @Override public String toString() { return "Slice[page=" + page + ", part=" + part + "]"; }
     }
 
@@ -59,7 +63,7 @@ public final class ReadingPassages {
             Slice slice = slices.get(index);
             Passage last = recent;
             if (last != null && last.page == slice.page && last.part == slice.part) return last;
-            return recent = new Passage(slice.page, slice.part, slice.source.substring(slice.start, slice.end));
+            return recent = new Passage(slice.page, slice.part, slice.source.substring(slice.start, slice.end), slice.scan);
         }
     }
 
@@ -82,13 +86,22 @@ public final class ReadingPassages {
     public List<Integer> unreadablePages() { return unreadablePages; }
     public long characters() { return characters; }
 
-    /** Run on the reader worker. An empty passage list means no page had usable text. */
+    /** Strict text layer only. In particular, anonymous submission checks must never rely on OCR. */
     public static ReadingPassages extract(byte[] pdf) throws IOException {
+        return extract(pdf, false);
+    }
+
+    /** Local reading aid. A non-null scan position marks unverified OCR text for comparison with the PDF. */
+    public static ReadingPassages companion(byte[] pdf) throws IOException {
+        return extract(pdf, true);
+    }
+
+    private static ReadingPassages extract(byte[] pdf, boolean companion) throws IOException {
         checkCancelled();
-        try {
+        try (var ocr = companion ? new LocalPageOcr() : null) {
             return PaperPdf.readBook(pdf, document -> {
                 checkCancelled();
-                var reader = new Pages(document.getNumberOfPages());
+                var reader = new Pages(document, ocr);
                 reader.writeText(document, reader.text);
                 checkCancelled();
                 return new ReadingPassages(reader.slices, reader.sizes);
@@ -109,11 +122,11 @@ public final class ReadingPassages {
     // Prefer paragraph, line and word boundaries. Keep math symbols and grapheme clusters intact.
     static List<Passage> split(int page, String text) {
         var slices = new ArrayList<Slice>();
-        index(page, text, slices);
+        index(page, text, slices, List.of());
         return Collections.unmodifiableList(new Parts(slices));
     }
 
-    private static void index(int page, String text, List<Slice> slices) {
+    private static void index(int page, String text, List<Slice> slices, List<LocalPageOcr.Line> scan) {
         var clusters = BreakIterator.getCharacterInstance(Locale.ROOT);
         clusters.setText(text);
         int part = 0;
@@ -127,7 +140,7 @@ public final class ReadingPassages {
             int left = start, right = end;
             while (left < right && Character.isWhitespace(text.charAt(left))) left++;
             while (right > left && Character.isWhitespace(text.charAt(right - 1))) right--;
-            if (left < right) slices.add(new Slice(page, ++part, text, left, right));
+            if (left < right) slices.add(new Slice(page, ++part, text, left, right, LocalPageOcr.region(scan, left, right)));
             start = end;
         }
     }
@@ -153,6 +166,8 @@ public final class ReadingPassages {
 
     private static final class Pages extends PDFTextStripper {
         private final List<Slice> slices = new ArrayList<>();
+        private final PDDocument snapshot;
+        private final LocalPageOcr ocr;
         private final int[] sizes;
         private final StringWriter text = new StringWriter();
         private int hidden, hiddenTotal, operators;
@@ -160,9 +175,11 @@ public final class ReadingPassages {
         private PDRectangle crop;
         private boolean missing, mapped;
 
-        Pages(int pageCount) {
+        Pages(PDDocument snapshot, LocalPageOcr ocr) {
+            this.snapshot = snapshot;
+            this.ocr = ocr;
             // PDFBox skips pages without a content stream, including leading and trailing blanks.
-            sizes = new int[pageCount];
+            sizes = new int[snapshot.getNumberOfPages()];
             setShouldSeparateByBeads(false);
             setLineSeparator("\n");
             setParagraphEnd("\n");
@@ -226,12 +243,18 @@ public final class ReadingPassages {
             text.getBuffer().setLength(0);
             text.getBuffer().trimToSize();
             int number = getCurrentPageNo();
+            int first = slices.size();
             if (!missing && !value.matches("(?U)\\s*(?:\\d{1,3}\\s*)?")
                     && value.codePoints().noneMatch(Pages::unreliable)) {
-                int first = slices.size();
-                index(number, value, slices);
-                sizes[number - 1] = slices.size() - first;
+                index(number, value, slices, List.of());
+            } else if (ocr != null && page.hasContents()) {
+                var lines = ocr.recognize(snapshot, number);
+                String recognized = lines.stream().map(LocalPageOcr.Line::text).collect(Collectors.joining("\n"));
+                if (SourcePages.hasContent(SourcePages.normalize(recognized))
+                        && recognized.codePoints().noneMatch(Pages::unreliable))
+                    index(number, recognized, slices, lines);
             }
+            sizes[number - 1] = slices.size() - first;
             hidden = 0;
             missing = false;
         }
