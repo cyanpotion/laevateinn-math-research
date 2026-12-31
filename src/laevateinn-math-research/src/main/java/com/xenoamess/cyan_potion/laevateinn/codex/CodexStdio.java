@@ -17,6 +17,7 @@ import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -24,6 +25,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.LongSupplier;
 
 /** Serialize writes, then route replies by request ID independently of the event stream. */
 final class CodexStdio implements AutoCloseable {
@@ -58,6 +60,8 @@ final class CodexStdio implements AutoCloseable {
     private final BufferedWriter output;
     private final Process process;
     private final long requestTimeout;
+    private final LongSupplier progressClock;
+    private volatile TurnProgress progress;
     private final Object shutdown = new Object();
     private volatile Reason disconnected;
     private volatile boolean watchRateLimits;
@@ -71,7 +75,12 @@ final class CodexStdio implements AutoCloseable {
     }
 
     CodexStdio(Process process, Duration timeout) {
+        this(process, timeout, System::nanoTime);
+    }
+
+    CodexStdio(Process process, Duration timeout, LongSupplier progressClock) {
         requestTimeout = timeout.toNanos();
+        this.progressClock = progressClock;
         this.process = process;
         output = process.outputWriter(StandardCharsets.UTF_8);
         Thread.startVirtualThread(() -> read(process.inputReader(StandardCharsets.UTF_8)));
@@ -226,7 +235,6 @@ final class CodexStdio implements AutoCloseable {
     }
 
     Frame requestFrame(String method, Map<String, ?> params, Reply receipt) throws IOException {
-        long deadline = System.nanoTime() + requestTimeout;
         synchronized (this) {
             int id = ++nextId;
             var request = Map.of("id", id, "method", method, "params", params);
@@ -236,8 +244,9 @@ final class CodexStdio implements AutoCloseable {
             }
             send(request);
         }
-        // In particular, turn/interrupt must not wait for a prior turn/steer to be acknowledged.
-        Frame frame = receive(receipt.receiver, deadline - System.nanoTime(), Stage.REPLY);
+        // A slow write has its own deadline. Start the reply wait after flushing and releasing
+        // the writer so that a concurrent interrupt need not wait for a steer acknowledgement.
+        Frame frame = receive(receipt.receiver, requestTimeout, Stage.REPLY);
         JsonNode reply = frame.body();
         JsonNode error = reply.path("error");
         if (!reply.has("result") && error.path("code").isIntegralNumber() && error.path("message").isTextual()) {
@@ -251,21 +260,117 @@ final class CodexStdio implements AutoCloseable {
             close(Reason.MALFORMED);
             throw new CodexExchangeException(Stage.REPLY, Reason.MALFORMED);
         }
+        if ("turn/start".equals(method) && params.get("threadId") instanceof String thread) {
+            String turn = receipt.result.body().at("/turn/id").textValue();
+            if (turn != null && !turn.isBlank()) progress = new TurnProgress(thread, turn, receipt.result.sequence());
+        }
         return receipt.result;
     }
 
     Frame event(long nanos) throws IOException {
-        return receive(events, nanos, Stage.COMPLETION);
+        var current = progress;
+        if (current == null || nanos <= 0) return receive(events, nanos, Stage.COMPLETION);
+        var frame = receive(events, Math.min(nanos, current.remaining()), Stage.COMPLETION);
+        current.observe(frame);
+        return frame;
+    }
+
+    // Only the single event consumer advances this clock. Silence can span the native provider's
+    // initial stream and five reconnects (300 seconds each), plus a local RPC interval for backoff.
+    // This is independent of delivery, the caller's deadline and the time spent executing a tool.
+    private final class TurnProgress {
+        private static final long STREAM_WAITS = Duration.ofMinutes(5).multipliedBy(1 + 5).toNanos();
+        private final String thread, turn;
+        private final long acknowledgement;
+        private final Set<String> seen = new HashSet<>();
+        private long lastProgress = progressClock.getAsLong();
+        private long outputTokens;
+        private boolean tool;
+        private int buffered = -1;
+
+        TurnProgress(String thread, String turn, long acknowledgement) {
+            this.thread = thread;
+            this.turn = turn;
+            this.acknowledgement = acknowledgement;
+        }
+
+        long remaining() {
+            long now = progressClock.getAsLong();
+            if (tool) {
+                // The consumer returns here only after handling the local call.
+                tool = false;
+                lastProgress = now;
+            }
+            long left = STREAM_WAITS + requestTimeout - (now - lastProgress);
+            if (left > 0) return left;
+            // A terminal or a genuine update can already be waiting behind unrelated notifications.
+            // Drain just this snapshot so a continuous heartbeat cannot keep extending the wait.
+            if (buffered < 0) buffered = events.size();
+            return buffered-- > 0 ? 1 : 0;
+        }
+
+        void observe(Frame frame) {
+            var params = frame.body().path("params");
+            if (frame.sequence() <= acknowledgement || !thread.equals(params.path("threadId").textValue())) return;
+            String method = frame.body().path("method").asText();
+            if ("turn/completed".equals(method) && turn.equals(params.at("/turn/id").textValue())) {
+                progress = null;
+                return;
+            }
+            if ("turn/started".equals(method)) {
+                if (turn.equals(params.at("/turn/id").textValue())
+                        && "inProgress".equals(params.at("/turn/status").textValue()) && seen.add(method)) renew();
+                return;
+            }
+            if (!turn.equals(params.path("turnId").textValue())) return;
+            boolean advanced = switch (method) {
+                case "item/agentMessage/delta", CodexDrawSummaries.DELTA ->
+                        params.path("delta").isTextual() && !params.path("delta").textValue().isBlank();
+                case "item/started", "item/completed", "rawResponseItem/completed" ->
+                        first(method, params.at("/item/id"));
+                case CodexResearchTools.CALL -> {
+                    tool = first(method, params.path("callId"));
+                    yield tool;
+                }
+                case "thread/tokenUsage/updated" -> {
+                    var count = params.at("/tokenUsage/total/outputTokens");
+                    if (!count.isIntegralNumber() || !count.canConvertToLong() || count.longValue() <= outputTokens)
+                        yield false;
+                    outputTokens = count.longValue();
+                    yield true;
+                }
+                default -> false;
+            };
+            if (advanced) renew();
+        }
+
+        private void renew() {
+            lastProgress = progressClock.getAsLong();
+            buffered = -1;
+        }
+
+        private boolean first(String method, JsonNode id) {
+            return id.isTextual() && !id.textValue().isBlank() && seen.add(method + "/" + id.textValue());
+        }
     }
 
     private Frame receive(LinkedBlockingQueue<Frame> queue, long nanos, Stage stage) throws IOException {
         try {
             if (disconnected != null && queue.isEmpty()) throw new CodexExchangeException(stage, disconnected);
-            Frame frame = nanos > 0 ? queue.poll(nanos, TimeUnit.NANOSECONDS) : null;
+            // A descendant can inherit stdout after the owned server exits. Check liveness
+            // between waits without requiring a healthy but quiet stream to emit a heartbeat.
+            long deadline = System.nanoTime() + nanos;
+            Frame frame = null;
+            while (nanos > 0) {
+                long interval = requestTimeout > 0 ? Math.min(nanos, requestTimeout) : nanos;
+                frame = queue.poll(interval, TimeUnit.NANOSECONDS);
+                if (frame != null || !process.isAlive()) break;
+                nanos = deadline - System.nanoTime();
+            }
             if (frame == EOF) throw new CodexExchangeException(stage, disconnected);
             if (frame == null) {
-                close(Reason.DEADLINE);
-                throw new CodexExchangeException(stage, Reason.DEADLINE);
+                close(process.isAlive() ? Reason.DEADLINE : Reason.PROCESS_EXITED);
+                throw new CodexExchangeException(stage, disconnected);
             }
             return frame;
         } catch (InterruptedException interrupted) {
