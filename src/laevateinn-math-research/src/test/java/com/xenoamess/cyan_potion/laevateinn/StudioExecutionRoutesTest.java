@@ -165,6 +165,10 @@ class StudioExecutionRoutesTest {
                 assertTrue(help.contains("当前用户权限") && help.contains("跨轮保留"));
                 assertTrue(help.contains("旧文件仅供参考") && help.contains("工作目录文件不会自动提交"));
                 assertTrue(help.contains("run_shell 和 exec_command 可出站访问公开网络"));
+                assertTrue(help.contains("使用其他文件工具前") && help.contains("stop_command"));
+                boolean jobs = request.tools().definitions().stream().anyMatch(t -> t.name().equals("list_commands"));
+                assertEquals(jobs, help.contains("list_commands"));
+                assertEquals(jobs, help.contains("outputs"));
                 assertTrue(help.contains("不得向外站发送未公开稿件"));
                 assertTrue(help.contains("不得把令牌、密钥或代理密码写入命令、环境变量、日志或工具输出"));
                 assertTrue(help.contains("必搜轮次仍须调用 web_search") && help.contains("不能替代检索证据"));

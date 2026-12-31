@@ -521,7 +521,13 @@ final class StudioChannel implements ResearchPilot.Channel {
         // An unpublished opening has no edition against which to bind another step's checkpoint.
         if (published == null && !submit) return new Manuscript(null, null, null, false);
         var scratch = new ManuscriptScratch(profile, id, revision, owner.id().toString(), mode.name(), step);
-        return new Manuscript(scratch, published, scratch.load().orElse(published), submit);
+        try {
+            return new Manuscript(scratch, published, scratch.load().orElse(published), submit);
+        } catch (IOException damaged) {
+            draftWarning(step, submit, damaged);
+            // Retain the unreadable record. The live workspace can still be used for other work.
+            return new Manuscript(null, published, published, false);
+        }
     }
 
     // A cancelled turn can leave newer files on disk than the last successfully saved scratch draft.
@@ -552,7 +558,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private void draftWarning(int step, boolean required, IOException failure) throws IOException {
         if (required || Thread.currentThread().isInterrupted() || !validWorkspace()) throw failure;
         var listener = deskActivity;
-        if (listener != null) listener.accept(step, "备用草稿未能暂存，请核对本篇工作目录。");
+        if (listener != null) listener.accept(step, "备用草稿读写失败，工作文件仍保留在本篇目录。");
     }
 
     @Override public ResearchPilot.Response coordinate(UUID request, Message message, boolean search,
@@ -602,7 +608,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                         不要改动 .workspace-state 或其他论文和游戏档案。previous 下的参考文件由游戏更新。
                         如需多次交互，用 exec_command 启动命令，以返回的 session_id 调用 write_stdin。
                         空串轮询，输入自行加换行，end_input 为 true 时关闭输入。管道不提供终端，未换行片段在退出时返回。
-                        读到 exit 或用 stop_command 停止后再操作工作目录。进程只在本轮有效。
+                        使用其他文件工具前，请逐项读到 exit 或用 stop_command 停止活动命令。进程只在本轮有效。
                         run_shell 和 exec_command 可出站访问公开网络。代理或目标网站不一定可达。
                         只请求公开资料，不得向外站发送未公开稿件、证明、request.txt、私人资料或本机路径。
                         不得读取或使用账号凭据，不得把令牌、密钥或代理密码写入命令、环境变量、日志或工具输出。
@@ -613,10 +619,23 @@ final class StudioChannel implements ResearchPilot.Channel {
                         : "本步可用 run_experiment 试算，在 lean 目录准备证明，用 apply_patch_and_check 修改和试编。"
                         + "本步暂存这些材料。正式提交证明时，须在该轮复算所用实验。\n";
                 help += work.commandHistory(step, request);
+                var tools = work.authorTools(proofFiles);
+                if (tools.definitions().stream().anyMatch(tool -> tool.name().equals("list_commands"))) {
+                    help += """
+                            用 list_commands 查看本轮命令，按 session_id 单独查询或停止。
+                            exec_command 的 outputs 填 null 表示独占目录，填 [] 表示只读。
+                            需要并行写入时，列出将写入的所有文件或目录的相对路径。输出重叠的命令排队执行。
+                            长命令自动转为临时脚本。长输出可按返回的 history/commands/ 路径分页读取。
+                            """;
+                }
                 help += manuscript.restore(work);
                 ProofScratch.Draft previous = null;
                 if (!proofFiles) {
-                    previous = store.load().orElse(null);
+                    try {
+                        previous = store.load().orElse(null);
+                    } catch (IOException damaged) {
+                        draftWarning(step, false, damaged);
+                    }
                     if (previous != null) work.restore(previous);
                 } else {
                     var transfer = includedProof;
@@ -686,7 +705,6 @@ final class StudioChannel implements ResearchPilot.Channel {
                 ResearchPilot.Response response;
                 try {
                     if (activity != null) work.onProofActivity(activity);
-                    var tools = work.authorTools(proofFiles);
                     PublicationUpdates updates = null;
                     if (review != null) {
                         if (!revision.equals(review.revision()) || !canReadReview(review, step, request, false))

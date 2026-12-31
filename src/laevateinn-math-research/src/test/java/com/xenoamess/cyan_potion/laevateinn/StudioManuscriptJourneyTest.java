@@ -322,6 +322,32 @@ class StudioManuscriptJourneyTest {
         assertEquals(ORIGINAL, room.notebook.draft(id).orElseThrow().body());
     }
 
+    @Test void damagedOptionalCheckpointsDoNotBlockAnUnrelatedReplyOrGetOverwritten() throws Exception {
+        publish(ORIGINAL);
+        turn(2, tools -> {
+            write(tools, FILE, DRAFT);
+            write(tools, LEAN, PROOF);
+        });
+        var damaged = new java.util.ArrayList<Path>();
+        for (String category : List.of("manuscript-scratch", "proof-scratch")) {
+            try (var records = Files.list(profile.resolve(category))) {
+                var record = records.filter(p -> p.toString().endsWith(".bin")).findFirst().orElseThrow();
+                damaged.add(Files.writeString(record, "damaged"));
+            }
+        }
+        var reply = turn(2, tools -> {
+            assertEquals(DRAFT, read(tools, FILE));
+            assertEquals(PROOF, read(tools, LEAN));
+            write(tools, FILE, DRAFT + "More notes.\n");
+            write(tools, LEAN, PROOF + "-- pending\n");
+        });
+        assertEquals("checked", reply.text());
+        assertNull(reply.sources());
+        assertNull(reply.manuscript());
+        for (var record : damaged) assertEquals("damaged", Files.readString(record));
+        assertEquals(ORIGINAL, room.notebook.draft(id).orElseThrow().body());
+    }
+
     @Test void accountSwitchRevokesAccessAndCannotCheckpointInFlightEdits() throws Exception {
         publish(ORIGINAL);
         turn(6, tools -> write(tools, FILE, DRAFT));
