@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleParts;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+import com.xenoamess.cyan_potion.laevateinn.reproduce.ProjectFiles;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -44,7 +45,7 @@ public final class PaperWorkspace implements AutoCloseable {
     private static final String TRIAL_COMMAND = "lean lean/Solution.lean";
     private static final Set<String> READ_FIELDS = Set.of("path", "offset", "length");
     private static final Pattern DEVICE = Pattern.compile(
-            "(?iu)(?:con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9¹²³]) *(?:\\..*)?");
+            "(?iu)(?:con|prn|aux|nul|clock\\$|conin\\$|conout\\$|(?:com|lpt)[0-9¹²³]) *(?:\\..*)?");
     private final Path root;
     private final Object identity;
     private final BooleanSupplier valid;
@@ -380,9 +381,16 @@ public final class PaperWorkspace implements AutoCloseable {
                         + "offset to page through results.", "literal", "offset"),
                 define("apply_patch", "Apply one or more file sections inside a single *** Begin Patch ... *** End Patch. "
                         + "Use *** Add File: with +lines or *** Update File: with unique @@ context. "
+                        + "To rename, follow the Update File line with *** Move to: new/path and optional hunks. "
+                        + "Use *** Delete File: path for a file. Follow *** Copy File: path or *** Copy Directory: path "
+                        + "with *** Copy to: new/path to copy project files, including binary assets, inside this paper. "
+                        + "Moves and copies never overwrite files. Local metadata and credentials are excluded. "
+                        + "request.txt, history/ and previous/ are read-only. "
+                        + (persistent ? "Prior files are saved under history/patches/ by batch. " : "")
                         + "Use each relative path once. For a large file send only "
                         + "the changes. To append, put @@, +lines, then *** End of File on separate lines.", "patch"),
-                define("write_file", "Create or replace a UTF-8 file in the research copy. Creates parent folders.",
+                define("write_file", "Create or replace a UTF-8 project file. Creates parent folders. "
+                        + "request.txt, history/ and previous/ are read-only.",
                         "path", "content"),
                 define("run_shell", "Run a command in the paper workspace using "
                         + (WINDOWS ? "Windows cmd.exe" : "/bin/sh") + "." + access + " Check exit status and diagnostics.",
@@ -537,8 +545,7 @@ public final class PaperWorkspace implements AutoCloseable {
         if (!sourcePath.isEmpty()) {
             checkExperimentMaterial(sourcePath);
             Path file = file(sourcePath, false);
-            if (file.equals(root.resolve("request.txt")) || file.startsWith(root.resolve("history/commands"))
-                    || file.startsWith(root.resolve("history/experiments")))
+            if (file.equals(root.resolve("request.txt")) || file.startsWith(root.resolve("history")))
                 throw new IOException();
             before = RecoveryFiles.inspect(file);
             source = read(file, before);
@@ -660,15 +667,25 @@ public final class PaperWorkspace implements AutoCloseable {
 
     private Path destination(String name) throws IOException {
         check();
+        name = name.replace('\\', '/');
+        if (!ProjectWorkspace.include(name)) throw new IOException();
         Path path = root;
-        for (String part : name.replace('\\', '/').split("/", -1)) {
+        for (String part : name.split("/", -1)) {
             if (part.isBlank() || part.endsWith(" ") || part.endsWith(".") || part.contains(":")
-                    || part.codePoints().anyMatch(Character::isISOControl) || DEVICE.matcher(part).matches()
-                    || Set.of(".git", PaperDirectory.STATE, ".author-tmp", "tools", "packages").contains(part.toLowerCase(Locale.ROOT)))
+                    || part.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
+                            || c == 0x2028 || c == 0x2029) || DEVICE.matcher(part).matches()
+                    || !persistent && Set.of("tools", "packages").contains(part.toLowerCase(Locale.ROOT)))
                 throw new IOException();
             path = path.resolve(part);
             if (!path.startsWith(root)) throw new IOException();
         }
+        return path;
+    }
+
+    private Path writable(String name) throws IOException {
+        Path path = destination(name);
+        if (path.startsWith(root.resolve("request.txt")) || path.startsWith(root.resolve("history"))
+                || path.startsWith(root.resolve("previous"))) throw new IOException();
         return path;
     }
 
@@ -723,7 +740,15 @@ public final class PaperWorkspace implements AutoCloseable {
         }
     }
 
-    private record Edit(Path target, RecoveryFiles.Entry original, String text) {
+    private record Copy(Path source, RecoveryFiles.Entry entry) {
+        void verify() throws IOException {
+            if (!unchanged(entry, RecoveryFiles.inspect(source))) throw new IOException();
+        }
+    }
+
+    private record Edit(Path target, RecoveryFiles.Entry original, String text, Copy copy) {
+        Edit(Path target, RecoveryFiles.Entry original, String text) { this(target, original, text, null); }
+        boolean delete() { return text == null && copy == null; }
         @Override public String toString() { return "Workspace edit"; }
     }
 
@@ -737,27 +762,67 @@ public final class PaperWorkspace implements AutoCloseable {
         var identities = new HashSet<>();
         // Resolve the entire request against the same starting tree, without creating even a parent directory.
         for (var section : ResearchPatch.parseAll(input)) {
-            Path target = destination(section.path());
-            var original = existing(target);
-            if (section.add() != (original == null) || original != null && !identities.add(original.key()))
+            Path source = section.copy() ? destination(section.path()) : writable(section.path());
+            if (section.operation() == ResearchPatch.Operation.COPY_DIRECTORY) {
+                writable(section.destination());
+                var files = ProjectFiles.scan(source, ProjectWorkspace::include);
+                if (files.isEmpty()) throw new IOException();
+                for (var item : files.entrySet()) {
+                    Path child = destination(section.path() + "/" + item.getKey());
+                    Path target = writable(section.destination() + "/" + item.getKey());
+                    var entry = RecoveryFiles.inspect(child);
+                    item.getValue().verifyStable();
+                    edits.add(copy(child, entry, target));
+                }
+                continue;
+            }
+            var original = existing(source);
+            if (section.add() != (original == null) || original != null
+                    && (!original.attributes().isRegularFile() || !identities.add(original.key())))
                 throw new IOException();
-            String text = section.apply(original == null ? null : read(target, original));
-            String failure = proposalError(target, text);
-            if (failure != null) return failure;
-            edits.add(new Edit(target, original, text));
+            if (!section.delete()) {
+                Path target = section.destination() == null ? source : writable(section.destination());
+                if (section.copy() || section.move() && section.hunks().isEmpty()) {
+                    edits.add(copy(source, original, target));
+                } else {
+                    if (section.move() && existing(target) != null) throw new IOException();
+                    String text = section.apply(original == null ? null : read(source, original));
+                    edits.add(new Edit(target, section.move() ? null : original, text));
+                }
+            }
+            // Publish the new path before removing the old one. Either change can be undone alone.
+            if (section.delete() || section.move()) edits.add(new Edit(source, original, null));
         }
-        applyEdits(edits);
-        for (var edit : edits) edited(edit.target(), edit.text());
-        return "patched";
+        return publishProposals(edits, "patched");
     }
 
-    private void applyEdits(List<Edit> edits) throws IOException {
+    private Edit copy(Path source, RecoveryFiles.Entry entry, Path target) throws IOException {
+        if (!entry.attributes().isRegularFile() || existing(target) != null) throw new IOException();
+        // Ordinary assets are byte copies. A copy into a submission slot still passes all text checks.
+        boolean draft = target.equals(root.resolve(MANUSCRIPT)) || target.equals(root.resolve(CHALLENGE))
+                || target.equals(root.resolve(SOLUTION)) || target.equals(root.resolve(CLAIMS));
+        return new Edit(target, null, draft ? read(source, entry) : null, new Copy(source, entry));
+    }
+
+    private String publishProposals(List<Edit> edits, String success) throws IOException {
+        for (var edit : edits) {
+            if (edit.text == null) continue;
+            String failure = proposalError(edit.target, edit.text);
+            if (failure != null) return failure;
+        }
+        applyEdits(edits, persistent);
+        for (var edit : edits) edited(edit.target, edit.text == null ? "" : edit.text);
+        return success;
+    }
+
+    private void applyEdits(List<Edit> edits, boolean archive) throws IOException {
         check();
-        try (var batch = new PatchBatch()) {
+        try (var batch = new PatchBatch(archive)) {
             for (var edit : edits) batch.prepare(edit);
             for (var edit : batch.staged) batch.publish(edit);
             batch.checkActive();
             batch.rollback.clear();
+            batch.discard.clear();
         }
     }
 
@@ -768,14 +833,17 @@ public final class PaperWorkspace implements AutoCloseable {
     // On cancellation, undo only files we still own, even if the grant has just expired.
     private final class PatchBatch implements AutoCloseable {
         private final Path directory;
+        private final Path snapshot;
         private final Object key;
         private final List<Path> temporary = new ArrayList<>();
         private final List<Staged> staged = new ArrayList<>();
         private final List<Cleanup> rollback = new ArrayList<>();
+        private final List<Cleanup> discard = new ArrayList<>();
 
-        PatchBatch() throws IOException {
-            directory = Files.createTempDirectory(root, "patch-");
+        PatchBatch(boolean archive) throws IOException {
+            directory = Files.createDirectory(root.resolve("writing-" + UUID.randomUUID() + ".tmp"));
             key = RecoveryFiles.fileKey(directory);
+            snapshot = archive ? root.resolve("history/patches/" + System.currentTimeMillis() + "-" + UUID.randomUUID()) : null;
         }
 
         private void checkLocation() throws IOException {
@@ -791,39 +859,70 @@ public final class PaperWorkspace implements AutoCloseable {
 
         void prepare(Edit edit) throws IOException {
             checkActive();
-            file(edit.target, true, rollback);
-            Path replacement = directory.resolve(staged.size() + ".new");
-            temporary.add(replacement);
-            try (var writer = Files.newBufferedWriter(replacement, UTF_8, CREATE_NEW, NOFOLLOW_LINKS)) {
-                writer.write(edit.text);
+            file(edit.target, true, discard);
+            Path replacement = null;
+            if (!edit.delete()) {
+                replacement = directory.resolve(staged.size() + ".new");
+                temporary.add(replacement);
+                if (edit.copy != null) edit.copy.verify();
+                if (edit.text == null) {
+                    Files.copy(edit.copy.source, replacement, NOFOLLOW_LINKS, COPY_ATTRIBUTES);
+                    edit.copy.verify();
+                } else {
+                    try (var writer = Files.newBufferedWriter(replacement, UTF_8, CREATE_NEW, NOFOLLOW_LINKS)) {
+                        writer.write(edit.text);
+                    }
+                }
             }
             Path backup = null;
             RecoveryFiles.Entry saved = null;
             if (edit.original != null) {
                 if (!unchanged(edit.original, RecoveryFiles.inspect(edit.target))) throw new IOException();
-                backup = directory.resolve(staged.size() + ".old");
-                temporary.add(backup);
+                if (snapshot == null) {
+                    backup = directory.resolve(staged.size() + ".old");
+                    temporary.add(backup);
+                } else backup = file(snapshot.resolve(root.relativize(edit.target)), true, discard);
                 Files.copy(edit.target, backup, NOFOLLOW_LINKS, COPY_ATTRIBUTES);
                 saved = RecoveryFiles.inspect(backup);
+                if (snapshot != null) discardSnapshotOnFailure(backup, saved);
+                if (!unchanged(edit.original, RecoveryFiles.inspect(edit.target))) throw new IOException();
             }
-            staged.add(new Staged(edit, replacement, RecoveryFiles.inspect(replacement), backup, saved));
+            staged.add(new Staged(edit, replacement, replacement == null ? null : RecoveryFiles.inspect(replacement),
+                    backup, saved));
+        }
+
+        private void discardSnapshotOnFailure(Path path, RecoveryFiles.Entry saved) {
+            discard.add(() -> {
+                var current = existing(path);
+                if (current == null) return; // Already restored during rollback.
+                if (!unchanged(saved, current)) throw new IOException();
+                Files.delete(path);
+            });
         }
 
         void publish(Staged item) throws IOException {
             checkActive();
             var edit = item.edit;
             var current = existing(edit.target);
-            if (!unchanged(item.fresh, RecoveryFiles.inspect(item.replacement))) throw new IOException();
+            if (edit.copy != null) edit.copy.verify();
+            if (!edit.delete() && !unchanged(item.fresh, RecoveryFiles.inspect(item.replacement))) throw new IOException();
             if (edit.original == null) {
                 if (current != null) throw new IOException();
                 Files.move(item.replacement, edit.target);
             } else {
                 if (current == null || !unchanged(edit.original, current)
                         || !unchanged(item.saved, RecoveryFiles.inspect(item.backup))) throw new IOException();
-                Files.move(item.replacement, edit.target, REPLACE_EXISTING, ATOMIC_MOVE);
+                if (edit.delete()) Files.delete(edit.target);
+                else Files.move(item.replacement, edit.target, REPLACE_EXISTING, ATOMIC_MOVE);
             }
             next = null;
             rollback.add(() -> {
+                if (edit.delete()) {
+                    if (existing(edit.target) != null || !unchanged(item.saved, RecoveryFiles.inspect(item.backup)))
+                        throw new IOException();
+                    Files.move(item.backup, edit.target);
+                    return;
+                }
                 if (!unchanged(item.fresh, RecoveryFiles.inspect(edit.target))) throw new IOException();
                 if (item.backup == null) Files.delete(edit.target);
                 else {
@@ -843,6 +942,8 @@ public final class PaperWorkspace implements AutoCloseable {
                     catch (IOException failed) { failure = failed; }
                 }
                 if (failure != null) throw failure;
+                // Preserve snapshots for manual recovery if any external change prevented rollback.
+                for (var cleanup : discard.reversed()) cleanup.remove();
                 for (var file : temporary) Files.deleteIfExists(file);
                 Files.delete(directory);
             } catch (IOException failure) {
@@ -857,12 +958,8 @@ public final class PaperWorkspace implements AutoCloseable {
 
     // Check the entire proposed module before replacing a recoverable draft. A tool can retry in this turn.
     private String writeProposal(String name, String content, String success) throws IOException {
-        Path target = file(name, true);
-        String failure = proposalError(target, content);
-        if (failure != null) return failure;
-        write(target, content);
-        edited(target, content);
-        return success;
+        Path target = writable(name);
+        return publishProposals(List.of(new Edit(target, existing(target), content)), success);
     }
 
     private String proposalError(Path target, String content) {
@@ -967,7 +1064,7 @@ public final class PaperWorkspace implements AutoCloseable {
         reference(edits, CHALLENGE, draft.challenge());
         reference(edits, SOLUTION, draft.solution());
         reference(edits, CLAIMS, draft.claims());
-        if (!edits.isEmpty()) applyEdits(edits);
+        if (!edits.isEmpty()) applyEdits(edits, false);
     }
 
     /** Local navigation aids belong to the old edition, never to the submitted proof. */
@@ -976,7 +1073,7 @@ public final class PaperWorkspace implements AutoCloseable {
         check();
         var edits = new ArrayList<Edit>();
         reference(edits, "locations.tsv", content);
-        if (!edits.isEmpty()) applyEdits(edits);
+        if (!edits.isEmpty()) applyEdits(edits, false);
     }
 
     private void reference(List<Edit> edits, String name, String text) throws IOException {

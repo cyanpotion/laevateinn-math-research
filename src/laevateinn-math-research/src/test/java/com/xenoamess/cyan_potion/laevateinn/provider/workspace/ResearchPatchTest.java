@@ -81,9 +81,53 @@ class ResearchPatchTest {
                 assertThrows(IOException.class, () -> ResearchPatch.parseAll(patch));
             }
         }
-        for (String section : List.of("*** Delete File: note", "*** Move to: other", "*** Update File: bad",
+        for (String section : List.of("*** Delete File: note\n+text", "*** Move to: other", "*** Update File: bad",
                 "*** Add File: ../other\n+a", "*** Add File: bad\n@@\n+x", "*** Begin Patch")) {
             assertThrows(IOException.class, () -> ResearchPatch.parseAll(update("@@\n-a\n+b\n" + section)));
+        }
+    }
+
+    @Test void deleteAndMoveAreExplicitBatchOperationsAndMoveHunksApplyToTheSource() throws Exception {
+        String patch = BEGIN + "*** Delete File: old\n"
+                + "*** Update File: 原始图.pdf\n*** Move to: figures/main.pdf\n"
+                + UPDATE + "*** Move to: src/Done.lean\n@@\n-sorry\n+trivial\n"
+                + "*** Add File: src/note\n+*** Delete File: literal\n" + END;
+        var files = ResearchPatch.parseAll(patch.replace("\n", "\r\n"));
+        assertEquals(4, files.size());
+        assertTrue(files.getFirst().delete());
+        assertThrows(IOException.class, () -> files.getFirst().apply("old"));
+        assertTrue(files.get(1).move());
+        assertTrue(files.get(1).hunks().isEmpty());
+        assertEquals("figures/main.pdf", files.get(1).destination());
+        assertEquals("src/Done.lean", files.get(2).destination());
+        assertTrue(files.get(2).move());
+        assertFalse(files.get(2).hunks().isEmpty());
+        assertEquals("intro\r\ntrivial", files.get(2).apply("intro\r\nsorry"));
+        assertThrows(IOException.class, () -> files.get(2).apply("sorry\nsorry"));
+        assertEquals("*** Delete File: literal\n", files.getLast().apply(null));
+    }
+
+    @Test void copyingRequiresAnExplicitDisjointDestinationAndNoImplicitEdits() throws Exception {
+        String copy = BEGIN + "*** Copy Directory: previous/lean\n*** Copy to: ";
+        var files = ResearchPatch.parseAll(copy + "notes\n*** Copy File: figure.pdf\n*** Copy to: fig/a.pdf\n" + END);
+        assertEquals(ResearchPatch.Operation.COPY_DIRECTORY, files.getFirst().operation());
+        assertEquals("notes", files.getFirst().destination());
+        assertEquals(ResearchPatch.Operation.COPY_FILE, files.getLast().operation());
+        assertFalse(files.getLast().move());
+        for (String bad : List.of("previous", "previous/Lean/Sub", "../tmp", "x\n@@\n-a\n+b", "x\n*** Delete File: x/sub"))
+            assertThrows(IOException.class, () -> ResearchPatch.parseAll(copy + bad + "\n" + END));
+        assertThrows(IOException.class, () -> ResearchPatch.parseAll(BEGIN + "*** Copy File: a\n" + END));
+    }
+
+    @Test void aMoveReservesBothPathsAndCannotReplaceTheSourceOrAnAncestor() {
+        for (String bad : List.of("lean\\PROOF.lean", "lean", "lean/proof.lean/inside", "out/../file", "/abs",
+                "x\n*** Delete File: X", "x\n*** Add File: x/part\n+text", "x\n*** Move to: y",
+                "x\n*** Update File: next\n*** Move to: x", "x\n*** Delete File: lean/Proof.lean")) {
+            assertThrows(IOException.class, () -> ResearchPatch.parseAll(update("*** Move to: " + bad)), bad);
+        }
+        for (String bad : List.of("*** Delete File: x\n*** Move to: y", "*** Delete File: x\n@@\n-x",
+                "*** Delete File: ../x", "*** Add File: x\n*** Move to: y", "*** Move to: x")) {
+            assertThrows(IOException.class, () -> ResearchPatch.parseAll(BEGIN + bad + "\n" + END), bad);
         }
     }
 

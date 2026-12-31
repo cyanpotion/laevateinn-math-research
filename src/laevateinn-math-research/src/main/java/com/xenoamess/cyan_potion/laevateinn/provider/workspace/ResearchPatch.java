@@ -10,20 +10,33 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 
-/** Parse add/update sections without touching disk. PaperWorkspace checks and commits the whole batch. */
+/** Parse file edits without touching disk. PaperWorkspace checks and commits the whole batch. */
 final class ResearchPatch {
     private static final String ADD = "*** Add File: ";
     private static final String UPDATE = "*** Update File: ";
+    private static final String DELETE = "*** Delete File: ";
+    private static final String MOVE = "*** Move to: ";
+    private static final String COPY_FILE = "*** Copy File: ";
+    private static final String COPY_DIRECTORY = "*** Copy Directory: ";
+    private static final String COPY_TO = "*** Copy to: ";
     private static final String EOF = "*** End of File";
     private static final String END = "*** End Patch";
 
     private ResearchPatch() {}
 
     private record Hunk(String anchor, String before, String after, boolean atEnd, boolean dropsTail) {}
-    record Patch(String path, boolean add, List<Hunk> hunks) {
+    enum Operation { ADD, UPDATE, DELETE, COPY_FILE, COPY_DIRECTORY }
+
+    record Patch(String path, Operation operation, String destination, List<Hunk> hunks) {
+        boolean add() { return operation == Operation.ADD; }
+        boolean delete() { return operation == Operation.DELETE; }
+        boolean move() { return operation == Operation.UPDATE && destination != null; }
+        boolean copy() { return operation == Operation.COPY_FILE || operation == Operation.COPY_DIRECTORY; }
+
         String apply(String old) throws IOException {
-            require(add == (old == null));
-            return add ? hunks.getFirst().after : update(old, hunks);
+            require(!delete() && !copy() && add() == (old == null));
+            if (move() && hunks.isEmpty()) return old;
+            return add() ? hunks.getFirst().after : update(old, hunks);
         }
 
         @Override public String toString() { return "Research patch"; }
@@ -49,7 +62,8 @@ final class ResearchPatch {
 
     static Patch parse(String patch) throws IOException {
         var files = parseAll(patch);
-        require(files.size() == 1);
+        // The single-path helpers cannot represent removing a source or renaming it.
+        require(files.size() == 1 && !files.getFirst().delete() && files.getFirst().destination == null);
         return files.getFirst();
     }
 
@@ -65,8 +79,9 @@ final class ResearchPatch {
         do {
             checkActive();
             header = section(header, lines, files);
-            String path = files.getLast().path.replace('\\', '/');
-            require(paths.add(Normalizer.normalize(path, Normalizer.Form.NFC)));
+            var file = files.getLast();
+            register(paths, file.path);
+            if (file.destination != null) register(paths, file.destination);
         } while (!header.equals(END));
         require(!lines.hasNext());
         // A destination cannot also be a parent directory, in either section order.
@@ -80,22 +95,51 @@ final class ResearchPatch {
     }
 
     private static boolean boundary(String line) {
-        return line.equals(END) || line.startsWith(ADD) || line.startsWith(UPDATE);
+        return line.equals(END) || line.startsWith(ADD) || line.startsWith(UPDATE) || line.startsWith(DELETE)
+                || line.startsWith(COPY_FILE) || line.startsWith(COPY_DIRECTORY);
     }
 
-    private static String section(String header, Iterator<String> lines, List<Patch> files) throws IOException {
-        boolean add = header.startsWith(ADD);
-        require(add || header.startsWith(UPDATE));
-        String path = header.substring(add ? ADD.length() : UPDATE.length());
-        require(!path.isBlank() && path.length() <= 4096 && path.equals(path.strip()) && !path.contains(":")
+    private static void register(TreeSet<String> paths, String path) throws IOException {
+        require(!path.isBlank() && path.equals(path.strip()) && !path.contains(":")
                 && path.codePoints().noneMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
                         || c == 0x2028 || c == 0x2029));
         for (var part : path.replace('\\', '/').split("/", -1))
             require(!part.isBlank() && !part.endsWith(".") && !part.endsWith(" "));
+        require(paths.add(Normalizer.normalize(path.replace('\\', '/'), Normalizer.Form.NFC)));
+    }
 
-        var hunks = new ArrayList<Hunk>();
+    private static String section(String header, Iterator<String> lines, List<Patch> files) throws IOException {
         require(lines.hasNext());
         String line = lines.next();
+        if (header.startsWith(DELETE)) {
+            require(boundary(line));
+            files.add(new Patch(header.substring(DELETE.length()), Operation.DELETE, null, List.of()));
+            return line;
+        }
+        if (header.startsWith(COPY_FILE) || header.startsWith(COPY_DIRECTORY)) {
+            require(line.startsWith(COPY_TO) && lines.hasNext());
+            boolean directory = header.startsWith(COPY_DIRECTORY);
+            var path = header.substring(directory ? COPY_DIRECTORY.length() : COPY_FILE.length());
+            files.add(new Patch(path, directory ? Operation.COPY_DIRECTORY : Operation.COPY_FILE,
+                    line.substring(COPY_TO.length()), List.of()));
+            line = lines.next();
+            require(boundary(line));
+            return line;
+        }
+        boolean add = header.startsWith(ADD);
+        require(add || header.startsWith(UPDATE));
+        String path = header.substring(add ? ADD.length() : UPDATE.length());
+        String moveTo = null;
+        if (!add && line.startsWith(MOVE)) {
+            require(lines.hasNext());
+            moveTo = line.substring(MOVE.length());
+            line = lines.next();
+            if (boundary(line)) {
+                files.add(new Patch(path, Operation.UPDATE, moveTo, List.of()));
+                return line;
+            }
+        }
+        var hunks = new ArrayList<Hunk>();
         do {
             String anchor = "";
             if (!add) {
@@ -127,7 +171,7 @@ final class ResearchPatch {
             require(add || !hunk.before.equals(hunk.after));
             hunks.add(hunk);
         } while (!boundary(line));
-        files.add(new Patch(path, add, List.copyOf(hunks)));
+        files.add(new Patch(path, add ? Operation.ADD : Operation.UPDATE, moveTo, List.copyOf(hunks)));
         return line;
     }
 
