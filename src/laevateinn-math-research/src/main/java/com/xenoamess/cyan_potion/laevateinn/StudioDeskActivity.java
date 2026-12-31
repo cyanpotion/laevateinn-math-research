@@ -3,7 +3,6 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.StudioDeskEntries.Entry;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
-import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -17,8 +16,11 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
+import static com.xenoamess.cyan_potion.laevateinn.ProjectDeskRecords.Kind.ACTIVITY;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -29,9 +31,8 @@ final class StudioDeskActivity implements AutoCloseable {
             .withZone(ZoneId.systemDefault());
     private static final int HEADER = "v1\t".length() + 64 + 1;
     private final List<Note> notes = new ArrayList<>();
-    private Path player;
-    private String scope;
-    private byte[] saved;
+    private ProjectDeskRecords records;
+    private ProjectDeskRecords.Current saved;
     private int written;
     private long revision;
     private boolean failed, closed;
@@ -52,10 +53,9 @@ final class StudioDeskActivity implements AutoCloseable {
 
     StudioDeskActivity(Path profile, Path collection, String paperId) {
         try {
-            player = StudioDeskTimes.absolute(profile);
-            scope = StudioDeskTimes.scope(player, collection, paperId, "desk-activity");
-            saved = ProfileFiles.readDeskActivity(player, scope).orElse(null);
-            if (saved != null) notes.addAll(decode(saved));
+            records = new ProjectDeskRecords(profile, collection, paperId, ACTIVITY);
+            saved = records.read();
+            if (saved.bytes() != null) notes.addAll(decode(saved));
             written = notes.size();
             revision = written;
         } catch (IOException | OutOfMemoryError inaccessible) {
@@ -66,6 +66,10 @@ final class StudioDeskActivity implements AutoCloseable {
 
     synchronized long revision() { return revision; }
     synchronized boolean failed() { return failed; }
+
+    synchronized Map<String, Instant> times() {
+        return notes.stream().collect(Collectors.toUnmodifiableMap(note -> "activity:" + note.id, Note::at));
+    }
 
     synchronized void add(int historySize, int step, String text) {
         if (closed || historySize < 0 || step < 0 || step > 7) return;
@@ -123,7 +127,7 @@ final class StudioDeskActivity implements AutoCloseable {
         return List.copyOf(result);
     }
 
-    // Coalesce bursts on a single writer. Adding or rendering notes never waits for the profile lock.
+    // Coalesce bursts on a single writer. Adding or rendering notes never waits for the file lock.
     private void flush() {
         try {
             while (true) {
@@ -135,17 +139,20 @@ final class StudioDeskActivity implements AutoCloseable {
                 }
                 var extra = new StringBuilder();
                 for (Note note : batch) extra.append(note.row()).append('\n');
-                ProfileFiles.updateDeskActivity(player, scope, current -> {
-                    byte[] previous = current.orElse(null);
+                records.update((destination, current) -> {
+                    byte[] previous = current.bytes();
                     // Preserve concurrent additions. Only revalidate the full log if another window changed it.
-                    if (!Arrays.equals(previous, saved)) {
-                        if (previous == null) throw new IOException(INVALID);
-                        decode(previous);
+                    if (!current.source().equals(saved.source()) || !Arrays.equals(previous, saved.bytes())) {
+                        if (previous == null || saved.source().project() && !current.source().project()) {
+                            throw new IOException(INVALID);
+                        }
+                        decode(current);
                     }
                     String body = previous == null ? "" : new String(previous, HEADER, previous.length - HEADER, US_ASCII);
                     body += extra;
-                    saved = (header(body) + body).getBytes(US_ASCII);
-                    return saved;
+                    byte[] next = (destination.header(body) + body).getBytes(US_ASCII);
+                    saved = new ProjectDeskRecords.Current(destination, next);
+                    return next;
                 });
                 written += batch.size();
             }
@@ -177,13 +184,17 @@ final class StudioDeskActivity implements AutoCloseable {
         if (interrupted) Thread.currentThread().interrupt();
     }
 
-    private String header(String body) {
-        return "v1\t" + StudioReadTools.hash((scope + "\n" + body).getBytes(US_ASCII)) + "\n";
+    static byte[] rebind(ProjectDeskRecords.Target target, ProjectDeskRecords.Current original) throws IOException {
+        decode(original);
+        byte[] bytes = original.bytes();
+        String body = new String(bytes, HEADER, bytes.length - HEADER, US_ASCII);
+        return (target.header(body) + body).getBytes(US_ASCII);
     }
 
-    private List<Note> decode(byte[] bytes) throws IOException {
-        String data = new String(bytes, US_ASCII);
-        if (data.length() <= HEADER || !data.endsWith("\n") || !data.startsWith(header(data.substring(HEADER)))) {
+    private static List<Note> decode(ProjectDeskRecords.Current current) throws IOException {
+        String data = new String(current.bytes(), US_ASCII);
+        if (data.length() <= HEADER || !data.endsWith("\n")
+                || !data.startsWith(current.source().header(data.substring(HEADER)))) {
             throw new IOException(INVALID);
         }
         var parsed = new ArrayList<Note>();

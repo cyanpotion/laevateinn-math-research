@@ -28,6 +28,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
@@ -61,6 +62,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final NetworkProxy network;
     private final String approvedRoute;
     private final RuleLoader rules;
+    private final PaperStore papers;
     private final String selectionRevision;
     private final boolean privateRules;
     private record OpeningPreview(ResearchRun run, String revision, String policy,
@@ -84,6 +86,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile boolean closed;
     private volatile BooleanSupplier continuation = () -> true;
     private volatile BiConsumer<Integer, String> deskActivity;
+    private volatile ProjectConversation.Location conversation;
     private record Live(UUID request, ResearchRoutes.Opened opened) { }
     private volatile Live active;
 
@@ -119,6 +122,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         network = room.network;
         approvedRoute = network.setting();
         rules = room.notebook.rules();
+        papers = room.notebook.store();
         selectionRevision = queued == null ? rules.selectionRevision() : queued.revision();
         privateRules = queued == null ? rules.isPrivate() : queued.privateRules();
     }
@@ -322,7 +326,8 @@ final class StudioChannel implements ResearchPilot.Channel {
         }
         text.append("""
 
-                主笔在游戏安装目录 research-workspaces 下使用每篇独立的工作目录。跨轮和重启后保留，换号继续同篇时，新账号的主笔可查看已有文件。工具结果会发回模型。
+                主笔在本篇论文目录的 private/workspace 工作。跨轮和重启后保留，换号继续同篇时，新账号的主笔可查看已有工作文件。工具结果会发回模型。
+                本机在 private/conversation 单独保存主笔与独立核对各轮的任务、公开回答和来源。游戏不会把这份存档作为模型上下文。
                 主笔的 Shell 命令以当前用户权限运行，可读写工作目录外的文件，也可向外站发送资料。即使未启用 web_search，脚本仍可访问公开网络。代理或目标网站不一定可达。
                 请勿在材料和工作目录中放入令牌、密钥或私人资料。
                 独立审稿和复核无 Shell，最终独立复核无本机工具。本机正式验收离线进行。""");
@@ -654,7 +659,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     instructions = withPublicationLookup(instructions, citation);
                 }
                 sending = true;
-                    response = sendObserved(request, instructions, search, false, step, tools);
+                    response = sendObserved(request, instructions, search, false, step, tools, updates);
                 // deliver() verifies required provider search before appending any local metadata.
                 if (updates != null) response = new ResearchPilot.Response(response.text(),
                         updates.includeIn(response.searchSources()), response.sources(), response.manuscript());
@@ -770,7 +775,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         var updates = new PublicationUpdates(new PublicLiteratureService(network),
                 () -> approvedRoute.equals(network.setting()));
         var tools = ResearchTools.citationReview(updates, activeReview);
-        var reply = sendObserved(request, withPublicationLookup(message, true), true, true, 6, tools);
+        var reply = sendObserved(request, withPublicationLookup(message, true), WebSearch.REQUIRED, true, 6, tools, updates);
         // deliver() already required search evidence from this reviewer before any DOI URLs are appended.
         return new ResearchPilot.Response(reply.text(), updates.includeIn(reply.searchSources()));
     }
@@ -795,16 +800,27 @@ final class StudioChannel implements ResearchPilot.Channel {
     private ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
                                                 boolean independent, int step, ResearchTools tools)
             throws IOException, InterruptedException {
-        return sendObserved(request, message, WebSearch.forRequirement(search), independent, step, tools);
+        return sendObserved(request, message, WebSearch.forRequirement(search), independent, step, tools, null);
     }
 
     private ResearchPilot.Response sendObserved(UUID request, Message message, WebSearch search,
-                                                boolean independent, int step, ResearchTools tools)
+                                                boolean independent, int step, ResearchTools tools,
+                                                PublicationUpdates updates)
             throws IOException, InterruptedException {
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         var allowed = continuation;
         if (!allowed.getAsBoolean()) throw ResearchPilot.Unavailable.withdrawn();
         var choice = models.choice(step);
+        // Resolve this paper before the per-request budget clock starts. A queued paper may
+        // not have existed when the player approved the channel.
+        var location = conversation;
+        if (location == null) {
+            try {
+                conversation = location = new ProjectConversation.Location(papers.open(id));
+            } catch (IOException | RuntimeException | OutOfMemoryError unavailable) {
+                // Only warn for a request that actually proceeds past admission.
+            }
+        }
         StudioBudget.Ticket ticket;
         try {
             ticket = budget.begin(owner.id(), id, step, independent, search != WebSearch.DISABLED, choice.slug(), request);
@@ -812,6 +828,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             throw ResearchPilot.Unavailable.budget();
         }
         ResearchPilot.Response reply;
+        ProjectConversation turn = null;
         try (var posts = new StudioToolPosts(ticket, this::valid, tools, allowed)) {
             try {
                 if (search == WebSearch.OPTIONAL) {
@@ -827,13 +844,31 @@ final class StudioChannel implements ResearchPilot.Channel {
                 }
                 var input = new ResearchProvider.Request(request, message, choice.slug(), choice.effort(),
                         search, independent, tools, step >= 1 && step <= 7);
-                reply = deliver(input, posts, step);
+                if (location != null) turn = new ProjectConversation(location, input, mode, step);
+                reply = deliver(input, posts, step, turn);
             } catch (ResearchPilot.Unavailable unavailable) {
                 var failure = posts.failed(unavailable);
+                if (turn != null) turn.failed(failure.delivery());
                 if (failure.delivery() == ResearchPilot.Delivery.UNKNOWN) issue = failure.issue();
                 throw failure;
             } finally {
                 reconnects = posts.reconnects();
+            }
+        } catch (InterruptedException interrupted) {
+            if (turn != null) turn.interrupted();
+            throw interrupted;
+        } finally {
+            // Delivery and accounting stand even when the optional local copy cannot be published.
+            if (turn == null) archiveWarning();
+            else {
+                boolean interrupted = Thread.interrupted();
+                try {
+                    turn.save(updates);
+                } catch (IOException | RuntimeException | OutOfMemoryError unavailable) {
+                    archiveWarning();
+                } finally {
+                    if (interrupted) Thread.currentThread().interrupt();
+                }
             }
         }
         // Actual usage has already been recorded. A revoked grant cannot submit the answer.
@@ -842,7 +877,19 @@ final class StudioChannel implements ResearchPilot.Channel {
         return reply;
     }
 
-    private ResearchPilot.Response deliver(ResearchProvider.Request request, StudioToolPosts posts, int step)
+    private void archiveWarning() {
+        try {
+            room.accountUpdate(() -> {
+                if (room.notebook.store() == papers) room.conversation.view(room, id).notice =
+                        "本轮私有对话未能保存。请检查本篇目录和磁盘空间，研究进度以研究记录为准。";
+            });
+        } catch (RuntimeException | OutOfMemoryError ignored) {
+            // A closing desk must not mask the original outcome or cause another POST.
+        }
+    }
+
+    private ResearchPilot.Response deliver(ResearchProvider.Request request, StudioToolPosts posts, int step,
+                                           ProjectConversation turn)
             throws IOException, InterruptedException {
         var control = posts.control(mode);
         control.check();
@@ -863,6 +910,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                         });
                 boolean missing = request.searchMode() == WebSearch.REQUIRED
                         && result.searchSources().stream().noneMatch(source -> !source.isBlank());
+                if (turn != null) turn.received(result, missing);
                 posts.finish(new Usage(missing ? Outcome.FAILED : Outcome.COMPLETED,
                         result.inputTokens(), result.outputTokens()));
                 if (missing) {

@@ -1,6 +1,5 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
-import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -12,9 +11,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Optional;
 import java.util.regex.Pattern;
 
+import static com.xenoamess.cyan_potion.laevateinn.ProjectDeskRecords.Kind.TIMES;
 import static com.xenoamess.cyan_potion.laevateinn.StudioDeskResume.pathKey;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -28,9 +27,8 @@ final class StudioDeskTimes {
     private StudioDeskTimes() { }
 
     static Map<String, Instant> read(Path profile, Path collection, String paperId) throws IOException {
-        Path player = absolute(profile);
-        String scope = scope(player, collection, paperId, "desk-times");
-        return Collections.unmodifiableMap(decode(scope, ProfileFiles.readDeskTimes(player, scope)));
+        var records = new ProjectDeskRecords(profile, collection, paperId, TIMES);
+        return Collections.unmodifiableMap(decode(records.read()));
     }
 
     static void record(Path profile, Path collection, String paperId, String instructionId, Instant at)
@@ -38,13 +36,14 @@ final class StudioDeskTimes {
         if (instructionId == null || !ID.matcher(instructionId).matches() || !displayable(at)) {
             throw new IOException("请核对插话编号和记录时间。");
         }
-        Path player = absolute(profile);
-        String scope = scope(player, collection, paperId, "desk-times");
+        var records = new ProjectDeskRecords(profile, collection, paperId, TIMES);
         try {
-            ProfileFiles.updateDeskTimes(player, scope, current -> {
-                var times = decode(scope, current);
-                if (times.putIfAbsent(instructionId, at) != null) throw new AlreadyRecorded();
-                return encode(scope, times);
+            records.update((destination, current) -> {
+                var times = decode(current);
+                if (times.putIfAbsent(instructionId, at) != null && current.source().equals(destination)) {
+                    throw new AlreadyRecorded();
+                }
+                return encode(destination, times);
             });
         } catch (AlreadyRecorded ignored) {
             // Abort the locked edit so even the file's modification time survives a retry.
@@ -83,17 +82,20 @@ final class StudioDeskTimes {
         return StudioReadTools.hash(binding.getBytes(UTF_8));
     }
 
-    private static byte[] encode(String scope, Map<String, Instant> times) {
-        var body = new StringBuilder();
-        times.forEach((id, time) -> body.append(id).append('\t').append(time).append('\n'));
-        String checksum = StudioReadTools.hash((scope + "\n" + body).getBytes(US_ASCII));
-        return ("v1\t" + checksum + "\n" + body).getBytes(US_ASCII);
+    static byte[] rebind(ProjectDeskRecords.Target target, ProjectDeskRecords.Current original) throws IOException {
+        return encode(target, decode(original));
     }
 
-    private static Map<String, Instant> decode(String scope, Optional<byte[]> current) throws IOException {
+    private static byte[] encode(ProjectDeskRecords.Target target, Map<String, Instant> times) {
+        var body = new StringBuilder();
+        times.forEach((id, time) -> body.append(id).append('\t').append(time).append('\n'));
+        return (target.header(body.toString()) + body).getBytes(US_ASCII);
+    }
+
+    private static Map<String, Instant> decode(ProjectDeskRecords.Current current) throws IOException {
         var times = new LinkedHashMap<String, Instant>();
-        if (current.isEmpty()) return times;
-        byte[] bytes = current.get();
+        byte[] bytes = current.bytes();
+        if (bytes == null) return times;
         var rows = new String(bytes, US_ASCII).lines().skip(1).iterator();
         try {
             while (rows.hasNext()) {
@@ -106,7 +108,7 @@ final class StudioDeskTimes {
             throw new IOException(INVALID);
         }
         // Re-encoding verifies the scope, version, canonical timestamps and complete final newline.
-        if (times.isEmpty() || !Arrays.equals(bytes, encode(scope, times))) throw new IOException(INVALID);
+        if (times.isEmpty() || !Arrays.equals(bytes, encode(current.source(), times))) throw new IOException(INVALID);
         return times;
     }
 }

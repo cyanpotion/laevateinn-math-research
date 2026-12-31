@@ -44,8 +44,9 @@ class StudioRouteDescriptionTest {
             assertTrue(text.contains("即使未启用 web_search，脚本仍可访问公开网络"), text);
             assertTrue(text.contains("当前用户权限") && text.contains("读写工作目录外的文件"), text);
             assertTrue(text.contains("向外站发送资料") && text.contains("代理或目标网站不一定可达"), text);
-            assertTrue(text.contains("research-workspaces") && text.contains("每篇独立"), text);
-            assertTrue(text.contains("跨轮和重启后保留") && text.contains("新账号的主笔可查看已有文件"), text);
+            assertTrue(text.contains("本篇论文目录的 private/workspace"), text);
+            assertFalse(text.contains("research-workspaces"), text);
+            assertTrue(text.contains("跨轮和重启后保留") && text.contains("新账号的主笔可查看已有工作文件"), text);
             assertTrue(text.contains("请勿在材料和工作目录中放入令牌、密钥或私人资料"), text);
             assertFalse(text.contains("临时副本") || text.contains("隔离 Shell") || text.contains("AppContainer"), text);
             assertTrue(text.contains("独立审稿和复核无 Shell") && text.contains("本机正式验收离线进行"), text);
