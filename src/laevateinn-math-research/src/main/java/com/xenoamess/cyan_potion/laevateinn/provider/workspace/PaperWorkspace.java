@@ -83,25 +83,46 @@ public final class PaperWorkspace implements AutoCloseable {
             throw new IOException();
         commandArchive = "history/commands/step-" + step + "/" + request + "/";
         experimentArchive = "history/experiments/step-" + step + "/" + request + "/";
+        commands.observeExperiments(this::observeExperiment);
         return "请用 list_files 和 read_file 分页回看 history/commands 下本篇历次已结束命令的输出和退出状态。"
                 + "本轮保存在 " + commandArchive + "，文件名含时间和工具名。"
-                + "run_experiment 的命令、脚本、结果另存于 history/experiments。"
+                + "history/experiments 保留 run_experiment 和可核对的本篇脚本运行记录，包括失败退出、环境和输入输出指纹。"
+                + "指纹按 UTF-8 计算。input_sha256 用零字节分隔命令、源码路径和源码，output_sha256 不含首行退出状态。"
+                + "自动记录只供回看，未经你主动提交不会交给独审。"
                 + "记录可能缺失、过期或被改动，只作线索。要复算请另存脚本并核对当前版本。\n";
     }
 
     // The archive is a notebook for the author. Neither reopening it nor reading it can register evidence.
-    private void recordExperiment(ProofExperiment experiment) {
+    private void recordExperiment(String command, String sourcePath, String source, ExperimentArchive.Output output) {
         if (experimentArchive == null) return;
         try {
-            var note = JsonNodeFactory.instance.objectNode().put("command", experiment.command())
-                    .put("source_path", experiment.sourcePath()).put("source", experiment.source())
-                    .put("result", experiment.result()).toString();
-            if (!shareable(note)) return;
-            Path path = file(experimentArchive + experiments.size() + ".json", true);
+            String note = ExperimentArchive.note(command, sourcePath, source, output, leanLock);
+            checkExperimentMaterial(note);
+            String id = output.path() == null ? Integer.toString(experiments.size()) : "auto-" + UUID.randomUUID();
+            Path path = file(experimentArchive + id + ".json", true);
             check();
             Files.writeString(path, note, UTF_8, CREATE_NEW, NOFOLLOW_LINKS);
-        } catch (IOException | SecurityException unavailable) {
+        } catch (IOException | RuntimeException unavailable) {
             // Keep a completed tool result even when the private notes cannot be written.
+        }
+    }
+
+    private ExperimentArchive.Observation observeExperiment(String command) {
+        try {
+            String path = ExperimentArchive.script(command);
+            if (path == null) return null;
+            writable(path); // Exclude supplied references, requests, history and internal directories.
+            var input = experimentInput(command, path);
+            return new ExperimentArchive.Observation(output -> {
+                if (!output.path().startsWith(commandArchive) || !EXPERIMENT_EXIT.matcher(output.header()).matches())
+                    return;
+                check();
+                if (output.result() != null) checkExperimentMaterial(output.result());
+                verifyExperimentSource(input);
+                recordExperiment(input.command(), input.path(), input.source(), output);
+            });
+        } catch (IOException | RuntimeException unavailable) {
+            return null; // A command never depends on eligibility for automatic notes.
         }
     }
 
@@ -535,7 +556,8 @@ public final class PaperWorkspace implements AutoCloseable {
             check();
             if (Thread.interrupted()) throw new InterruptedException();
             experiments.add(experiment);
-            recordExperiment(experiment);
+            recordExperiment(experiment.command(), experiment.sourcePath(), experiment.source(),
+                    ExperimentArchive.Output.submitted(experiment.result()));
         }
         return patched ? "patched\n" + response : response;
     }
@@ -545,7 +567,11 @@ public final class PaperWorkspace implements AutoCloseable {
         OutboundMaterial.check(text, true);
     }
 
-    private ProofExperiment experiment(String command, String sourcePath) throws IOException, InterruptedException {
+    private record ExperimentInput(String command, String path, String source, RecoveryFiles.Entry before) {
+        @Override public String toString() { return "Experiment input"; }
+    }
+
+    private ExperimentInput experimentInput(String command, String sourcePath) throws IOException {
         checkExperimentMaterial(command);
         RecoveryFiles.Entry before = null;
         String source = "";
@@ -558,6 +584,11 @@ public final class PaperWorkspace implements AutoCloseable {
             source = read(file, before);
             checkExperimentMaterial(source);
         }
+        return new ExperimentInput(command, sourcePath, source, before);
+    }
+
+    private ProofExperiment experiment(String command, String sourcePath) throws IOException, InterruptedException {
+        var input = experimentInput(command, sourcePath);
         String reply = command(command);
         check();
         if (Thread.interrupted()) throw new InterruptedException();
@@ -565,12 +596,16 @@ public final class PaperWorkspace implements AutoCloseable {
         // Timeout, truncation and live-session frames never qualify, regardless of what the child printed.
         if (!EXPERIMENT_EXIT.matcher(result).lookingAt()) throw new IOException();
         checkExperimentMaterial(result);
-        if (before != null) {
-            Path file = file(sourcePath, false);
+        verifyExperimentSource(input);
+        return new ProofExperiment(command, sourcePath, input.source(), result);
+    }
+
+    private void verifyExperimentSource(ExperimentInput input) throws IOException {
+        if (input.before() != null) {
+            Path file = file(input.path(), false);
             var after = RecoveryFiles.inspect(file);
-            if (!unchanged(before, after) || !source.equals(read(file, after))) throw new IOException();
+            if (!unchanged(input.before(), after) || !input.source().equals(read(file, after))) throw new IOException();
         }
-        return new ProofExperiment(command, sourcePath, source, result);
     }
 
     private static boolean shareable(String result) {

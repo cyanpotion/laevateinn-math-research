@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /** The owner serializes tool calls. Independent author jobs continue between calls. */
 final class WorkspaceCommands implements AutoCloseable {
@@ -24,6 +25,7 @@ final class WorkspaceCommands implements AutoCloseable {
     private final BooleanSupplier valid;
     private final CommandTranscript.Archive archive;
     private final Map<String, Job> jobs = new LinkedHashMap<>();
+    private Function<String, ExperimentArchive.Observation> observe;
     private Thread watcher;
 
     WorkspaceCommands(WorkspaceSession.Launcher launcher, BooleanSupplier valid) {
@@ -37,6 +39,10 @@ final class WorkspaceCommands implements AutoCloseable {
     }
 
     synchronized boolean active() { return !jobs.isEmpty(); }
+
+    synchronized void observeExperiments(Function<String, ExperimentArchive.Observation> capture) {
+        observe = capture;
+    }
 
     synchronized String busy() {
         return "session_id=" + jobs.keySet().iterator().next() + "\n命令占用工作目录。请用 write_stdin 读取至退出，或先用 stop_command 终止。";
@@ -124,6 +130,8 @@ final class WorkspaceCommands implements AutoCloseable {
                 try {
                     if (Thread.interrupted()) throw new InterruptedException();
                     if (!valid.getAsBoolean()) throw new IOException();
+                    // Capture at actual launch. A queued script may have changed since the tool call.
+                    if (observe != null) job.observation = observe.apply(job.command);
                     job.child = launcher.start(job.command, archive == null ? TIMEOUT_MS : 0,
                             archive == null ? ResearchTools.REPLY_BUFFER : CommandPipe.STREAM, valid);
                     job.command = null;
@@ -162,7 +170,10 @@ final class WorkspaceCommands implements AutoCloseable {
                 String input = args.path("chars").textValue();
                 boolean end = args.path("end_input").asBoolean(false);
                 if (job.ended && (!input.isEmpty() || end)) return "标准输入已关闭。请用空串轮询。";
-                if (!input.isEmpty()) job.child.write(input);
+                if (!input.isEmpty()) {
+                    job.observation = null; // No stdin is recorded or inferred from echo.
+                    job.child.write(input);
+                }
                 if (end) job.endInput();
             } else if (!job.tool.equals("exec_command")) job.endInput();
             String reply = job.read(millis);
@@ -216,6 +227,7 @@ final class WorkspaceCommands implements AutoCloseable {
         private final String tool;
         private final List<Path> outputs;
         private final CommandTranscript transcript = new CommandTranscript(archive != null);
+        private ExperimentArchive.Observation observation;
         private WorkspaceSession child;
         private String command;
         private boolean ended, finished, failed;
@@ -251,12 +263,15 @@ final class WorkspaceCommands implements AutoCloseable {
             for (;;) {
                 var update = child.read(millis);
                 finished = update.exitCode() != null;
+                if (update.truncated() || update.timedOut()) observation = null;
+                if (observation != null && !observation.append(update.output(), finished)) observation = null;
                 String body = transcript.append(update.output(), finished && !update.truncated());
                 if (!single && !transcript.large()) frame.append(body);
                 String flags = (update.timedOut() ? " timeout" : "") + (update.truncated() ? " truncated" : "");
                 if (finished) {
                     String header = "exit=" + update.exitCode() + flags + "\n";
-                    return transcript.finish(archive, tool, header, frame.toString(), single);
+                    var sink = observation == null ? archive : observation.with(archive);
+                    return transcript.finish(sink, tool, header, frame.toString(), single);
                 }
                 if (!single && (archive == null || !child.done()))
                     return "session_id=" + id + flags + "\n" + (transcript.large() ? body : frame);
