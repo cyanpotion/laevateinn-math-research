@@ -108,20 +108,32 @@ final class StudioAdviceModeTest {
         room.execution.save(StudioExecution.Feature.RESEARCH, mode == Mode.DIRECT ? Mode.CODEX : Mode.DIRECT);
     }
 
-    private void submit(String id, String route) throws Exception {
-        var previews = new ArrayDeque<Preview>();
-        room.editor = (title, initial, accept) -> previews.add(new Preview(title, accept));
+    private void pressNative(String id) throws Exception {
         var button = room.state().path("controls").valueStream()
                 .filter(c -> id.equals(c.path("id").asText())).findFirst().orElseThrow();
         assertTrue(button.path("nativeOnly").asBoolean());
         var point = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
         assertTrue(room.input("ui_click", point).path("ok").asBoolean(), () -> room.message);
+    }
+
+    private void submit(String id, String route) throws Exception {
+        var previews = new ArrayDeque<Preview>();
+        room.editor = (title, initial, accept) -> previews.add(new Preview(title, accept));
+        pressNative(id);
         assertEquals(1, previews.size(), () -> room.message);
         var preview = previews.remove();
         assertTrue(preview.title().contains(route), preview::title);
         assertTrue(requests.isEmpty());
         var before = room.run;
         preview.submit().accept(MATERIAL);
+        assertTrue(room.approval.showing());
+        assertFalse(StudioUsageNotice.known(room.profile));
+        assertFalse(room.researchInProgress());
+        assertTrue(ledger.pending(owner, room.paper.id()).isEmpty());
+        assertTrue(requests.isEmpty());
+        pressNative("approval_confirm");
+        assertTrue(StudioUsageNotice.known(room.profile));
+        assertFalse(room.approval.showing());
         while (room.researchInProgress()) {
             Thread.sleep(5);
             room.tick();

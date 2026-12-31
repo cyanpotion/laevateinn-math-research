@@ -128,8 +128,19 @@ class StudioDualAccountJourneyTest {
     private void firstMessage(ResearchSession room, String text, String auth, int count) throws InterruptedException {
         assertTrue(room.chat.input.text().isEmpty());
         assertTrue(room.chat.dialogue.turns().isEmpty());
+        assertEquals(count > 1, StudioUsageNotice.known(room.profile));
         room.chatText(text);
         click(room, "chat_send");
+        // The notice belongs to the profile. A new account still needs consent to see prior turns.
+        if (count == 1) {
+            assertTrue(room.approval.showing());
+            assertFalse(StudioUsageNotice.known(room.profile));
+            assertTrue(turns.isEmpty());
+            assertEquals(text, room.chat.input.text());
+            click(room, "approval_confirm");
+        }
+        assertTrue(StudioUsageNotice.known(room.profile));
+        assertFalse(room.approval.showing());
         assertEquals(count, turns.size());
         var request = turns.getLast();
         assertEquals(auth, request.authorization());
