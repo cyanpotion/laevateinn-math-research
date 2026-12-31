@@ -24,14 +24,21 @@ final class StudioDeskResume {
     private final Path profile;
     private final String scope;
 
-    record Entry(String paperId, UUID owner, StudioExecution.Mode mode, int goal, Instant started) {
+    // A not-yet-dispatched opening may resume only for its original topic and rules.
+    record Entry(String paperId, UUID owner, StudioExecution.Mode mode, int goal, Instant started, String openingScope) {
+        Entry(String paperId, UUID owner, StudioExecution.Mode mode, int goal, Instant started) {
+            this(paperId, owner, mode, goal, started, null);
+        }
+
         Entry {
             if (paperId == null || !PAPER.matcher(paperId).matches() || owner == null || mode == null
-                    || goal < 0 || goal > 100 || started == null) throw new IllegalArgumentException(INVALID);
+                    || goal < 0 || goal > 100 || started == null
+                    || openingScope != null && !openingScope.matches("[0-9a-f]{64}")) throw new IllegalArgumentException(INVALID);
         }
 
         private String row() {
-            return paperId + "\t" + owner + "\t" + mode.name() + "\t" + goal + "\t" + started;
+            return paperId + "\t" + owner + "\t" + mode.name() + "\t" + goal + "\t" + started
+                    + (openingScope == null ? "" : "\t" + openingScope);
         }
     }
 
@@ -54,7 +61,7 @@ final class StudioDeskResume {
         return key.toString();
     }
 
-    /** Only after a player-initiated start or continuation has actually launched. */
+    /** Only after a player-initiated start or continuation has been accepted. */
     static void remember(Path profile, Path collection, Entry entry) throws IOException {
         if (entry == null) throw new IOException(INVALID);
         new StudioDeskResume(profile, collection).update(entry.paperId(), entry);
@@ -109,9 +116,9 @@ final class StudioDeskResume {
                 int end = data.indexOf('\n', start);
                 String row = data.substring(start, end);
                 String[] fields = row.split("\t", 6);
-                if (fields.length != 5) throw new IOException(INVALID);
+                if (fields.length < 5) throw new IOException(INVALID);
                 var entry = new Entry(fields[0], UUID.fromString(fields[1]), StudioExecution.Mode.valueOf(fields[2]),
-                        Integer.parseInt(fields[3]), Instant.parse(fields[4]));
+                        Integer.parseInt(fields[3]), Instant.parse(fields[4]), fields.length == 6 ? fields[5] : null);
                 if (!entry.row().equals(row) || entries.putIfAbsent(entry.paperId(), entry) != null) {
                     throw new IOException(INVALID);
                 }

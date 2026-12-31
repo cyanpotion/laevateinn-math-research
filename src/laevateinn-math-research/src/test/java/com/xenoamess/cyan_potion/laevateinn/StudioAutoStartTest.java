@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -166,6 +167,107 @@ final class StudioAutoStartTest {
         assertTrue(room.input("ui_click", coordinates("auto_start", true)).path("ok").asBoolean(), () -> room.message);
         assertTrue(prompts.isEmpty(), "Starting this paper must not open a second authorization");
         assertFalse(room.approval.showing());
+    }
+
+    private String startFreshWithoutBudget() throws Exception {
+        press("pool");
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Polygons")
+                .put("question", "Which polygons tile the plane?"));
+        String id = Notebook.paperId(room.cards.get(room.selected));
+        var budget = room.budget;
+        budget.save(id, budget.template(id).replace("本篇累计请求=不限", "本篇累计请求=0"));
+        assertTrue(room.input("ui_click", coordinates("start", false)).path("ok").asBoolean());
+        room.tick();
+        assertEquals(id, room.paper.id());
+        assertEquals(owner, room.consent.binding(id));
+        assertEquals(Status.READY, saved().status());
+        assertTrue(saved().history().isEmpty());
+        assertEquals(0, room.delegatedPapers());
+        assertTrue(shown("pause"));
+        assertFalse(shown("auto_start"));
+        assertThrows(IllegalArgumentException.class,
+                () -> room.execute("instruct", JSON.createObjectNode().put("text", "Offline instruction")));
+        assertTrue(room.automationLine().contains("本篇预算"), room::automationLine);
+        assertTrue(prompts.isEmpty() && !room.approval.showing());
+        assertTrue(calls.isEmpty());
+        assertEquals(0, budget.preview(id).paper().requests());
+        return id;
+    }
+
+    private void restoreBudget(String id) throws IOException {
+        room.budget.save(id, room.budget.template(id).replace("本篇累计请求=0", "本篇累计请求=1"));
+    }
+
+    @Test void writingAFreshPaperWaitsForItsFirstPermitWithoutAnotherStart() throws Exception {
+        String id = startFreshWithoutBudget();
+        press("research_record");
+        assertFalse(shown("auto_start"));
+        assertTrue(shown("pause"));
+        press("desk");
+        restoreBudget(id);
+        while (!received.await(10, TimeUnit.MILLISECONDS)) room.tick();
+        assertEquals(1, calls.size());
+        assertEquals("Bearer synthetic-" + owner, calls.getFirst().authorization());
+        assertTrue(calls.getFirst().input().contains("Which polygons tile the plane?"));
+        assertFalse(calls.getFirst().input().contains(DRAFT));
+        assertTrue(prompts.isEmpty() && !room.approval.showing());
+        assertEquals(1, settle(Status.BLOCKED).used());
+        assertEquals(1, calls.size());
+    }
+
+    @Test void pausingABudgetWaitWithdrawsTheOpeningBeforeAnyRequest() throws Exception {
+        String id = startFreshWithoutBudget();
+        assertTrue(room.input("ui_click", coordinates("pause", true)).path("ok").asBoolean());
+        assertEquals(Status.PAUSED, saved().status());
+        assertTrue(StudioDeskResume.read(room.profile, room.collection).isEmpty());
+        assertFalse(room.automationLine().contains("等待"));
+        restoreBudget(id);
+        room.tick();
+        assertTrue(shown("desk_resume"));
+        assertEquals(0, room.delegatedPapers());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test void aPendingOpeningSurvivesRestartWithoutSwitchingAccounts() throws Exception {
+        String id = startFreshWithoutBudget();
+        var profile = room.profile;
+        room.close();
+        var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+        var other = advisor.addAccount("另一测试账号");
+        advisor.login(other);
+        advisor.selectAccount(other);
+        room = new ResearchSession(home, profile, true, advisor);
+        room.editor = (title, initial, accept) -> fail("Unexpected prompt " + title);
+        room.openQueued(id);
+        restoreBudget(id);
+        room.tick();
+        assertEquals(other, advisor.selectedAccount().orElseThrow());
+        assertEquals(owner, room.consent.binding(id));
+        assertTrue(room.automationLine().contains("原账号"));
+        assertEquals(0, room.delegatedPapers());
+        assertTrue(calls.isEmpty());
+
+        advisor.login(owner);
+        advisor.selectAccount(owner);
+        while (!received.await(10, TimeUnit.MILLISECONDS)) room.tick();
+        assertEquals("Bearer synthetic-" + owner, calls.getFirst().authorization());
+        assertEquals(1, settle(Status.BLOCKED).used());
+        assertEquals(1, calls.size());
+    }
+
+    @Test void aFreshOpeningDoesNotAutomaticallySendANewPrivateDraft() throws Exception {
+        String id = startFreshWithoutBudget();
+        assertTrue(room.execute("save_draft", JSON.createObjectNode().put("title", "Polygons")
+                .put("body", "A private draft added after the click.")).path("ok").asBoolean());
+        restoreBudget(id);
+        while (!shown("auto_start")) {
+            room.tick();
+            assertEquals(0, room.delegatedPapers());
+            Thread.sleep(10);
+        }
+        assertTrue(StudioDeskResume.read(room.profile, room.collection).isEmpty());
+        assertEquals(Status.READY, saved().status());
+        assertTrue(calls.isEmpty());
     }
 
     private void instruct(String text) {

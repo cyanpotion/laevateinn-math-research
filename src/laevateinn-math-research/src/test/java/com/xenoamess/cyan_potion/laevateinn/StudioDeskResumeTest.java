@@ -31,6 +31,16 @@ class StudioDeskResumeTest {
     @TempDir Path profile;
     @TempDir Path shelf;
 
+    @Test void aDeferredOpeningKeepsItsScopeBesideAnAlreadyRunningPaper() throws IOException {
+        var pending = new Entry(FIRST.paperId(), OWNER, CODEX, 0, START, "a".repeat(64));
+        remember(profile, shelf, SECOND);
+        remember(profile, shelf, pending);
+        assertEquals(List.of(SECOND, pending), read(profile, shelf));
+        remember(profile, shelf, FIRST);
+        assertEquals(List.of(SECOND, FIRST), read(profile, shelf));
+        assertThrows(IllegalArgumentException.class, () -> new Entry("other", OWNER, CODEX, 70, START, "draft"));
+    }
+
     @Test void oldProfilesDoNotEnrollPapersAndOnlyExplicitStartsSurviveRestart() throws IOException {
         Path absent = profile.resolve("empty");
         assertTrue(read(absent, shelf).isEmpty());

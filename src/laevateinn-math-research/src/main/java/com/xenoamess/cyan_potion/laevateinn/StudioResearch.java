@@ -44,7 +44,7 @@ final class StudioResearch {
     }
 
     static boolean canStart(ResearchSession s, boolean automating) {
-        if (automating || !s.progress.isEmpty() || !hasRecord(s) || s.kind != Notebook.Kind.NOTES || s.run.step() < 1
+        if (automating || s.awaitingOpening() || !s.progress.isEmpty() || !hasRecord(s) || s.kind != Notebook.Kind.NOTES || s.run.step() < 1
                 || s.run.status() != ResearchRun.Status.READY || s.execution.legacy(s.activePaperMode)) return false;
         var editions = s.paper.versions();
         return s.edition == editions.size() && (editions.isEmpty() || editions.getLast().number() == s.edition);
@@ -92,6 +92,8 @@ final class StudioResearch {
             if (progress.isEmpty()) progress = "没有收到本轮结束回执。已保留原请求和本轮名额。";
         } else if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
             progress = "自动研究中  ·  " + (live ? automationLine : "等待调度");
+        } else if (s.awaitingOpening()) {
+            progress = automationLine;
         } else if (discussionTransfer) {
             progress = "上次论文讨论已中止。可交接讨论，或点「继续研究」接着写。";
         } else if (transfer) {

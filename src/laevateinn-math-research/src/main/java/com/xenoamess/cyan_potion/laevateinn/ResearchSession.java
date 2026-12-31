@@ -19,6 +19,7 @@ import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Inventory;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicQueue;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
 import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
 import com.xenoamess.cyan_potion.laevateinn.window.DirectoryPicker;
@@ -209,11 +210,21 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         return pilot != null && paper != null && pilot.active(paper.id());
     }
 
+    boolean awaitingOpening() {
+        var item = paper == null ? null : restoring.get(paper.id());
+        return item != null && item.openingScope() != null && run != null && run.status() == ResearchRun.Status.READY;
+    }
+
     java.util.Set<UUID> confirmedInstructions() {
         return automating() ? pilot.confirmedInstructions(paper.id()) : java.util.Set.of();
     }
 
     String automationLine() {
+        if (awaitingOpening()) {
+            var owner = restoring.get(paper.id()).owner();
+            if (advisor.selectedAccount().filter(owner::equals).isEmpty()) return "等待原账号恢复后开题。";
+            return automationStatus.getOrDefault(paper.id(), "正在核对开题预算。");
+        }
         return paper == null ? "" : automationStatus.getOrDefault(paper.id(), "");
     }
 
@@ -1491,7 +1502,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "add_topic" -> add(args.get("title").textValue(), args.get("question").textValue());
                 case "save_draft" -> save(args.get("title").textValue(), args.get("body").textValue());
                 case "instruct" -> {
-                    if (automating()) throw new IllegalStateException();
+                    if (automating() || awaitingOpening()) throw new IllegalStateException();
                     recordInstruction(args.get("text").textValue());
                 }
                 case "quit" -> {
@@ -3024,7 +3035,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (!advisor.planEnabled()) {
                 message = "请先在研究设置中登录 ChatGPT 账号。";
             } else {
-                startResearch(run, StudioGoal.target(profile, paper.id()));
+                startResearch(run, StudioGoal.target(profile, paper.id()), null);
                 view.notice = "";
                 return;
             }
@@ -3036,7 +3047,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         view.notice = message;
     }
 
-    private void startResearch(ResearchRun expected, int goal) throws IOException {
+    private String openingScope(String id, int goal) throws IOException {
+        var card = notebook.origin(id).orElseThrow(IOException::new);
+        var rules = notebook.rules();
+        String scope = TopicQueue.Entry.of(card, goal).fingerprint() + "\n" + rules.selectionRevision()
+                + "\n" + rules.snapshot(1, RuleLoader.Role.COORDINATOR).digest();
+        return StudioReadTools.hash(scope.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private void startResearch(ResearchRun expected, int goal, String approvedOpening) throws IOException {
         String id = expected.id();
         String block = StudioAccounts.approvalBlock(advisor, false);
         if (!block.isEmpty()) throw new StudioConsent.Unavailable(block);
@@ -3044,10 +3063,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         String current = Stage.revisionOf(notebook, id);
         if (expected.pending() != null || pilot != null && pilot.active(id)
                 || notebook.run(id).filter(expected::equals).isEmpty()) throw new IOException();
+        boolean fresh = expected.step() == 1 && current.equals("opening-" + id)
+                && expected.history().stream().allMatch(event -> event.action() == ResearchRun.Action.INSTRUCT);
+        if (approvedOpening != null && (!fresh || !approvedOpening.equals(openingScope(id, goal)))) {
+            forgetStart(id);
+            automationStatus.put(id, "等待期间题卡、稿件或规范已变化，请核对后开始研究。");
+            return;
+        }
         var channel = new StudioChannel(this, id, profile, goal, expected.step());
         boolean started = false;
         try {
-            channel.previewBudget();
+            var allowance = channel.previewBudget();
+            boolean defer = fresh && (!allowance.room().available() || !allowance.paper().available());
             if (expected.step() == 1) channel.previewOpening(expected, current);
             if (expected.step() == 4 || (expected.step() == 5 || expected.step() == 6)
                     && expected.reproveIfChanged(current).step() == 4) channel.previewPriorProof(home, current);
@@ -3061,10 +3088,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     if (paper != null && paper.id().equals(id)) run = ready;
                 }
                 if (ready.status() != ResearchRun.Status.READY) throw new IOException();
+                if (defer) {
+                    // Accept the original click without dispatching a round or consuming a permit.
+                    var item = new StudioDeskResume.Entry(id, selected.id(), channel.mode(), goal,
+                            java.time.Instant.now(), openingScope(id, goal));
+                    StudioDeskResume.remember(profile, collection, item);
+                    deferResume(item, allowance.room().available() ? "等待本篇预算后自动开题。" : "等待全室预算后自动开题。");
+                    return;
+                }
                 delegate(ready, goal, current, channel);
             });
-            started = true;
-            message = "研究已开始，切换论文后仍会继续。";
+            started = !defer;
+            message = defer ? automationStatus.get(id) : "研究已开始，切换论文后仍会继续。";
         } finally {
             if (!started) channel.close();
         }
@@ -3084,8 +3119,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
-    private void forgetStart(String id) {
-        restoring.remove(id);
+    void forgetStart(String id) {
+        var removed = restoring.remove(id);
+        if (removed != null && removed.openingScope() != null) automationStatus.remove(id);
         resumeAfter.remove(id);
         try {
             StudioDeskResume.forget(profile, collection, id);
@@ -3108,6 +3144,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             String id = item.paperId();
             if (!item.owner().equals(owner) || now - resumeAfter.getOrDefault(id, now) < 0) continue;
             restoring.remove(id);
+            if (item.openingScope() != null) automationStatus.remove(id);
             resumeAfter.remove(id);
             try {
                 resumePaper(item);
@@ -3173,7 +3210,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             deferResume(item, available.roomAvailable() ? "等待本篇预算后继续研究。" : "等待全室预算后继续研究。");
             return;
         }
-        startResearch(saved, item.goal());
+        startResearch(saved, item.goal(), item.openingScope());
     }
 
     private void activity(String id, int step, String text) {

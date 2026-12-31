@@ -98,7 +98,7 @@ final class StudioConversationDesk implements AutoCloseable {
         if (status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED) {
             id = "desk_resume";
             text = "继续";
-        } else if (s.automating()) {
+        } else if (s.automating() || s.awaitingOpening()) {
             id = "pause";
             text = "暂停";
         } else if (StudioReview.awaitingReceipt(run)) {
