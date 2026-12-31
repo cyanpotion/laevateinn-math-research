@@ -294,6 +294,11 @@ final class StudioDrawWait {
         current().scroll(offset);
     }
 
+    void seek(double absolute) {
+        if (!observing || !Double.isFinite(absolute)) return;
+        current().seek(absolute);
+    }
+
     void append(String delta) {
         if (cancelling || delta.isEmpty()) return;
         Long arrived = generatingAt;
@@ -450,6 +455,27 @@ final class StudioDrawWait {
             fraction = 0;
         }
 
+        void seek(double absolute) {
+            if (empty() || textMetrics == null) return;
+            long offset = Math.max(0, (long) absolute);
+            if (offset >= position(bottom())) {
+                follow();
+                return;
+            }
+            // Offsets belong to this filtered view. Skip entire spans without laying them out.
+            int low = 0, high = blocks.size();
+            while (low + 1 < high) {
+                int mid = (low + high) >>> 1;
+                if (blocks.get(mid).offset <= offset) low = mid;
+                else high = mid;
+            }
+            Block target = block(low);
+            int local = (int) (offset - blocks.get(low).offset);
+            int row = Arrays.binarySearch(target.starts, 0, target.rows, local);
+            reading = new Row(low, row >= 0 ? row : -row - 2);
+            fraction = 0;
+        }
+
         void scroll(double offset) {
             if (empty() || textMetrics == null) return;
             double shift = fraction - offset * 3;
@@ -496,10 +522,12 @@ final class StudioDrawWait {
             if (end > 0) {
                 int track = VISIBLE * PITCH - 20;
                 int thumb = Math.max(22, (int) (track * (length - end) / length));
-                g.setColor(new Color(0xE6D9B9));
-                g.fillRoundRect(820, y + 8, 5, track, 5, 5);
-                g.setColor(new Color(0x618577));
-                g.fillRoundRect(820, y + 8 + (int) (position(top) * (track - thumb) / end), 5, thumb, 5, 5);
+                StudioScrollBar.paint(c, this, 820, y + 8, track, thumb, position(top), end, absolute -> {
+                    if (current() != this || !observing) return;
+                    // Output can arrive between painting the track and releasing the thumb.
+                    if (absolute >= end) follow();
+                    else StudioDrawWait.this.seek(absolute);
+                });
             }
         }
     }

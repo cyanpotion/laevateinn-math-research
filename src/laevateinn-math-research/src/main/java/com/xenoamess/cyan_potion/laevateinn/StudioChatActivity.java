@@ -134,6 +134,12 @@ final class StudioChatActivity {
         follow = true;
     }
 
+    void seek(double absolute) {
+        if (!open() || !Double.isFinite(absolute)) return;
+        first = Math.clamp(Math.round(absolute), 0, maximum());
+        follow = first == maximum();
+    }
+
     void scroll(double offset) {
         if (!open() || !Double.isFinite(offset) || offset == 0) return;
         int distance = (int) Math.ceil(Math.abs(offset) * 3);
@@ -175,10 +181,10 @@ final class StudioChatActivity {
         if (maximum() > 0) {
             int height = VISIBLE * STRIDE;
             int thumb = Math.max(26, height * VISIBLE / rows.size());
-            g.setColor(RULE);
-            g.fillRoundRect(822, 151, 5, height, 5, 5);
-            g.setColor(WARM);
-            g.fillRoundRect(822, 151 + (int) ((long) first * (height - thumb) / maximum()), 5, thumb, 5, 5);
+            var owner = log;
+            StudioScrollBar.paint(c, owner, 822, 151, height, thumb, first, maximum(), absolute -> {
+                if (owner == log) seek(absolute);
+            });
         }
         g.setColor(RULE);
         g.drawLine(65, 784, 823, 784);

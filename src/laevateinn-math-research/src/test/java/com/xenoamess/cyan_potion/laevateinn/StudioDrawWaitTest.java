@@ -758,6 +758,82 @@ final class StudioDrawWaitTest {
         assertNull(canvas.find("draw_latest"));
     }
 
+    @Test void absoluteDragFindsBlockAndLineStartsAndResumesFollowingAtTheBottom() {
+        String old = "甲\n".repeat(1024 * 120);
+        wait.press("draw_live");
+        wait.append(old + lines(0, 100));
+        body(wait);
+        wait.seek(old.length());
+        assertArrayEquals(expected(lines(0, 10)), body(wait));
+        wait.seek(old.length() + lines(0, 43).length() + 1.75);
+        var middle = body(wait);
+        assertArrayEquals(expected(lines(43, 53)), middle);
+        wait.seek(Double.NaN);
+        wait.seek(Double.POSITIVE_INFINITY);
+        wait.append(lines(100, 110));
+        assertArrayEquals(middle, body(wait));
+        assertNotNull(canvas.find("draw_latest"));
+        wait.seek(-1);
+        assertArrayEquals(expected("甲\n".repeat(10)), body(wait));
+        wait.seek(old.length() + lines(0, 100).length());
+        wait.append(lines(110, 115));
+        assertArrayEquals(expected(lines(105, 115)), body(wait));
+        assertNull(canvas.find("draw_latest"));
+    }
+
+    @Test void draggingUsesOffsetsFromTheSelectedViewAndKeepsOtherViewAnchors() {
+        wait.press("draw_live");
+        wait.detail("检索词  ·  旧记录");
+        wait.detail("模型摘要  ·  " + lines(0, 50));
+        wait.append(lines(100, 150));
+        body(wait);
+        wait.seek(0);
+        var all = body(wait);
+        wait.press("draw_progress");
+        wait.seek(lines(0, 23).length());
+        var model = body(wait);
+        var reference = new StudioDrawWait(1, START);
+        reference.press("draw_live");
+        reference.detail("模型摘要  ·  " + lines(23, 33));
+        assertArrayEquals(body(reference), model);
+        wait.press("draw_text");
+        wait.seek(lines(100, 110).length());
+        assertArrayEquals(expected(lines(110, 120)), body(wait));
+        wait.press("draw_events");
+        assertArrayEquals(all, body(wait));
+        wait.press("draw_progress");
+        assertArrayEquals(model, body(wait));
+        wait.press("draw_text");
+        wait.seek(Double.MAX_VALUE);
+        wait.append(lines(150, 155));
+        assertArrayEquals(expected(lines(145, 155)), body(wait));
+        assertNull(canvas.find("draw_latest"));
+    }
+
+    @Test void draggingToThePaintedEndFollowsNewArrivalsAndChangingFiltersReleasesTheThumb() {
+        wait.press("draw_live");
+        wait.detail("检索词  ·  旧记录");
+        wait.append(lines(0, 40));
+        body(wait);
+        var bar = canvas.scrollBar;
+        assertTrue(bar.press(822, 275));
+        body(wait);
+        assertNotNull(canvas.find("draw_latest"));
+        wait.append(lines(40, 50)); // No repaint between the new text and the drag.
+        bar.drag(600);
+        wait.append(lines(50, 56));
+        var newest = body(wait);
+        assertNull(canvas.find("draw_latest"));
+        bar.endFrame(false);
+        assertTrue(bar.dragging());
+        wait.press("draw_text");
+        bar.beginFrame();
+        assertArrayEquals(newest, body(wait));
+        bar.endFrame(false);
+        assertFalse(bar.dragging());
+        assertArrayEquals(expected(lines(46, 56)), newest);
+    }
+
     @Test void cancellationReleasesTheLiveBlocksAndIgnoresLateText() {
         wait.press("draw_live");
         wait.append(lines(0, 10_000));

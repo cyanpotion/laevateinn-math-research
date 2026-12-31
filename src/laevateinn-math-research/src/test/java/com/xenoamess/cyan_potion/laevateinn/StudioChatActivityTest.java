@@ -84,6 +84,58 @@ final class StudioChatActivityTest {
         assertFalse(Arrays.equals(latest, body()));
     }
 
+    @Test void draggingUsesWrappedRowsAndFollowsArrivalsOnlyAfterReachingTheEnd() {
+        for (int i = 0; i < 30; i++) log.add("进度说明", "第 " + i + " 条\n第 " + i + " 条的后半段");
+        view.show(log);
+        paint(false);
+        var latest = body();
+        view.seek(0);
+        paint(true);
+        var beginning = body();
+        assertFalse(Arrays.equals(latest, beginning));
+        view.scroll(-5);
+        paint(true);
+        var middle = body();
+        view.seek(-10);
+        paint(true);
+        assertArrayEquals(beginning, body());
+        view.seek(15);
+        log.add("完成", "已收到回复");
+        view.seek(Double.NaN);
+        view.seek(Double.NEGATIVE_INFINITY);
+        paint(true);
+        assertArrayEquals(middle, body());
+        view.seek(39); // 61 wrapped rows, 22 visible.
+        paint(false);
+        var resumed = body();
+        log.add("检索", "新的公开内容");
+        paint(false);
+        assertFalse(Arrays.equals(resumed, body()));
+        view.seek(Double.MAX_VALUE);
+        paint(false);
+    }
+
+    @Test void aDragOnlyControlsTheLogThatPaintedTheTrack() {
+        var other = new StudioChatActivity.Log(CLOCK);
+        for (int i = 0; i < 50; i++) {
+            log.add("检索", "第 " + i + " 项");
+            other.add("检索", "另一轮的第 " + i + " 项");
+        }
+        view.show(log);
+        paint(false);
+        var bar = canvas.scrollBar;
+        assertTrue(bar.press(824, 151));
+        paint(true);
+        bar.endFrame(false);
+        assertTrue(bar.dragging());
+        view.show(other);
+        bar.drag(350);
+        bar.beginFrame();
+        paint(false);
+        bar.endFrame(false);
+        assertFalse(bar.dragging());
+    }
+
     @Test void longHeadingsDetailsAndLineBreaksCanBeReadToTheLastCharacter() {
         String heading = "检索 𝛼 与 𝛽 的关系，核对原文。".repeat(90);
         String detail = "https://example.test/" + "section".repeat(800) + "\r\n\r\n末页\t";
