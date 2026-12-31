@@ -59,7 +59,9 @@ final class StudioReadingJourneyTest {
         }
     }
 
-    @Test void offlineCorrectionsStayWithThePhysicalPageAndEditionAcrossRestarts() throws Exception {
+    // Includes multiple asynchronous document loads in two independent sessions.
+    @Test @Timeout(300)
+    void offlineCorrectionsStayWithThePhysicalPageAndEditionAcrossRestarts() throws Exception {
         byte[] pdf = manuscript();
         Path profile = home.resolve("profile");
         try (var room = new ResearchSession(home, profile, false)) {
