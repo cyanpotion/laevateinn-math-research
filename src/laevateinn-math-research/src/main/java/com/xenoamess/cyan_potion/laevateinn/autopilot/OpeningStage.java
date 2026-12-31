@@ -62,7 +62,8 @@ public final class OpeningStage implements Stage {
             case "请核对开题资料的 channels 栏，须用一行实质内容填写。",
                     "请核对开题资料的 terms 栏，须用一行实质内容填写。",
                     "请核对开题资料的 limits 栏，须用一行实质内容填写。" ->
-                    "检索记录不全。请分别写明已查渠道、检索词和未查范围。";
+                    "检索范围和日期由本机记录。补充渠道、检索词或局限时，请写明实际情况或省略该栏。";
+            case OpeningStageSearch.NO_PAGES, OpeningStageSearch.PRIOR_FORMAT -> localGap;
             case "请核对开题资料的 locator 栏，须用一行实质内容填写。" ->
                     "前作定位不完整。请补上原文页码或定理编号，再核对适用条件。";
             case PRIOR, "请列出最强前作及其他引用文献，每篇注明原文位置和适用范围。",
@@ -73,8 +74,10 @@ public final class OpeningStage implements Stage {
             case DECISION, LAYOUT -> localGap;
             case "请核对开题资料的 url 栏，须用一行实质内容填写。", "前作文献地址格式有误。",
                     "请提供具体文献的公开 HTTPS 永久链接，去除登录信息、跟踪参数和临时授权。",
+                    "请核对书目中各条 HTTPS 来源地址。", "请为每条书目列出 HTTPS 来源或 DOI。",
+                    "请核对书目中的 DOI，去除查询参数、账号和私人标识。",
                     "请核对前作网址，仅可使用不含私人信息的公开文献链接。" ->
-                    "前作链接未通过。请提供具体文献的公开 HTTPS 永久链接，去掉私人信息和查询参数。";
+                    "前作链接未通过。请提供具体文献的公开 HTTPS 永久链接或 DOI，去掉私人信息和查询参数。";
             case COVERAGE, "请标明前作对核心问题的覆盖程度。", "核心覆盖与本轮结论矛盾，请重核前作假设、结论及原文位置。",
                     "请核对开题资料的 relation 栏，须用一行实质内容填写。" -> COVERAGE;
             case "请提供英文题名与完整英文正文，先写 # Abstract 和 # Introduction 两节。" ->
@@ -84,6 +87,8 @@ public final class OpeningStage implements Stage {
             case "书目或正文引用为空，不能确认全量覆盖。", "存在未引用的书目，请核对文中用途。",
                     "同一文献请合并成一条，统一引用编号。", "请将引文编号范围逐条展开，如 [1][2][3]。",
                     "含无法清点的引用，请逐条用 [1][2] 标示，将数学区间和下标放入公式。",
+                    "书目须连续编号，每行一条，含作者、题名、年份及 HTTPS 来源或 DOI。",
+                    "同一书目行含额外编号，请每行只列一条书目。", "书目来源重复，请合并同作版本或核对出处。",
                     "书目须连续编号，每行一条，含作者、题名、年份及末尾的 HTTPS 来源。",
                     "同一书目行含额外编号或链接，请每行只列一条书目和一个末尾来源。" ->
                     "正文与书目未对齐。请合并重复条目，逐条核对引用编号和对应主张。";
@@ -101,17 +106,19 @@ public final class OpeningStage implements Stage {
     @Override public String format(boolean independent) {
         return """
                 先实际联网检索论文、预印本、同义问题、引用链和近期进展，再对照最强前作。勿以同名或摘要相似认定撞题。
-                在 data 对象中直接用以下英文小写字段名。channels 写本轮实际查过的渠道，terms 写检索词及别名，
-                limits 写未查渠道、检索局限和疑问。这三栏各用一个非空单行 JSON 字符串，
-                多项用顿号分隔。不要换行、嵌套对象或填占位词。以下只示意三栏格式，请据实填写，勿照抄示例。
+                本机从本轮检索回传自动整理检索范围、公开页面和日期。以下三栏均可省略，如需补充，在 data 中用
+                channels 记录实际查过的渠道，terms 记录检索词及别名，limits 说明局限和疑问。
+                每栏可用单行字符串或字符串数组。仅据实补充，勿照抄示例。
                 {"channels":"期刊官网、预印本平台","terms":"finite paths、path incidence","limits":"未能读取付费全文"}
-                在 data 同一层还要提供 prior，按书目顺序排列的对象数组，列出最强前作和其余引用。
-                同一文献合并为一条，每项提供以下单行字符串
-                reference（书目原文，含作者、题名及四位年份，不带编号或链接）、url（该文具体 HTTPS 永久链接，不带查询参数）、
+                在 data.prior 按书目顺序列出找到的相关前作和其余引用，数量不限。实际检索未发现匹配前作且初稿无引用，
+                填 prior=[]，可继续写稿。勿据此断言首创。缺少论证所需的来源时仍须补查，勿编造或删除必要引用。
+                同一文献合并为一条，每项用以下单行字符串
+                reference（书目原文，含作者、题名及四位年份，不带编号）、url（该文具体 HTTPS 永久链接，不带查询参数）、
                 locator（原文定理号或页码）、assumptions（假设，核实原文确无额外假设时可填“无”）、result（原结论）、
                 comparison（与本题的条件、结论及剩余差异）、
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
-                url 可用已核对的 DOI 永久链接、出版社文章页或预印本详情页。不要猜测 DOI 或用检索结果页代替原文链接。
+                同作的多个公开 HTTPS 永久链接和 DOI 可一并写入 reference，此时可省略 url。最后一个 HTTPS 链接为主来源，
+                仅有 DOI 时本机用首个 DOI 生成 https://doi.org/… 链接。不要猜测 DOI 或用检索结果页代替原文链接。
                 locator 要能定位到所引结论。链接或原文位置尚未核实且仍可补查时，报 INCOMPLETE，在 gaps 中列明文献和待查项。
                 逐篇核对原文位置、适用条件和结论。引用别人的说法、类比或相近题名本身都不能证明覆盖。
                 """ + TopicScouting.priorWorkCheck() + """
@@ -125,7 +132,7 @@ public final class OpeningStage implements Stage {
                 报告 COMPLETE 时完整写出 title（英文题名）和 body（英文正文）。body 从单行 # Abstract 开始，另起段落写摘要，
                 再以 # Introduction 开始引言，后文给出定义、完整的数学结果与论证。按内容组织小节，核对每个结果的证明。
                 引用标记须与所引主张同行同句，放在句末标点之前，不要另起一行。例如 Trees are connected [1].
-                从 1 开始按 prior 索引，每条都要引用，编号范围须展开如 [1][2]。不要再附书目，本机会追加 # References。
+                有引用时按 prior 从 1 连续编号，每条都要引用，编号范围须展开如 [1][2]。本机会追加 # References，每行一条，勿另附书目。
                 正文为普通段落，节标题用 # 至 ###。不用文档命令、环境、宏、程序或署名。核心缺口如实报告。
                 区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
                 JSON 字符串中每个反斜杠写两次，例如 "$\\\\frac{1}{n}$"。提交前逐个核对命令，未列出的改用基本符号或英文说明。
@@ -287,8 +294,8 @@ public final class OpeningStage implements Stage {
             return Evidence.missing(frozen, "未能回读相符的英文全文与书目。");
         }
         try {
-            // Same local source/PDF citation inventory as step 6. This does not verify the references themselves.
-            ReferenceStageInventory.read(frozen);
+            // Check all source/PDF citation markers. An empty opening still needs the later full audit.
+            ReferenceStageInventory.readOpening(frozen);
             PaperPdf.previewCompiled(book.store().readPdf(context.id(), edition), 0, 480);
         } catch (IOException unavailable) {
             return Evidence.missing(frozen, "请核对本版构建记录及 PDF 可读性，逐条对齐正文与 PDF 引用编号。");
@@ -348,9 +355,9 @@ public final class OpeningStage implements Stage {
             throw new IOException("请提供英文题名与完整英文正文，先写 # Abstract 和 # Introduction 两节。");
         }
         if (!english(body.substring(intro + "\n# Introduction\n".length()))) throw new IOException(BODY);
-        // Check the exact assembled draft before saving anything, using the same grammar as step 6.
+        // Check the exact assembled draft before saving anything.
         ArticleSource.write(draft.title(), draft.body());
-        ReferenceStageInventory.checkStructure(draft.body());
+        ReferenceStageInventory.checkOpeningStructure(draft.body());
         return draft;
     }
 

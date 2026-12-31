@@ -150,7 +150,10 @@ record ReviewBasis(String material, String externalId, String receiptId) {
             String hint = field.substring("原文定位 ".length());
             if (hint.length() <= 80 && LOCATOR.matcher(hint).matches()) hints.put(entry, hint);
         }
-        require(reference > 0 && body.endsWith(references.toString()));
+        // A later edition can add the first references. Never turn its opening search pages
+        // into locator hints for works that were not cited in the opening manuscript.
+        if (reference == 0) require(!pages.isEmpty() && lines.getLast().equals(OpeningStageSearch.NO_MATCH));
+        require(body.endsWith(references.toString()));
         return hints;
     }
 

@@ -178,6 +178,96 @@ final class OpeningStageTest {
         assertFalse(match.covered());
     }
 
+    private static ObjectNode noMatches() {
+        var data = proposal();
+        data.remove(List.of("channels", "terms", "limits"));
+        data.putArray("prior");
+        return data.put("body", BODY.replace("The edge count in [1] motivates a related incidence count.",
+                "We count the incidences of all edges with their endpoints."));
+    }
+
+    @Test void anEmptyComparisonNeedsARealSearchAndCannotJustifyCoverageOrMissingCitations() throws Exception {
+        var data = noMatches();
+        data.putArray("searchSources").add("https://spoof.invalid/paths");
+        var pages = List.of("https://example.org/index");
+        var context = pending(false);
+        var missing = stage.apply(context, answer(data, Meaning.COMPLETE,
+                List.of("https://localhost/index", "https://example.org/private?token=hidden")), null);
+        assertTrue(missing.receipts().isEmpty());
+        assertEquals(OpeningStageSearch.NO_PAGES, OpeningStage.failureAdvice(missing.gaps().getFirst()));
+        assertTrue(stage.apply(context, answer(data, Meaning.COLLISION, pages), null).receipts().isEmpty());
+        assertThrows(IOException.class, () -> ManuscriptSubmission.validate(1, data.deepCopy().put("body", BODY)));
+        assertThrows(IOException.class, () -> ManuscriptSubmission.validate(1,
+                data.deepCopy().put("body", data.path("body").textValue() + " [citation needed]")));
+        assertTrue(context.notebook().store().open(context.id()).versions().isEmpty());
+        assertTrue(context.notebook().store().readEvidence(context.id(), OpeningStage.priorPath(1)).isEmpty());
+    }
+
+    @Test void noMatchesPreserveOnlyTheDatedTransportScopeAndLeaveTheFinalAuditOpen() throws Exception {
+        var data = noMatches();
+        data.putArray("searchSources").add("https://spoof.invalid/paths");
+        data.put("date", "1999-01-01");
+        var date = LocalDate.of(2026, 12, 29);
+        var pages = List.of("https://INDEX.example.org/paths?tracking=hidden", "https://index.example.org/paths#p2",
+                "https://index.example.org/paths2", "https://journal.example.org/search", "https://localhost/hidden");
+        var search = OpeningStageSearch.parse(data, date, pages);
+        assertEquals(0, search.count());
+        assertFalse(search.covered());
+        assertEquals("# References", search.references());
+        assertTrue(search.report().contains("检索日期 2026-12-29\n检索范围（客户端回传） index.example.org、journal.example.org\n"));
+        assertTrue(search.report().contains("检索页 3  https://journal.example.org/search\n"));
+        assertTrue(search.report().contains("未发现匹配前作"));
+        for (String hidden : List.of("1999", "spoof", "hidden", "检索页 4", "检索词与别名", "## [")) {
+            assertFalse(search.report().contains(hidden), hidden);
+        }
+        ManuscriptSubmission.validate(1, data);
+        var draft = OpeningStage.manuscript(data, search.references());
+        assertThrows(IOException.class, () -> ReferenceStageInventory.checkStructure(draft.body()));
+        var proposal = proposal();
+        proposal.remove(List.of("channels", "terms", "limits"));
+        ManuscriptSubmission.validate(1, proposal);
+        assertEquals(1, OpeningStageSearch.parse(proposal, date, pages).count());
+    }
+
+    @Test void automaticOpeningReachesTheJournalWithNoMatchingWorkAndNoRepairRequest() throws Exception {
+        assumeTrue(TexCompiler.available(), "A supported local TeX installation is required.");
+        var root = Path.of(".");
+        var book = new Notebook(root, home, home.resolve("collection"));
+        var id = book.start(book.topics().add("Paths", "What is the degree sum of a finite path?").id(), "stable").id();
+        var data = noMatches();
+        data.putObject("selfCheck").put("novelty", true).put("argument", true).put("citations", true);
+        var reply = """
+                {"status":"COMPLETE","summary":"检索范围内未发现匹配前作，初稿已写完。","quote":"初稿已写完。","gaps":[],"data":%s}
+                """.formatted(data);
+        var channel = new ResearchPilot.Channel() {
+            int openings;
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean blind, int step) {
+                return fail("Missing transport evidence");
+            }
+            @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                                  boolean blind, int step) throws IOException {
+                if (step == 2) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                assertEquals(1, step);
+                assertEquals(1, ++openings);
+                assertTrue(search);
+                assertFalse(blind);
+                assertTrue(message.instructions().contains("prior=[]"));
+                return new ResearchPilot.Response(reply, List.of("https://example.org/index"));
+            }
+        };
+        try (var pilot = new ResearchPilot(book, root, home, 1,
+                Map.of(1, stage, 2, new JournalStage()), ignored -> {})) {
+            var run = pilot.start(book.run(id).orElseThrow(), 70, Stage.revisionOf(book, id), channel)
+                    .toCompletableFuture().get(150, TimeUnit.SECONDS);
+            assertEquals(2, run.step());
+            assertEquals(1, channel.openings);
+            assertTrue(book.articleBuildVerified(id, 1));
+            var record = book.store().readCommittedEvidence(id, OpeningStage.priorPath(1), 65536).orElseThrow();
+            assertTrue(new String(record, UTF_8).contains("检索页 1  https://example.org/index"));
+        }
+    }
+
     @Test void derivativeComparisonPreservesMathematicalConditionsAndIgnoresCosmeticChanges() {
         String original = OpeningStage.targetKey("Count paths for n < 2.");
         assertEquals(original, OpeningStage.targetKey("COUNT paths for ｎ＜２？"));
@@ -507,7 +597,7 @@ final class OpeningStageTest {
         var context = pending(false);
         var book = context.notebook();
         var invalid = proposal();
-        invalid.remove("channels"); // Fails before the parser even examines the prior-work list.
+        invalid.putObject("channels"); // A malformed optional field still fails before examining the list.
         var covered = invalid.deepCopy();
         covered.withArray("prior").addObject().put("relation", "covered");
         for (var data : List.of(covered, invalid.deepCopy().put("derivative", "An alternate topic."),
@@ -537,7 +627,7 @@ final class OpeningStageTest {
     @Test void aRejectedCompleteProposalNeverUsesTheFallbackAfterAnEdition() throws Exception {
         var context = pending(true);
         var data = proposal();
-        data.remove("channels");
+        data.putObject("channels");
         var result = stage.apply(context, answer(data, Meaning.COMPLETE), null);
         assertEquals(List.of("请核对开题资料的 channels 栏，须用一行实质内容填写。"), result.gaps());
         var book = context.notebook();
@@ -550,7 +640,7 @@ final class OpeningStageTest {
         var book = context.notebook();
         var next = reserve(book, collide(context).derive());
         var candidate = proposal().put("derivative", "Compare degree sums instead.");
-        candidate.remove("channels");
+        candidate.putObject("channels");
         var result = stage.apply(next, answer(candidate, Meaning.COMPLETE), null);
         assertEquals(List.of("请核对开题资料的 channels 栏，须用一行实质内容填写。"), result.gaps());
         assertTrue(book.store().readEvidence(context.id(),

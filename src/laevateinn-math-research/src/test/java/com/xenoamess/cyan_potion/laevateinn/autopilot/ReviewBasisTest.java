@@ -95,6 +95,26 @@ class ReviewBasisTest {
         assertThrows(IOException.class, () -> ReviewBasis.read(context));
     }
 
+    @Test void aNoMatchOpeningLeavesNoHintsForTheFirstSourcesAddedInALaterEdition() throws Exception {
+        assumeTrue(TexCompiler.available());
+        var data = new JsonMapper().createObjectNode().put("title", TITLE)
+                .put("body", BODY.replace("We use the definition of a path [1] and a tree [2].",
+                        "A path consists of vertices in order joined by consecutive edges."));
+        data.putArray("prior");
+        var opening = open(data, List.of(URL, OTHER));
+        assertEquals(2, opening.run().step());
+        assertTrue(book.articleBuildVerified(id, 1));
+        assertTrue(ReferenceStageInventory.readOpening(opening).works().isEmpty());
+        assertThrows(IOException.class, () -> ReferenceStageInventory.read(opening));
+        assertTrue(ReviewBasis.read(opening).isEmpty());
+
+        book.saveArticle(id, 1, TITLE, BODY + "\n\n# References\n[1] " + PATHS + " " + URL + "\n[2] " + TREES + " " + OTHER);
+        var basis = ReviewBasis.read(current()).orElseThrow();
+        assertTrue(basis.material().contains("C2 R2"));
+        assertFalse(basis.material().contains("开题检索定位线索"));
+        assertFalse(basis.material().contains("未发现匹配前作"));
+    }
+
     @Test void lastMatchedLocatorSurvivesALargeArchivedOpening() throws Exception {
         assumeTrue(TexCompiler.available());
         var pages = new ArrayList<String>();

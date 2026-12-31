@@ -54,7 +54,7 @@ final class ManuscriptSubmission {
         for (var field : List.of("channels", "terms", "limits")) OpeningStageSearch.searchField(data, field);
         if (data.hasNonNull("derivative")) OpeningStageSearch.field(data, "derivative");
         var prior = data.path("prior");
-        if (!prior.isArray() || prior.isEmpty()) throw new IOException("data.prior 须为非空的前作对象数组，按正文引用编号排列。");
+        if (!prior.isArray()) throw new IOException(OpeningStageSearch.PRIOR_FORMAT);
         var references = new StringBuilder("# References");
         int i = 0;
         for (var work : prior) {
@@ -66,22 +66,23 @@ final class ManuscriptSubmission {
             } catch (IOException invalid) {
                 throw new IOException(path + ".reference 须为包含作者、题名和四位年份的单行书目字符串。");
             }
-            for (var field : List.of("url", "locator", "assumptions", "result", "comparison", "relation")) {
+            for (var field : List.of("locator", "assumptions", "result", "comparison", "relation")) {
                 try {
                     OpeningStageSearch.field(work, field);
                 } catch (IOException invalid) {
                     throw new IOException(path + "." + field + " 须为非空单行字符串，请核对占位文字及私人信息。");
                 }
             }
-            var url = work.get("url").textValue().strip();
+            OpeningStageSearch.Citation citation;
             try {
-                OpeningStageSearch.publication(url);
+                citation = OpeningStageSearch.citation(work, reference);
             } catch (IOException invalid) {
-                throw new IOException(path + ".url 须为具体文献的公开 HTTPS 永久链接，去掉查询参数和登录信息。");
+                throw new IOException(path + ".url 或 reference 须提供具体文献的公开 HTTPS 永久链接或 DOI，"
+                        + "去掉查询参数和登录信息。书目年份须写在链接外。");
             }
             if (!List.of("covered", "partial", "different").contains(work.get("relation").textValue().strip()))
                 throw new IOException(path + ".relation 只能填写 covered、partial 或 different。");
-            references.append('\n').append(OpeningStageSearch.entry(++i, reference, url));
+            references.append('\n').append(citation.entry(++i));
         }
         return references.toString();
     }

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.time.LocalDate;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,6 +63,35 @@ final class ManuscriptSubmissionTest {
         first = opening();
         first.put("body", first.path("body").textValue().replace("# Introduction", "$\\badcommand$\n\n# Introduction"));
         invalid(1, first, "data.body 第 4 行");
+    }
+
+    @Test void openingAcceptsMultiplePublicVersionsOrAnIdentifierAndChecksEverySource() throws Exception {
+        var data = opening();
+        var work = (ObjectNode) data.at("/prior/0");
+        String extra = "https://example.org/preprint";
+        String original = work.path("reference").textValue();
+        String versioned = original + " DOI 10.1234/example.v1 DOI 10.1234/example.v2 " + extra;
+        work.put("reference", versioned);
+        valid(1, data);
+        var search = OpeningStageSearch.parse(data, LocalDate.now(), List.of(extra));
+        assertTrue(search.report().contains("匹配（检索页 1）"));
+        assertEquals("# References\n[1] " + versioned + " " + work.path("url").textValue(), search.references());
+        assertEquals(ManuscriptSubmission.openingReferences(data), search.references());
+        for (String bad : List.of("https://localhost/private-sample", "https://example.org/p?q=private-sample",
+                "10.1234/example?sig=private-sample",
+                "https://example.org/p#signature=private-sample", "http://example.org/private-sample")) {
+            work.put("reference", original + " " + bad);
+            invalid(1, data, "data.prior[0].url");
+            assertThrows(IOException.class, () -> OpeningStageSearch.parse(data, LocalDate.now(), List.of(extra)));
+        }
+        work.remove("url");
+        work.put("reference", original + " DOI 10.1234/example.v1");
+        valid(1, data);
+        search = OpeningStageSearch.parse(data, LocalDate.now(), List.of("https://doi.org/10.1234/example.v1"));
+        assertTrue(search.report().contains("匹配（检索页 1）"));
+        assertEquals(ManuscriptSubmission.openingReferences(data), search.references());
+        work.put("reference", original);
+        invalid(1, data, "data.prior[0].url");
     }
 
     @Test void optimizationReportsTypesAndEnumChoicesWithoutAcceptingEvidence() {
