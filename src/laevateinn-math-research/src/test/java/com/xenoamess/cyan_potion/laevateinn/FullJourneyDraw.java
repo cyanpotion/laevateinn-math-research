@@ -43,6 +43,8 @@ public final class FullJourneyDraw {
         output.addObject().put("type", "web_search_call").put("status", "completed")
                 .putObject("action").put("type", "search").putArray("sources")
                 .addObject().put("type", "url").put("url", source);
+        output.addObject().put("type", "web_search_call").put("status", "completed")
+                .putObject("action").put("type", "open_page").put("url", source);
         output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                 .putArray("content").addObject().put("type", "output_text").put("text", answer.toString());
         return "data: " + event + "\n\n";
@@ -87,19 +89,24 @@ public final class FullJourneyDraw {
             room.editor = (label, text, accept) -> prompts.add(new Prompt(text, accept));
             press(room, "pool");
             press(room, "deck_draw");
+            String action = switch (count) {
+                case 1, 10, 30, 100 -> "draw_" + count;
+                default -> "draw_custom";
+            };
             var draw = room.state().path("controls").valueStream()
-                    .filter(c -> ("draw_" + count).equals(c.path("id").textValue())).findFirst().orElseThrow();
+                    .filter(c -> action.equals(c.path("id").textValue())).findFirst().orElseThrow();
             assertTrue(draw.path("nativeOnly").asBoolean());
             var point = JSON.createObjectNode().put("x", draw.get("x").intValue()).put("y", draw.get("y").intValue());
             assertTrue(room.input("ui_click", point).path("ok").asBoolean(), () -> room.message);
-            prompts.remove().accept().accept("图论中的计数");
+            prompts.remove().accept().accept((action.equals("draw_custom") ? count + "\n" : "") + "图论中的计数");
             assertEquals(1, prompts.size(), () -> room.message);
             var preview = prompts.remove();
             var context = JSON.readTree(preview.text().lines().toList().getLast());
             assertEquals("图论中的计数", context.path("focus").textValue());
             assertEquals(count, context.path("count").asInt());
             String requestId = UUID.fromString(context.path("requestId").asText()).toString();
-            assertTrue(preview.text().startsWith("请求编号 " + requestId + "\n目标 " + count + " 张，仅发起 1 次检索。"));
+            assertTrue(preview.text().startsWith("请求编号 " + requestId + "\n目标 " + count
+                    + " 张，先检索整批，仅补查失败的原题，每题一次，不重复抽卡。"));
             assertTrue(calls.isEmpty());
             preview.accept().accept(preview.text());
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);

@@ -1805,7 +1805,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (drawing() && switch (id) {
-            case "draw_1", "draw_10", "draw_30", "draw_100", "topic_recheck", "schedule", "step_models", "model", "effort",
+            case "draw_1", "draw_10", "draw_30", "draw_100", "draw_custom", "topic_recheck",
+                    "schedule", "step_models", "model", "effort",
                     "models", "collection" -> true;
             default -> false;
         }) throw new IllegalStateException();
@@ -2809,6 +2810,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                             discuss(value, embedded, rulesAtPreview.digest());
                         });
             }
+            case "draw_custom" -> editCustomDraw(drawPool, "");
             default -> {
                 if (!id.startsWith("draw_")) throw new IllegalArgumentException();
                 int n = Integer.parseInt(id.substring(5));
@@ -3352,6 +3354,25 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         revision++;
     }
 
+    private void editCustomDraw(StudioDrawPool pool, String initial) {
+        String hint = initial.isEmpty() ? "首行填目标张数（正整数，如 7）。"
+                : "首行张数无效，请填 1 至 " + Integer.MAX_VALUE + " 的整数。";
+        edit(pool.label + "池  ·  " + hint + "换行可补充选题要求，预览确认后才会联网。", initial, value -> {
+            String[] parts = value.split("\\R", 2);
+            int count;
+            try {
+                count = Integer.parseInt(parts[0].strip());
+            } catch (NumberFormatException invalid) {
+                count = 0;
+            }
+            if (count < 1) {
+                editCustomDraw(pool, value);
+                return;
+            }
+            confirmDraw(count, pool.focus(parts.length == 2 ? parts[1] : ""));
+        });
+    }
+
     private void confirmDraw(int n, String focus) throws IOException {
         confirmDraw(n, focus, null);
     }
@@ -3361,7 +3382,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var output = new StudioDraw.Output();
         StudioDraw draw;
         try {
-            draw = StudioDraw.prepare(this, profile, n, focus, 1, output, pending);
+            int attempts = pending == null ? TopicDraw.RETRY_FAILED_TOPICS : 1;
+            draw = StudioDraw.prepare(this, profile, n, focus, attempts, output, pending);
         } catch (StudioConsent.Unavailable blocked) {
             message = blocked.getMessage();
             return;

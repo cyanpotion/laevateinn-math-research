@@ -11,8 +11,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
@@ -68,6 +70,57 @@ final class StudioTopicApprovalTest {
         assertTrue(room.approval.showing(), () -> room.message);
         assertFalse(room.researchInProgress());
         assertNull(control("draw_10"));
+    }
+
+    @Test void customCountKeepsEachPoolAndDoesNotSendTheQuantityAsPartOfTheFocus() throws Exception {
+        record Prompt(String title, String text, Consumer<String> accept) {}
+        var prompts = new ArrayDeque<Prompt>();
+        room.editor = (title, text, accept) -> prompts.add(new Prompt(title, text, accept));
+        room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
+        String focus = FOCUS + "\n排除已收录题目";
+        for (var pool : StudioDrawPool.values()) {
+            assertEquals(pool, room.drawPool);
+            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", coordinates("draw_custom")));
+            click("draw_custom");
+            var form = prompts.remove();
+            assertTrue(form.title().contains(pool.label + "池"));
+            assertTrue(form.title().contains("首行填目标张数"));
+            for (String bad : List.of("0", "-3", "1.5", "2147483648", "三题")) {
+                String invalid = bad + "\n" + focus;
+                form.accept().accept(invalid);
+                form = prompts.remove();
+                assertTrue(form.title().contains("首行张数无效"));
+                assertEquals(invalid, form.text());
+            }
+            form.accept().accept(" １０１ \r\n" + focus);
+            var preview = prompts.remove();
+            var input = JSON.readTree(preview.text().lines().toList().getLast());
+            assertEquals(101, input.required("count").intValue());
+            assertEquals(pool.focus(focus), input.required("focus").textValue());
+            assertTrue(prompts.isEmpty());
+            assertFalse(room.drawing());
+            assertTrue(Files.notExists(bindings));
+            room.execute("press", JSON.createObjectNode().put("id", "draw_pool_next"));
+        }
+    }
+
+    @Test void customCountAloneOpensASeparatePrivateApprovalAndCancelSpendsNothing() throws Exception {
+        room.nativeEditor();
+        room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
+        click("draw_custom");
+        assertTrue(room.formOpen());
+        byte[] mask = room.screenshot();
+        room.chatText("17");
+        click("form_confirm");
+        assertFalse(room.formOpen());
+        assertTrue(room.approval.showing(), () -> room.message);
+        assertArrayEquals(mask, room.screenshot());
+        assertNull(control("draw_custom"));
+        click("approval_cancel");
+        assertNotNull(control("draw_custom"));
+        assertFalse(room.researchInProgress());
+        assertTrue(room.notebook.topics().batches().isEmpty());
+        assertTrue(Files.notExists(bindings));
     }
 
     @Test void topicHistoryStaysLocalWhilePagingAndCancelling() throws Exception {

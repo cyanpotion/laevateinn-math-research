@@ -42,7 +42,7 @@ final class StudioSingleDrawRouteTest {
             var preview = prompts.getFirst();
             assertTrue(preview.title().contains(slug + " · xhigh · 内置公共规范"));
             assertFalse(preview.title().contains("Codex"));
-            assertTrue(preview.text().contains("目标 1 张，仅发起 1 次检索"));
+            assertTrue(preview.text().contains("目标 1 张，先检索整批，仅补查失败的原题，每题一次，不重复抽卡。"));
             assertTrue(preview.text().contains("单抽也可收录 0 张或多张"));
             assertFalse(preview.text().contains("单抽最多收录 1 张"));
             assertFalse(preview.text().contains("最多再检索"));
@@ -55,7 +55,8 @@ final class StudioSingleDrawRouteTest {
                 var rows = StudioTransferPanel.wrap(canvas.metrics(18), preview.title());
                 assertEquals(preview.title(), String.join("", rows));
                 String pinnedTitle = String.join("", rows.subList(0, 2));
-                assertTrue(pinnedTitle.contains("仅发起 1 轮检索，不自动补抽"));
+                assertTrue(pinnedTitle.contains("整批检索一次，每题仅补查一次，不补抽"));
+                assertTrue(pinnedTitle.contains("补查另计用量"));
                 assertTrue(pinnedTitle.contains("Responses 直连 · 必须进行网页检索"));
                 var panel = new StudioApprovalPanel("抽取选题", preview.title(), preview.text(), false);
                 panel.paint(canvas);

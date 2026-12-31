@@ -115,9 +115,16 @@ final class StudioDrawBannerTest {
             for (String id : List.of("draw_pool_prev", "draw_pool_next", "draw_pool_back")) {
                 assertFalse(c.find(id).nativeOnly());
             }
-            for (String id : List.of("draw_transcript", "draw_1", "draw_10", "draw_30", "draw_100")) {
-                assertTrue(c.find(id).nativeOnly());
+            assertTrue(c.find("draw_transcript").nativeOnly());
+            int right = 0;
+            for (String id : List.of("draw_1", "draw_10", "draw_30", "draw_100", "draw_custom")) {
+                var button = c.find(id);
+                assertTrue(button.nativeOnly());
+                assertTrue(button.x() >= right + 12);
+                assertEquals(id, c.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));
+                right = button.x() + button.w();
             }
+            assertTrue(right <= 1377);
             assertNull(c.find("weights"));
             assertNull(c.find("draw_pool_character"));
             assertEquals("", c.hit(1310, 513));
@@ -134,17 +141,20 @@ final class StudioDrawBannerTest {
             c.paint(room);
             assertNull(c.find("draw_transcript"));
             assertNull(c.find("draw_10"));
+            assertNull(c.find("draw_custom"));
             room.progress = "";
             room.drawBackground = true;
             room.drawWait = new StudioDrawWait(1, System.nanoTime());
             c.paint(room);
             assertTrue(c.find("draw_view").nativeOnly());
             assertNull(c.find("draw_1"));
+            assertNull(c.find("draw_custom"));
             room.drawWait = null;
             room.drawResult = new TopicDraw.Result(null, "本次未收录题卡。");
             c.paint(room);
             assertTrue(c.find("draw_view").nativeOnly());
             assertNull(c.find("draw_1"));
+            assertNull(c.find("draw_custom"));
         }
     }
 }

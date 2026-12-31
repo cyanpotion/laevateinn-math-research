@@ -210,10 +210,11 @@ final class StudioDrawBanner {
         if (s.drawing() || s.hasDrawResult()) {
             c.button("draw_view", s.hasDrawResult() ? "查看结果" : "查看进度", 1103, 635, 238, 63, true, true);
         } else if (s.progress.isEmpty()) {
-            c.button("draw_1", "单抽", 562, 635, 180, 63, false, true);
-            c.button("draw_10", "十连", 760, 635, 180, 63, true, true);
-            c.button("draw_30", "三十连", 958, 635, 180, 63, false, true);
-            c.button("draw_100", "一百连", 1156, 635, 180, 63, false, true);
+            c.button("draw_1", "单抽", 424, 635, 168, 63, false, true);
+            c.button("draw_10", "十连", 610, 635, 168, 63, true, true);
+            c.button("draw_30", "三十连", 796, 635, 168, 63, false, true);
+            c.button("draw_100", "一百连", 982, 635, 168, 63, false, true);
+            c.button("draw_custom", "自定张数", 1168, 635, 168, 63, false, true);
         } else c.lines(s.progress, 583, 669, 730, 19, 1, IVORY);
     }
 
