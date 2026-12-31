@@ -244,7 +244,7 @@ final class StudioCanvas {
                 else if (s.drawPoolOpen()) StudioDrawBanner.paint(this, s);
                 else interior(s);
                 navigation(s);
-                if (s.switchingCollection() || !StudioConversationDesk.active(s) && !StudioDeskPdf.active(s)) dialogue(s);
+                if (s.switchingCollection() || s.importingWorkspace() || !StudioConversationDesk.active(s) && !StudioDeskPdf.active(s)) dialogue(s);
                 if (s.screen == ResearchSession.Screen.ACCOUNTS) s.accounts.paintDrag(this);
             }
             if (reveal != null) reveal.paintOverView(this, frameTime, s.revision());
@@ -480,7 +480,7 @@ final class StudioCanvas {
     }
 
     private void dialogue(ResearchSession s) {
-        if (s.switchingCollection()) {
+        if (s.switchingCollection() || s.importingWorkspace()) {
             controls.clear();
             g.setColor(new Color(5, 23, 19, 66));
             g.fillRect(0, 0, 1440, 900);

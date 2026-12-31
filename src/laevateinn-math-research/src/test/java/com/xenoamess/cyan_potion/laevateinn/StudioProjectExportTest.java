@@ -39,6 +39,43 @@ final class StudioProjectExportTest {
         room.close();
     }
 
+    @Test void legacyWorkspaceIsCopiedOffTheUiThreadAndOnlyOnce() throws Exception {
+        var legacy = Files.createDirectories(home.resolve("research-workspaces/paper-" + paperId));
+        Path draft = Files.writeString(legacy.resolve("notes.txt"), "edited before the upgrade");
+        click("library", "book_0");
+        assertTrue(room.importingWorkspace());
+        assertTrue(room.progress.contains("旧工作稿"));
+        assertTrue(controlExists("cancel"));
+        assertFalse(controlExists("project_zip"));
+        finish();
+        assertFalse(room.importingWorkspace());
+        assertTrue(controlExists("project_zip"));
+        var migrated = room.paper.directory().resolve("private/workspace/notes.txt");
+        assertEquals("edited before the upgrade", Files.readString(migrated));
+        assertEquals(Files.readString(draft), Files.readString(migrated));
+        Files.writeString(migrated, "current work");
+        click("library", "book_0");
+        assertTrue(room.progress.isEmpty());
+        assertEquals("current work", Files.readString(migrated));
+        assertEquals("edited before the upgrade", Files.readString(draft));
+    }
+
+    @Test void cancellingImportLeavesAnIntactOriginalAndNoPartialPublishedWorkspace() throws Exception {
+        var legacy = Files.createDirectories(home.resolve("research-workspaces/paper-" + paperId));
+        for (int i = 0; i < 50; i++) Files.writeString(legacy.resolve(i + ".txt"), "note" + i);
+        click("library", "book_0", "cancel");
+        finish();
+        assertFalse(room.importingWorkspace());
+        var migrated = room.paper.directory().resolve("private/workspace");
+        boolean published = Files.exists(migrated);
+        for (int i = 0; i < 50; i++) {
+            assertEquals("note" + i, Files.readString(legacy.resolve(i + ".txt")));
+            // If publication finished before cancellation, the entire copy must be available.
+            if (published) assertEquals("note" + i, Files.readString(migrated.resolve(i + ".txt")));
+        }
+        assertTrue(controlExists("project_zip"));
+    }
+
     @Test void historicalVersionExportsBothEditionsToTheChosenZipOnlyAfterConfirmation() throws Exception {
         room.notebook.saveDraft(paperId, "Short path", "The first path has three edges.");
         var paper = room.notebook.saveDraft(paperId, "Long path", "The second path has four edges.");

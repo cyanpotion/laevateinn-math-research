@@ -13,6 +13,7 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProjectWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
@@ -756,7 +757,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (state != null && selectedKind != Notebook.Kind.IMPORTED) {
                 if (!automating() && state.pending() == null) {
                     try {
-                        PaperProject.adopt(notebook, home, profile, book.id());
+                        if (worker == null && Files.notExists(book.directory().resolve("private/workspace"),
+                                java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                && ProjectWorkspace.locate(home, collection, book.id()).isPresent()) {
+                            beginWorkspaceImport(book);
+                        } else {
+                            PaperProject.adopt(notebook, home, profile, book.id());
+                        }
                     } catch (IOException unavailable) {
                         conversation.current(this).notice = "旧工作资料暂未全部迁入，原件仍在。请检查目录后重开本篇。";
                     }
@@ -791,6 +798,33 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 message = "页面已打开，但未能保存阅读位置。请检查本机档案。";
             }
         }
+    }
+
+    private int workspaceImportTask = -1;
+    private boolean cancellingImport;
+
+    boolean importingWorkspace() { return worker != null && workspaceImportTask == task; }
+
+    private void beginWorkspaceImport(Paper selected) {
+        var source = notebook;
+        async("正在将旧工作稿和研究记录归入本篇，原件会保留…", () -> {
+            try {
+                PaperProject.adopt(source, home, profile, selected.id());
+                return () -> finishWorkspaceImport(source, selected, true);
+            } catch (IOException | RuntimeException unavailable) {
+                return () -> finishWorkspaceImport(source, selected, false);
+            }
+        });
+        workspaceImportTask = task;
+        cancellingImport = false;
+    }
+
+    private void finishWorkspaceImport(Notebook source, Paper selected, boolean completed) {
+        if (notebook != source || paper == null || !selected.id().equals(paper.id())) return;
+        message = completed ? "旧工作稿和研究记录已归入本篇，原件已保留。"
+                : cancellingImport ? "已停止迁入旧稿，原件已保留。重开本篇可再试。"
+                : "旧工作资料暂未全部迁入，原件仍在。请检查目录后重开本篇。";
+        conversation.current(this).notice = message;
     }
 
     private boolean privateReading() { return reading != null || openingReading || submissionOpen() || preprintOpen(); }
@@ -1414,7 +1448,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         StudioCommands.check(command, args);
         render();
         try {
-            if (!local && !command.equals("quit") && (privateReading() || modal() || switchingCollection()
+            if (!local && !command.equals("quit") && (privateReading() || modal() || switchingCollection() || importingWorkspace()
                     || chatOpen() && chat.dialogue.hasPrivateContent())) throw new IllegalStateException();
             if (!command.equals("ui_key") || screen != Screen.ROOM) touches.clearFocus();
             switch (command) {
@@ -1476,8 +1510,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
-        if (switchingCollection()) {
-            if (local && key.equals("ESCAPE") && switchPhase == SwitchPhase.CHECKING) press("cancel", true);
+        if (switchingCollection() || importingWorkspace()) {
+            if (local && key.equals("ESCAPE") && (importingWorkspace() || switchPhase == SwitchPhase.CHECKING))
+                press("cancel", true);
             return;
         }
         if (executionOpen) {
@@ -1693,7 +1728,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean acceptsNavigation() {
-        return !switchingCollection() && !modal() && !textOpen() && accounts.test == null && !accounts.login.active()
+        return !switchingCollection() && !importingWorkspace() && !modal() && !textOpen() && accounts.test == null && !accounts.login.active()
                 && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
     }
 
@@ -2463,6 +2498,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "cancel" -> {
                 if (committingCollection()) return;
+                if (importingWorkspace()) {
+                    if (!cancellingImport) {
+                        cancellingImport = true;
+                        progress = "正在取消旧稿迁入…";
+                        Thread.startVirtualThread(worker::interrupt);
+                    }
+                    return;
+                }
                 if (switchingCollection()) {
                     if (switchPhase == SwitchPhase.CHECKING) {
                         switchPhase = SwitchPhase.CANCELLED;
@@ -3044,7 +3087,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void resumeWork() {
-        if (restoring.isEmpty() || switchingCollection() || !advisor.planEnabled()
+        if (restoring.isEmpty() || switchingCollection() || importingWorkspace() || !advisor.planEnabled()
                 || accounts.saving() || accounts.login.active()) return;
         var profileNow = advisor.profiles().stream().filter(p -> p.selected() && p.availableForNewTask()).findFirst();
         if (profileNow.isEmpty()) return;
@@ -3589,6 +3632,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         leaveReading();
         zenodoSettingsVisit = null;
         if (privateDraftReport()) report = "";
+        boolean interruptImport = importingWorkspace();
         task++;
         if (drawWorker != null && drawOutput != null) drawWorker.interrupt();
         knowledge.clear();
@@ -3607,7 +3651,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         cancelWatch();
         queue.close();
         if (worker != null) {
-            if (switchingCollection()) Thread.startVirtualThread(worker::interrupt);
+            if (switchingCollection() || interruptImport) Thread.startVirtualThread(worker::interrupt);
             else worker.interrupt();
         }
         if (pilot != null) pilot.close();
