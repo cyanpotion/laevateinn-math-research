@@ -104,24 +104,24 @@ class StudioAccountDispatchTest {
         click(room, "choice_1");
     }
 
-    private static void checkModelProtection(ResearchSession room, ArrayDeque<Prompt> forms, String reason)
+    private static void changeModelsWithoutRefreshing(ResearchSession room, ArrayDeque<Prompt> forms, String reason)
             throws IOException {
         var before = room.advisor.resolveChoice(null);
-        for (String action : List.of("model", "effort", "models", "step_models")) {
-            switch (action) {
-                case "models" -> click(room, action);
-                case "step_models" -> {
-                    click(room, action);
-                    var form = forms.remove();
-                    form.submit.accept(form.text.replace("1 开题=继承", "1 开题=2 high"));
-                }
-                default -> pickSecond(room, action);
-            }
-            assertTrue(room.message.contains(reason) && room.message.contains("模型"), () -> action + room.message);
-            assertTrue(room.progress.isEmpty());
-            assertEquals(before, room.advisor.resolveChoice(null));
-            assertEquals(before, room.models.resolve(room, "other-paper", 1));
-        }
+        click(room, "models");
+        assertTrue(room.message.contains(reason) && room.message.contains("模型"), () -> room.message);
+        assertTrue(room.progress.isEmpty());
+        assertEquals(before, room.advisor.resolveChoice(null));
+        pickSecond(room, "model");
+        pickSecond(room, "effort");
+        assertEquals("alternate", room.advisor.model());
+        assertEquals("high", room.advisor.effort());
+        click(room, "step_models");
+        var form = forms.remove();
+        form.submit.accept(form.text.replace("1 开题=继承", "1 开题=1 high"));
+        assertTrue(room.message.contains("下一轮"), () -> room.message);
+        assertEquals("gpt-6-astra", room.models.resolve(room, "other-paper", 1).slug());
+        assertEquals("high", room.models.resolve(room, "other-paper", 1).effort());
+        assertEquals("alternate", room.models.resolve(room, "other-paper", 2).slug());
     }
 
     @Test void pendingRenameCannotFollowARowAfterReordering(@TempDir Path home) throws IOException {
@@ -212,7 +212,7 @@ class StudioAccountDispatchTest {
             assertFalse(room.accounts.alias.active());
             startOne(room, forms);
             settings(room, true);
-            checkModelProtection(room, forms, "暂停递补");
+            changeModelsWithoutRefreshing(room, forms, "暂停递补");
             press(room, "accounts");
             click(room, "account_logout_0");
             assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
@@ -252,7 +252,7 @@ class StudioAccountDispatchTest {
             assertFalse(room.automating(), "No paper was opened in the foreground");
             assertSame(original, advisor.profiles().getLast().identity().orElseThrow());
             assertEquals(1, room.delegatedPapers());
-            checkModelProtection(room, forms, "暂停自动研究");
+            changeModelsWithoutRefreshing(room, forms, "暂停自动研究");
             press(room, "accounts");
             finish.countDown();
             await(room, () -> !room.researchInProgress());
@@ -342,7 +342,7 @@ class StudioAccountDispatchTest {
     }
 
     @Test @Timeout(40)
-    void onlyEffectiveModelChangesAreBlockedAndPausingDuringOpeningReleasesTheQueue(@TempDir Path home)
+    void modelChangesLeaveTheQueueActiveAndPausingDuringOpeningReleasesIt(@TempDir Path home)
             throws Exception {
         Path profile = home.resolve("player");
         rules(home);
@@ -386,7 +386,9 @@ class StudioAccountDispatchTest {
             var changed = forms.remove();
             assertTrue(changed.text.contains("1 开题=最新"));
             changed.submit.accept(changed.text.replace("7 梳理经验与上架=1 xhigh", "7 梳理经验与上架=继承"));
-            assertTrue(room.message.contains("暂停递补"));
+            assertTrue(room.message.contains("下一轮"));
+            assertEquals("alternate", room.models.resolve(room, "another", 7).slug());
+            assertTrue(room.queue.active());
             press(room, "pool", "queue_open", "queue_pause", "settings");
             assertThrows(IllegalArgumentException.class, () -> press(room, "models"));
             click(room, "models");
@@ -439,14 +441,10 @@ class StudioAccountDispatchTest {
                 click(room, "step_models");
                 var conflicting = forms.remove();
                 conflicting.submit.accept(conflicting.text.replace("2 选刊=继承", "2 选刊=1 high"));
-                assertTrue(room.message.contains("暂停自动研究"));
-                background.cancel(false);
-                // This paper has a local override, so the same global change is now safe.
-                click(room, "step_models");
-                var safe = forms.remove();
-                safe.submit.accept(safe.text.replace("2 选刊=继承", "2 选刊=1 high"));
+                assertTrue(room.message.contains("下一轮"));
                 assertEquals("high", room.models.resolve(room, "another-paper", 2).effort());
                 assertEquals("alternate", room.models.resolve(room, id, 2).slug());
+                background.cancel(false);
                 assertFalse(room.models.allowRefresh(room));
                 current.completeExceptionally(new IOException());
                 assertTrue(room.models.allowRefresh(room));

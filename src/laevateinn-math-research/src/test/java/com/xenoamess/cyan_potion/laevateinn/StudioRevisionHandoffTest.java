@@ -54,7 +54,7 @@ final class StudioRevisionHandoffTest {
     }
 
     @ParameterizedTest @ValueSource(ints = {5, 6})
-    void revisionReturnsToTheProofModelApprovedAtHandoff(int editingStep, @TempDir Path home)
+    void revisionUsesTheNextRoundProofModelOnTheApprovedAccount(int editingStep, @TempDir Path home)
             throws Exception {
         Path profile = home.resolve("profile");
         new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
@@ -106,6 +106,7 @@ final class StudioRevisionHandoffTest {
                 assertEquals(b, room.consent.binding(id));
                 var resumed = stopped.recover().dispatch("v1", "rules");
                 var message = new Message("Check the draft", "Trees");
+                channel.beginRound();
                 channel.sendObserved(UUID.randomUUID(), message, editingStep == 6, false, editingStep);
                 var edited = new StepReport("v2", "修订稿已保存。", StepReport.Meaning.INCOMPLETE, "修订稿已保存。",
                         List.of(ResearchRun.REVISION_PROOF_GAP), List.of(), 1);
@@ -118,16 +119,20 @@ final class StudioRevisionHandoffTest {
                 assertTrue(preview.contains(PROVER));
                 assertTrue(preview.contains("第 4 步"));
                 setProofModel(room, "继承");
-                assertEquals(PROVER, room.models.resolve(room, id, 4).slug());
+                assertEquals(WRITER, room.models.resolve(room, id, 4).slug());
+                assertEquals(PROVER + "\0high", channel.reviewModel(4));
+                channel.beginRound();
                 channel.sendObserved(UUID.randomUUID(), message, false, false, proof.step());
-                assertEquals(List.of(WRITER, PROVER), local.models);
+                assertEquals(List.of(WRITER, WRITER), local.models);
                 var rows = BudgetLog.load(profile).receipts();
                 assertEquals(List.of(editingStep, 4), rows.stream().map(r -> r.request().step()).toList());
                 assertTrue(rows.stream().allMatch(r -> r.request().paper().equals(id)
                         && r.request().owner().registration().equals(b)));
                 grant.complete(null);
-                setProofModel(room, "继承");
-                assertFalse(channel.valid());
+                setProofModel(room, "2 high");
+                assertTrue(channel.valid());
+                channel.beginRound();
+                assertEquals(PROVER + "\0high", channel.reviewModel(4));
                 assertTrue(lessons.valid(room));
             }
         }

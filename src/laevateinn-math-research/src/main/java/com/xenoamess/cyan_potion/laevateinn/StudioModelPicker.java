@@ -51,9 +51,9 @@ final class StudioModelPicker {
             if (chat) {
                 s.chat.dialogue.choice(new Advisor.Choice(choice.slug(), choice.effort()), true);
                 s.chat.hint = s.chat.busy() ? "下一条消息将使用新选择。" : "仅更改本段对话。";
-            } else if (s.models.allowDefault(s, choice)) {
+            } else {
                 s.advisor.select(choice.slug(), choice.effort());
-                s.message = "默认选择已更新。已有对话保留各自的设置。";
+                s.message = "默认选择已更新。自动研究从下一轮起使用新设置，已有对话保留各自的设置。";
             }
         });
     }

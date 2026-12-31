@@ -40,7 +40,7 @@ import java.util.concurrent.FutureTask;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 
-/** Pin a player's delegation to the approved registration, live login, model and manuscript. */
+/** Pin the account and manuscript for the delegation. Resolve model preferences once per round. */
 final class StudioChannel implements ResearchPilot.Channel {
     private static final String CODEX_SEARCH = """
             本轮须先调用 web_search 搜索公开资料，再用 open_page 打开相关公开来源网页，核对内容后再回答。
@@ -52,7 +52,9 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final StudioBudget budget;
     private final Profile owner;
     private final String id;
-    private final StudioModels.Snapshot models;
+    private volatile StudioModels.Snapshot models;
+    private volatile boolean preview;
+    private boolean scheduled;
     private final int firstStep;
     private final StudioExecution.Mode mode;
     private final boolean requiresRuntime;
@@ -116,6 +118,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         mode = queued == null ? room.paperMode(id) : queued.mode();
         requiresRuntime = approved == null && mode == StudioExecution.Mode.CODEX;
         models = room.models.snapshot(room, id, firstStep);
+        preview = queued == null;
         this.id = id;
         this.profile = profile;
         this.target = target;
@@ -346,6 +349,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         if (mode == StudioExecution.Mode.DIRECT)
             text.append("\n直连每次回传工具结果会另发请求，逐笔计入本机预算。\n").append(StudioBudget.DIRECT_RECONNECT);
         text.append(privateRules ? "\n研究规范　仅使用逐段核准的私人摘录" : "\n研究规范　内置公共规范");
+        text.append("\n每轮开始时确定模型和推理强度。更改偏好从下一轮生效。");
         for (int start = 1; start <= 7;) {
             var choice = models.choices().get(start);
             if (choice == null) {
@@ -363,6 +367,22 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     private static String steps(int start, int end) {
         return "第 " + start + (start == end ? "" : " 至 " + end) + " 步";
+    }
+
+    @Override public void beginRound() throws IOException {
+        // Every role, format repair and tool continuation in this attempt uses the same choices.
+        pinModels();
+        scheduled = true;
+    }
+
+    private void pinModels() throws IOException {
+        models = models.forRound(room);
+        preview = false;
+    }
+
+    private boolean validModels() {
+        // A player approving a handoff must still see exactly the choices shown in the preview.
+        return preview ? models.valid(room) : models.authorized(room);
     }
 
     @Override public void bindContinuation(BooleanSupplier continuation) {
@@ -393,7 +413,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             Thread.startVirtualThread(pinned);
             try {
                 return validSettings() && pinned.get() && !closed && notebook == room.notebook
-                        && models.valid(room) && approvedRoute.equals(network.setting());
+                        && validModels() && approvedRoute.equals(network.setting());
             } finally {
                 pinned.cancel(true);
             }
@@ -417,7 +437,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     // The single-paper handoff and every actual dispatch still use validWithGoal.
     boolean validPaper(int expected) throws IOException {
         return !closed && !network.damaged() && owner.identity().isPresent() && advisor.planEnabled()
-                && models.valid(room) && StudioGoal.target(profile, id) == expected
+                && validModels() && StudioGoal.target(profile, id) == expected
                 && advisor.profiles().stream().anyMatch(p -> p.id().equals(owner.id()) && p.selected()
                 && !p.usageLimited() && owner.identity().get() == p.identity().orElse(null));
     }
@@ -815,6 +835,8 @@ final class StudioChannel implements ResearchPilot.Channel {
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         var allowed = continuation;
         if (!allowed.getAsBoolean()) throw ResearchPilot.Unavailable.withdrawn();
+        // A caller without the scheduler's beginRound callback submits one request at a time.
+        if (!scheduled) pinModels();
         var choice = models.choice(step);
         // Resolve this paper before the per-request budget clock starts. A queued paper may
         // not have existed when the player approved the channel.

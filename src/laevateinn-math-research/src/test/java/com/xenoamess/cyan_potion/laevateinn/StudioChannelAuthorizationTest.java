@@ -155,6 +155,41 @@ final class StudioChannelAuthorizationTest {
                 new Message("Test instructions", "Count leaves."), false, false, 4)).delivery();
     }
 
+    @Test void changingPreferencesDuringReviewKeepsTheReplyAndOnlyAffectsTheNextRound() throws Exception {
+        server.removeContext("/v1/responses");
+        var seen = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        server.createContext("/v1/responses", exchange -> {
+            var body = new com.fasterxml.jackson.databind.ObjectMapper().readTree(exchange.getRequestBody());
+            seen.add(body.path("model").asText() + "/" + body.at("/reasoning/effort").asText());
+            if (seen.size() == 1) room.advisor.select("chosen", "high");
+            reply(exchange, """
+                    data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":13,"output_tokens":5},"output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"checked"}]}]}}
+
+                    """);
+        });
+        var message = new Message("Synthetic role", "Check trees");
+        channel.beginRound();
+        assertEquals("checked", channel.send(UUID.randomUUID(), message, false, true, 5));
+        assertTrue(channel.valid());
+        assertEquals("gpt-6-astra\0xhigh", channel.reviewModel(5));
+        assertEquals("checked", channel.send(UUID.randomUUID(), message, false, false, 5));
+        channel.beginRound();
+        assertEquals("chosen\0high", channel.reviewModel(5));
+        assertEquals("checked", channel.send(UUID.randomUUID(), message, false, false, 5));
+        assertEquals(List.of("gpt-6-astra/xhigh", "gpt-6-astra/xhigh", "chosen/high"), seen);
+        var receipts = BudgetLog.load(profile).receipts();
+        assertEquals(3, receipts.size());
+        assertTrue(receipts.stream().allMatch(r -> r.usage().equals(new Usage(Outcome.COMPLETED, 13, 5))));
+
+        SyntheticAccounts.open(profile).markUsageLimited(owner);
+        assertFalse(channel.valid());
+        room.advisor.resumeRegistration(owner);
+        assertFalse(channel.valid());
+        assertThrows(IOException.class, channel::beginRound);
+        assertEquals(ResearchPilot.Delivery.REJECTED, refused());
+        assertEquals(3, BudgetLog.load(profile).receipts().size());
+    }
+
     @Test void dispatchMarkerIdentifiesOnlyTheFirstAdmittedRequestOfEachRound() throws Exception {
         server.removeContext("/v1/responses");
         server.createContext("/v1/responses", exchange -> {

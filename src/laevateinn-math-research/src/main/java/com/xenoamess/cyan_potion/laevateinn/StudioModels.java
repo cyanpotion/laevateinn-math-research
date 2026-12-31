@@ -13,7 +13,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
@@ -51,53 +50,8 @@ final class StudioModels {
         return true;
     }
 
-    boolean allowDefault(ResearchSession s, ResearchSession.ModelChoice choice) {
-        if (!s.queue.active() && delegated.isEmpty()) return true;
-        synchronized (s.advisor) {
-            try {
-                var current = settings(s, "");
-                return allowChange(s, current, current.global(), new Choice(choice.slug(), choice.effort()));
-            } catch (IOException unavailable) {
-                s.message = unavailable.getMessage();
-                return false;
-            }
-        }
-    }
-
-    // Compare effective choices, so changes to the draw, unrelated papers, and overridden
-    // defaults stay available. Like Snapshot.valid(), compare every step in the approved range.
-    private boolean allowChange(ResearchSession s, Settings edit, Map<Integer, Choice> next, Choice nextDefault)
-            throws IOException {
-        for (String id : s.queue.approvedPapers()) {
-            if (affects(s.advisor, new Delegation(id, 1), edit, next, nextDefault)) return pauseHint(s, true);
-        }
-        for (var grant : delegated.values()) {
-            if (affects(s.advisor, grant, edit, next, nextDefault)) return pauseHint(s, false);
-        }
-        return true;
-    }
-
-    private boolean affects(Advisor advisor, Delegation grant, Settings edit, Map<Integer, Choice> next,
-                            Choice nextDefault) throws IOException {
-        Paper key = edit.key();
-        boolean account = key.id().isEmpty();
-        if (!account && !key.id().equals(grant.id())) return false;
-        var local = account ? papers.getOrDefault(new Paper(key.owner(), key.library(), grant.id()), Map.of())
-                : edit.local();
-        var nextGlobal = account ? next : edit.global();
-        var nextLocal = account ? local : next;
-        for (int step = 0; step < STEPS.size(); step++) {
-            if (!covers(grant.firstStep(), step)) continue;
-            Choice before = local.getOrDefault(step, edit.global().get(step));
-            Choice after = nextLocal.getOrDefault(step, nextGlobal.getOrDefault(step, nextDefault));
-            if (!Objects.equals(before, after)
-                    && !advisor.resolveChoice(before).equals(advisor.resolveChoice(after))) return true;
-        }
-        return false;
-    }
-
     private static boolean pauseHint(ResearchSession s, boolean queued) {
-        s.message = StudioAccountActions.pauseHint(queued, "调整模型设置");
+        s.message = StudioAccountActions.pauseHint(queued, "刷新模型目录");
         return false;
     }
 
@@ -143,11 +97,30 @@ final class StudioModels {
 
         boolean valid(ResearchSession s) {
             try {
-                Snapshot now = s.models.snapshot(s, key.id(), firstStep);
-                return login == now.login && equals(now);
+                return choices.equals(forRound(s).choices);
             } catch (IOException unavailable) {
                 return false;
             }
+        }
+
+        // Catalog and preference changes leave the in-flight round's concrete choices intact.
+        boolean authorized(ResearchSession s) {
+            synchronized (s.advisor) {
+                try {
+                    var current = s.models.settings(s, key.id());
+                    return login == current.login && key.equals(current.key)
+                            && grantRevision == s.advisor.selectedGrantRevision();
+                } catch (IOException unavailable) {
+                    return false;
+                }
+            }
+        }
+
+        Snapshot forRound(ResearchSession s) throws IOException {
+            Snapshot next = s.models.snapshot(s, key.id(), firstStep);
+            if (login != next.login || !key.equals(next.key) || grantRevision != next.grantRevision)
+                throw new IOException("论文目录或账号授权已变化。");
+            return next;
         }
 
         @Override public String toString() { return "Model choices for " + choices.size() + " steps"; }
@@ -196,11 +169,10 @@ final class StudioModels {
                     return;
                 }
                 Map<Integer, Choice> next = original.parse(s.advisor, value);
-                if (!allowChange(s, current.settings, next, null)) return;
                 if (key.id().isEmpty()) registrations.put(key.owner(), next);
                 else if (next.isEmpty()) papers.remove(key);
                 else papers.put(key, next);
-                s.message = "本次游戏的分步偏好已更新。已授权的模型有变化时，需重新核对委托。";
+                s.message = "本次游戏的分步偏好已更新。自动研究从下一轮起使用新设置。";
             } catch (IOException invalid) {
                 s.message = invalid.getMessage();
             }
