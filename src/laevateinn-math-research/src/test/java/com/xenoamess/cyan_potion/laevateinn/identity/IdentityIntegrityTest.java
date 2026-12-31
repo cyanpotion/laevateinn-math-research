@@ -18,6 +18,42 @@ import static org.junit.jupiter.api.Assertions.*;
 class IdentityIntegrityTest {
     @TempDir Path profile;
 
+    @Test void conflictingLegacyCardCannotDiscloseAffiliationsOrRewriteFrozenBylines() throws IOException {
+        var book = new IdentityBook(profile);
+        book.save("别名=甲\n英文署名=Test A\n机构=Old Lab\n院系=Old Dept\n实验室=Old Group"
+                + "\n其他机构=Old Institute\n机构地址=Old Office\n职务=Old Role\n地址=Home");
+        book.bind("paper", 1, "作者=甲|机构,院系,实验室,其他机构,机构地址");
+        // The old editor allowed both a card and a frozen byline with conflicting roles.
+        Path file = profile.resolve("identity/book.json");
+        var json = JsonMapper.builder().build();
+        var legacy = json.readTree(Files.readAllBytes(file));
+        ((ObjectNode) legacy.at("/cards/甲")).put("独立研究者", "是");
+        ((ObjectNode) legacy.at("/bindings/paper~11/authors/0")).put("独立研究者", "Independent researcher");
+        byte[] bytes = json.writeValueAsBytes(legacy);
+        Files.write(file, bytes);
+
+        var reopened = new IdentityBook(profile);
+        var frozen = reopened.snapshot("paper", 1);
+        assertTrue(frozen.preview().contains("Old Lab"));
+        assertTrue(frozen.preview().contains("Independent researcher"));
+        var draft = reopened.template();
+        assertEquals(draft, reopened.template("甲"));
+        assertFalse(draft.contains("Old"));
+        for (var key : List.of("机构", "院系", "实验室", "其他机构", "机构地址")) {
+            assertThrows(IOException.class, () -> reopened.preview("作者=甲|" + key));
+            assertThrows(IOException.class, () -> reopened.bind("paper", 2, "作者=甲|独立研究者," + key));
+        }
+        assertArrayEquals(bytes, Files.readAllBytes(file));
+        var current = reopened.bind("paper", 2, "作者=甲|独立研究者,地址");
+        assertTrue(current.preview().contains("Home"));
+        assertFalse(current.preview().contains("Old"));
+        reopened.save(draft);
+        assertFalse(json.readTree(Files.readAllBytes(file)).at("/cards/甲").toString().contains("Old"));
+        assertThrows(IOException.class, () -> reopened.save(draft));
+        assertEquals(frozen.preview(), new IdentityBook(profile).snapshot("paper", 1).preview());
+        assertEquals(legacy.at("/bindings/paper~11"), json.readTree(Files.readAllBytes(file)).at("/bindings/paper~11"));
+    }
+
     @Test
     void singleLineValuesCannotIntroduceAnotherApparentAuthorOrReverseThePreview() throws IOException {
         var book = new IdentityBook(profile);

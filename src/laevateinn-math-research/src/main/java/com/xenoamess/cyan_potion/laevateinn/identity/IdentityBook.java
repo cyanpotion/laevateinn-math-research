@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
 
@@ -21,6 +22,8 @@ import static java.util.stream.Collectors.joining;
 
 /** Profile-only identity cards. No access to paper repositories, rules, accounts or external services. */
 public final class IdentityBook {
+    /** Institution-specific fields, distinct from the author's own contact address. */
+    public static final Set<String> AFFILIATION_FIELDS = Set.of("机构", "院系", "实验室", "职务", "其他机构", "机构地址");
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
@@ -62,9 +65,14 @@ public final class IdentityBook {
         return editable(Map.of());
     }
 
+    /** A blank or negative answer allows institutional details. */
+    public static boolean independent(Map<String, String> card) {
+        return "是".equals(card.getOrDefault("独立研究者", "").strip());
+    }
+
     /** Local card artwork uses the same inherited-field rules as save, even while contacts are incomplete. */
     public static Map<String, String> previewCard(Map<String, String> source, Map<String, String> draft) {
-        var edited = new LinkedHashMap<>(draft);
+        var edited = IdentityForm.currentCard(draft);
         edited.replaceAll((key, value) -> IdentityForm.blank(value) ? "" : value.strip());
         if (draft.get("别名").strip().isEmpty()) edited.put("别名", "默认");
         String id = edited.get("ORCID");
@@ -76,7 +84,7 @@ public final class IdentityBook {
                 // Show the partial draft. Saving still requires a valid check digit.
             }
         }
-        if (!source.get("别名").isEmpty()) IdentityForm.clearInherited(source, edited);
+        if (!source.get("别名").isEmpty()) IdentityForm.clearInherited(IdentityForm.currentCard(source), edited);
         // Normalization is for comparison only. Do not publish a fallback alias or rewrite the player's text.
         edited.replaceAll((key, value) -> value.isEmpty() || IdentityForm.blank(draft.get(key)) ? "" : draft.get(key));
         return Collections.unmodifiableMap(edited);
@@ -95,9 +103,10 @@ public final class IdentityBook {
                 + "# 删除本卡仅保留末尾版本行，在它上面依次写两行「确认删除=当前别名」和「删除后切换=其他别名」。\n"
                 + "# 最后一张卡的第二行填「删除后切换=」。已导出、已署名的文件和已冻结的旧版署名仍会保留。\n";
         return management + EDITOR_HINT + "\n"
+                + "# 独立研究者选「是」时，保存会移除机构、院系、实验室、职务、其他机构和机构地址。\n"
                 + "# 清空本卡英文署名会移除未改动的作者与联系资料。昵称和已冻结的署名不变。\n"
                 + "# 同时更换别名和英文署名时按另一位作者另存，只保留改过的字段。\n"
-                + IdentityForm.template(card) + revision(card) + "\n";
+                + IdentityForm.template(IdentityForm.currentCard(card)) + revision(card) + "\n";
     }
 
     private static String revision(Map<String, String> card) {
@@ -153,7 +162,7 @@ public final class IdentityBook {
                     if (stamps.size() != 1 || !newBlank && !stamp.equals(revision(source))) {
                         throw new IOException("这张身份卡已变更，请重新打开后核对");
                     }
-                    if (!newBlank) IdentityForm.clearInherited(source, values);
+                    if (!newBlank) IdentityForm.clearInherited(IdentityForm.currentCard(source), values);
                 }
                 book.cards.put(alias, values);
             }

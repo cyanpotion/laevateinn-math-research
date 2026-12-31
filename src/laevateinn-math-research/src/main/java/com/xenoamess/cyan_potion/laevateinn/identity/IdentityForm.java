@@ -54,7 +54,17 @@ final class IdentityForm {
         String alias = values.getOrDefault("别名", "");
         if (!alias.isEmpty() && blank(alias)) throw new IOException("请填写可见的别名或完全留空");
         values.replaceAll((key, value) -> blank(value) ? "" : value);
-        return validateCard(values);
+        return currentCard(validateCard(values));
+    }
+
+    // Old profiles can contain both answers. Keep the raw card for validation and revision
+    // checks, and only project fields that can be used for a new edit, export or byline.
+    static Map<String, String> currentCard(Map<String, String> card) {
+        var fields = new LinkedHashMap<>(card);
+        if (IdentityBook.independent(card)) {
+            IdentityBook.AFFILIATION_FIELDS.forEach(key -> fields.put(key, ""));
+        }
+        return fields;
     }
 
     // Older cards could store non-breaking spaces or joiners alone. Normalize on edit only.
@@ -156,6 +166,7 @@ final class IdentityForm {
             if (card == null || blank(alias) || blank(card.get("英文署名")) || !used.add(alias)) {
                 throw new IOException("请核对作者别名和英文署名，每张卡只选一次");
             }
+            card = currentCard(card);
             var author = new LinkedHashMap<String, String>();
             author.put("英文署名", card.get("英文署名"));
             if (parts.length == 2) {

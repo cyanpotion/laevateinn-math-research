@@ -34,6 +34,32 @@ class IdentityBookTest {
         return new IdentityBook(root.resolve("profile"));
     }
 
+    @Test void handwrittenIndependentCardsDiscardEvenExplicitInstitutionalDetails() throws IOException {
+        var book = book();
+        book.save(FIRST.replace("独立研究者=否", "独立研究者= 是 ") + """
+                院系=Old department
+                实验室=Old lab
+                职务=Old position
+                其他机构=Old institute
+                机构地址=Old office
+                """);
+        var saved = book().template();
+        for (var key : List.of("机构", "院系", "实验室", "职务", "其他机构", "机构地址")) {
+            assertTrue(saved.contains("\n" + key + "=\n"), key);
+            assertThrows(IOException.class, () -> book.preview("作者=甲|" + key));
+        }
+        var data = Files.readString(root.resolve("profile/identity/book.json"));
+        assertFalse(data.contains("Old"));
+        assertFalse(data.contains("Test Lab_A"));
+        var author = book.bind("paper", 1, "作者=甲|独立研究者,通信作者,地址,邮箱").authors().getFirst();
+        assertEquals("Independent researcher", author.get("独立研究者"));
+        assertEquals("Corresponding author", author.get("通信作者"));
+        assertEquals("Private place", author.get("地址"));
+        assertEquals("fiction+test@example.invalid", author.get("邮箱"));
+        book.save(saved.replace("独立研究者=是", "独立研究者=").replace("\n机构=", "\n机构=New Lab"));
+        assertTrue(book.preview("作者=甲|机构").preview().contains("New Lab"));
+    }
+
     @Test
     void cleanProfileIgnoresRulesAndNeedsNoIdentity() throws Exception {
         Files.writeString(root.resolve("AUTHOR_PROFILE.md"), "should never appear");

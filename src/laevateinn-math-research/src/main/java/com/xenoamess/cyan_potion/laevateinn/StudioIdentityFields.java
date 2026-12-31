@@ -23,9 +23,18 @@ final class StudioIdentityFields {
         reload();
     }
 
-    Map<String, String> values() { return Collections.unmodifiableMap(draft); }
+    boolean independent() { return IdentityBook.independent(draft); }
+    boolean enabled(String key) { return !independent() || !IdentityBook.AFFILIATION_FIELDS.contains(key); }
+
+    // Keep the uncommitted text in the draft for a change of mind. A successful save
+    // reloads the effective fields and discards the hidden text.
+    Map<String, String> values() {
+        var visible = new LinkedHashMap<>(draft);
+        visible.replaceAll((key, value) -> get(key));
+        return Collections.unmodifiableMap(visible);
+    }
     Map<String, String> preview() { return IdentityBook.previewCard(original, draft); }
-    String get(String key) { return draft.get(key); }
+    String get(String key) { return enabled(key) ? draft.get(key) : ""; }
     boolean dirty() { return !original.equals(draft); }
     List<String> aliases() { return aliases; }
 
@@ -34,6 +43,7 @@ final class StudioIdentityFields {
 
     void set(String key, String value) {
         if (!draft.containsKey(key)) throw new IllegalArgumentException("请核对身份卡字段");
+        if (!enabled(key)) throw new IllegalArgumentException("独立研究者不能填写机构资料");
         if (value == null || value.codePoints().anyMatch(c -> switch (Character.getType(c)) {
             case Character.CONTROL, Character.SURROGATE, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true;
             case Character.FORMAT -> c != 0x200c && c != 0x200d;
@@ -58,7 +68,7 @@ final class StudioIdentityFields {
             throw new IOException("该别名已使用，请切换到对应的身份卡再编辑");
         }
         var form = new StringBuilder();
-        draft.forEach((key, value) -> form.append(key).append('=').append(value).append('\n'));
+        values().forEach((key, value) -> form.append(key).append('=').append(value).append('\n'));
         book.save(form.append(revision).toString());
         reload();
     }

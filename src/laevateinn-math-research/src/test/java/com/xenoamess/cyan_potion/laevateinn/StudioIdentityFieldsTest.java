@@ -8,11 +8,57 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioIdentityFieldsTest {
     @TempDir Path profile;
+
+    @Test void independentDraftHidesAffiliationsUntilRevertedOrSaved() throws IOException {
+        var book = new IdentityBook(profile);
+        book.save("别名=甲\n英文署名=Test A\n独立研究者=否\n机构=Old Lab\n地址=Home\n通信作者=是");
+        var fields = new StudioIdentityFields(book);
+        var keys = List.of("机构", "院系", "实验室", "职务", "其他机构", "机构地址");
+        for (String key : keys) fields.set(key, "草稿" + key);
+        fields.set("独立研究者", "是");
+        assertTrue(fields.independent());
+        for (String key : keys) {
+            assertFalse(fields.enabled(key));
+            assertEquals("", fields.get(key));
+            assertEquals("", fields.values().get(key));
+            assertEquals("", fields.preview().get(key));
+            assertThrows(IllegalArgumentException.class, () -> fields.set(key, "late edit"));
+        }
+        assertTrue(fields.enabled("地址"));
+        assertTrue(fields.enabled("通信作者"));
+        var expected = Map.of("别名", "甲", "英文署名", "Test A", "独立研究者", "是", "地址", "Home", "通信作者", "是");
+        var card = StudioIdentityCard.render(fields.preview(), false, true);
+        var clean = StudioIdentityCard.render(expected, false, true);
+        assertArrayEquals(clean.getRGB(0, 0, 1600, 1000, null, 0, 1600),
+                card.getRGB(0, 0, 1600, 1000, null, 0, 1600));
+        assertTrue(book.template().contains("机构=Old Lab"));
+        fields.set("邮箱", "incomplete");
+        assertThrows(IOException.class, fields::save);
+        fields.set("邮箱", "");
+        for (String choice : List.of("否", "")) {
+            fields.set("独立研究者", choice);
+            assertFalse(fields.independent());
+            for (String key : keys) {
+                assertTrue(fields.enabled(key));
+                assertEquals("草稿" + key, fields.get(key));
+            }
+            fields.set("独立研究者", "是");
+        }
+        fields.save();
+        assertFalse(fields.dirty());
+        var reopened = new StudioIdentityFields(new IdentityBook(profile));
+        for (var editor : List.of(fields, reopened)) {
+            expected.forEach((key, value) -> assertEquals(value, editor.get(key)));
+            editor.set("独立研究者", "否");
+            for (String key : keys) assertEquals("", editor.get(key));
+        }
+    }
 
     @Test void theLegacySheetAndTheFieldEditorShareAllKeysAndValues() throws IOException {
         var book = new IdentityBook(profile);
