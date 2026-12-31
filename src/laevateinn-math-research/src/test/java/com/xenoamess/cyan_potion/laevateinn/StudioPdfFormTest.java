@@ -16,7 +16,7 @@ import static org.lwjgl.glfw.GLFW.*;
 /** Exercise only the in-game path field. The fake picker never opens a desktop dialog or reads a PDF. */
 final class StudioPdfFormTest {
     private static final String CHOOSE = "form_choose_pdf";
-    private static final String TITLE = "导入 PDF  ·  选择文件或输入绝对路径";
+    private static final String TITLE = "选择 PDF  ·  选择文件或输入绝对路径";
     private final StudioForm form = new StudioForm(new Clipboard("isolated"));
     private final List<PdfFilePicker.Reply> picks = new ArrayList<>();
     private final List<String> submitted = new ArrayList<>();
@@ -114,30 +114,41 @@ final class StudioPdfFormTest {
         assertEquals(List.of(home.resolve("论文 𝑥 draft.pdF").toAbsolutePath().toString()), submitted);
     }
 
-    @Test void aWholeSelectionCanBeUndoneAndAnEditedListCannotOpenLegacyImport() throws IOException {
+    @Test void aWholeSelectionKeepsItsOrderAndCanBeUndoneAsOneEdit() throws IOException {
         var callbacks = new ArrayList<PdfFilePicker.FilesReply>();
         form.request(TITLE, "", submitted::add);
-        form.pdfFiles(callbacks::add, () -> fail("A pending or edited PDF selection must survive"));
-        var legacy = paint().find("legacy_import");
-        assertTrue(legacy.nativeOnly());
-        assertTrue(legacy.x() + legacy.w() <= canvas.find(CHOOSE).x());
+        form.pdfFiles(callbacks::add);
         click(CHOOSE);
-        assertNull(paint().find("legacy_import"));
-        form.click("legacy_import", 0, 0);
+        assertNull(paint().find(CHOOSE));
         Path first = home.resolve("手稿 甲.pdf");
         Path second = home.resolve("手稿 乙.pdf");
         callbacks.getFirst().complete(List.of(first, second), "");
-        assertNull(paint().find("legacy_import"));
-        form.click("legacy_import", 0, 0);
+        assertNotNull(paint().find(CHOOSE));
         assertTrue(submitted.isEmpty());
         click("form_undo");
         assertNull(paint().find("form_confirm"));
         click("form_redo");
         click("form_confirm");
         assertEquals(List.of(first + "\n" + second), submitted);
+    }
+
+    @Test void directoryPickerFillsOnlyItsOwnForm() throws IOException {
+        form.request("选择目录", "", submitted::add);
+        form.pathPicker(StudioPathPicker.Kind.DIRECTORY, reply -> reply.complete(List.of(home), ""));
+        assertNull(paint().find(CHOOSE));
+        click("form_choose_directory");
+        assertTrue(submitted.isEmpty());
+        click("form_confirm");
+        assertEquals(List.of(home.toString()), submitted);
+
         form.request(TITLE, "", submitted::add);
         form.pdfPicker(picks::add);
-        assertNull(paint().find("legacy_import"));
+        assertNull(paint().find("form_choose_directory"));
+        click(CHOOSE);
+        Path chosen = home.resolve("投稿.pdf");
+        picks.getFirst().accept(chosen);
+        click("form_confirm");
+        assertEquals(List.of(home.toString(), chosen.toString()), submitted);
     }
 
     @Test void staleResultsCannotCompleteTheNextPickOrOverwriteANewerEdit() throws Exception {

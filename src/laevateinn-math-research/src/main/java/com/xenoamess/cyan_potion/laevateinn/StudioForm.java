@@ -24,7 +24,6 @@ final class StudioForm implements ResearchSession.Prompt {
     private StudioChatInput dragging;
     private Consumer<String> submit;
     private Consumer<PdfFilePicker.FilesReply> pdfPicker;
-    private Runnable legacyImport;
     private StudioPathPicker.Kind pathKind;
     private DeclarationChoice declaration;
     private int pendingPick, articleLine;
@@ -97,18 +96,17 @@ final class StudioForm implements ResearchSession.Prompt {
     /** A submission copy always uses the single-file dialog. */
     void pdfPicker(Consumer<PdfFilePicker.Reply> picker) {
         pdfFiles(reply -> picker.accept((path, warning) ->
-                reply.complete(path == null ? List.of() : List.of(path), warning)), null);
+                reply.complete(path == null ? List.of() : List.of(path), warning)));
+    }
+
+    void pdfFiles(Consumer<PdfFilePicker.FilesReply> picker) {
+        pathPicker(null, picker);
     }
 
     void pathPicker(StudioPathPicker.Kind kind, Consumer<PdfFilePicker.FilesReply> picker) {
-        pdfFiles(picker, null);
-        pathKind = kind;
-    }
-
-    void pdfFiles(Consumer<PdfFilePicker.FilesReply> picker, Runnable legacyImport) {
         if (!showing()) return;
         pdfPicker = picker;
-        this.legacyImport = legacyImport;
+        pathKind = kind;
         pendingPick = 0;
     }
 
@@ -181,7 +179,6 @@ final class StudioForm implements ResearchSession.Prompt {
         articleLine = 0;
         pdfPicker = null;
         pathKind = null;
-        legacyImport = null;
         declaration = null;
         pendingPick = 0;
         dragging = null;
@@ -320,12 +317,6 @@ final class StudioForm implements ResearchSession.Prompt {
                 dragging.clickInComposer(x, y);
             }
             case "form_choose_pdf", "form_choose_directory", "form_choose_file" -> choosePath();
-            case "legacy_import" -> {
-                if (legacyImport == null || !body.text().isEmpty() || pendingPick != 0) return;
-                var open = legacyImport;
-                clear();
-                open.run();
-            }
             case "form_declaration" -> { if (declaration != null) declaration.enabled = !declaration.enabled; }
             case "form_article_error" -> { if (articleLine > 0) articleError(submit, articleLine); }
             case "form_jump" -> startJump();
@@ -388,9 +379,6 @@ final class StudioForm implements ResearchSession.Prompt {
         if (articleLine > 0) {
             c.button("form_article_error", "定位错误", 710, top + 21, 134, 40, false, true);
         } else if (pdfPicker != null) {
-            if (legacyImport != null && body.text().isEmpty() && pendingPick == 0 && pages() == 1) {
-                c.button("legacy_import", "导入旧稿", 557, top + 21, 134, 40, false, true);
-            }
             String id = pathKind == null ? "form_choose_pdf" : switch (pathKind) {
                 case DIRECTORY, COPY_DIRECTORY, PACKAGE_DIRECTORY -> "form_choose_directory";
                 case SOURCE_PDF -> "form_choose_pdf";
