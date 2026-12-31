@@ -2,7 +2,7 @@
 
 按反馈原编号查找。第一批第 1 至 6 项见[阅读、附件和用量复验](first-release-status.md#12-月-30-日试玩反馈复验)。第二批原清单在第 13 项后直接写第 15 项，空号保留，牌库意见归入第 15 项。
 
-**进度截至 2026 年 12 月 31 日，研究桌实测到 [`d41f98201`](first-release-status.md#12-月-31-日改稿摘录修订版-d41f98201)。**「已提交」可用 `git show <短提交号>` 查实现。各项分别标明核对范围。旧版测试只覆盖[当时记录的版本和环境](first-release-status.md)，新版 Windows 同版回归已通过 8,383 项，Linux 只核对归档。**多段并行聊天与 CommonMark 排版均已纳入本期。**
+**2026 年 12 月 31 日，当前候选为 [`1100f7acc`](first-release-status.md#12-月-31-日论文工程与排版候选-1100f7acc)。** Windows [8,502 项验收](first-release-status.md#1100f7acc-的-windows-验收结果)中，8,501 项使用原测试通过，1 项修订分页断言后通过。Linux 已核对归档和源码复建，未在 Linux 实机运行。各行注明操作入口与实际测试版本，可用 `git show <短提交号>` 查实现。**多段并行聊天与 CommonMark 排版均已纳入本期。**
 
 ## 第一批 · 第 7 至 16 项
 
@@ -85,6 +85,16 @@
 ## 人物称谓与论文排版
 
 游戏对白、交互入口和身份卡改用「莱雯婷」。正式游戏标题保持原名，旧身份卡和历史选刊记录仍可读取。新正式稿的[论文致谢](identity.md#正式稿的致谢和-ai-使用说明)使用 Dr. Lævateinn，另列 Codex 和本篇截至该版排版时实际采用的模型。签名稿按作者人数区分单复数。
+
+[真实订阅试验](harness-comparison.md#12-月-31-日删除分布题的空库复测)在第 6 步自动返修得到第 3 版。从该篇本机 Git 提交 `2bf19bc16` 读取 TeX 和 PDF，两份文件的 SHA-256 分别与同版构建记录一致。PDF 文末实际排印如下。模型名随每篇的使用记录变化。
+
+**Acknowledgments**
+
+> The author thanks Dr. Lævateinn for insightful discussions and valuable assistance throughout this research.
+
+**AI Use**
+
+> Codex was used in preparing this manuscript. Model used: gpt-6.3-astra.
 
 ## 本轮专项验证
 
