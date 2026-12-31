@@ -116,6 +116,9 @@ class ZenodoSupplementRecoveryDeskTest {
             Thread.sleep(10);
             room.tick();
         }
+        // The worker may open the password panel after the last frame. Let the game thread
+        // observe its new input scope before looking up buttons on the cached canvas.
+        room.tick();
     }
 
     private static void open(ResearchSession room) throws InterruptedException {
@@ -159,6 +162,8 @@ class ZenodoSupplementRecoveryDeskTest {
                 click(room, "form_confirm");
                 click(room, "zenodo_credentials");
                 click(room, "secret_cancel");
+                assertFalse(room.formOpen());
+                assertTrue(requests.isEmpty(), "Saving a draft and cancelling setup must stay local");
             }
             var before = SubmissionHistory.readPreprints(home, book.collection(), id);
             assertEquals("DRAFT", before.entries().getLast().kind());
