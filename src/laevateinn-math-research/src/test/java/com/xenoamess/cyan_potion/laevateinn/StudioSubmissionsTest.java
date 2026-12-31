@@ -35,6 +35,7 @@ class StudioSubmissionsTest {
         String result = StudioSubmissions.record(profile, "book", form);
         assertTrue(result.startsWith("未登记") && result.contains(field), result);
         assertFalse(result.contains("private-"));
+        assertFalse(result.contains("fixture-"));
         assertEquals(before, ledger.timelines());
     }
 
@@ -150,8 +151,8 @@ class StudioSubmissionsTest {
     @Test void longArticleAndEvidenceLinksSurviveCorrectionAndStayOutOfReports() throws IOException {
         save(opening());
         save(form("录用"));
-        String page = "https://journal.example/" + "section/".repeat(5_000) + "private-result?lang=en&part=2#proof";
-        String source = "https://ranking.example/" + "a".repeat(3_000) + "/private-reference";
+        String page = "https://journal.example/" + "section/".repeat(5_000) + "fixture-result?lang=en&part=2#proof";
+        String source = "https://ranking.example/" + "a".repeat(3_000) + "/fixture-reference";
         String publication = form("发表").replace("文章页=", "文章页=" + page)
                 .replace("\n依据=", "\n依据=" + source).replace("\n已核对=否", "\n已核对=是")
                 .replace("分区体系=", "分区体系=测试").replace("学科=", "学科=数学")
@@ -171,15 +172,18 @@ class StudioSubmissionsTest {
         assertEquals(posted, timeline.history().get(2).event());
         assertEquals(corrected, timeline.events().getLast().article().articlePage());
         assertEquals(1, ledger.statistics().publishedPapers());
-        assertFalse(StudioSubmissions.report(profile, "book").contains("private-"));
+        String report = StudioSubmissions.report(profile, "book");
+        assertFalse(report.contains("private-"));
+        assertFalse(report.contains("fixture-"));
     }
 
     @Test void aLongPrefixCannotHideAnUnsafeArticlePageOrPrivateParameter() throws IOException {
         save(opening());
         save(form("录用"));
-        String suffix = "article/".repeat(500) + "private-item";
+        String suffix = "article/".repeat(500) + "fixture-item";
         String form = form("发表");
         for (String unsafe : new String[]{"http://journal.example/" + suffix,
+                "https://journal.example/" + suffix + "/private-result",
                 "https://private-name@journal.example/" + suffix, "https://127.0.0.1/" + suffix,
                 "https://journal.example/" + suffix + "?section=3&access_token=private-token",
                 "https://journal.example/" + suffix + "#signature=private-secret",
