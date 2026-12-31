@@ -74,11 +74,15 @@ final class StudioNativeDrawReceiptTest {
         String thread = UUID.randomUUID().toString();
         String turn = UUID.randomUUID().toString();
         var server = new SyntheticCodexCheck(thread, turn);
+        // Only the classified answer may reach the preview and trigger the disconnect.
         server.events = """
                 {"method":"turn/started","params":{"threadId":"%1$s","turn":{"id":"%2$s","status":"inProgress"}}}
                 {"method":"item/agentMessage/delta","params":{"threadId":"%1$s","turnId":"%2$s","itemId":"m","delta":"private preview"}}
+                {"method":"item/started","params":{"threadId":"%1$s","turnId":"%2$s","item":{"type":"agentMessage","id":"answer","phase":"final_answer"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"%1$s","turnId":"%2$s","itemId":"answer","delta":"{\\"cutoff\\":"}}
                 """.formatted(thread, turn);
         var phases = new ArrayList<ResponseActivity.Phase>();
+        var previews = new ArrayList<String>();
         var deliveries = new ArrayList<ResearchAgent.Delivery>();
         var launches = new AtomicInteger();
         UUID id;
@@ -88,8 +92,9 @@ final class StudioNativeDrawReceiptTest {
             accounts.select(owner);
             var trace = new StudioDrawRequest(room.profile, new ResponseActivity() {
                 @Override public void activity(Phase phase) { phases.add(phase); }
+                @Override public void drawCommentary(String text) { fail("Unexpected draw commentary"); }
                 @Override public void accept(String text) {
-                    assertEquals("private preview", text);
+                    previews.add(text);
                     server.pipe.close();
                 }
             }, true, 1);
@@ -116,6 +121,7 @@ final class StudioNativeDrawReceiptTest {
             }
             assertFalse(trace.saveFailed());
             assertEquals(1, launches.get(), result::message);
+            assertEquals(List.of("{\"cutoff\":"), previews);
             assertTrue(phases.contains(ResponseActivity.Phase.ACCEPTED), () -> phases + " " + result.message());
             assertFalse(phases.contains(ResponseActivity.Phase.COMPLETED));
             assertEquals(List.of(ResearchAgent.Delivery.ACCEPTED), deliveries);
