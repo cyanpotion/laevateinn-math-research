@@ -55,7 +55,7 @@ final class StudioChatDocumentIsolationTest {
             int x = button.required("x").asInt(), y = button.required("y").asInt();
             assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", x).put("y", y)).path("ok").asBoolean(), id);
             room.nativeRelease(x, y);
-            if (!id.equals("approval_confirm")) awaitIdle(room);
+            if (!id.equals("chat_send")) awaitIdle(room);
         }
     }
 
@@ -71,7 +71,8 @@ final class StudioChatDocumentIsolationTest {
         assertFalse(room.codex.installed());
         assertTrue(room.execution.codex(CHAT));
         assertEquals(question, room.chat.input.text());
-        click(room, "chat_send", "approval_confirm");
+        click(room, "chat_send");
+        assertFalse(room.approval.showing());
         // The isolated desktop has no native runner. Exercise its actual approval before the next
         // game tick processes the unavailable-runner notice and restores the draft.
         var approval = room.chat.approved;
@@ -115,6 +116,7 @@ final class StudioChatDocumentIsolationTest {
     @Test @Timeout(60)
     void historyKeepsTheRightSameNamedBookAndOnlyRefreshesTheActivePage(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         try (var room = new ResearchSession(home, profile, false, advisor)) {
             room.accounts.refresh.close();

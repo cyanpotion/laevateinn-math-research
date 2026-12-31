@@ -48,6 +48,7 @@ final class StudioChatSwitchBoundaryTest {
         server.createContext("/v1/responses", this::reply);
         server.start();
         Path profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
         room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);

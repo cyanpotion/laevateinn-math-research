@@ -563,6 +563,7 @@ final class StudioChatTransportTest {
     }
 
     @Test void anUnavailableBinaryKeepsTheDraftWithoutSendingToTheOtherRoute() throws Exception {
+        StudioUsageNotice.remember(room.profile);
         room.chatText(QUESTION);
         room.chatKey(GLFW_KEY_ENTER, 0);
         while (room.chat.busy()) {

@@ -467,7 +467,7 @@ final class StudioDialogueMemoryTest {
         assertEquals(List.of(new Turn("保存的问题", "保存的回答")), dialogue.turns());
         assertNull(dialogue.activity(0));
         assertTrue(dialogue.draft().isEmpty());
-        assertTrue(dialogue.needsConsent(room));
+        assertFalse(dialogue.needsConsent(room));
     }
 
     @Test void modelPaperEditionAndNotebookChangesKeepTheConversationAndAcceptThePendingReply() throws Exception {

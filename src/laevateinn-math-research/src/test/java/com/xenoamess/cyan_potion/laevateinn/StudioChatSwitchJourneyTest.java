@@ -187,17 +187,21 @@ final class StudioChatSwitchJourneyTest {
             first.await(() -> !advisor.listModels().isEmpty());
             first.openPaper("paper-a");
             session.chatText("甲的原题");
-            // Opening chat from the desk includes the displayed edition. Decline it and send only the question.
+            // Cancel the first-use notice and remove the displayed edition before sending just the question.
             first.click("chat_send");
             assertTrue(session.approval.showing());
             assertFalse(session.chat.busy());
             first.click("approval_cancel");
+            assertFalse(StudioUsageNotice.known(profile));
             first.click("chat_attachments");
             first.click("chat_attach_0");
             first.click("chat_attach_done");
             assertTrue(session.chat.attachments().documents().isEmpty());
             assertEquals("甲的原题", session.chat.input.text());
             first.click("chat_send");
+            assertTrue(session.approval.showing());
+            first.click("approval_confirm");
+            assertTrue(StudioUsageNotice.known(profile));
             first.await(() -> !session.chat.busy());
             assertEquals(List.of(PAGE), session.chat.dialogue.sources(0));
             first.click("chat_model");
@@ -267,13 +271,17 @@ final class StudioChatSwitchJourneyTest {
                 assertEquals(List.of(PAGE), room.chat.dialogue.sources(0));
                 click("chat_sources_0");
                 click("chat_sources_back");
-                switchAndDecline(b, "只给乙的新问题", 1);
+                room.chatText("重开后续问");
+                click("chat_send");
+                assertFalse(room.approval.showing());
+                received(2, a, false, "甲的原题", LONG_REPLY, "重开后续问");
+                switchAndDecline(b, "只给乙的新问题", 2);
                 click("chat_context");
                 click("chat_send");
-                received(2, b, false, "只给乙的新问题");
+                received(3, b, false, "只给乙的新问题");
                 assertFalse(sent.getLast().body().toString().contains("甲的原题"));
                 assertFalse(sent.getLast().body().toString().contains("取一个顶点"));
-                assertTrue(room.chat.dialogue.sources(1).isEmpty());
+                assertTrue(room.chat.dialogue.sources(2).isEmpty());
 
                 click("chat_search");
                 click("chat_context");
@@ -281,16 +289,16 @@ final class StudioChatSwitchJourneyTest {
                 click("chat_send");
                 assertTrue(room.approval.showing());
                 assertFalse(room.chat.busy());
-                assertEquals(2, sent.size());
+                assertEquals(3, sent.size());
                 click("approval_confirm");
-                received(3, b, "甲的原题", LONG_REPLY, "只给乙的新问题", "回答2", "请合起来解释");
-                for (var request : sent.subList(1, 3)) {
+                received(4, b, "甲的原题", LONG_REPLY, "重开后续问", "回答2", "只给乙的新问题", "回答3", "请合起来解释");
+                for (var request : sent.subList(1, 4)) {
                     assertEquals("discussion", request.body().path("model").textValue());
                     assertEquals("medium", request.body().at("/reasoning/effort").textValue());
                 }
             }
             assertTrue(unexpected.isEmpty());
-            assertEquals(3, sent.size());
+            assertEquals(4, sent.size());
             for (var request : sent) {
                 for (String marker : List.of("PRIVATE", "paper-a", "paper-b", "example.test", "退出前的草稿", "synthetic-"))
                     assertFalse(request.body().toString().contains(marker), marker);
@@ -308,6 +316,7 @@ final class StudioChatSwitchJourneyTest {
         server.createContext("/v1/responses", this::reply);
         server.start();
         Path profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         try (var session = new ResearchSession(home, profile, false,
                 SyntheticAdvisor.open(home, profile, server.getAddress().getPort()))) {
             room = session;

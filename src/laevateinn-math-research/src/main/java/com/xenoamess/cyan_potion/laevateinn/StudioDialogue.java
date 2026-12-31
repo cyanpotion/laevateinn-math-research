@@ -146,7 +146,8 @@ final class StudioDialogue {
         Advisor.Choice choice;
         boolean restoredWithoutChoice;
         Login lastLogin;
-        int knownSuffix;
+        // Present only when the entire replayable context is known to this registration.
+        String recipient;
         String title;
         String draft = "";
         boolean example;
@@ -168,6 +169,13 @@ final class StudioDialogue {
         final Set<Integer> gaps = new HashSet<>();
 
         Conversation(int id) { this.id = id; }
+
+        boolean knownTo(Profile selected) {
+            if (context.isEmpty()) return true;
+            if (recipient == null) return false;
+            return lastLogin != null ? lastLogin.matches(selected)
+                    : recipient.equals(StudioChatArchive.recipient(selected.id()));
+        }
 
         boolean inHistory() { return !turns.isEmpty() || running(id) || !blankDraft(draft); }
 
@@ -277,6 +285,7 @@ final class StudioDialogue {
             thread.restoredWithoutChoice = entry.choice() == null;
             thread.autoSearch = entry.autoSearch();
             thread.includeHistory = entry.includeHistory();
+            thread.recipient = entry.recipient();
             thread.saved = entry;
             threads.add(thread);
         }
@@ -311,7 +320,7 @@ final class StudioDialogue {
         thread.saved = new StudioChatArchive.Entry(thread.startedAt, thread.updatedAt, choice,
                 thread.includeHistory, thread.autoSearch, thread.retained(thread.turns),
                 thread.retained(thread.sourcesByTurn), thread.retained(thread.timesByTurn), thread.gaps,
-                thread.retained(thread.completedActivity));
+                thread.retained(thread.completedActivity), thread.recipient);
         save();
     }
 
@@ -354,8 +363,7 @@ final class StudioDialogue {
     boolean needsConsent(ResearchSession s) {
         if (!current.includeHistory || current.context.isEmpty()) return false;
         var selected = selected(s);
-        return selected != null && (current.lastLogin == null || !current.lastLogin.matches(selected)
-                || current.knownSuffix < current.context.size());
+        return selected != null && !current.knownTo(selected);
     }
 
     void clear() {
@@ -589,7 +597,7 @@ final class StudioDialogue {
         var opened = sources.stream().filter(pending.opened::contains).collect(java.util.stream.Collectors.toSet());
         // A turn sent with history off shares only its own pair. Earlier turns may still
         // need consent when history is turned back on, however long ago they were sent.
-        int known = thread.lastLogin != null && thread.lastLogin.matches(selected) ? thread.knownSuffix : 0;
+        boolean shared = pending.sentHistory || thread.knownTo(selected);
         var log = thread.activities.get(thread.turns.size());
         thread.append(new Turn(pending.question, answer), new Sources(sources, searched, opened), pending.times);
         if (finishActivity && log != null) log.add("完成", "已收到完整回复");
@@ -598,7 +606,7 @@ final class StudioDialogue {
         active.remove(thread.id);
         thread.lastLogin = login;
         thread.restoredWithoutChoice = false;
-        thread.knownSuffix = pending.sentHistory ? thread.context.size() : Math.min(known + 1, thread.context.size());
+        thread.recipient = shared && !thread.context.isEmpty() ? StudioChatArchive.recipient(selected.id()) : null;
         remember(thread);
         return true;
     }

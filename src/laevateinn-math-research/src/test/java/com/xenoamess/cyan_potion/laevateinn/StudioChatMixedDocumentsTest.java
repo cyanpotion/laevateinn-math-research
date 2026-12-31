@@ -113,8 +113,11 @@ final class StudioChatMixedDocumentsTest {
             room.chatText(question);
             click(room, "chat_send");
             assertTrue(room.approval.showing(), room.chat.hint);
+            assertFalse(StudioUsageNotice.known(profile));
             assertTrue(requests.isEmpty());
             click(room, "approval_confirm");
+            assertTrue(StudioUsageNotice.known(profile));
+            assertFalse(room.approval.showing());
             assertEquals(2, requests.size(), room.chat.hint);
             for (var request : requests) {
                 assertEquals(1, request.path("tools").size());

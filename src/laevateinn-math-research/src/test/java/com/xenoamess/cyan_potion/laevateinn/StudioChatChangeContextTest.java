@@ -123,6 +123,7 @@ final class StudioChatChangeContextTest {
         server.createContext("/v1/", this::respond);
         server.start();
         var profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         try (var session = new ResearchSession(home, profile, false,
                 SyntheticAdvisor.open(home, profile, server.getAddress().getPort()))) {
             room = session;

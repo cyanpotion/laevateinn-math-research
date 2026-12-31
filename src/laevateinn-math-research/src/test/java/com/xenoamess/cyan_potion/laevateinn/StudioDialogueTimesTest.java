@@ -70,7 +70,7 @@ final class StudioDialogueTimesTest {
             assertEquals(second, dialogue.times(1));
             assertEquals(TurnTimes.UNKNOWN, dialogue.times(2));
             assertEquals(List.of(pair, pair), dialogue.context());
-            assertTrue(dialogue.needsConsent(room));
+            assertFalse(dialogue.needsConsent(room));
         }
     }
 
@@ -86,6 +86,7 @@ final class StudioDialogueTimesTest {
             var dialogue = room.chat.dialogue;
             assertTrue(dialogue.select(dialogue.threads().getFirst().id()));
             assertEquals(new TurnTimes(null, null), dialogue.times(0));
+            assertTrue(dialogue.needsConsent(room));
             assertTrue(dialogue.completed(room, dialogue.begin(room, "再问"), "继续答"));
             added = dialogue.times(1);
             assertNotNull(added.askedAt());
@@ -95,6 +96,7 @@ final class StudioDialogueTimesTest {
             var dialogue = room.chat.dialogue;
             assertTrue(dialogue.select(dialogue.threads().getFirst().id()));
             assertEquals(TurnTimes.UNKNOWN, dialogue.times(0));
+            assertFalse(dialogue.needsConsent(room));
             assertEquals(Set.of(page), dialogue.openedPages(0));
             assertEquals(added, dialogue.times(1));
             assertTrue(dialogue.openedPages(1).isEmpty());

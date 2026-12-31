@@ -542,62 +542,59 @@ final class StudioChat {
             var account = StudioConsent.previewAccount(s.advisor.profiles());
             var approval = new StudioChatTransport.Approval(account, s.execution.mode(StudioExecution.Feature.CHAT),
                     dialogue.autoSearch(), dialogue.current(), attachments().documents());
-            var scope = new StudioChatAttachments.Scope(approval, model, s.network.setting(), dialogue);
             boolean confirmHistory = dialogue.needsConsent(s);
-            if (confirmHistory || attachments().needsConsent(scope)) {
-                boolean include = scope.history();
-                var history = include ? dialogue.context() : List.<Turn>of();
-                int original = thread;
-                var preview = new StringBuilder();
-                if (!approval.documents().isEmpty()) {
-                    preview.append("退出游戏前，本段对话可继续发送这些附件。\n")
-                            .append("更换附件、账号、模型、通道或扩大范围时会再次确认。\n")
-                            .append("本轮附件 · ").append(approval.documents().size()).append(" 份\n");
-                    for (var label : attachments().labels()) preview.append(label).append('\n');
-                    preview.append("将发送文字、图片和 PDF 当前页，莱雯婷可按页查阅整份 PDF。不会发送本机路径或短号。\n")
-                            .append("如需移除材料，请取消并打开「附件」。\n")
-                            .append(include ? "续聊时带上前文。" : "不带前文。");
-                }
-                if (confirmHistory) preview.append("本次将把以下 ").append(history.size()).append(dialogue.restored()
-                        ? " 轮聊天和新消息发给当前账号。" : " 轮聊天和新消息发给新账号。")
-                        .append(approval.autoSearch() ? "本段允许按需搜索公开资料。" : "本段已关闭搜索。")
-                        .append("\n如只想发新消息，请取消并关闭「带上前文」。\n");
-                else preview.append(approval.autoSearch() ? "允许按需搜索公开资料。\n" : "本段已关闭搜索。\n");
-                if (confirmHistory) for (var turn : history) {
-                    preview.append("\n你\n").append(turn.question()).append("\n莱雯婷\n").append(turn.answer()).append('\n');
-                }
-                preview.append("\n本条消息\n").append(text);
-                s.approval.review(!confirmHistory ? "确认发送附件" : dialogue.restored() ? "恢复后续聊" : "换号后续聊", "账号「" + account.alias() + "」  ·  " + model.slug() + "  ·  "
-                        + model.effort() + "  ·  " + (approval.codex() ? "原版 Codex" : "Responses 直连")
-                        + "  ·  可能消耗 ChatGPT 方案用量", preview.toString(), true, ignored -> {
-                    try {
-                        if (!s.chatOpen() || original != dialogue.current() || !text.equals(input.text())
-                                || approval.autoSearch() != dialogue.autoSearch()
-                                || include != dialogue.includeHistory() || include && !history.equals(dialogue.context())
-                                || scope.temporary() != dialogue.temporary() || !scope.route().equals(s.network.setting())
-                                || attachments().busy() || !approval.documents().equals(attachments().documents())
-                                || approval.mode() != s.execution.mode(StudioExecution.Feature.CHAT) || !s.execution.current()
-                                || !StudioAccountActions.sameProfile(account, StudioConsent.previewAccount(s.advisor.profiles()))
-                                || !model.equals(s.advisor.resolveChoice(dialogue.choice())) || s.accounts.saving()
-                                || !StudioAccounts.approvalBlock(s.advisor, false).isEmpty()) {
-                            hint = "账号、模型、通道或聊天内容已变，请重新核对。";
-                            return;
-                        }
-                        submit(s, text, approval, scope);
-                    } catch (IOException | IllegalStateException invalid) {
-                        hint = "账号或任务已改变，请核对后再发送。";
+            boolean include = dialogue.includeHistory(), temporary = dialogue.temporary();
+            var history = include ? dialogue.context() : List.<Turn>of();
+            String route = s.network.setting();
+            Runnable send = () -> {
+                try {
+                    if (!s.chatOpen() || thread != approval.thread() || thread != dialogue.current()
+                            || !text.equals(input.text()) || approval.autoSearch() != dialogue.autoSearch()
+                            || include != dialogue.includeHistory() || include && !history.equals(dialogue.context())
+                            || temporary != dialogue.temporary() || !route.equals(s.network.setting())
+                            || attachments().busy() || !approval.documents().equals(attachments().documents())
+                            || approval.mode() != s.execution.mode(StudioExecution.Feature.CHAT) || !s.execution.current()
+                            || !StudioAccountActions.sameProfile(account, StudioConsent.previewAccount(s.advisor.profiles()))
+                            || !model.equals(s.advisor.resolveChoice(dialogue.choice())) || s.accounts.saving()
+                            || !StudioAccounts.approvalBlock(s.advisor, false).isEmpty()
+                            || !sendBlock(s).isEmpty() || confirmHistory != dialogue.needsConsent(s)) {
+                        hint = "账号、模型、通道或聊天内容已变，请重新核对。";
+                        return;
                     }
-                });
+                    submit(s, text, approval, model, history);
+                } catch (IOException | IllegalStateException invalid) {
+                    hint = "账号或任务已改变，请核对后再发送。";
+                }
+            };
+            if (!confirmHistory) {
+                s.approval.usage(send);
                 return;
             }
-            submit(s, text, approval, scope);
+            var preview = new StringBuilder("将把以下 ").append(history.size())
+                    .append(" 轮聊天和新消息发给当前账号。")
+                    .append(approval.autoSearch() ? "本段允许按需搜索公开资料。" : "本段已关闭搜索。")
+                    .append("\n如只想发新消息，请取消并关闭「带上前文」。\n");
+            if (!approval.documents().isEmpty()) {
+                preview.append("本轮附件 · ").append(approval.documents().size()).append(" 份\n");
+                for (var label : attachments().labels()) preview.append(label).append('\n');
+                preview.append("将发送文字、图片和 PDF 当前页，莱雯婷可按页查阅整份 PDF。不会发送本机路径或短号。\n")
+                        .append("如需移除材料，请取消并打开「附件」。\n");
+            }
+            for (var turn : history) {
+                preview.append("\n你\n").append(turn.question()).append("\n莱雯婷\n").append(turn.answer()).append('\n');
+            }
+            preview.append("\n本条消息\n").append(text);
+            s.approval.review(dialogue.restored() ? "恢复后续聊" : "换号后续聊",
+                    "账号「" + account.alias() + "」  ·  " + model.slug() + "  ·  "
+                            + model.effort() + "  ·  " + (approval.codex() ? "原版 Codex" : "Responses 直连"),
+                    preview.toString(), true, ignored -> send.run());
         } catch (IOException unavailable) {
             hint = "请核对当前账号，在本段对话中重新选择可用的模型和推理强度。";
         }
     }
 
     private void submit(ResearchSession s, String text, StudioChatTransport.Approval approval,
-                        StudioChatAttachments.Scope scope) {
+                        Advisor.Choice model, List<Turn> history) {
         if (busy() || !s.progress.isEmpty()) return;
         try {
             ticket = dialogue.begin(s, text);
@@ -610,9 +607,7 @@ final class StudioChat {
             var stream = new Stream(this);
             streams.put(thread, stream);
             grants.add(approval);
-            var model = scope.model();
-            stream.worker = s.sendChat(ticket, scope.history() ? dialogue.context() : List.of(), text, model);
-            attachments().sent(scope);
+            stream.worker = s.sendChat(ticket, history, text, model);
             dialogue.activity(ticket, "已发送", model.slug() + "  ·  " + model.effort());
             deselect();
             input.replace("");

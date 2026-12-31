@@ -105,7 +105,7 @@ final class StudioChatAttachmentApprovalTest {
     }
 
     @Test @Timeout(45)
-    void onlyTheSameConversationCanReuseAnApprovedSnapshotWithinItsScope() throws Exception {
+    void oneNoticeCoversNewChatsAndChangedFilesButEachSendUsesItsOwnSnapshot() throws Exception {
         var sent = new CopyOnWriteArrayList<String>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", exchange -> {
@@ -131,11 +131,13 @@ final class StudioChatAttachmentApprovalTest {
             files.add(note);
             files.add(extra);
             room.chatText("比较两份材料。");
-            previewAndCancel(room, "确认发送");
+            previewAndCancel(room, "继续");
+            assertFalse(StudioUsageNotice.known(room.profile));
             click(room, "chat_send");
             assertTrue(sent.isEmpty());
             click(room, "approval_confirm");
             var first = finishTurn(room);
+            assertTrue(StudioUsageNotice.known(room.profile));
             assertTrue(sent.getFirst().contains("补充材料"));
 
             int original = room.chat.dialogue.current();
@@ -143,7 +145,9 @@ final class StudioChatAttachmentApprovalTest {
             room.chat.attachments().add(note);
             room.chat.attachments().add(extra);
             room.chatText("新问题");
-            previewAndCancel(room, "确认发送");
+            click(room, "chat_send");
+            assertNotSame(first, finishTurn(room));
+            assertFalse(sent.getLast().contains("比较两份材料"));
             click(room, "chat_history");
             click(room, "chat_pick_" + original);
             room.chatText("继续核对。");
@@ -168,45 +172,46 @@ final class StudioChatAttachmentApprovalTest {
 
             room.chatText("再看一遍。");
             click(room, "chat_search");
-            previewAndCancel(room, "确认发送");
-            click(room, "chat_search");
             click(room, "chat_context");
             assertFalse(room.chat.dialogue.needsConsent(room));
-            previewAndCancel(room, "确认发送");
-            click(room, "chat_context");
             files.add(extra);
-            previewAndCancel(room, "确认发送");
+            click(room, "chat_send");
+            finishTurn(room);
+            assertTrue(sent.getLast().contains("补充材料"));
+            assertTrue(sent.getLast().contains("继续核对"));
+            assertTrue(sent.getLast().contains("web_search"));
+            click(room, "chat_context");
             click(room, "chat_attachments");
             click(room, "chat_attach_1");
             click(room, "chat_attach_done");
 
             replaceNote(room, ChatDocument.text(note.title(), "同名新版"));
-            previewAndCancel(room, "确认发送");
-            replaceNote(room, ChatDocument.text("new-name.txt", note.text(1)));
-            previewAndCancel(room, "确认发送");
-            replaceNote(room, note);
+            room.chatText("核对最新版。");
+            room.chat.dialogue.choice(new Advisor.Choice("other", "high"));
             click(room, "chat_send");
             finishTurn(room);
-            assertEquals(4, sent.size());
+            assertTrue(sent.getLast().contains("同名新版"));
+            assertFalse(sent.getLast().contains("原始笔记"));
+            assertEquals("other", JSON.readTree(sent.getLast()).path("model").textValue());
 
-            room.chatText("核对最新版。");
-            room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.CODEX);
-            previewAndCancel(room, "确认发送");
-            room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
-            var model = room.chat.dialogue.choice();
-            room.chat.dialogue.choice(new Advisor.Choice("other", "high"));
-            previewAndCancel(room, "确认发送");
-            room.chat.dialogue.choice(model);
+            replaceNote(room, ChatDocument.text("new-name.txt", note.text(1)));
             signIn(room, "乙");
             assertFalse(room.chat.dialogue.needsConsent(room));
-            previewAndCancel(room, "确认发送");
-            assertEquals(4, sent.size());
+            room.chatText("只核对本次笔记。");
+            click(room, "chat_send");
+            finishTurn(room);
+            assertTrue(sent.getLast().contains("new-name.txt"));
+            assertFalse(sent.getLast().contains("同名新版"));
+            click(room, "chat_context");
+            room.chatText("核对前文。");
+            previewAndCancel(room, "确认续聊");
+            assertEquals(7, sent.size());
         } finally {
             server.stop(0);
         }
     }
 
-    @Test void changingAttachmentsDuringPreviewDoesNotRecordConsent() throws Exception {
+    @Test void changingAttachmentsWhileReadingNoticeBlocksThePendingSend() throws Exception {
         try (var room = open()) {
             signIn(room, "甲");
             room.chat.attachments().add(ChatDocument.text("note.txt", "原始材料"));
@@ -215,17 +220,17 @@ final class StudioChatAttachmentApprovalTest {
             room.chat.attachments().add(ChatDocument.text("other.txt", "新材料"));
             click(room, "approval_confirm");
             assertFalse(room.chat.busy());
-            click(room, "chat_attachments");
-            click(room, "chat_attach_1");
-            click(room, "chat_attach_done");
-            previewAndCancel(room, "确认发送");
+            assertNull(room.chat.approved);
+            assertEquals("请解释附件。", room.chat.input.text());
+            assertTrue(room.chat.hint.contains("重新核对"));
+            assertTrue(StudioUsageNotice.known(room.profile));
         }
     }
 
     @Test void actualAccountRebindingStillRequiresExplicitAuthorization() throws IOException {
         try (var room = open()) {
             room.approval.review("改用新账号", "原账号 → 新账号", "材料", true, ignored -> fail());
-            assertConfirmation(room, "确认换号并授权");
+            assertConfirmation(room, "换号并继续");
         }
     }
 
@@ -238,12 +243,20 @@ final class StudioChatAttachmentApprovalTest {
             room.chat.attachments().add(note);
             room.chatText("请解释附件中的例子。");
             assertFalse(dialogue.needsConsent(room));
-            previewAndCancel(room, "确认发送");
+            previewAndCancel(room, "继续");
 
             signIn(room, "乙");
             assertTrue(dialogue.needsConsent(room));
             assertFalse(dialogue.restored());
             previewAndCancel(room, "确认续聊");
+            click(room, "chat_send");
+            click(room, "approval_confirm");
+            assertConfirmation(room, "继续");
+            click(room, "approval_cancel");
+            assertFalse(StudioUsageNotice.known(room.profile));
+            assertNull(room.chat.approved);
+            assertTrue(dialogue.needsConsent(room));
+            assertEquals("请解释附件中的例子。", room.chat.input.text());
         }
         try (var room = open()) {
             signIn(room, "丙");

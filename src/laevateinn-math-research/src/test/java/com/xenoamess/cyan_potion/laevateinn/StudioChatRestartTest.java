@@ -2,12 +2,14 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 
@@ -38,7 +40,7 @@ final class StudioChatRestartTest {
         assertTrue(dialogue.completed(room, dialogue.begin(room, question), answer));
     }
 
-    @Test void restoredHistoryRequiresPreviewAndKeepsSourcesAndPreferencesUntilDeleted() throws Exception {
+    @Test void sameRegistrationKeepsHistorySourcesAndPreferencesUntilDeleted() throws Exception {
         StudioDialogue.ThreadInfo first;
         String page = "https://arxiv.org/abs/2502.17655";
         try (var room = open()) {
@@ -80,13 +82,9 @@ final class StudioChatRestartTest {
             assertFalse(dialogue.autoSearch());
             assertEquals(new Advisor.Choice("chosen", "high"), dialogue.choice());
             assertTrue(dialogue.restored());
-            assertTrue(dialogue.needsConsent(room));
-            room.chatText("继续谈谈");
-            room.chat.press(room, "chat_send");
-            assertTrue(room.approval.showing(), room.chat.hint);
-            assertFalse(room.chat.busy());
-            room.approval.press(room, "approval_cancel");
-            assertEquals("继续谈谈", dialogue.draft());
+            assertFalse(dialogue.needsConsent(room));
+            dialogue.toggleHistory();
+            turn(room, "只发本条", "只答本条");
             dialogue.toggleHistory();
             assertFalse(dialogue.needsConsent(room));
             dialogue.remove();
@@ -95,6 +93,36 @@ final class StudioChatRestartTest {
             assertEquals(0, room.chat.dialogue.threadCount());
         }
         assertTrue(StudioChatArchive.decode(ProfileFiles.readChats(profile()).orElseThrow()).isEmpty());
+    }
+
+    @Test void legacyHistoryWithUnknownRecipientStillRequiresSharingReview() throws Exception {
+        var now = Instant.now();
+        var legacy = new StudioChatArchive.Entry(now, now, new Advisor.Choice("chosen", "high"), true, true,
+                List.of(new Turn("旧提问", "旧回答")),
+                List.of(new StudioDialogue.Sources(List.of(), false)));
+        ProfileFiles.updateChats(profile(), ignored -> StudioChatArchive.encode(List.of(legacy)));
+        StudioUsageNotice.remember(profile());
+        try (var room = open()) {
+            var dialogue = room.chat.dialogue;
+            room.chat.press(room, "chat_history");
+            room.chat.press(room, "chat_pick_" + dialogue.threads().getFirst().id());
+            assertTrue(dialogue.needsConsent(room));
+            room.chatText("继续谈谈");
+            room.chat.press(room, "chat_send");
+            assertTrue(room.approval.showing(), room.chat.hint);
+            assertFalse(room.chat.busy());
+            room.approval.press(room, "approval_cancel");
+            assertEquals("继续谈谈", dialogue.draft());
+            dialogue.toggleHistory();
+            turn(room, "只发新问题", "新回答");
+        }
+        try (var room = open()) {
+            var dialogue = room.chat.dialogue;
+            assertTrue(dialogue.select(dialogue.threads().getFirst().id()));
+            assertFalse(dialogue.needsConsent(room));
+            dialogue.toggleHistory();
+            assertTrue(dialogue.needsConsent(room));
+        }
     }
 
     @Test void compactTexRowsDoNotCutOffTheRestoredConversation() throws Exception {
@@ -113,7 +141,7 @@ final class StudioChatRestartTest {
         try (var room = open()) {
             var dialogue = room.chat.dialogue;
             assertTrue(dialogue.select(dialogue.threads().getFirst().id()));
-            assertTrue(dialogue.needsConsent(room));
+            assertFalse(dialogue.needsConsent(room));
             assertEquals(4, dialogue.turns().size());
             assertEquals(vector, dialogue.turns().get(1).answer());
             assertEquals(followUp, dialogue.turns().get(2).question());
@@ -240,7 +268,7 @@ final class StudioChatRestartTest {
         }
         byte[] bytes = ProfileFiles.readChats(profile()).orElseThrow();
         var text = new String(bytes, UTF_8);
-        assertTrue(text.startsWith("chat-history-v5"));
+        assertTrue(text.startsWith("chat-history-v6"));
         for (String marker : List.of("hidden", "仅私密轮次", "临时检索", "取消的活动", "未批准事件", "附件正文")) {
             assertFalse(text.contains(marker));
         }

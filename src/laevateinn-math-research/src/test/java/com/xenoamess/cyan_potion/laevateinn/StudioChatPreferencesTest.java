@@ -84,6 +84,7 @@ final class StudioChatPreferencesTest {
         });
         server.start();
         var profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
         room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);

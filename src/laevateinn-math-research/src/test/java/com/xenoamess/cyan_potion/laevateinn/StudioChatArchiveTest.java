@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioChatArchive.decode;
 import static com.xenoamess.cyan_potion.laevateinn.StudioChatArchive.encode;
@@ -69,6 +70,36 @@ final class StudioChatArchiveTest {
         assertFalse(restored.toString().contains(PRIVATE));
         assertFalse(restored.toString().contains(PAGE));
         assertTrue(decode(encode(List.of())).isEmpty());
+    }
+
+    @Test void onlyIntactConversationsKeepTheirRecipientWhenMixedWithOlderHistory() throws Exception {
+        var registration = UUID.randomUUID();
+        var recipient = StudioChatArchive.recipient(registration);
+        var event = new StudioChatActivity.Event("09:10:11", "完成", "已收到完整回复");
+        var legacy = new Entry(START, START, null, true, true, List.of(TURN), List.of(NONE),
+                List.of(TurnTimes.UNKNOWN), Set.of(), List.of(List.of(event)));
+        byte[] v5 = encode(List.of(legacy));
+        assertEquals("chat-history-v5\t", new String(v5, 0, PREFIX.length(), US_ASCII));
+        assertNull(decode(v5).getFirst().recipient());
+
+        var intact = new Entry(START, START, null, true, true, List.of(TURN), List.of(NONE),
+                List.of(TurnTimes.UNKNOWN), Set.of(), List.of(List.of(event)), recipient);
+        var unsafe = new Entry(START, START, null, true, true,
+                List.of(TURN, new Turn("omitted", "password: hidden"), TURN), Collections.nCopies(3, NONE),
+                Collections.nCopies(3, TurnTimes.UNKNOWN), Set.of(), Collections.nCopies(3, List.of()), recipient);
+        byte[] v6 = encode(List.of(intact, legacy, unsafe));
+        assertEquals("chat-history-v6\t", new String(v6, 0, PREFIX.length(), US_ASCII));
+        assertFalse(new String(v6, US_ASCII).contains(registration.toString()));
+        assertArrayEquals(v6, encode(decode(v6)));
+        var recovered = StudioChatArchive.recover(v6);
+        assertEquals(1, recovered.isolated());
+        assertEquals(4, recovered.entries().size());
+        assertEquals(intact, recovered.entries().getFirst());
+        assertEquals(legacy, recovered.entries().get(1));
+        for (var fragment : recovered.entries().subList(2, 4)) {
+            assertNull(fragment.recipient());
+            assertFalse(fragment.includeHistory());
+        }
     }
 
     @Test void oldLinksStayUnconfirmedAndNewEvidenceStaysWithItsOriginalTurn() throws Exception {
