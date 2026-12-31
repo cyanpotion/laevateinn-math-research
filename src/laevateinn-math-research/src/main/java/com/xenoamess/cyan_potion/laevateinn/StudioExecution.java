@@ -22,7 +22,7 @@ final class StudioExecution {
 
         String label() {
             return switch (this) {
-                case CHAT -> "博士聊天";
+                case CHAT -> "与莱雯婷聊天";
                 case DRAW -> "抽卡";
                 case ADVICE, DISCUSSION, RESEARCH -> "新论文";
                 case TEST -> "方案测试";

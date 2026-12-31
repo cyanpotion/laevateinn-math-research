@@ -97,7 +97,7 @@ final class StudioResearch {
         } else if (transfer) {
             progress = "本轮已中止，等待你选择是否交接";
         } else if (canStart) {
-            progress = "点「继续研究」，博士会从当前步骤接着写。你可以随时暂停。";
+            progress = "点「继续研究」，莱雯婷会从当前步骤接着写。你可以随时暂停。";
         }
         if (current && latest && (automating || canStart)) {
             String caption = proofCaption(s.run, s.edition);

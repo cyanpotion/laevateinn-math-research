@@ -90,7 +90,6 @@ public final class IdentityBook {
     }
 
     private static String editable(Map<String, String> card) {
-        String form = IdentityForm.template(card);
         String management = card.isEmpty() ? "" :
                 "# 若要从空白开始，清空表单，只填「新建空卡=新别名」，确认后重新打开。\n"
                 + "# 删除本卡仅保留末尾版本行，在它上面依次写两行「确认删除=当前别名」和「删除后切换=其他别名」。\n"
@@ -98,10 +97,11 @@ public final class IdentityBook {
         return management + EDITOR_HINT + "\n"
                 + "# 清空本卡英文署名会移除未改动的作者与联系资料。昵称和已冻结的署名不变。\n"
                 + "# 同时更换别名和英文署名时按另一位作者另存，只保留改过的字段。\n"
-                + form + revision(form) + "\n";
+                + IdentityForm.template(card) + revision(card) + "\n";
     }
 
-    private static String revision(String form) {
+    private static String revision(Map<String, String> card) {
+        String form = IdentityForm.revisionTemplate(card);
         return REVISION + UUID.nameUUIDFromBytes(form.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -149,8 +149,8 @@ public final class IdentityBook {
                 if (!stamps.isEmpty()) {
                     var source = previous != null ? previous : book.cards.getOrDefault(book.current, Map.of());
                     String stamp = stamps.getFirst();
-                    boolean newBlank = previous == null && stamp.equals(revision(IdentityForm.template(Map.of())));
-                    if (stamps.size() != 1 || !newBlank && !stamp.equals(revision(IdentityForm.template(source)))) {
+                    boolean newBlank = previous == null && stamp.equals(revision(Map.of()));
+                    if (stamps.size() != 1 || !newBlank && !stamp.equals(revision(source))) {
                         throw new IOException("这张身份卡已变更，请重新打开后核对");
                     }
                     if (!newBlank) IdentityForm.clearInherited(source, values);
@@ -171,7 +171,7 @@ public final class IdentityBook {
             var book = decode(bytes);
             var card = book.cards.get(alias);
             if (card == null || !alias.equals(book.current)
-                    || !rows.getLast().equals(revision(IdentityForm.template(card)))) {
+                    || !rows.getLast().equals(revision(card))) {
                 throw new IOException("请重新打开当前卡片并核对版本");
             }
             if (book.cards.size() == 1 ? !next.isEmpty() : alias.equals(next) || !book.cards.containsKey(next)) {

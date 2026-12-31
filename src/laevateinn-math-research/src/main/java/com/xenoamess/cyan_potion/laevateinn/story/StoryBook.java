@@ -173,7 +173,7 @@ public final class StoryBook {
 
     private static final List<Chapter> MOMENTS = List.of(
             new Chapter("sugar", "糖包", 0, List.of(
-                    me("博士去书架找粉笔。我把杯垫挪到她左手边，顺手收起了碟子里的两包糖。"),
+                    me("莱雯婷去书架找粉笔。我把杯垫挪到她左手边，顺手收起了碟子里的两包糖。"),
                     doctor("咦。你怎么知道我喝咖啡不放糖？",
                             new Choice("……顺手。", "那就再顺手还我一包吧。我想拿它夹住这一页。"),
                             new Choice("把手摊开给她挑", "左边那包。它有个小小的白角，夹在书里，合起来也能看见。")),

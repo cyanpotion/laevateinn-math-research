@@ -44,6 +44,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class JournalStage implements Stage {
     static final String FILE = "research/journal/first-choice.json";
     private static final String SOURCES_MARKER = "#sources=";
+    private static final String REPORTED_BLOCK = "莱雯婷报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
     private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -68,6 +69,11 @@ public final class JournalStage implements Stage {
             + ROUTE_KEYS.stream().map(Pattern::quote).collect(Collectors.joining("|")) + ")含(?:"
             + Arrays.stream(VenueFieldIssue.values()).map(issue -> Pattern.quote(issue.label()))
                     .collect(Collectors.joining("|")) + ")。");
+
+    /** Recognize the two exact local messages without rewriting a saved report or draft. */
+    public static boolean isReportedBlock(String text) {
+        return REPORTED_BLOCK.equals(text) || "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。".equals(text);
+    }
 
     public static boolean isFieldWarning(String text) {
         return text != null && FIELD_WARNING.matcher(text).matches();
@@ -185,8 +191,7 @@ public final class JournalStage implements Stage {
         if (!coordinator.searched())
             return Evidence.missing(context, "本轮缺少成功检索记录，请重新检索期刊资料。");
         if (coordinator.meaning() == StepReport.Meaning.BLOCKED)
-            return JournalDraft.keep(context, coordinator, Evidence.awaiting(context,
-                    "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。"));
+            return JournalDraft.keep(context, coordinator, Evidence.awaiting(context, REPORTED_BLOCK));
         if (coordinator.meaning() != StepReport.Meaning.COMPLETE)
             return JournalDraft.keep(context, coordinator,
                     Evidence.missing(context, "本轮选刊答复尚未完成，请继续逐刊核查。"));

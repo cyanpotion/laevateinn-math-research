@@ -427,7 +427,7 @@ final class OpeningStageTest {
         missing.remove("body");
         for (var meaning : List.of(Meaning.INCOMPLETE, Meaning.COMPLETE)) {
             var result = stage.apply(context, answer(missing, meaning), null);
-            assertEquals("本轮缺少可用的英文正文。请让博士在正文栏写出英文段落。",
+            assertEquals("本轮缺少可用的英文正文。请让莱雯婷在正文栏写出英文段落。",
                     OpeningStage.failureAdvice(result.gaps().getFirst()));
         }
         assertTrue(context.notebook().store().open(context.id()).versions().isEmpty());

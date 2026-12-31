@@ -71,7 +71,7 @@ class StudioPublicationTimelineTest {
         assertTrue(text.contains(question));
         assertFalse(text.contains("hidden"));
         for (String expected : List.of("你（插话）", "请先看摘要。", "插话未确认送达", "再看看标题。", "插话已送达",
-                "博士", "核对摘要。", "核对标题。", "早期纯文本回复。", "本机草稿", "已授权发布", "发布核对", "核对结果"))
+                "莱雯婷", "核对摘要。", "核对标题。", "早期纯文本回复。", "本机草稿", "已授权发布", "发布核对", "核对结果"))
             assertTrue(text.contains(expected), expected);
     }
 

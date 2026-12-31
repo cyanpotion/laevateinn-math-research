@@ -192,10 +192,33 @@ public class JournalDraftTest {
         assertTrue(evidence.requiresPlayer());
         assertTrue(evidence.receipts().isEmpty());
         assertTrue(book.store().readEvidence(id, path(context)).isEmpty());
-        var reason = "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
+        var reason = "莱雯婷报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
         var notice = "选刊草案未通过字段或隐私检查，未保存。第 1 条的理由含私人路径。";
         assertEquals(List.of(reason + "\n" + notice), evidence.gaps());
         checkMissing(context, evidence, Meaning.BLOCKED, ResearchRun.Action.BLOCK, reason, notice);
+        assertNoPlan();
+    }
+
+    @Test void reopeningALegacyBlockPreservesTheExactReasonCoveredByTheDraftDigest() throws IOException {
+        var context = reserve();
+        String original = "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
+        var evidence = JournalDraft.keep(context, answer(sample(), Meaning.BLOCKED, true),
+                Stage.Evidence.awaiting(context, original));
+        var pending = context.run();
+        var report = new StepReport(revision, "选刊仍需核查。", Meaning.BLOCKED, "仍需核查", evidence.gaps(),
+                evidence.receipts(), 1);
+        book.saveRun(id, pending.finish(pending.pending().id(), report));
+
+        var reopened = new Notebook(HOME, profile, profile.resolve("collection"));
+        var run = reopened.run(id).orElseThrow();
+        int index = JournalDraft.latestIndex(run);
+        assertEquals(pending.history().size(), index);
+        var event = run.history().get(index);
+        assertEquals(evidence.gaps(), event.report().localGaps());
+        String saved = JournalDraft.reason(event, event.report().localGaps().getFirst());
+        assertEquals(original, saved);
+        assertTrue(JournalStage.isReportedBlock(saved));
+        assertTrue(JournalDraft.read(reopened, run, index).isPresent());
         assertNoPlan();
     }
 

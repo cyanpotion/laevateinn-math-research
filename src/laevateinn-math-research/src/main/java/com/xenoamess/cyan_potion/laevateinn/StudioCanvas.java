@@ -282,7 +282,7 @@ final class StudioCanvas {
         if (s.inviteIdentity) button("identity", "填写身份卡", 86, 484, 224, 50, true, true);
         else button("post", "私人信箱", 86, 484, 224, 50, false, false);
         button("career", "研究成就", 328, 484, 224, 50, false, false);
-        button("story", "博士的笔记", 86, 548, 224, 50, false, false);
+        button("story", "莱雯婷的笔记", 86, 548, 224, 50, false, false);
         button("exit_game", "退出游戏", 328, 548, 224, 50, false, true);
         area("books", 120, 699, 211, 60, false);
         area("notebook", 825, 713, 382, 47, false);
@@ -392,7 +392,7 @@ final class StudioCanvas {
             s.knowledge.comparison().paint(this);
             return;
         }
-        title(report ? s.reportTitle : "博士的回信", 78, 156, 32, INK);
+        title(report ? s.reportTitle : "莱雯婷的回信", 78, 156, 32, INK);
         if (report) s.knowledge.paint(this, s);
         if (s.zoteroControls()) button("zotero_search", "Zotero 检索", 325, 122, 178, 42, false, true);
         if (s.preprintControls()) {
@@ -401,7 +401,7 @@ final class StudioCanvas {
             button("zenodo_credentials", "配置令牌", 413, 122, 112, 42, false, true);
             button("zenodo_publish", latest ? "发布核对" : "只读核对", 537, 122, 131, 42, true, true);
             if (s.hasHelper()) button("excerpt", "摘录", 254, 659, 100, 45, false, true);
-            if (latest) button("preprint_talk", "和博士商量", 467, 659, 171, 45, true, true);
+            if (latest) button("preprint_talk", "和莱雯婷商量", 467, 659, 171, 45, true, true);
         } else if (s.hasHelper()) button("excerpt", "摘录", 518, 122, 148, 42, true, true);
         button(report ? "report_close" : "back", "收起", 680, 122, 137, 42, false, false);
         if (!report && s.canAdopt()) button("review_draft", "核对英文草稿", 477, 122, 189, 42, true, true);
@@ -442,7 +442,7 @@ final class StudioCanvas {
     }
 
     static String chatLabel(ResearchSession s) {
-        if (!explainsPaper(s)) return "和博士聊聊";
+        if (!explainsPaper(s)) return "和莱雯婷聊聊";
         if (s.screen == ResearchSession.Screen.READER) return s.reading == null ? "讲解这一页" : "讲解这一段";
         if (s.kind == Notebook.Kind.IMPORTED) return s.pages > 0 ? "讲解这份 PDF" : "讲解这份原稿";
         return s.edition > 0 ? "讲解这版稿件" : "讲解这道题";
@@ -455,7 +455,7 @@ final class StudioCanvas {
         g.drawRoundRect(44, 768, 1352, 103, 18, 18);
         title("莱雯婷", 78, 813, 29, GOLD);
         g.setFont(new Font("Serif", Font.ITALIC, 17));
-        g.drawString("Dr. Lævateinn", 78, 842);
+        g.drawString("Lævateinn", 78, 842);
         g.drawLine(213, 793, 213, 847);
         boolean idle = s.progress.isEmpty();
         boolean chatting = idle && s.chat.anyBusy() && !explainsPaper(s);

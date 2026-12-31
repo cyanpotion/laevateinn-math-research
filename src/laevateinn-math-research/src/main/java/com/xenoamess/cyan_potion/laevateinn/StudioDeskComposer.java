@@ -57,7 +57,7 @@ final class StudioDeskComposer {
         }
         c.area("desk_input", x, inputTop, width - 128, inputHeight, true);
         if (input.text().isEmpty()) {
-            c.text("告诉博士接下来怎么做", x + 20, inputTop + 30, 20, MUTED);
+            c.text("告诉莱雯婷接下来怎么做", x + 20, inputTop + 30, 20, MUTED);
         }
         input.paint(c, x + 16, inputTop + 7, width - 152, inputHeight - 14, focus, focus);
 

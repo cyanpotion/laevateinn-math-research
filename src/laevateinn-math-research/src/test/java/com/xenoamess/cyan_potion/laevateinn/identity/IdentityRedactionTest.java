@@ -4,8 +4,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class IdentityRedactionTest {
@@ -13,6 +16,7 @@ class IdentityRedactionTest {
             别名=甲
             英文署名=First Author
             英文称呼=Desk
+            博士专用称呼=林博士
             姓=Author
             机构=First Institute
             机构地址=Old office
@@ -25,6 +29,43 @@ class IdentityRedactionTest {
             ORCID=0000-0000-0000-001X
             """;
     @TempDir Path profile;
+
+    @Test void renamedPreferenceKeepsOldRevisionsAndNeverEntersTheByline() throws IOException {
+        var book = new IdentityBook(profile);
+        book.save(ORIGINAL);
+        var data = profile.resolve("identity/book.json");
+        var bytes = Files.readAllBytes(data);
+        assertTrue(new String(bytes, UTF_8).contains("\"博士专用称呼\":\"林博士\""));
+        String shown = new IdentityBook(profile).template();
+        assertArrayEquals(bytes, Files.readAllBytes(data));
+        assertTrue(shown.contains("\n莱雯婷专用称呼=林博士\n"));
+        assertFalse(shown.contains("\n博士专用称呼="));
+        String old = shown.replace("\n莱雯婷专用称呼=", "\n博士专用称呼=");
+        String original = old.substring(old.indexOf("# 仅保存在本机。"), old.indexOf("# 请保留卡片版本 "));
+        assertEquals("# 请保留卡片版本 " + UUID.nameUUIDFromBytes(original.getBytes(UTF_8)),
+                old.lines().toList().getLast());
+        book.save(old.replace("林博士", "周博士"));
+        assertTrue(book.template().contains("莱雯婷专用称呼=周博士"));
+        assertThrows(IOException.class, () -> book.save(shown));
+        assertThrows(IOException.class, () -> book.save(old));
+        var duplicate = assertThrows(IOException.class, () -> book.save(ORIGINAL + "莱雯婷专用称呼=另一称呼"));
+        assertFalse(duplicate.getMessage().contains("另一称呼"));
+        for (var key : new String[]{"博士专用称呼", "莱雯婷专用称呼"}) {
+            assertFalse(book.disclosureTemplate().contains(key));
+            assertThrows(IOException.class, () -> book.preview("作者=甲|" + key));
+        }
+        assertEquals("\\author{First Author}", book.preview("作者=甲").latex());
+    }
+
+    @Test void longerLabelDoesNotReduceTheMaximumExistingValue() throws IOException {
+        var book = new IdentityBook(profile);
+        String legacy = "博士专用称呼=";
+        String value = "字".repeat(4096 - legacy.length());
+        book.save(legacy + value);
+        book.save(book.template());
+        assertTrue(new IdentityBook(profile).template().contains("\n莱雯婷专用称呼=" + value + "\n"));
+        assertThrows(IOException.class, () -> book.save("莱雯婷专用称呼=" + value + "字"));
+    }
 
     @Test void replacingAnAffiliationDropsInheritedFieldsWithoutChangingSignedHistory() throws Exception {
         var book = new IdentityBook(profile);
@@ -55,6 +96,7 @@ class IdentityRedactionTest {
         book.save(stale.replace("英文署名=First Author", "英文署名="));
         assertThrows(IOException.class, () -> book.preview("作者=甲"));
         assertTrue(book.template().contains("英文称呼=Desk"));
+        assertTrue(book.template().contains("莱雯婷专用称呼=林博士"));
         book.save(book.template().replace("英文署名=", "英文署名=Another Author"));
         assertEquals("\\author{Another Author}", book.preview("作者=甲").latex());
         for (var field : new String[]{"邮箱", "地址", "ORCID", "机构", "通信作者"}) {
@@ -78,6 +120,7 @@ class IdentityRedactionTest {
             assertThrows(IOException.class, () -> reopened.preview("作者=乙|" + field), field);
         }
         assertFalse(reopened.template("乙").contains("英文称呼=Desk"));
+        assertFalse(reopened.template("乙").contains("林博士"));
         var both = reopened.bind("paper", 2, "作者=甲|邮箱,ORCID,通信作者\n作者=乙|机构,实验室");
         assertTrue(both.latex().contains("New Lab"));
         assertEquals("New Institute", both.authors().getLast().get("机构"));

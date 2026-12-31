@@ -131,7 +131,7 @@ class StudioDeskEntriesTest {
                     new InstructionReceipt(attempt.calls().coordinator(), true, List.of()));
             var list = entries(done);
             assertTrue(list.getFirst().replyId().isEmpty());
-            assertTrue(list.stream().noneMatch(e -> e.title().contains("博士") || e.text().contains(PRIVATE)
+            assertTrue(list.stream().noneMatch(e -> e.title().contains("莱雯婷") || e.text().contains(PRIVATE)
                     || e.text().contains(report.reply()) || e.text().contains(attempt.calls().coordinator().toString())));
         }
     }

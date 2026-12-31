@@ -29,7 +29,7 @@ final class StudioDeskFeedTest {
     @AfterEach void close() { canvas.g.dispose(); }
 
     private static Entry event(int version) {
-        return new Entry("event:" + version, 1, version, "博士 · 第 1 步", "09:30", "已核对初稿。", false);
+        return new Entry("event:" + version, 1, version, "莱雯婷 · 第 1 步", "09:30", "已核对初稿。", false);
     }
 
     private static ArrayList<Entry> events() {

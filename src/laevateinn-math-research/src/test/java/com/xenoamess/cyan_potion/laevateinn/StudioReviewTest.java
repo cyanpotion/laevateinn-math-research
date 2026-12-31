@@ -208,14 +208,14 @@ class StudioReviewTest {
         String pdf = "本版正式稿 PDF 或构建记录无法核实，请核对存档后使用「正式排版」或「编辑正式稿」重新编译。";
         for (String text : both(blocked(5, 2, 1, pdf, proof))) {
             assertTrue(text.contains("形式化准备") && text.contains("整理结论"));
-            assertTrue(text.contains("材料和工具齐备") && text.contains("博士会继续补验"));
+            assertTrue(text.contains("材料和工具齐备") && text.contains("莱雯婷会继续补验"));
             assertTrue(text.contains("人工接管或文件冲突时") && text.contains("只查看请直接关闭"));
             assertFalse(text.contains("启用候选") || text.contains("全文核定"));
             assertFalse(text.contains("正式排版"));
         }
         for (var run : List.of(blocked(6, 2, 1, proof, pdf), blocked(5, 2, 1, "缺少本版正式编译记录，请先核对并重编。"))) {
             for (String text : both(run)) {
-                assertTrue(text.contains("研究对话") && text.contains("请博士重新编译"));
+                assertTrue(text.contains("研究对话") && text.contains("请莱雯婷重新编译"));
                 assertFalse(text.contains("快速笔记") || text.contains("正式排版") || text.contains("编辑正式稿"));
                 assertFalse(text.contains("形式化准备") || text.contains("登记资料"));
             }
@@ -280,7 +280,7 @@ class StudioReviewTest {
                 String notice = "上轮 " + gap + "，来源 PDF 已登记";
                 assertTrue(StudioResearch.notice(run).contains(notice));
                 for (String view : both(run)) {
-                    assertTrue(view.contains(notice) && view.contains("博士会重新核对"), view);
+                    assertTrue(view.contains(notice) && view.contains("莱雯婷会重新核对"), view);
                     assertFalse(view.contains("缺原文") || view.contains("登记资料") || view.contains("C88"), view);
                 }
             }

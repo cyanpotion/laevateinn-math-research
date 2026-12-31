@@ -52,7 +52,7 @@ final class StudioIdentityEditorTest {
                 邮箱=first@example.invalid
                 ORCID=0000-0000-0000-001X
                 地址=Private Street
-                博士专用称呼=仅博士可见
+                博士专用称呼=林博士
                 昵称=本地昵称
                 """);
         open();
@@ -148,6 +148,23 @@ final class StudioIdentityEditorTest {
         saved.reply().accept("身份卡已保存至 合成测试.png");
         paint();
         assertNotNull(canvas.find("form_export"));
+    }
+
+    @Test void preferenceFitsTheLabelAndSavesTheEnteredTextVerbatim() throws IOException {
+        click("form_tab_3");
+        var field = canvas.find("form_private_name");
+        assertNotNull(field);
+        assertTrue(field.nativeOnly());
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            assertTrue(canvas.width("莱雯婷专用称呼", 20) + canvas.width("4096 / 4096", 16) < field.w());
+        } finally {
+            canvas.g.dispose();
+        }
+        assertEquals("林博士", new StudioIdentityFields(book).get("莱雯婷专用称呼"));
+        replace("form_private_name", "周博士");
+        click("form_confirm");
+        assertTrue(new IdentityBook(profile).template().contains("\n莱雯婷专用称呼=周博士\n"));
     }
 
     @Test void qrCarriesTheWholeDraftIndependentlyOfThePrintedEmail() throws IOException {

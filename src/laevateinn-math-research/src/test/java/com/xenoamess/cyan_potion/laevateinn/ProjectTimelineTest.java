@@ -63,7 +63,7 @@ class ProjectTimelineTest {
         int previous = -1;
         for (String fragment : List.of(TITLE, QUESTION, "自拟题记录", AT.toString(), "先核对单点树。",
                 "正在查阅单点树的定义。", "再证明唯一性。", "预留请求", "核对路径的唯一性。",
-                "博士 · 第 1 步 · 第 1 组 · 第 1 轮 · 时间未记录", "~~~~~text\n" + answer + "\n~~~~~",
+                "莱雯婷 · 第 1 步 · 第 1 组 · 第 1 轮 · 时间未记录", "~~~~~text\n" + answer + "\n~~~~~",
                 "回复明确未完成", "还需说明空路径约定。")) {
             int index = text.indexOf(fragment);
             assertTrue(index > previous);
@@ -93,7 +93,7 @@ class ProjectTimelineTest {
         assertTrue(paused.contains("受理情况待核对"));
         assertTrue(paused.contains("Codex 本轮调用中断"));
         assertFalse(paused.contains("受理后中断"));
-        assertEquals(1, paused.lines().filter(line -> line.contains("博士 ·")).count());
+        assertEquals(1, paused.lines().filter(line -> line.contains("莱雯婷 ·")).count());
         assertEquals(unknown, book.run(id).orElseThrow());
     }
 
@@ -104,7 +104,7 @@ class ProjectTimelineTest {
         assertTrue(empty.contains(TITLE));
         assertTrue(empty.contains(QUESTION));
         assertFalse(empty.contains("本轮未决"));
-        assertFalse(empty.contains("博士 ·"));
+        assertFalse(empty.contains("莱雯婷 ·"));
         String untimed = render(book.saveRun(id, run.instruct("legacy", "早期插话。")));
         assertTrue(untimed.contains("早期插话。"));
         assertTrue(untimed.lines().anyMatch(line -> line.contains("你 ·") && line.contains("时间未记录")));
@@ -152,7 +152,7 @@ class ProjectTimelineTest {
         var run = book.saveRun(id, retry.finish(retry.pending().id(), reply(hidden, hidden)));
         String text = render(run);
         assertFalse(text.contains(hidden));
-        assertFalse(text.contains("博士 ·"));
+        assertFalse(text.contains("莱雯婷 ·"));
         assertTrue(text.contains("本机检查未通过"));
         assertTrue(text.contains("私人信息已隐藏"));
     }
@@ -167,7 +167,7 @@ class ProjectTimelineTest {
         String text = render(book.saveRun(id, run));
         assertTrue(text.contains("工作流留存文本（未判读）"));
         assertTrue(text.contains("旧档尚未判读的文本。"));
-        assertEquals(31, text.lines().filter(line -> line.contains("博士 ·")).count());
+        assertEquals(31, text.lines().filter(line -> line.contains("莱雯婷 ·")).count());
         assertTrue(text.contains("第 2 次证明。"));
         assertTrue(text.contains("第 32 次证明。"));
         assertEquals(text.indexOf("需要补证。"), text.lastIndexOf("需要补证。"));

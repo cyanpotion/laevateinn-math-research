@@ -49,7 +49,7 @@ final class StudioIdentityQrTest {
                 邮编=01234
                 国家或地区=Canada
                 昵称=🧮
-                博士专用称呼=小佐
+                莱雯婷专用称呼=小佐
                 英文称呼=Z.""";
         var values = new LinkedHashMap<String, String>();
         for (String line : expected.lines().toList().reversed()) {
@@ -60,6 +60,15 @@ final class StudioIdentityQrTest {
         values.put("path", "not-for-export");
         values.put("# 请保留卡片版本", "not-for-export");
         assertEquals(expected, scan(StudioIdentityQr.render(values)));
+    }
+
+    @Test void scanningAnEditedLegacyCardShowsOnlyTheNewLabel(@TempDir Path profile) throws Exception {
+        var book = new IdentityBook(profile);
+        book.save("别名=甲\nTitle=博士\n博士专用称呼=林博士");
+        var fields = new StudioIdentityFields(book);
+        assertEquals("别名=甲\nTitle=博士\n莱雯婷专用称呼=林博士", scan(StudioIdentityQr.render(fields.preview())));
+        fields.set("莱雯婷专用称呼", "博士专用称呼=原文");
+        assertEquals("别名=甲\nTitle=博士\n莱雯婷专用称呼=博士专用称呼=原文", scan(StudioIdentityQr.render(fields.preview())));
     }
 
     @Test void scannedPreviewPreservesTheTypedSpellingButOmitsInheritedAndEmptyValues(@TempDir Path profile)

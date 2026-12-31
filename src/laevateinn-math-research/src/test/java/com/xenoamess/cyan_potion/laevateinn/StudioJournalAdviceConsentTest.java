@@ -50,7 +50,7 @@ final class StudioJournalAdviceConsentTest {
             room.nativeEditor();
             room.approval.bind((title, initial, accept) -> {
                 assertTrue(title.contains("第 " + step + " 步"), title);
-                assertTrue(title.contains(action.equals("discuss") ? "问博士" : "论文讨论"), title);
+                assertTrue(title.contains(action.equals("discuss") ? "问莱雯婷" : "论文讨论"), title);
                 assertTrue(title.contains(route == Notebook.Harness.CODEX ? "Codex" : "Responses 直连"), title);
                 assertEquals(search, title.contains("必须联网检索"), title);
                 assertEquals(!search, title.contains("不联网检索"), title);

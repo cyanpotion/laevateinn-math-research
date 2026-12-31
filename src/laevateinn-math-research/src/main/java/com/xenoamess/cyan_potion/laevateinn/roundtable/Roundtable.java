@@ -26,7 +26,7 @@ public final class Roundtable {
         SKEPTIC(3, "怀疑者。寻找最小反例，核对边界、削弱条件及已查范围。"),
         REVIEWER(5, "审稿人。对照最强前作，说明差异、价值和易误读之处。"),
         FORMALIST(4, "形式化专家。对照定义、Lean 声明与实际回执，列出条件差异。"),
-        CHAIR(-1, "莱雯婷博士。区分有据主张、反例、缺证和需玩家取舍的问题。给出下一项区分性检查。");
+        CHAIR(-1, "莱雯婷。区分有据主张、反例、缺证和需玩家取舍的问题。给出下一项区分性检查。");
 
         private final int supplement;
         private final String task;

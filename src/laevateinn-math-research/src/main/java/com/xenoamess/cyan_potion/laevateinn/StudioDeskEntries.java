@@ -95,7 +95,7 @@ final class StudioDeskEntries {
                 continue;
             }
             if (!replies[i].isEmpty()) {
-                String label = event.action() == Action.QUARANTINE ? "博士 · 旧答复已隔离" : "博士";
+                String label = event.action() == Action.QUARANTINE ? "莱雯婷 · 旧答复已隔离" : "莱雯婷";
                 entries.add(new Entry("reply:" + i, event.step(), version, label + " · " + step, "", replies[i], false));
             }
             String round = event.attempt() == null ? step : step + " · 第 " + event.group()

@@ -1,6 +1,6 @@
 # 论文主笔的命令权限和工作目录
 
-2026 年 12 月 31 日 · [玩家上手](getting-started.md#把第一稿交给博士) · [接入清单](access-inventory.md) · [智能体执行方案](agent-runtime.md) · [Windows 工具验收](codex-isolation.md)
+2026 年 12 月 31 日 · [玩家上手](getting-started.md#把第一稿交给莱雯婷) · [接入清单](access-inventory.md) · [智能体执行方案](agent-runtime.md) · [Windows 工具验收](codex-isolation.md)
 
 **首版只用随包原版 Codex 0.180.0 发起模型请求，工作目录按论文保留。** 开始研究后，主笔可以读写稿件、执行命令、联网查资料、运行 Lean，读到错误后继续修订。游戏不申请管理员权限。请用普通用户启动游戏。
 

@@ -32,7 +32,7 @@ public final class OpeningStage implements Stage {
             "(?i)\\x60{3}|~{3}|(?m:^#{1,3}\\h+(?:references|bibliography)\\b)|[\\p{Cf}\\p{Cc}&&[^\\n\\t]]");
     private static final Pattern ENGLISH_WORD = Pattern.compile("[A-Za-z]{2,}");
     private static final String UNCONFIRMED = "本轮未确认完整初稿，保留原稿待继续。";
-    private static final String BODY = "本轮缺少可用的英文正文。请让博士在正文栏写出英文段落。";
+    private static final String BODY = "本轮缺少可用的英文正文。请让莱雯婷在正文栏写出英文段落。";
     private static final String TITLE = "英文题名未能核对。请用单行英文填写题名，去掉署名和联系方式。";
     private static final String PRIOR = "前作资料不全。请逐篇补齐书目、原文位置、适用条件和与本题的差异。";
     private static final String COVERAGE = "前作覆盖情况待核对。请先比较原文的假设和结论，再决定是否继续写稿。";

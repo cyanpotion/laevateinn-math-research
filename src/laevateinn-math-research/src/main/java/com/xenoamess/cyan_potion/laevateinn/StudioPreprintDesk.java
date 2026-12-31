@@ -44,7 +44,7 @@ final class StudioPreprintDesk {
     void press(String id) throws IOException {
         if (!active() || !s.preprintControls()) return;
         switch (id) {
-            case "preprint_ask" -> s.edit("和博士商量预印本  ·  不要在对话中填写令牌或本机路径", questionDraft, this::ask);
+            case "preprint_ask" -> s.edit("和莱雯婷商量预印本  ·  不要在对话中填写令牌或本机路径", questionDraft, this::ask);
             case "preprint_path" -> s.edit("预印本历史  ·  可复制本机目录",
                     thread.history().directory().toString(), ignored -> {});
             case "preprint_report" -> {
@@ -90,7 +90,7 @@ final class StudioPreprintDesk {
                         + "\n下列历史和资料将发给 Codex。此步不操作 Zenodo。", prompt.body(), approved -> {
                     if (!active() || !prompt.body().equals(approved)) return;
                     new StudioPublicationTurn(s, model, this::active, thread::note, this::ask)
-                            .start("博士正在核对预印本…", (send, progress) -> {
+                            .start("莱雯婷正在核对预印本…", (send, progress) -> {
                                 int before = thread.history().size();
                                 try {
                                     thread.answer(prompt, approved, send, progress);
@@ -98,7 +98,7 @@ final class StudioPreprintDesk {
                                     if (thread.history().size() > before) questionDraft = "";
                                 }
                                 return thread.draft() == null ? "本轮已保存，可以接着问。"
-                                        : "点「核对博士建议」可查看并编辑拟公开信息。尚未保存草稿。";
+                                        : "点「核对莱雯婷的建议」可查看并编辑拟公开信息。尚未保存草稿。";
                             });
                 });
             };
@@ -150,14 +150,14 @@ final class StudioPreprintDesk {
         if (showReport) report(c);
         else timeline.paint(c, s, log, s.publicationPartial(), true);
         c.publicationButton(s, "preprint_report", showReport ? "返回对话" : "查看预检", 510, 657, 166, 47, false);
-        c.publicationButton(s, "preprint_ask", s.publicationTurn != null ? "正在回复…" : log.size() == 0 ? "和博士商量" : "继续对话", 691, 657, 261, 47, true);
+        c.publicationButton(s, "preprint_ask", s.publicationTurn != null ? "正在回复…" : log.size() == 0 ? "和莱雯婷商量" : "继续对话", 691, 657, 261, 47, true);
 
         int x = 1014, w = 338;
         c.g.setColor(new Color(0xd8c39a));
         c.g.drawLine(982, 194, 982, 704);
         c.title("Zenodo", x, 221, 28, INK);
-        c.lines("和博士拟定题名、摘要和关键词。\n站点与署名由你核对。", x, 257, w, 19, 3, MUTED);
-        if (thread.draft() != null) c.publicationButton(s, "preprint_draft", "核对博士建议", x, 326, w, 47, true);
+        c.lines("和莱雯婷拟定题名、摘要和关键词。\n站点与署名由你核对。", x, 257, w, 19, 3, MUTED);
+        if (thread.draft() != null) c.publicationButton(s, "preprint_draft", "核对莱雯婷的建议", x, 326, w, 47, true);
         else c.disabledButton("暂无草稿建议", x, 326, w, 47);
         c.publicationButton(s, "preprint_edit", "填写信息", x, 385, w, 47, false);
         c.publicationButton(s, "zenodo_credentials", "配置令牌", x, 444, w, 47, false);

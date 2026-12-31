@@ -71,7 +71,7 @@ final class StudioChatPage {
         c.title("莱雯婷", 123, 77, 29, LIGHT);
         g.setColor(GOLD);
         g.setFont(new Font("Serif", Font.ITALIC, 17));
-        g.drawString("Dr. Lævateinn", 124, 102);
+        g.drawString("Lævateinn", 124, 102);
         var attachments = chat.attachments();
         if (attachments.open()) {
             g.drawLine(258, 53, 258, 102);

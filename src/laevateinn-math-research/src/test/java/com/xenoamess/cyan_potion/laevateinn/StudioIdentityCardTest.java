@@ -39,7 +39,7 @@ final class StudioIdentityCardTest {
                 return super.get(key);
             }
         };
-        for (var key : Set.of("别名", "昵称", "博士专用称呼", "英文称呼", "名", "姓", "Title", "地址", "机构地址",
+        for (var key : Set.of("别名", "昵称", "博士专用称呼", "莱雯婷专用称呼", "英文称呼", "名", "姓", "Title", "地址", "机构地址",
                 "实验室", "其他机构", "城市", "州省", "国家或地区", "邮编", "署名顺序", "独立研究者", "通信作者")) {
             privateCard.put(key, "私人信息");
         }
@@ -55,7 +55,7 @@ final class StudioIdentityCardTest {
         var reference = pixels(AUTHOR, true);
         var values = new HashMap<>(AUTHOR);
         values.put("ORCID", "https://orcid.org/" + AUTHOR.get("ORCID"));
-        values.put("博士专用称呼", "只有博士可以使用的称呼");
+        values.put("莱雯婷专用称呼", "私有称呼");
         values.put("别名", "本人私有别名");
         values.put("地址", "私人通信地址");
         assertTrue(Arrays.equals(reference, pixels(values, true)));
@@ -86,6 +86,8 @@ final class StudioIdentityCardTest {
             fields.put(key, AUTHOR.getOrDefault(key, "测试值" + fields.size()));
         }
         fields.put("ORCID", "https://orcid.org/" + AUTHOR.get("ORCID"));
+        assertTrue(fields.containsKey("莱雯婷专用称呼"));
+        assertFalse(fields.containsKey("博士专用称呼"));
         var preview = StudioIdentityCard.render(fields, false, true);
         var bytes = new ByteArrayOutputStream();
         assertTrue(ImageIO.write(preview, "PNG", bytes));

@@ -40,7 +40,7 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 /** Only an author-checked receipt establishes submission. An assistant reply or a click cannot. */
 final class StudioSubmissionThread {
     static final String INSTRUCTIONS = """
-            你是莱雯婷博士，正在用中文协助作者向期刊投稿。接续同一篇论文的投稿历史，按版本区分新旧材料。
+            你是莱雯婷，正在用中文协助作者向期刊投稿。接续同一篇论文的投稿历史，按版本区分新旧材料。
             先确认目标期刊、栏目和稿型。预选仅供参考，与登记或作者要求不一致时先问清楚。
             上传或递交前，按目标刊该栏目现行投稿须知原文核对篇幅，区分建议和硬性上限，查清模板、参考文献和附录的计页规则。
             区分归档研究稿和作者选定的投稿副本。逐项核对双盲、署名、是否保留摘要及拟交稿实际版式，尤其是补引或换模板后。

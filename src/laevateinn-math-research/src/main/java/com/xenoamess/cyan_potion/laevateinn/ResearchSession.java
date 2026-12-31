@@ -950,7 +950,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     : papers.isEmpty() ? "先导入一份 PDF，或从思维池选择题目开始研究。"
                     : "点书后在工具页选「导出论文工程」。只存一版，选「工具 → 导出原稿快照」。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
-            case DESK -> "每篇论文单独保存。博士的建议需要复核。";
+            case DESK -> "每篇论文单独保存。莱雯婷的建议需要复核。";
             case RULE_LIBRARY -> "内置规范可以直接使用。私人规范只会把你核准的段落用于研究请求。";
             case LITERATURE_WATCH -> "你可以随时暂停跟踪，之前的记录仍保存在本机。";
             case NETWORK -> "选择连接方式后立即保存。连接测试不会启动登录。";
@@ -1983,7 +1983,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "manuscript" -> {
                 navigate(Screen.DESK);
                 manuscriptTools = true;
-                message = "手动编辑只影响本篇。返回研究对话可继续和博士讨论。";
+                message = "手动编辑只影响本篇。返回研究对话可继续和莱雯婷讨论。";
             }
             case "research_record" -> navigate(Screen.RESEARCH);
             case "assistants" -> { helperPage = 0; navigate(Screen.ASSISTANTS); }
@@ -3456,7 +3456,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         String paperId = paper.id();
         handoff.startingDiscussion(this);
         supplements.setLength(0);
-        async("正在使用 ChatGPT 方案 · " + mode.label() + (embedded ? " 讨论" : " 问博士"), () -> {
+        async("正在使用 ChatGPT 方案 · " + mode.label() + (embedded ? " 讨论" : " 问莱雯婷"), () -> {
             var approvedRules = sourceNotebook.rules().requiringDigest(digest);
             int token = task;
             var delta = new com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity() {

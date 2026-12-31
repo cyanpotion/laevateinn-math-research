@@ -63,7 +63,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
     void press(String id) throws IOException {
         if (!active() || !s.progress.isEmpty()) return;
         switch (id) {
-            case "submit_ask" -> s.edit("和博士商量投稿  ·  请勿填写登录凭据", questionDraft, this::ask);
+            case "submit_ask" -> s.edit("和莱雯婷商量投稿  ·  请勿填写登录凭据", questionDraft, this::ask);
             case "submit_browser" -> {
                 if (linked()) disconnect();
                 else s.edit("在独立浏览器中打开期刊官方投稿网址  ·  请在浏览器登录", "", this::connect);
@@ -203,7 +203,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
                     if (!active() || !prompt.body().equals(approved)) return;
                     new StudioPublicationTurn(s, model, this::active,
                             (kind, text) -> thread.supplement(prompt, kind, text), this::ask)
-                            .start("博士正在核对本次投稿…", (send, progress) -> {
+                            .start("莱雯婷正在核对本次投稿…", (send, progress) -> {
                                 // PLAYER is the first write, even when saving PAGE or calling Codex fails.
                                 int before = thread.history().size();
                                 try {
@@ -305,7 +305,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
             c.text("这篇论文的对话和网页操作会留在本机，重开后可以接着聊。", 134, 547, 19, BRASS);
         }
         c.publicationButton(s, "submit_reload", "同步记录", 510, 657, 166, 47, false);
-        c.publicationButton(s, "submit_ask", s.publicationTurn != null ? "正在回复…" : log.size() == 0 ? "和博士商量投稿" : "继续对话", 691, 657, 261, 47, true);
+        c.publicationButton(s, "submit_ask", s.publicationTurn != null ? "正在回复…" : log.size() == 0 ? "和莱雯婷商量投稿" : "继续对话", 691, 657, 261, 47, true);
 
         c.g.setColor(new Color(0xd8c39a));
         c.g.drawLine(982, 194, 982, 704);
@@ -316,7 +316,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
         c.title(pending ? "请核对上次操作" : plan == null ? "下一步" : "待你确认", x, 388, 25, INK);
         String hint = pending ? "请先查看期刊网站。若已收稿，登记稿号和回执。未递交时记录核对结果后再继续。"
                 : plan != null && linked() ? plan.summary() : linked()
-                ? "登录后打开投稿表单，点「继续对话」告诉博士接下来做什么。"
+                ? "登录后打开投稿表单，点「继续对话」告诉莱雯婷接下来做什么。"
                 : "从官网复制投稿入口。离开本页会关闭独立浏览器，请先在网站保存草稿。";
         c.lines(hint, x, 427, w, 18, 5, pending ? BRASS : MUTED);
         if (waiting) c.disabledButton("处理中…", x, 555, w, 47);

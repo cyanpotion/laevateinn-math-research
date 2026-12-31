@@ -24,7 +24,7 @@ final class StudioWatchPage {
 
     static String intro(ResearchSession s) {
         if (!s.progress.isEmpty()) {
-            String when = s.chat.busy() ? "正在与博士对话。对话结束后" : "正在处理其他任务。任务结束后";
+            String when = s.chat.busy() ? "正在与莱雯婷对话。对话结束后" : "正在处理其他任务。任务结束后";
             return when + "可设置范围、检查新动向和查看记录。";
         }
         return s.watchFromPaper() ? "从本篇开始，可在设置中选定跟踪范围。" : "只查询你选定的公开资料。默认关闭。";

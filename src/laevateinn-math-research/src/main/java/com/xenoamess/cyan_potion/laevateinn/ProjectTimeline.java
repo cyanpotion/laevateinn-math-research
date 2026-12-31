@@ -46,7 +46,7 @@ final class ProjectTimeline {
         if (run.pending() != null) {
             out.append("**本轮未决** · ").append(StudioResources.reservation(run, false)).append("\n\n");
         }
-        out.append("以下按研究桌顺序列出已保存的记录。博士回复保留记录中的完整可见文字，部分轮次只保存了摘要。")
+        out.append("以下按研究桌顺序列出已保存的记录。莱雯婷的回复保留记录中的完整可见文字，部分轮次只保存了摘要。")
                 .append("插话和进度的时间以 UTC 表示。\n\n");
 
         int number = 0;

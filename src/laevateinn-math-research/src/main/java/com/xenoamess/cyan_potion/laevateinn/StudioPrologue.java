@@ -224,7 +224,7 @@ public final class StudioPrologue {
         } else {
             // Both exits sit below the pool controls. A second click must not open the player's
             // existing topic card, and the old next-caption target must not choose a branch.
-            if (!explaining) c.button("prologue_explain", "听博士讲完", 699, 724, 222, 50, false, false);
+            if (!explaining) c.button("prologue_explain", "听莱雯婷讲完", 699, 724, 222, 50, false, false);
             c.button("prologue_pool", explaining ? "去选题" : "我先去选题", 941, 724, 210, 50, true, false);
             c.text("Esc 返回研究室", 1216, 872, 18, PAPER);
         }

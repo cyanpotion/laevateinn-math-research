@@ -164,7 +164,7 @@ final class StudioStoryTest {
         var card = book.topics().cards().getFirst();
         assertTrue(card.manual());
         assertFalse(card.started());
-        assertEquals("博士笔记", card.source());
+        assertEquals("莱雯婷的笔记", card.source());
         assertEquals(StoryBook.question(), card.question());
         assertTrue(book.store().list().isEmpty());
         assertThrows(IllegalStateException.class, () -> story.addQuestion(book));

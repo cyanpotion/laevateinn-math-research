@@ -414,7 +414,7 @@ final class StudioReview {
         if (!rateLimit.isEmpty()) return List.of(rateLimit, CHECK_ACCOUNT, ACCOUNT_BINDING);
         String citation = citationNotice(run);
         if (!citation.isEmpty()) {
-            return List.of(citation + "。继续研究时，博士会重新核对逐字引文和精确页码。"
+            return List.of(citation + "。继续研究时，莱雯婷会重新核对逐字引文和精确页码。"
                     + "来源 PDF 从第 1 页起算，逐字引文须在同一页连续出现。匹配多处时补入相邻原文，跨页时分段并分别标明页码。");
         }
         boolean betweenBatches = run.step() == 4 && run.phase() == ResearchRun.Status.READY;
@@ -506,7 +506,7 @@ final class StudioReview {
 
     private static String journalRecovery(ResearchRun.Event event, String reason) {
         if (event.action() == ResearchRun.Action.BLOCK && event.report().meaning() == StepReport.Meaning.BLOCKED
-                && reason.equals("博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。")) {
+                && JournalStage.isReportedBlock(reason)) {
             return "选刊受阻，本轮未登记首投。请逐刊查阅现行作者指南和收费页，确认本稿必付费用上限。"
                     + "对照 AI 政策核实研究和写作中的实际用途，并查明分区体系、年份和原始出处。"
                     + "若原站无法访问，可另查资料公开的其他期刊。不得编造依据，关键证据未核实前不能通过选刊。";
@@ -583,7 +583,7 @@ final class StudioReview {
                 }
                 case "缺少本版正式编译记录，请先核对并重编。",
                         "本版正式稿 PDF 或构建记录无法核实，请核对存档后使用「正式排版」或「编辑正式稿」重新编译。" -> {
-                    return "正式稿 PDF 或构建记录待核实。请核对存档，在研究对话中请博士重新编译。";
+                    return "正式稿 PDF 或构建记录待核实。请核对存档，在研究对话中请莱雯婷重新编译。";
                 }
             }
         }
@@ -658,7 +658,7 @@ final class StudioReview {
                     "本版缺少有效的本机形式化补验。请先核对「形式化准备」和「数学结论 → 整理结论」。",
                     "本版需补验受影响的 Lean 和本机 Comparator 证明。" ->
                     "本版仍缺证明核验。先到「研究记录 → 形式化准备」检查工具链和材料。"
-                            + "材料和工具齐备后，博士会继续补验。" + MANUAL_PROOF;
+                            + "材料和工具齐备后，莱雯婷会继续补验。" + MANUAL_PROOF;
             default -> "";
         };
     }

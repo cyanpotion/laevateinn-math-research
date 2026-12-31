@@ -9,10 +9,13 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 final class IdentityForm {
+    // Keep the stored field and the bytes used by pre-existing editor revisions stable.
+    private static final String PRIVATE_KEY = "博士专用称呼";
+    private static final String PRIVATE_LABEL = "莱雯婷专用称呼";
     private static final List<String> FIELDS = List.of(
             "别名", "英文署名", "机构", "邮箱", "ORCID", "Title", "地址", "名", "姓", "原文姓名", "署名顺序",
             "院系", "实验室", "其他机构", "机构地址", "职务", "独立研究者", "通信作者",
-            "城市", "州省", "邮编", "国家或地区", "昵称", "博士专用称呼", "英文称呼");
+            "城市", "州省", "邮编", "国家或地区", "昵称", PRIVATE_KEY, "英文称呼");
     private static final List<String> DISCLOSABLE = List.of(
             "机构", "院系", "实验室", "其他机构", "机构地址", "独立研究者", "通信作者", "ORCID",
             "邮箱", "地址", "城市", "州省", "邮编", "国家或地区");
@@ -29,10 +32,19 @@ final class IdentityForm {
     private IdentityForm() {}
 
     static String template(Map<String, String> values) {
+        return template(values, PRIVATE_LABEL);
+    }
+
+    static String revisionTemplate(Map<String, String> values) {
+        return template(values, PRIVATE_KEY);
+    }
+
+    private static String template(Map<String, String> values, String privateLabel) {
         var form = new StringBuilder("# 仅保存在本机。别名留空用默认卡，新别名另存一张。\n"
                 + "# ORCID 自行填写，只核对格式。独立研究者和通信作者可填是、否或留空。\n");
         for (String key : FIELDS) {
-            form.append(key).append('=').append(values.getOrDefault(key, "")).append('\n');
+            form.append(key.equals(PRIVATE_KEY) ? privateLabel : key)
+                    .append('=').append(values.getOrDefault(key, "")).append('\n');
         }
         return form.toString();
     }
@@ -86,7 +98,7 @@ final class IdentityForm {
         boolean moved = !source.get("机构").isEmpty() && !source.get("机构").equals(edited.get("机构"));
         if (!clearedName && !moved) return;
         for (var field : FIELDS) {
-            boolean clear = clearedName ? !List.of("别名", "昵称", "博士专用称呼", "英文称呼").contains(field)
+            boolean clear = clearedName ? !List.of("别名", "昵称", PRIVATE_KEY, "英文称呼").contains(field)
                     : List.of("院系", "实验室", "职务", "机构地址").contains(field);
             if (clear && source.get(field).equals(edited.get(field))) edited.put(field, "");
         }
@@ -178,10 +190,14 @@ final class IdentityForm {
                 continue;
             }
             int split = line.indexOf('=');
-            if (split <= 0 || line.length() > 4096 || line.codePoints().anyMatch(IdentityForm::unsafeCharacter)) {
+            // Count the stable key length so a previously valid full-length value remains editable.
+            String key = split > 0 ? line.substring(0, split).strip() : "";
+            boolean renamed = authors == null && key.equals(PRIVATE_LABEL);
+            int extra = renamed ? PRIVATE_LABEL.length() - PRIVATE_KEY.length() : 0;
+            if (split <= 0 || line.length() > 4096 + extra || line.codePoints().anyMatch(IdentityForm::unsafeCharacter)) {
                 throw new IOException("每行请填写字段名、等号和纯文本内容");
             }
-            String key = line.substring(0, split).strip();
+            if (renamed) key = PRIVATE_KEY;
             String value = line.substring(split + 1).strip();
             if (authors != null && key.equals("作者")) {
                 if (!blank(value)) authors.add(value);

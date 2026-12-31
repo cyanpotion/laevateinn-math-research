@@ -49,13 +49,13 @@ final class StudioDesk {
             return codex ? "论文讨论 · Codex 只读讨论 · 不联网检索，可插话，保留本机会话"
                     : "论文讨论 · Responses 直连 · 只读，不联网检索，不可插话，保留本机请求登记";
         }
-        return "问博士 · " + (codex ? "Codex 临时会话" : "Responses 直连")
+        return "问莱雯婷 · " + (codex ? "Codex 临时会话" : "Responses 直连")
                 + (ResearchPrompt.requiresAdviceSearch(step) ? " · 本轮必须联网检索" : " · 本轮不联网检索") + "，不可插话";
     }
 
     private static void manualButtons(StudioCanvas c, StudioExecution.Mode mode, int discussionX) {
         String suffix = mode == null ? "" : "·" + mode.label();
-        c.button("discuss", "问博士" + suffix, 1240, 578, 118, 52, false, true);
+        c.button("discuss", "问莱雯婷" + suffix, 1240, 578, 118, 52, false, true);
         c.button("codex", "论文讨论" + suffix, discussionX, 643, 179, 45, false, true);
     }
 
@@ -519,8 +519,8 @@ final class StudioDesk {
         c.text(s.pages > 1 ? "按左右方向键翻页，点左侧书页放大阅读。" : "点左侧书页放大阅读。", 764, 438, 19, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(764, 477, 1358, 477);
-        c.title("和博士聊聊", 764, 526, 26, INK);
-        c.text("带入当前页，可继续追问。确认发送后，博士可查阅整份 PDF。", 764, 566, 18, MUTED);
+        c.title("和莱雯婷聊聊", 764, 526, 26, INK);
+        c.text("带入当前页，可继续追问。确认发送后，莱雯婷可查阅整份 PDF。", 764, 566, 18, MUTED);
         if (s.progress.isEmpty()) {
             int width = s.legacyText ? 188 : 289;
             c.button("chat", StudioCanvas.chatLabel(s), 764, 597, width, 52, true, true);

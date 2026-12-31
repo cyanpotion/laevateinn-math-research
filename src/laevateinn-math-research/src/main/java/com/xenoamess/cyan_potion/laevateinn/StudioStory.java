@@ -182,7 +182,7 @@ final class StudioStory {
     void addQuestion(Notebook notebook) throws IOException {
         if (view != View.QUESTION || !showSlips()) throw new IllegalStateException();
         try {
-            notebook.topics().add("树上两条最长路径的重合概率", StoryBook.question(), "博士笔记");
+            notebook.topics().add("树上两条最长路径的重合概率", StoryBook.question(), "莱雯婷的笔记");
         } catch (IllegalStateException duplicate) {
             error = "未添加。请先核对思维池和垃圾桶中是否已有此题。";
             throw duplicate;
@@ -372,7 +372,7 @@ final class StudioStory {
 
     private static void question(StudioCanvas c) {
         paper(c);
-        c.title("博士笔记里的题", 110, 140, 36, INK);
+        c.title("莱雯婷的笔记里的题", 110, 140, 36, INK);
         c.text("研究提案  ·  尚未查新", 112, 190, 21, HONEY);
         c.lines(StoryBook.question(), 112, 251, 548, 23, 9, INK);
         c.g.setColor(new Color(0xcfbc94));

@@ -171,9 +171,9 @@ class AdvisorTest {
             assertFalse(service.search);
             assertTrue(service.instructions.contains("LESSONS_ONLY"));
             var preview = new StringBuilder();
-            assertEquals("提议", advisor.chat("博士好", preview::append));
+            assertEquals("提议", advisor.chat("莱雯婷好", preview::append));
             assertEquals("预览", preview.toString());
-            assertEquals("博士好", service.input);
+            assertEquals("莱雯婷好", service.input);
             assertFalse(service.search);
             assertTrue(service.instructions.contains("莱雯婷"));
             for (String privateText : List.of("PUBLIC_RULE", "MY_RECORD", "TOPIC_DATA", "APPROVED_DRAFT")) {

@@ -16,9 +16,9 @@ final class StudioExecutionPage {
     private static final String INSTALL = "未安装 Codex。请核对发行包是否完整，再点「检查 Codex」。";
     private record Row(Feature feature, String title, String hint) { }
     private static final List<Row> ROWS = List.of(
-            new Row(Feature.CHAT, "和博士聊聊", "研究室里的日常对话"),
+            new Row(Feature.CHAT, "和莱雯婷聊聊", "研究室里的日常对话"),
             new Row(Feature.DRAW, "选题抽卡", "在思维池生成研究选题"),
-            new Row(Feature.RESEARCH, "新论文", "问博士、论文讨论和自动研究"),
+            new Row(Feature.RESEARCH, "新论文", "问莱雯婷、论文讨论和自动研究"),
             new Row(Feature.TEST, "测试方案连接", "检查当前账号的模型连接"));
 
     private StudioExecutionPage() { }

@@ -1,12 +1,20 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.google.zxing.BarcodeFormat;
+import com.google.zxing.BinaryBitmap;
 import com.google.zxing.EncodeHintType;
+import com.google.zxing.RGBLuminanceSource;
+import com.google.zxing.ReaderException;
 import com.google.zxing.WriterException;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.qrcode.QRCodeReader;
 import com.google.zxing.qrcode.QRCodeWriter;
+import com.google.zxing.qrcode.encoder.QRCode;
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
@@ -26,15 +34,31 @@ final class StudioIdentityQr {
             String value = fields.get(key);
             if (value != null && !value.isBlank()) text.add(key + "=" + value);
         }
+        String payload = text.toString();
+        var hints = new EnumMap<EncodeHintType, Object>(EncodeHintType.class);
+        hints.put(EncodeHintType.CHARACTER_SET, "UTF-8");
+        hints.put(EncodeHintType.MARGIN, 4);
+        var writer = new QRCodeWriter();
+        var image = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
+        int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
         try {
-            // QRCodeWriter centers whole modules and keeps a four-module quiet zone on every side.
-            var matrix = new QRCodeWriter().encode(text.toString(), BarcodeFormat.QR_CODE, SIZE, SIZE,
-                    Map.of(EncodeHintType.CHARACTER_SET, "UTF-8", EncodeHintType.MARGIN, 4));
-            var image = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
-            for (int y = 0; y < SIZE; y++) {
-                for (int x = 0; x < SIZE; x++) image.setRGB(x, y, matrix.get(x, y) ? 0 : 0xffffff);
+            // Some payloads mimic a finder pattern under the encoder's preferred mask.
+            // Try that mask first, then change only the mask until a normal scan reads every field.
+            for (int mask = -1; mask < QRCode.NUM_MASK_PATTERNS; mask++) {
+                if (mask >= 0) hints.put(EncodeHintType.QR_MASK_PATTERN, mask);
+                var matrix = writer.encode(payload, BarcodeFormat.QR_CODE, SIZE, SIZE, hints);
+                for (int y = 0; y < SIZE; y++) {
+                    for (int x = 0; x < SIZE; x++) pixels[y * SIZE + x] = matrix.get(x, y) ? 0 : 0xffffff;
+                }
+                var source = new RGBLuminanceSource(SIZE, SIZE, pixels);
+                var bitmap = new BinaryBitmap(new HybridBinarizer(source));
+                try {
+                    if (payload.equals(new QRCodeReader().decode(bitmap).getText())) return image;
+                } catch (ReaderException unreadable) {
+                    // No private text or decoder diagnostics leave this local check.
+                }
             }
-            return image;
+            throw new IllegalArgumentException("无法完整读回身份卡二维码，请调整资料后重试。");
         } catch (WriterException tooLarge) {
             throw new IllegalArgumentException("身份卡内容超出二维码容量，请精简后重试。");
         }

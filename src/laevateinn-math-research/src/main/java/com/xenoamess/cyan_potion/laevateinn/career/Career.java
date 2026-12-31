@@ -60,7 +60,7 @@ public final class Career {
         PEER_REVIEW("同行评阅", "通过第 5 步独立审稿"),
         CITATIONS("引文有据", "通过第 6 步引用核验"),
 
-        STEERING("我有个想法", "让博士在研究中接收插话"),
+        STEERING("我有个想法", "让莱雯婷在研究中接收插话"),
         LESSON("留给下一篇", "通过第 7 步经验归档"),
         FIRST_PAPER("第一册", "首次上架一篇自己的论文"),
         NO_SKIPS("一步不落", "同篇七步全通过并上架"),

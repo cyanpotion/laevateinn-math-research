@@ -79,7 +79,7 @@ final class StudioManualRouteTest {
             assertTrue(title.contains("Responses 直连") && title.contains("不可插话"), title);
             assertFalse(title.contains("Codex") || title.contains("保留本机会话"), title);
         }
-        assertTrue(advice.contains("问博士") && advice.contains(step == 1 ? "必须联网检索" : "不联网检索"));
+        assertTrue(advice.contains("问莱雯婷") && advice.contains(step == 1 ? "必须联网检索" : "不联网检索"));
         assertTrue(discussion.contains("论文讨论") && discussion.contains("不联网检索")
                 && discussion.contains("保留本机请求登记"));
         assertFalse(room.researchInProgress());
@@ -105,7 +105,7 @@ final class StudioManualRouteTest {
         var ledger = new DiscussionLedger(home.resolve("profile"));
         String paper = room.paper.id();
         var receipt = ledger.begin(owner, paper);
-        assertTrue(preview("discuss").contains("问博士"));
+        assertTrue(preview("discuss").contains("问莱雯婷"));
         assertTrue(preview("codex").contains("上轮可能已送达"));
         assertEquals(receipt, ledger.pending(owner, paper).orElseThrow());
     }

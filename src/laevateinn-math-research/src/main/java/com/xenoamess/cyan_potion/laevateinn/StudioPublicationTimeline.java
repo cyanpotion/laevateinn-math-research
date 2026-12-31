@@ -46,12 +46,12 @@ final class StudioPublicationTimeline {
                 case "STEERING" -> "你（插话）";
                 case "STEERED" -> "插话已送达";
                 case "STEER_FAILED" -> "插话未确认送达";
-                case "CODEX" -> "博士";
+                case "CODEX" -> "莱雯婷";
                 case "INTERRUPTED" -> "回复中断";
                 case "PAGE" -> "网页";
                 case "RECEIPT" -> "已核对回执";
                 case "RECORDED" -> "本机登记";
-                case "PROPOSED" -> "博士建议";
+                case "PROPOSED" -> "莱雯婷的建议";
                 case "CHECKED" -> "作者核对";
                 case "MANUAL" -> "手动进展";
                 case "COPY_SELECTED" -> "选用投稿副本";
@@ -133,7 +133,7 @@ final class StudioPublicationTimeline {
         };
         String reply = pending ? streamingReply(partial) : "";
         tail = reply.isEmpty() ? "" : (lastPage.isEmpty() ? "" : lastPage + "\n\n")
-                + "博士    ·    第 " + edition + " 版    ·    正在回复\n" + reply;
+                + "莱雯婷    ·    第 " + edition + " 版    ·    正在回复\n" + reply;
         live = tail.isEmpty() ? null : new StudioOpeningPages(tail, WIDTH, metrics);
     }
 

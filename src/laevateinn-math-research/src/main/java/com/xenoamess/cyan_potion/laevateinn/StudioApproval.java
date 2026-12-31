@@ -10,7 +10,7 @@ final class StudioApproval implements ResearchSession.Prompt {
         String transfer = firstStep == 4
                 ? "换号时，即使不附带原账号的证明草稿，新账号仍可查看工作目录中的已有文件。\n" : "";
         String rounds = unlimited ? """
-                每步轮次不限。博士会带上进度继续修订和核验，直至通过。每次请求都可能消耗订阅用量。
+                每步轮次不限。莱雯婷会带上进度继续修订和核验，直至通过。每次请求都可能消耗订阅用量。
                 第 5、6 步修稿后，必要时自动回第 4 步补验，通过后返回原步骤。
                 """ : firstStep == 7 ? "第 7 步达到本组轮次上限会停下。\n" : """
                 本次委托中，第 4、6 步未通过且可修复时，本组轮次用尽后自动续组，直至通过。

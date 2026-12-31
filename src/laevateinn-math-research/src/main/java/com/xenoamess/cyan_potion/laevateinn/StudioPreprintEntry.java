@@ -65,7 +65,7 @@ final class StudioPreprintEntry {
     static void proposal(ResearchSession s, String template) {
         var entry = new StudioPreprintEntry(s);
         if (entry.visible() && entry.latest())
-            s.edit("核对博士建议  ·  可继续修改。只保存本机草稿，不上传。请勿填写令牌。", template, entry::save);
+            s.edit("核对莱雯婷的建议  ·  可继续修改。只保存本机草稿，不上传。请勿填写令牌。", template, entry::save);
     }
 
     static void credentials(ResearchSession s) {

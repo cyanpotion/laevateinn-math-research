@@ -66,7 +66,7 @@ record StudioCareerReview(int index, FailureReviews.Pending selected, List<Strin
     }
 
     private void paintExample(StudioCanvas c, FailureReviews.Refutation example) {
-        c.lines("博士　这条反例推翻的是原目标吗？如果还能从别处继续，就先留着这页。", 87, 211, 737, 20, 2, INK);
+        c.lines("莱雯婷　这条反例推翻的是原目标吗？如果还能从别处继续，就先留着这页。", 87, 211, 737, 20, 2, INK);
         c.text("第 " + example.edition() + " 版    ·    猜想 " + example.pageId().toString().substring(0, 8)
                 + "    ·    证据 " + example.evidenceId().toString().substring(0, 8), 87, 261, 18, GOLD);
         for (int i = 0; i < FIELDS.size(); i++) {
@@ -78,7 +78,7 @@ record StudioCareerReview(int index, FailureReviews.Pending selected, List<Strin
     }
 
     private void paintOverlap(StudioCanvas c) {
-        c.lines("博士　我们把前作的条件和结论并排看一遍。下次换题前，先找出哪一条假设真的变了。",
+        c.lines("莱雯婷　我们把前作的条件和结论并排看一遍。下次换题前，先找出哪一条假设真的变了。",
                 87, 211, 737, 21, 2, INK);
         c.lines(lines.get(0), 87, 282, 737, 20, 1, GOLD);
         c.lines(lines.get(3), 87, 313, 737, 19, 1, MUTED);

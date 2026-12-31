@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class StudioJournalGuidanceTest {
     private static final String PRIVATE = "private manuscript https://synthetic.invalid/secret";
+    private static final String LEGACY_BLOCK = "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
 
     private static String reportedBlock() throws IOException {
         // A blocked survey must stop before accessing the notebook or reserving a journal.
@@ -42,6 +43,7 @@ class StudioJournalGuidanceTest {
 
     @Test void bothViewsExplainTheBlockedSurveyWithoutChangingTheDecision() throws IOException {
         String reason = reportedBlock();
+        assertEquals("莱雯婷报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。", reason.lines().findFirst().orElseThrow());
         for (int limit : List.of(1, 2)) {
             var run = finish(2, limit, StepReport.Meaning.BLOCKED, reason, 1);
             String form = StudioReview.template(run);
@@ -57,6 +59,28 @@ class StudioJournalGuidanceTest {
             assertEquals(limit == 1 ? run.extend() : run.recover(), next);
             assertEquals(run.gaps(), next.gaps());
             assertTrue(StudioReview.guidance(next).isEmpty());
+        }
+    }
+
+    @Test void legacyBlocksKeepTheirOriginalTextAndOnlyExactLocalReasonsQualify() throws IOException {
+        String current = reportedBlock();
+        String previous = LEGACY_BLOCK + current.substring(current.indexOf('\n'));
+        var old = finish(2, 1, StepReport.Meaning.BLOCKED, previous, 1);
+        var expected = StudioReview.guidance(finish(2, 1, StepReport.Meaning.BLOCKED, current, 1));
+        assertFalse(expected.isEmpty());
+        assertEquals(expected, StudioReview.guidance(old));
+        for (String view : List.of(StudioReview.template(old), StudioTimeline.report(old))) {
+            assertTrue(view.contains(expected.getFirst()), view);
+        }
+        var event = old.history().getLast();
+        assertEquals(List.of(previous), event.report().localGaps());
+        assertEquals(LEGACY_BLOCK, JournalDraft.reason(event, previous));
+        for (var invalid : List.of(finish(2, 1, StepReport.Meaning.BLOCKED, previous, 0),
+                finish(2, 1, StepReport.Meaning.BLOCKED, LEGACY_BLOCK + PRIVATE, 1),
+                finish(2, 1, StepReport.Meaning.BLOCKED, "莱雯婷" + LEGACY_BLOCK, 1),
+                finish(2, 1, StepReport.Meaning.INCOMPLETE, LEGACY_BLOCK, 1),
+                finish(3, 1, StepReport.Meaning.BLOCKED, LEGACY_BLOCK, 1))) {
+            assertTrue(StudioReview.guidance(invalid).isEmpty());
         }
     }
 
@@ -86,8 +110,7 @@ class StudioJournalGuidanceTest {
         var report = new StepReport(revision, PRIVATE, answer.meaning(), PRIVATE, evidence.gaps(), evidence.receipts(), 1);
         var saved = book.saveRun(id, pending.finish(pending.pending().id(), report));
         assertEquals(pending.history().size(), JournalDraft.latestIndex(saved));
-        String original = "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
-        var expected = StudioReview.guidance(finish(2, 1, answer.meaning(), original, 1));
+        var expected = StudioReview.guidance(finish(2, 1, answer.meaning(), LEGACY_BLOCK, 1));
         assertFalse(expected.isEmpty());
         assertEquals(expected, StudioReview.guidance(saved));
         assertTrue(StudioReview.guidance(finish(2, 1, answer.meaning(), reportedBlock(), 1)).getFirst()

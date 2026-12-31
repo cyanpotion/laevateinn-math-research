@@ -6,7 +6,7 @@
 
 ## 当前调用链
 
-开题时，[Notebook](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java) 将 Codex 写入单篇或队列新稿。首次打开尚未记录通道的旧研究稿时补记 Codex，多个窗口以最先写入的记录为准。已绑定直连的旧稿显示「旧版研究通道」。保留原稿和绑定供本机查阅，不为该篇启动问博士、论文讨论、中文伴读或自动研究。换号也不会改绑。
+开题时，[Notebook](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java) 将 Codex 写入单篇或队列新稿。首次打开尚未记录通道的旧研究稿时补记 Codex，多个窗口以最先写入的记录为准。已绑定直连的旧稿显示「旧版研究通道」。保留原稿和绑定供本机查阅，不为该篇启动问莱雯婷、论文讨论、中文伴读或自动研究。换号也不会改绑。
 
 [StudioExecution](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioExecution.java) 仅使用 `profile/execution/debug-modes.tsv` 读取内部调试偏好。旧 `profile/execution/modes.tsv` 保持原样，不读、不迁移、不改写。
 

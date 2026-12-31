@@ -55,7 +55,7 @@ final class StudioIdentityEditor {
             new Field("邮编", "postcode", "邮编", "", 2, 3, 0),
             new Field("国家或地区", "country", "国家或地区", "", 2, 3, 1),
             new Field("昵称", "nickname", "昵称", "日常使用的名字", 3, 0, -1),
-            new Field("博士专用称呼", "private_name", "博士专用称呼", "希望莱雯婷怎么称呼你", 3, 1, -1),
+            new Field("莱雯婷专用称呼", "private_name", "莱雯婷专用称呼", "希望莱雯婷怎么称呼你", 3, 1, -1),
             new Field("英文称呼", "english_name", "英文称呼", "英文交流时的称呼", 3, 2, -1));
     private enum View { EDIT, SWITCH, DELETE, DISCARD }
     private final StudioIdentityFields fields;
@@ -283,9 +283,9 @@ final class StudioIdentityEditor {
         if (small != null) return;
         try {
             card = StudioIdentityCard.render(fields.preview(), email, qr);
-        } catch (IllegalArgumentException tooLong) {
+        } catch (IllegalArgumentException unavailable) {
             card = null;
-            note = "超出二维码容量。请精简资料，或关闭二维码再导出。";
+            note = "资料过长或二维码无法读回。请精简资料，或关闭二维码再导出。";
         }
         small = new BufferedImage(520, 325, BufferedImage.TYPE_INT_RGB);
         if (card == null) return;
@@ -391,12 +391,12 @@ final class StudioIdentityEditor {
         else {
             g.setColor(PAPER);
             g.fillRect(832, 222, 520, 325);
-            c.title("二维码内容过长", 881, 366, 26, RED);
+            c.title("无法生成完整二维码", 881, 366, 26, RED);
             c.text("请精简资料，或关闭二维码再导出。", 881, 408, 20, MUTED);
         }
         toggle(c, "form_include_qr", "附带资料二维码", 832, qr);
         toggle(c, "form_include_email", "卡面印上邮箱", 1118, email);
-        c.lines(qr ? "扫码可读全部已填资料，包括别名、邮箱和地址。"
+        c.lines(qr ? "扫码可读全部资料，包括别名、邮箱、地址和莱雯婷专用称呼。"
                 : "仅导出上方卡面，隐藏别名、地址和称呼偏好。",
                 832, 631, 520, 18, 2, qr ? RED : MUTED);
         if (exporting || card == null) c.disabledButton(exporting ? "正在导出…" : "导出身份卡图片", 832, 678, 520, 52);

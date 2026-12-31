@@ -8,7 +8,7 @@
 
 本步由协调者执行，每轮要求公开检索。有首投计划时，核查现行政策、同类论文及其与本稿的可比性。开题时设置的目标是 0 到 100 的整数百分比，默认 70。
 
-本机提供 `revision`、`round`、`targetPercent`、`firstChoice`、`previous` 和本轮绑定码。`firstChoice` 含 `journal`、`route`、`division`、`low`、`high`、`basis`、`uncertainty` 和对应的 `revision`。上下界均为 `-1` 表示缺少可靠估计。`previous` 是同刊同路线下、本版可核对的上次修订比较，缺少时为 `null`。这些信息供博士对照，无需把整个对象回填。
+本机提供 `revision`、`round`、`targetPercent`、`firstChoice`、`previous` 和本轮绑定码。`firstChoice` 含 `journal`、`route`、`division`、`low`、`high`、`basis`、`uncertainty` 和对应的 `revision`。上下界均为 `-1` 表示缺少可靠估计。`previous` 是同刊同路线下、本版可核对的上次修订比较，缺少时为 `null`。这些信息供莱雯婷对照，无需把整个对象回填。
 
 | 做法 | 正文和证据如何填写 |
 |---|---|
@@ -17,7 +17,7 @@
 | 未改稿，复核已有修订 | 逐字保留当前题名、正文和 `previous` 的 `before`、`after`、`estimate`。如查明原估计已失去依据，可撤回为 `null`，在 `assessment` 解释原因，并提交完整的主线收束排查 |
 | 已跳过选刊且没有人工首投 | `firstChoice` 为空，`journal`、`route`、`estimate` 均填 `null`。可以继续改稿，或按主线收束。已有人工首投时须先核对该计划 |
 
-## 博士交回的字段
+## 莱雯婷交回的字段
 
 标准自动研究中，协调者把三项[自评](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/CoordinatorDecision.java)写进[本轮答复](README.md#第-1-至-7-步的共同格式)的 `data.selfCheck`，无需另发请求。实际改稿和同版复核都要重新判断。
 
