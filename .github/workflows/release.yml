@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/master'
     outputs:
+      commit: ${{ steps.draft.outputs.commit }}
       release: ${{ steps.draft.outputs.id }}
       assets: ${{ steps.draft.outputs.assets }}
     env:
@@ -25,21 +26,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
           submodules: recursive
       - id: draft
         name: Require green CI and matching draft
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&branch=master&event=push" | jq -e '.workflow_runs[0].conclusion == "success"'
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$commit&branch=master&event=push" | jq -e '.workflow_runs[0].conclusion == "success"'
           gh release view "$TAG" --json databaseId,isDraft,assets > "$RUNNER_TEMP/release.json"
           jq -e '.isDraft' "$RUNNER_TEMP/release.json"
           echo "id=$(jq -r .databaseId "$RUNNER_TEMP/release.json")" >> "$GITHUB_OUTPUT"
           echo "assets=$(jq -c '[.assets[].id]|sort' "$RUNNER_TEMP/release.json" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           gh release download "$TAG" --dir "$RUNNER_TEMP/files"
       - name: Authenticate archives and verify both platform images and source kits
-        run: python3 -I -B scripts/verify-release.py "$RUNNER_TEMP/files" "$GITHUB_SHA"
+        env:
+          COMMIT: ${{ steps.draft.outputs.commit }}
+        run: python3 -I -B scripts/verify-release.py "$RUNNER_TEMP/files" "$COMMIT"
   publish:
     needs: verify
     runs-on: ubuntu-latest
@@ -51,6 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
           ID: ${{ needs.verify.outputs.release }}
           ASSETS: ${{ needs.verify.outputs.assets }}
         run: |
@@ -58,5 +65,5 @@ jobs:
           gh release view "$TAG" --json databaseId,isDraft,assets > "$RUNNER_TEMP/release.json"
           jq -e --arg id "$ID" '.isDraft and (.databaseId|tostring) == $id' "$RUNNER_TEMP/release.json"
           test "$(jq -c '[.assets[].id]|sort' "$RUNNER_TEMP/release.json" | sha256sum | cut -d' ' -f1)" = "$ASSETS"
-          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$COMMIT"
           gh release edit "$TAG" --draft=false --latest
