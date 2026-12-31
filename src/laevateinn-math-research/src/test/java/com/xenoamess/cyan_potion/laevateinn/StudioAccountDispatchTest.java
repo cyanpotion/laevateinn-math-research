@@ -42,6 +42,7 @@ class StudioAccountDispatchTest {
             """;
 
     private static void rules(Path home) throws IOException {
+        StudioUsageNotice.remember(home.resolve("player"));
         Path rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"]}}

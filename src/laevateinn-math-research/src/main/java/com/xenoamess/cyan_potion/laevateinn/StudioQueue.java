@@ -247,6 +247,7 @@ final class StudioQueue implements AutoCloseable {
     }
 
     // Each start pins the exact card, rules, settings and login in memory.
+    private record Candidate(Entry entry, Card card, String id, int priorGoal) { }
     private record Grant(Entry entry, Card card, Snapshot selection, String version, String policy,
                          int limit, int priorGoal, UUID owner, StudioChannel channel) { }
     private record Opening(Grant grant, long ticket, CompletableFuture<Boolean> created) { }
@@ -300,44 +301,58 @@ final class StudioQueue implements AutoCloseable {
         var available = room.notebook.previewQueued(entries().stream().filter(this::eligible)
                 .map(e -> cards.get(e.cardId())).toList());
         var schedule = room.schedule;
-        var list = new ArrayList<Grant>();
-        var ids = new ArrayList<String>();
-        int skipped = 0;
-        long start = ++ticket;
-        try {
-            for (var entry : entries()) {
-                if (!eligible(entry)) continue;
-                var card = cards.get(entry.cardId());
-                if (!available.contains(card)) {
-                    status.put(card.id(), "重复或待核对");
-                    skipped++;
-                    continue;
-                }
+        var candidates = new ArrayList<Candidate>();
+        var skipped = new ArrayList<String>();
+        for (var entry : entries()) {
+            if (!eligible(entry)) continue;
+            var card = cards.get(entry.cardId());
+            if (available.contains(card)) {
                 String id = Notebook.paperId(card);
-                int prior = StudioGoal.target(profile, id);
-                var channel = new StudioChannel(room, id, profile, entry.goal(), settings);
-                list.add(new Grant(entry, card, before, lean, policy, schedule.attempts(), prior, selected.id(), channel));
-                ids.add(id);
-            }
-            if (list.isEmpty()) {
-                room.message = "没有可开始的新题卡。请核对重复题、复评变化和已开题记录。";
-                return;
-            }
-            consent.bindBatch(ids, selected, this::currentAccounts, () -> {
-                if (!showing() || start != ticket || active() || !room.schedule.equals(schedule)
-                        || !store.read().equals(before) || !version().equals(lean)
-                        || !validBatch(list, settings) || !policy().equals(policy)) {
-                    throw new StudioConsent.Unavailable("账号、队列、规范或研究设置已变，未开始研究。请重新核对。");
-                }
-                for (var grant : list) waiting.put(grant.entry, grant);
-            });
-            room.message = "已安排研究 " + list.size() + " 篇。暂缓的题卡保留原位，其他题卡依次递补。"
-                    + (skipped == 0 ? "" : "已跳过 " + skipped + " 张重复或待核对的题卡。");
-        } finally {
-            for (var grant : list) {
-                if (waiting.get(grant.entry) != grant) grant.channel.close();
+                candidates.add(new Candidate(entry, card, id, StudioGoal.target(profile, id)));
+            } else {
+                skipped.add(card.id());
             }
         }
+        if (candidates.isEmpty()) {
+            skipped.forEach(id -> status.put(id, "重复或待核对"));
+            room.message = "没有可开始的新题卡。请核对重复题、复评变化和已开题记录。";
+            return;
+        }
+        // A first-use notice may remain open or be cancelled. Hold only the selection until confirmed.
+        long start = ++ticket;
+        room.approval.usage(() -> {
+            var list = new ArrayList<Grant>();
+            try {
+                if (!showing() || active() || start != ticket || !before.equals(snapshot) || !store.read().equals(before)) {
+                    room.message = "队列已变化，未开始研究。请重新核对。";
+                    return;
+                }
+                for (var item : candidates) {
+                    var channel = new StudioChannel(room, item.id, profile, item.entry.goal(), settings);
+                    list.add(new Grant(item.entry, item.card, before, lean, policy, schedule.attempts(),
+                            item.priorGoal, selected.id(), channel));
+                }
+                var ids = candidates.stream().map(Candidate::id).toList();
+                consent.bindBatch(ids, selected, this::currentAccounts, () -> {
+                    if (!room.schedule.equals(schedule) || !store.read().equals(before) || !version().equals(lean)
+                            || !validBatch(list, settings) || !policy().equals(policy)) {
+                        throw new StudioConsent.Unavailable("账号、队列、规范或研究设置已变，未开始研究。请重新核对。");
+                    }
+                    for (var grant : list) waiting.put(grant.entry, grant);
+                });
+                skipped.forEach(id -> status.put(id, "重复或待核对"));
+                room.message = "已安排研究 " + list.size() + " 篇。暂缓的题卡保留原位，其他题卡依次递补。"
+                        + (skipped.isEmpty() ? "" : "已跳过 " + skipped.size() + " 张重复或待核对的题卡。");
+            } catch (StudioConsent.Unavailable blocked) {
+                room.message = blocked.getMessage();
+            } catch (IOException unavailable) {
+                room.message = "无法核对队列、账号或研究设置，未开始研究。请重新核对。";
+            } finally {
+                for (var grant : list) {
+                    if (waiting.get(grant.entry) != grant) grant.channel.close();
+                }
+            }
+        });
     }
 
     private void pause() {

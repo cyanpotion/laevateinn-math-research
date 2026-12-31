@@ -25,6 +25,7 @@ final class StudioQueueDisabledTest {
 
     @BeforeEach void open(@TempDir Path home) throws Exception {
         profile = home.resolve("player");
+        StudioUsageNotice.remember(profile);
         bindings = profile.resolve("send-accounts.json");
         Path rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """

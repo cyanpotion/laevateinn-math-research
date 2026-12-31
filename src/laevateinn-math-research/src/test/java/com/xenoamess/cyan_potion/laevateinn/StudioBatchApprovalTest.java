@@ -64,7 +64,7 @@ final class StudioBatchApprovalTest {
         assertThrows(IllegalArgumentException.class, () -> press("queue_start"));
         assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", start));
         assertUnbound();
-        click("queue_start");
+        confirmFirstStart();
         assertFalse(room.approval.showing());
         assertTrue(room.queue.active(), () -> room.message);
         assertFalse(visible("queue_start"));
@@ -79,6 +79,61 @@ final class StudioBatchApprovalTest {
         press("queue_pause");
         assertTrue(visible("queue_start"));
         assertFalse(room.queue.active());
+        click("queue_start");
+        assertFalse(room.approval.showing());
+        assertEquals(scheduled, room.queue.approvedPapers());
+    }
+
+    @Test void cancellingFirstUseKeepsTheSelectionUnboundAndAsksAgainOnStart() throws IOException {
+        var store = new TopicQueue(room.profile, room.collection);
+        var before = store.read();
+        click("queue_start");
+        assertTrue(room.approval.showing());
+        assertTrue(visible("approval_confirm"));
+        assertTrue(visible("approval_cancel"));
+        assertFalse(visible("approval_next") || visible("approval_back"));
+        assertThrows(IllegalArgumentException.class, () -> press("approval_confirm"));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point("approval_confirm")));
+        room.tick();
+        assertIdle();
+        click("approval_cancel");
+        room.tick();
+        assertUnbound();
+        assertEquals(before, store.read());
+        assertFalse(StudioUsageNotice.known(room.profile));
+        confirmFirstStart();
+        assertEquals(2, room.queue.approvedPapers().size());
+    }
+
+    @Test void aQueueWithNoEligibleTopicDoesNotNeedAUsageNotice() throws IOException {
+        room.notebook.topics().rememberShelf(room.cards.stream().map(card -> card.question()).toList());
+        click("queue_start");
+        assertUnbound();
+        assertTrue(room.message.contains("没有可开始的新题卡"), () -> room.message);
+        assertFalse(StudioUsageNotice.known(room.profile));
+    }
+
+    @Test void confirmingUsageCannotAdoptAQueueReorderedWhileTheNoticeWasOpen() throws IOException {
+        var other = new TopicQueue(room.profile, room.collection);
+        var before = other.read();
+        click("queue_start");
+        var changed = other.replace(before, before.entries().reversed());
+        click("approval_confirm");
+        room.tick();
+        assertUnbound();
+        assertEquals(changed, other.read());
+        assertTrue(StudioUsageNotice.known(room.profile));
+    }
+
+    @Test void confirmingUsageCannotBindTheQueueToANewLogin() throws Exception {
+        click("queue_start");
+        var other = room.advisor.addAccount("另一合成账号");
+        room.advisor.login(other);
+        room.advisor.moveAccount(other, 0);
+        selectPreferred(other);
+        click("approval_confirm");
+        room.tick();
+        assertUnbound();
     }
 
     @Test void anotherWindowReorderingTheQueueInvalidatesTheDisplayedSelectionBeforeBinding() throws IOException {
@@ -89,7 +144,7 @@ final class StudioBatchApprovalTest {
         assertUnbound();
         assertEquals(changed, other.read());
         press("queue_refresh");
-        click("queue_start");
+        confirmFirstStart();
         var ids = room.cards.reversed().stream().map(Notebook::paperId).toList();
         assertEquals(ids, room.queue.approvedPapers());
         for (String id : ids) assertEquals(owner, room.consent.binding(id));
@@ -103,13 +158,13 @@ final class StudioBatchApprovalTest {
         press("queue_refresh");
         room.tick();
         assertUnbound();
-        click("queue_start");
+        confirmFirstStart();
         assertTrue(room.queue.active());
         for (String id : room.queue.approvedPapers()) assertEquals(other, room.consent.binding(id));
     }
 
     @Test void changingTheOwnerInAnotherWindowBeforeOpeningStopsThisBatch() throws Exception {
-        click("queue_start");
+        confirmFirstStart();
         String id = room.queue.approvedPapers().getFirst();
         var index = room.profile.resolve("send-accounts.json");
         var changed = ((ObjectNode) JSON.readTree(index.toFile())).put(id, UUID.randomUUID().toString());
@@ -120,8 +175,21 @@ final class StudioBatchApprovalTest {
         assertEquals(changed, JSON.readTree(index.toFile()));
     }
 
+    private void confirmFirstStart() throws IOException {
+        assertFalse(StudioUsageNotice.known(room.profile));
+        click("queue_start");
+        assertTrue(room.approval.showing(), () -> room.message);
+        assertIdle();
+        click("approval_confirm");
+        assertTrue(StudioUsageNotice.known(room.profile));
+    }
+
     private void assertUnbound() throws IOException {
         assertFalse(room.approval.showing());
+        assertIdle();
+    }
+
+    private void assertIdle() throws IOException {
         assertTrue(room.queue.showing());
         assertFalse(room.queue.active());
         assertTrue(room.queue.approvedPapers().isEmpty());

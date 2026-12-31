@@ -58,6 +58,7 @@ final class StudioQueueJourneyTest {
 
     @BeforeEach void queueTwoLocalCards() throws Exception {
         profile = home.resolve("player");
+        StudioUsageNotice.remember(profile);
         StudioSchedule.INITIAL.save(profile, new StudioSchedule(1, 1).template());
         Path rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """

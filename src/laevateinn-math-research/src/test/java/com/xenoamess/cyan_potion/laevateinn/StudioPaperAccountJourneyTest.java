@@ -108,6 +108,7 @@ class StudioPaperAccountJourneyTest {
 
     private static ResearchSession openWithLogins(Path home, Path profile, Advisor advisor)
             throws IOException, InterruptedException {
+        StudioUsageNotice.remember(profile);
         advisor.login(advisor.addAccount("甲"));
         advisor.login(advisor.addAccount("乙"));
         var room = new ResearchSession(home, profile, true, advisor);
