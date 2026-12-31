@@ -52,7 +52,7 @@ final class CodexResearchToolsTest {
     private static ResearchTools proofGrant(ResearchTools.Handler handler) throws IOException {
         var fixture = grant(handler).definitions().getFirst();
         var check = new ResearchTools.Definition("apply_patch_and_check", "Test Lean check", fixture.inputSchema());
-        return new ResearchTools(List.of(fixture, check), handler, true);
+        return new ResearchTools(List.of(fixture, check), handler, true, true);
     }
 
     private static JsonNode reply(CodexResearchTools tools, CodexStdio rpc, CodexAppServerTest.FakeProcess wire,
@@ -102,6 +102,10 @@ final class CodexResearchToolsTest {
             assertProofReply(reply(tools, rpc, wire, "B", 4), "next turn", false);
             now.addAndGet(FORTY_MINUTES + 1);
             assertProofReply(reply(tools, rpc, wire, "B", 5), "next turn", true);
+            tools.release();
+            tools.bind(new ResearchTools(first.definitions(), (_, _) -> "editor", true));
+            now.addAndGet(FORTY_MINUTES + 1);
+            assertProofReply(reply(tools, rpc, wire, "C", 6), "editor", false);
         }
     }
 
@@ -124,11 +128,12 @@ final class CodexResearchToolsTest {
         }
     }
 
-    @Test void proofReminderRequiresBothInventoryAndCombinedLeanCheck() throws Exception {
+    @Test void trialToolsAndInventoryAloneNeverTriggerAProofSubmissionReminder() throws Exception {
         ResearchTools.Handler handler = (_, _) -> PROOF_TEXT;
         var inventoryOnly = new ResearchTools(grant(handler).definitions(), handler, true);
         var checkOnly = new ResearchTools(proofGrant(handler).definitions(), handler, false);
-        for (var grant : List.of(inventoryOnly, checkOnly)) {
+        var rehearsal = new ResearchTools(proofGrant(handler).definitions(), handler, true);
+        for (var grant : List.of(inventoryOnly, checkOnly, rehearsal)) {
             var now = new AtomicLong();
             var tools = new CodexResearchTools(grant, now::get);
             var wire = new CodexAppServerTest.FakeProcess();

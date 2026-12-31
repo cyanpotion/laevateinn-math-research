@@ -30,8 +30,7 @@ public final class ManuscriptScratch {
 
     public ManuscriptScratch(Path profile, String paperId, String revision, String accountId, String harness,
                              int step) throws IOException {
-        if (profile == null || !profile.equals(profile.normalize())
-                || step != 1 && step != 3 && step != 5 && step != 6)
+        if (profile == null || !profile.equals(profile.normalize()) || step < 1 || step > 7)
             throw new IOException("请核对档案目录和正文编辑步骤。");
         for (String field : new String[]{paperId, revision, accountId, harness}) {
             if (field == null || field.isBlank() || field.codePoints().anyMatch(Character::isISOControl)

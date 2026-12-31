@@ -22,6 +22,7 @@ public final class ResearchTools {
     private final Handler handler;
     private final ChatMaterials materials;
     private final boolean proofInventory;
+    private final boolean proofSubmission;
     private final ReviewEvidence review;
     private final BooleanSupplier citation;
     private final Set<String> seen;
@@ -59,14 +60,21 @@ public final class ResearchTools {
 
     /** The local coordinator alone decides whether this turn may carry a manuscript-wide proof list. */
     public ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory) {
-        this(definitions, handler, proofInventory, new HashSet<>());
+        this(definitions, handler, proofInventory, false);
     }
 
-    private ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory, Set<String> seen) {
+    /** Trial tools are available throughout the project. Only the proof writer submits source files. */
+    public ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory, boolean proofSubmission) {
+        this(definitions, handler, proofInventory, proofSubmission, new HashSet<>());
+    }
+
+    private ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory, boolean proofSubmission,
+                          Set<String> seen) {
         this.definitions = List.copyOf(definitions);
         this.handler = Objects.requireNonNull(handler);
         this.materials = null;
         this.proofInventory = proofInventory;
+        this.proofSubmission = proofSubmission;
         this.seen = seen;
         this.review = null;
         this.citation = null;
@@ -82,6 +90,7 @@ public final class ResearchTools {
         definitions = List.of(review.definition());
         handler = review::read;
         proofInventory = false;
+        proofSubmission = false;
         seen = new HashSet<>();
     }
 
@@ -92,6 +101,7 @@ public final class ResearchTools {
         definitions = List.of(PublicationUpdates.definition());
         handler = (_, args) -> updates.call(args, active);
         proofInventory = false;
+        proofSubmission = false;
         seen = new HashSet<>();
     }
 
@@ -101,6 +111,7 @@ public final class ResearchTools {
         this.definitions = List.of(materials.definition());
         this.handler = null;
         this.proofInventory = false;
+        this.proofSubmission = false;
         this.review = null;
         this.citation = null;
         this.seen = new HashSet<>();
@@ -145,7 +156,7 @@ public final class ResearchTools {
         var tools = new ArrayList<>(definitions);
         tools.add(evidence.definition());
         return new ResearchTools(tools, (name, args) -> ReviewEvidence.NAME.equals(name)
-                ? evidence.read(name, args) : handler.invoke(name, args), proofInventory, seen);
+                ? evidence.read(name, args) : handler.invoke(name, args), proofInventory, proofSubmission, seen);
     }
 
     public ResearchTools withPublicationUpdates(PublicationUpdates updates) {
@@ -155,12 +166,13 @@ public final class ResearchTools {
         var tools = new ArrayList<>(definitions);
         tools.add(PublicationUpdates.definition());
         return new ResearchTools(tools, (name, args) -> PublicationUpdates.NAME.equals(name)
-                ? updates.call(args) : handler.invoke(name, args), proofInventory, seen);
+                ? updates.call(args) : handler.invoke(name, args), proofInventory, proofSubmission, seen);
     }
 
     public List<Definition> definitions() { return definitions; }
 
     public boolean proofInventory() { return proofInventory; }
+    public boolean proofSubmission() { return proofSubmission; }
 
     // Leave heap for both wire encodings, streamed fragments, decoded nodes and detached copies.
     public static final int REPLY_BUFFER = (int) Math.min(Integer.MAX_VALUE - 8L, Runtime.getRuntime().maxMemory() / 32);

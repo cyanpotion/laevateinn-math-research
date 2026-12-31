@@ -60,6 +60,7 @@ public final class PaperWorkspace implements AutoCloseable {
     private Page next;
     private ProofActivity activity;
     private String commandArchive;
+    private String experimentArchive;
     private String commandTool;
     private final StringBuilder commandOutput = new StringBuilder();
     private final List<ProofExperiment> experiments = new ArrayList<>();
@@ -80,9 +81,27 @@ public final class PaperWorkspace implements AutoCloseable {
         if (!persistent || request == null || commandArchive != null || commands != null && commands.active())
             throw new IOException();
         commandArchive = "history/commands/step-" + step + "/" + request + "/";
+        experimentArchive = "history/experiments/step-" + step + "/" + request + "/";
         return "请用 list_files 和 read_file 分页回看 history/commands 下本篇历次已结束命令的输出和退出状态。"
                 + "本轮保存在 " + commandArchive + "，文件名含时间和工具名。"
+                + "run_experiment 的命令、脚本、结果另存于 history/experiments。"
                 + "记录可能缺失、过期或被改动，只作线索。要复算请另存脚本并核对当前版本。\n";
+    }
+
+    // The archive is a notebook for the author. Neither reopening it nor reading it can register evidence.
+    private void recordExperiment(ProofExperiment experiment) {
+        if (experimentArchive == null) return;
+        try {
+            var note = JsonNodeFactory.instance.objectNode().put("command", experiment.command())
+                    .put("source_path", experiment.sourcePath()).put("source", experiment.source())
+                    .put("result", experiment.result()).toString();
+            if (!shareable(note)) return;
+            Path path = file(experimentArchive + experiments.size() + ".json", true);
+            check();
+            Files.writeString(path, note, UTF_8, CREATE_NEW, NOFOLLOW_LINKS);
+        } catch (IOException | SecurityException unavailable) {
+            // Keep a completed tool result even when the private notes cannot be written.
+        }
     }
 
     // Never collect arguments, session IDs or stdin. A poll only contributes its screened output.
@@ -328,8 +347,17 @@ public final class PaperWorkspace implements AutoCloseable {
         return tools(proofInventory, false);
     }
 
-    /** Only the source-based proof coordinator opts into the combined edit and trial. */
+    /** A persistent author can rehearse experiments and proof drafts before their submission stage. */
+    public ResearchTools authorTools(boolean proofSubmission) {
+        if (!persistent) throw new IllegalStateException("Expected paper workspace");
+        return tools(true, true, proofSubmission);
+    }
+
     public ResearchTools tools(boolean proofInventory, boolean proofTrial) {
+        return tools(proofInventory, proofTrial, proofInventory && proofTrial);
+    }
+
+    private ResearchTools tools(boolean proofInventory, boolean proofTrial, boolean proofSubmission) {
         var read = define("read_file", "Read up to 12288 Unicode code points from a UTF-8 file. Use the next offset "
                 + "to continue. Offset is zero-based. Pass null for defaults. Read request.txt for this turn's material.",
                 "path", "offset", "length");
@@ -373,8 +401,9 @@ public final class PaperWorkspace implements AutoCloseable {
         }
         if (proofInventory && proofTrial) {
             definitions.add(define(EXPERIMENT, "Run a command with the same permissions as run_shell."
-                    + access + " Share the command, source file, output and exit status with the independent reviewer "
-                    + "for this proof turn. Use a relative UTF-8 source_path for the script you run, or an empty "
+                    + access + " Record the command, source file, output and exit status. Only a proof submission "
+                    + "shares this turn's computations with the independent reviewer. "
+                    + "Use a relative UTF-8 source_path for the script you run, or an empty "
                     + "string for inline code. Keep the source unchanged. Nonzero exits are recorded as failures. "
                     + "Ordinary shell commands and command history are not collected for this review.",
                     "command", "source_path"));
@@ -386,7 +415,7 @@ public final class PaperWorkspace implements AutoCloseable {
                     + "A first line of 'patched' means the edit was applied even if the trial failed. "
                     + poll + "Inspect the diagnostics before editing again. This trial cannot verify a submission.", "patch"));
         }
-        return new ResearchTools(definitions, this::invoke, proofInventory);
+        return new ResearchTools(definitions, this::invoke, proofInventory, proofSubmission);
     }
 
     private void check() throws IOException {
@@ -490,6 +519,7 @@ public final class PaperWorkspace implements AutoCloseable {
             check();
             if (Thread.interrupted()) throw new InterruptedException();
             experiments.add(experiment);
+            recordExperiment(experiment);
         }
         return patched ? "patched\n" + response : response;
     }
@@ -506,7 +536,8 @@ public final class PaperWorkspace implements AutoCloseable {
         if (!sourcePath.isEmpty()) {
             checkExperimentMaterial(sourcePath);
             Path file = file(sourcePath, false);
-            if (file.equals(root.resolve("request.txt")) || file.startsWith(root.resolve("history/commands")))
+            if (file.equals(root.resolve("request.txt")) || file.startsWith(root.resolve("history/commands"))
+                    || file.startsWith(root.resolve("history/experiments")))
                 throw new IOException();
             before = RecoveryFiles.inspect(file);
             source = read(file, before);

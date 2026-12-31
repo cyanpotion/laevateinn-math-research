@@ -50,18 +50,18 @@ class ManuscriptScratchTest {
     }
 
     @Test void revisionsStepsAccountsAndHarnessesStayIndependent() throws IOException {
-        for (int step : List.of(1, 3, 5, 6)) {
+        for (int step = 1; step <= 7; step++) {
             var workspace = scratch(step, "v1");
             assertTrue(workspace.load().isEmpty());
             workspace.save("Round " + step);
         }
-        for (int step : List.of(1, 3, 5, 6))
+        for (int step = 1; step <= 7; step++)
             assertEquals("Round " + step, scratch(step, "v1").load().orElseThrow());
         assertTrue(scratch(3, "v2").load().isEmpty());
         assertTrue(new ManuscriptScratch(profile, "other", "v1", ACCOUNT, "DIRECT", 3).load().isEmpty());
         assertTrue(new ManuscriptScratch(profile, PAPER, "v1", "second", "DIRECT", 3).load().isEmpty());
         assertTrue(new ManuscriptScratch(profile, PAPER, "v1", ACCOUNT, "CODEX", 3).load().isEmpty());
-        for (int step : List.of(-1, 0, 2, 4, 7)) assertThrows(IOException.class, () -> scratch(step, "v1"));
+        for (int step : List.of(-1, 0, 8)) assertThrows(IOException.class, () -> scratch(step, "v1"));
         for (String revision : List.of("", " ", "v1\0x", "\ud800"))
             assertThrows(IOException.class, () -> scratch(5, revision));
     }

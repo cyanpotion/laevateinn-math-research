@@ -35,7 +35,6 @@ final class CodexResearchTools {
             lean/claims.json。不要再开大段推导。若还有未证结论，按本轮格式交 INCOMPLETE，data 用 {"claims":[]}，
             写清具体缺口和下一轮续写位置。仅在全文证明和清单都已完成时交 COMPLETE。""";
     private final LongSupplier nanoTime;
-    private final boolean proofSources;
     private long turnStart;
     private boolean reminded;
     private ResearchTools grant;
@@ -52,8 +51,6 @@ final class CodexResearchTools {
         definitions = grant.definitions();
         proofInventory = grant.proofInventory();
         chatAttachments = grant.chatAttachments();
-        // Steps 5 and 6 also have large inventories. Only the step 4 writer has the trial tool.
-        proofSources = proofInventory && definitions.stream().anyMatch(d -> d.name().equals("apply_patch_and_check"));
         turnStart = nanoTime.getAsLong();
     }
 
@@ -194,12 +191,14 @@ final class CodexResearchTools {
         if (!(id.isIntegralNumber() || id.isTextual() && !id.textValue().isBlank())
                 || !registered(params, "callId")) return Reply.INVALID;
         FutureTask<ResearchTools.Output> job;
+        boolean proofSubmission;
         synchronized (this) {
             rpc.requireConnected();
             if (cancelled) return Reply.HANDLED;
             if (deadline - System.nanoTime() <= 0) throw new CodexExchangeException(Stage.COMPLETION, Reason.DEADLINE);
             var current = grant;
             if (current == null) return Reply.INVALID;
+            proofSubmission = current.proofSubmission();
             job = new FutureTask<>(() -> mayContinue(continuation)
                     ? current.invoke(params.path("callId").textValue(), params.path("tool").textValue(),
                             params.get("arguments")) : null);
@@ -221,7 +220,7 @@ final class CodexResearchTools {
                 parts.add(Map.of("type", "inputImage", "imageUrl", inlineImage(image)));
             }
             // Keep file ranges, JSON and command receipts verbatim. No extra request or hard deadline.
-            checkpoint = proofSources && !reminded && nanoTime.getAsLong() - turnStart >= CHECKPOINT_AFTER;
+            checkpoint = proofSubmission && !reminded && nanoTime.getAsLong() - turnStart >= CHECKPOINT_AFTER;
             if (checkpoint) parts.add(Map.of("type", "inputText", "text", CHECKPOINT));
             result = Map.of("success", true, "contentItems", parts);
         } catch (CancellationException stopped) {

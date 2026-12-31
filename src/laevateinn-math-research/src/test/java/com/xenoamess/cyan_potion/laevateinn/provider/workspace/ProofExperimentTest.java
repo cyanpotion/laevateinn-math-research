@@ -37,6 +37,7 @@ class ProofExperimentTest {
 
     @Test void onlyTheProofTrialGrantOffersAnExplicitTwoStringCommand() throws Exception {
         try (var work = open(command -> fail("Must not start a child"))) {
+            assertThrows(IllegalStateException.class, () -> work.authorTools(false));
             for (var tools : List.of(work.tools(), work.tools(true), work.tools(false, true))) {
                 assertTrue(tools.definitions().stream().noneMatch(d -> d.name().equals(RUN)));
                 assertThrows(IOException.class, () -> run(tools, "echo test", ""));
@@ -171,10 +172,12 @@ class ProofExperimentTest {
         String source = windows ? "@echo distinct-result\r\n" : "echo distinct-result\n";
         String command = (windows ? "call " : "sh ") + path;
         var paper = root.resolve("research-workspaces/paper-" + id);
+        var request = UUID.randomUUID();
         try (var work = PaperWorkspace.author(root, shelf, id, "v1", "turn", "", () -> true, route)) {
-            work.commandHistory(4, UUID.randomUUID());
+            work.commandHistory(2, request);
             Files.writeString(paper.resolve(path), source);
-            var tools = work.tools(true, true);
+            var tools = work.authorTools(false);
+            assertFalse(tools.proofSubmission());
             tools.call("shell", "run_shell", JsonNodeFactory.instance.objectNode().put("command", "echo ordinary"));
             var interactive = JsonNodeFactory.instance.objectNode().put("cmd", "echo unrelated").put("yield_time_ms", 1000);
             String frame = tools.call("exec", "exec_command", interactive);
@@ -190,6 +193,16 @@ class ProofExperimentTest {
         }
         try (var reopened = PaperWorkspace.author(root, shelf, id, "v1", "new", "", () -> true, route);
              var files = Files.walk(paper.resolve("history/commands"))) {
+            assertTrue(reopened.experiments().isEmpty());
+            var proof = reopened.authorTools(true);
+            assertTrue(proof.proofSubmission());
+            var record = "history/experiments/step-2/" + request + "/1.json";
+            var text = proof.call("read", "read_file", JsonNodeFactory.instance.objectNode().put("path", record));
+            var note = new com.fasterxml.jackson.databind.ObjectMapper().readTree(text);
+            assertEquals(command, note.path("command").asText());
+            assertEquals(source, note.path("source").asText());
+            assertTrue(note.path("result").asText().contains("distinct-result"));
+            assertTrue(run(proof, command, record).contains("未登记"));
             assertTrue(reopened.experiments().isEmpty());
             var recorded = files.filter(Files::isRegularFile).toList();
             assertEquals(2, recorded.size());
