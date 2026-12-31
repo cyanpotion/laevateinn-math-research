@@ -40,9 +40,9 @@ public final class ReferenceStage implements Stage {
             "(?im)(?:^|[\\s(\"'=：，])(?:/[^/\\s]+/|\\\\\\\\[^\\\\\\s]+\\\\)"
                     + "|(?<![\\w-])(?:account|(?:account|session|request|user)[ _-]?id|账号|帐号|请求号|会话号)[\"']?\\h*+[:=：]");
     private static final String AUDIT = """
-            初核、盲核和对照须各自在本轮检索并打开公开原文。先用网页搜索工具按题名、作者或 DOI 提交查询，
-            再打开来源全文，核对冻结稿索引 R 行的完整 HTTPS 链接和版本。只打开已知链接或页内查找不能代替检索。
-            若用 Codex，请把完整网址交给 open_page，勿只传搜索结果编号。重连或收到新指令后请重新打开并核对。
+            逐项打开来源全文，核对冻结稿索引 R 行的完整 HTTPS 链接和版本。盲核和对照须各自在本轮检索并打开公开原文。
+            初核按本轮检索要求执行。仅在明确提示可按需检索时复用同版原文，对新增、变动、疑点及过期材料补查。
+            要求查新时先用网页搜索工具按题名、作者或 DOI 查询。只打开已知链接或页内查找不能代替检索。
             逐篇打开一手来源，全文核对漏引及每个主张。发现一标多主张时列为待核，修订时拆成多个标记。
             用冻结稿索引逐条回到正文和书目，自行复点并查漏引。索引的 P 是本稿页序，不能填作所引原文页码。
             登记的来源 PDF 仅在本机核对，不随请求发送。请依法查阅同版公开原文及上下文，不能以检索摘要替代。
@@ -57,7 +57,9 @@ public final class ReferenceStage implements Stage {
             分段时 locator 写章节或论证位置，basis 交代各段之间的联系、上下文和版本。对照裁定与复查同样适用。
             若只知道印刷页码或章节，可为单段原文按实际所见记录位置，不得将印刷页码当作 PDF 页序。
             缺少核对所需的跨页材料或无法确认来源页序时，列出待核项和缺口，不得报通过。
-            # References 下每行 [1] 作者、题名、年、末尾 HTTPS 来源，依次为 R1、R2。R 行另含 origin 原样来源链接、
+            # References 下每行 [1] 作者、题名、年、同作来源链接或 DOI（可多项），依次为 R1、R2。R 行另含 origin 原样来源链接、
+            以索引中的主地址为准，不用候选地址覆盖它。多 DOI 按书目顺序在 checks.DOI 填数组，
+            每项含 doi、result、basis，裁定分歧时同时标出具体 doi。单个 DOI 保留原对象格式。
             corrections 实查勘误渠道 HTTPS 地址。指标 AUTHENTICITY、METADATA、CORRESPONDENCE、CORRECTIONS，
             书目有 DOI 时另加 DOI。依据写清查阅版本与日期、核实范围，勘误渠道与影响，缺原文不得报通过。
             CORRECTIONS 检查的是本次核查证据和影响。按适用规范查出版方通知、所引原文、版本史及更正和撤稿索引。
@@ -67,7 +69,7 @@ public final class ReferenceStage implements Stage {
             空索引或网页打不开都不能单独支持通过。证据不足、通知归属不清或影响未排除时保留 PENDING，
             指出尚缺哪项事实及下一条可行查证途径。重查历史待核项时，对照当前证据和适用规范重新判断。
             正文引用范围须逐条展开为 [1][2][3]，数学区间和下标放入公式。每次引用按出现顺序独立编号 C1、C2。
-            C 行另含 ref（如 R1）、claim（该标记所在行、同一句内的连续原文主张，不可只填编号）、
+            C 行另含 ref（如 R1）、claim（该标记所在行、同一句内的连续原文主张，分号后用 see 引证同一主张时可连同前一分句摘录，不可只填编号）、
             use（NAVIGATION 导读、SUBSTANTIVE 实质、MATHEMATICAL 数学）。均核对 CORRESPONDENCE，
             实质和数学另核对 ORIGINAL_TEXT，数学还须核对 MATHEMATICS，逐项交代前提、边界、结论与本稿推导。
             faults 对象须分别列出 UNDISCLOSED_SECONDARY、FABRICATION_OR_ATTRIBUTION、SUBSTANTIVE_ERROR
@@ -94,7 +96,9 @@ public final class ReferenceStage implements Stage {
                 已查实的错误如实列入表内。尚有未查明事项则填 INCOMPLETE，列出具体编号和缺口。
                 """ + AUDIT;
         return AUDIT + """
-                本机可按书目链接自动核对 arXiv 和 DMTCS 公开原件。其他站点可照常检索和引用。
+                本机可从公开期刊、大学、作者库、预印本或 DOI 查找原文。可在 R 行用 sources 字符串数组附同一作品的公开候选。
+                原文还未取到时继续处理其余条目，在 data.sources 按编号提供候选，如 {"R1":["https://example.org/a.pdf"]}。
+                尚不能填写任何行时可随候选填 rows=[]，仅供补查，不算初核完成。
                 需要补原文时请重新查证。若另有公开版本，须确认它本身包含所引结论和条件。
                 有必要改引时用 revise，在书目中明确所用版本并保留正式出版信息，不能把预印本当成刊版。
                 不得只改初核表的 origin、沿用另一版本页码、删除必要引用或绕过玩家限制。
@@ -409,7 +413,13 @@ public final class ReferenceStage implements Stage {
             return ReviewStage.recheck(c, coordinator, independent);
         }
         var previous = ReferenceStageArchive.previous(c);
-        if (!valid(coordinator, false)) return Evidence.missing(c, "本轮协调核验缺少有效的检索和提交记录。");
+        // A local initial audit still has to match every quotation in seal(). The blind
+        // reader and the final comparison each need their own up-to-date search.
+        if (!valid(coordinator, false) && !(previous.initial() == null && independent == null
+                && validDelivery(coordinator, false) && ReferenceSubmission.isAudit(coordinator.data())
+                && RegisteredEvidence.available(c, null))) {
+            return Evidence.missing(c, RegisteredEvidence.REFRESH);
+        }
         if (independent != null && !ordered(previous, independent, coordinator)) {
             return Evidence.missing(c, "请先封存初核表，再开独立只读盲核，交表后由协调者对照。");
         }
@@ -612,7 +622,9 @@ public final class ReferenceStage implements Stage {
                 && !ReferenceOmissions.reported((ObjectNode) packet), "本轮没有匹配的同版初核和完整对照。");
         var blind = ReferenceStageArchive.restore(packet.path("blind"));
         var main = ReferenceStageArchive.restore(packet.path("coordinator"));
-        require(valid(previous.initial(), false) && valid(main, false) && ordered(previous, blind, main),
+        // readComparison reopens the sealed originals and checks all registered page locators.
+        require(validDelivery(previous.initial(), false) && ReferenceSubmission.isAudit(previous.initial().data())
+                && valid(main, false) && ordered(previous, blind, main),
                 "初核、盲核和对照的会话或顺序无法核实。");
         var calls = run.pending().calls();
         require(calls == null || (calls.independent().toString().equals(blind.requestId())
@@ -696,7 +708,7 @@ public final class ReferenceStage implements Stage {
         return result;
     }
 
-    private static ObjectNode auditFields(JsonNode data) throws IOException {
+    static ObjectNode auditFields(JsonNode data) throws IOException {
         var result = commonFields(data);
         var rows = result.putArray("rows");
         for (var row : data.path("rows")) {
@@ -706,8 +718,15 @@ public final class ReferenceStage implements Stage {
             else fields(row, item, "ref", "claim", "use");
             var checks = item.putObject("checks");
             for (var key : ReferenceAudit.Metric.values()) {
-                if (row.path("checks").has(key.name())) {
-                    fields(row.path("checks").path(key.name()), checks.putObject(key.name()), "result", "basis");
+                var check = row.path("checks").path(key.name());
+                if (check.isMissingNode()) continue;
+                if (key == ReferenceAudit.Metric.DOI && check.isArray()) {
+                    var decisions = checks.putArray(key.name());
+                    for (var decision : check) fields(decision, decisions.addObject(), "doi", "result", "basis");
+                } else {
+                    var decision = checks.putObject(key.name());
+                    fields(check, decision, "result", "basis");
+                    if (key == ReferenceAudit.Metric.DOI && check.has("doi")) fields(check, decision, "doi");
                 }
             }
         }
@@ -718,7 +737,7 @@ public final class ReferenceStage implements Stage {
         return result;
     }
 
-    private static ObjectNode comparisonFields(JsonNode data) throws IOException {
+    static ObjectNode comparisonFields(JsonNode data) throws IOException {
         var result = commonFields(data);
         result.set("compared", data.path("compared").deepCopy());
         for (String name : List.of("rulings", "rechecks")) {
@@ -731,6 +750,7 @@ public final class ReferenceStage implements Stage {
                 } else {
                     fields(row, entry, "id", name.equals("rulings") ? "metric" : "now",
                             "quote", "locator", "result", "basis");
+                    if ("DOI".equals(entry.path("metric").textValue()) && row.has("doi")) fields(row, entry, "doi");
                     if (omission && row.has("claim")) fields(row, entry, "claim");
                 }
             }

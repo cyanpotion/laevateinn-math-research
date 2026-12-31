@@ -40,6 +40,28 @@ class ReferenceStageTableTest {
         return data;
     }
 
+    @Test void finalOpinionKeepsIndividualDoiEvidenceAndFiltersEveryObject() throws IOException {
+        var audit = decisions("PASS", "FAIL");
+        var second = (ObjectNode) audit.at("/rows/0/checks/DOI/1");
+        second.put("extra", "PrivateOnly");
+        var sent = ReferenceStage.auditFields(audit);
+        assertEquals(PRINT, sent.at("/rows/0/checks/DOI/0/doi").textValue());
+        assertEquals(PRE, sent.at("/rows/0/checks/DOI/1/doi").textValue());
+        assertEquals("FAIL", sent.at("/rows/0/checks/DOI/1/result").textValue());
+        assertEquals(second.path("basis"), sent.at("/rows/0/checks/DOI/1/basis"));
+        assertFalse(sent.toString().contains("PrivateOnly"));
+        second.put("basis", "session_id=PrivateOnly");
+        assertThrows(IOException.class, () -> ReferenceStage.auditFields(audit));
+
+        var comparison = compare();
+        comparison.withArray("rulings").addObject().put("id", "R1").put("metric", "DOI").put("doi", PRE)
+                .put("quote", QUOTE).put("locator", "PDF p.1").put("result", "PASS").put("basis", PRE)
+                .put("extra", "PrivateOnly");
+        var ruling = ReferenceStage.comparisonFields(comparison);
+        assertEquals(PRE, ruling.at("/rulings/0/doi").textValue());
+        assertFalse(ruling.toString().contains("PrivateOnly"));
+    }
+
     @Test void eachIdentifierGetsIndependentEvidenceAndItsOwnDispute(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
