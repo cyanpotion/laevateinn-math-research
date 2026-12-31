@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
@@ -9,7 +10,10 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -18,6 +22,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -111,6 +116,73 @@ class ReviewDispatchTest {
         assertEquals(6, result.step());
         assertTrue(result.gaps().stream().anyMatch(s -> s.contains("审稿")));
         assertFalse(Files.exists(profile.resolve("reviews")));
+    }
+
+    private ResearchRun afterPreviousProof() {
+        var pending = ResearchRun.start(id, 4, 2).dispatch(revision, "old-policy");
+        var checks = StepReport.required(4).stream()
+                .map(check -> new StepReport.Receipt(check, revision, "local", check.name())).toList();
+        String text = "本版全文所有数学结论均已完成形式化证明。";
+        var ready = pending.finish(pending.pending().id(),
+                new StepReport(revision, text, StepReport.Meaning.COMPLETE, text, List.of(), checks));
+        assertEquals(5, ready.step());
+        return ready;
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void reopenedPaperRechecksItsOwnProofBeforeFreezingReviewMaterials() throws Exception {
+        String lock = "leanprover/lean4:v" + System.getProperty("laevateinn.test.nativeVersion", "4.37.1");
+        id = book.start(book.topics().add("Identities", "An equality.").id(), lock, 2).id();
+        String statement = "Theorem 1. One equals one.";
+        book.saveArticle(id, 0, "Identities", statement + "\nProof. Reflexivity.");
+        revision = Stage.revisionOf(book, id);
+        var rows = List.of(new ClaimDesk.Row("C1", List.of(1), statement, "无", "正文第 2 行", "Auto.one"));
+        String question = "theorem Auto.one : (1 : Nat) = 1 := by sorry\n";
+        assertTrue(ClaimDesk.proposeProofSources(book, id, 1, profile, rows, question, question.replace("sorry", "rfl")));
+        var installed = ClaimDesk.activateAutomatic(book, id, 1, profile).orElseThrow();
+        var ready = book.saveRun(id, afterPreviousProof());
+        var context = new Stage.Context(book, home, profile, ready, 1, 70, revision);
+        ProofStageInventory.read(context, installed, "old", true);
+
+        Path other = home.resolve("other");
+        var reopened = new Notebook(home, other);
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public boolean workspaces() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                throw new AssertionError("Expected the read-only reviewer");
+            }
+            @Override public ResearchPilot.Response reviewObserved(UUID request, Message message, int step,
+                                                                    ReviewMaterials review) throws IOException {
+                assertEquals(5, step);
+                assertEquals(revision, review.revision());
+                assertEquals(Set.of("article.txt", "build.json", "pages.txt", "claims.json", "execution.json",
+                        "Challenge.lean", "Solution.lean"), review.documents().keySet());
+                calls.add("review");
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+            }
+        };
+        String key = "laevateinn.proof.nativeRoot";
+        String prior = System.setProperty(key, System.getProperty("laevateinn.test.nativeLean"));
+        try (var pilot = new ResearchPilot(reopened, home, other, 1, Map.of(5, new ReviewStage()), ignored -> { })) {
+            var result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(10, TimeUnit.MINUTES);
+            assertEquals(List.of("review"), calls, result.gaps()::toString);
+            assertEquals(0, result.used());
+            assertTrue(ProofStage.current(new Stage.Context(reopened, home, other, result, 1, 70, revision)));
+            assertTrue(ClaimDesk.automatic(reopened, id, 1, other).isEmpty());
+        } finally {
+            if (prior == null) System.clearProperty(key);
+            else System.setProperty(key, prior);
+        }
+    }
+
+    @Test void staleLocalProofStopsBeforeSpendingAnotherReviewWithoutTheLeanDocuments() throws Exception {
+        var result = execute(afterPreviousProof(), false);
+        assertTrue(calls.isEmpty());
+        assertEquals(0, result.used());
+        assertEquals(ResearchRun.Status.BLOCKED, result.status());
+        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("尚未发送审稿请求")), result.gaps().toString());
     }
 
     @Test void missingProofEvidenceDoesNotHideTheCurrentManuscriptOrExposeProofDocuments() throws Exception {

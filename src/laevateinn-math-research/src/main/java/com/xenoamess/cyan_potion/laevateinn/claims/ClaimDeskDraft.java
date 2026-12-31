@@ -471,6 +471,14 @@ final class ClaimDeskDraft {
         return true;
     }
 
+    // A moved paper can offer its exact committed files for another local check. This is not an
+    // activation marker and must never allow installing, replacing or editing proof sources.
+    boolean archivedCopy(Notebook notebook, String id, int edition) throws IOException {
+        return state == State.UNTRACKED && before.equals(Activation.EMPTY)
+                && identical(files, inputs(notebook.store(), id, true))
+                && before.equals(journal.read()) && new ClaimStore(journal.profile).read(id, edition).isEmpty();
+    }
+
     boolean automatic(Notebook notebook, String id, int edition) throws IOException {
         return state == State.ACTIVE && before.automatic.equals(journal.origin(notebook, id, token))
                 && identical(files, inputs(notebook.store(), id, true))

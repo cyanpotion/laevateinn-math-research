@@ -165,7 +165,7 @@ public final class ClaimDesk {
     /** Install or resume only the exact complete proposal staged here. Never create a player record. */
     public static Optional<Review> activateAutomatic(Notebook notebook, String id, int edition, Path profile)
             throws IOException {
-        return automatic(notebook, id, edition, profile, true, null);
+        return automatic(notebook, id, edition, profile, ProofAccess.INSTALL, null);
     }
 
     /** Finish the exact Git installation interrupted before its journal was finalized.
@@ -173,7 +173,7 @@ public final class ClaimDesk {
     public static boolean resumeAutomatic(Notebook notebook, String id, int edition, Path profile)
             throws IOException {
         var pending = ClaimDeskDraft.interruptedAutomatic(notebook, profile, id, edition);
-        return pending.isEmpty() || automatic(notebook, id, edition, profile, true, pending.get()).isPresent();
+        return pending.isEmpty() || automatic(notebook, id, edition, profile, ProofAccess.INSTALL, pending.get()).isPresent();
     }
 
     /** A prior machine-owned edition is safe to leave in place while drafting. It never proves the new text. */
@@ -185,11 +185,19 @@ public final class ClaimDesk {
     /** Read an installed automatic proposal without enabling or repairing files. */
     public static Optional<Review> automatic(Notebook notebook, String id, int edition, Path profile)
             throws IOException {
-        return automatic(notebook, id, edition, profile, false, null);
+        return automatic(notebook, id, edition, profile, ProofAccess.READ, null);
     }
 
+    /** Read-only input for a fresh local check of a previously passed, relocated edition. */
+    public static Optional<Review> archivedProof(Notebook notebook, String id, int edition, Path profile)
+            throws IOException {
+        return automatic(notebook, id, edition, profile, ProofAccess.ARCHIVED, null);
+    }
+
+    private enum ProofAccess { READ, INSTALL, ARCHIVED }
+
     private static Optional<Review> automatic(Notebook notebook, String id, int edition, Path profile,
-                                              boolean install, String pendingToken) throws IOException {
+                                              ProofAccess access, String pendingToken) throws IOException {
         if (edition < 1 || notebook.store().open(id).versions().size() != edition
                 || notebook.kind(id) == Notebook.Kind.IMPORTED) return Optional.empty();
         var page = load(notebook, id, edition, new ClaimStore(profile));
@@ -203,13 +211,15 @@ public final class ClaimDesk {
                 || e.lean().isBlank())) return Optional.empty();
         var body = notebook.draft(id, edition).orElseThrow(IOException::new).body().lines().toList();
         if (!ClaimDeskFindings.allExcerptsPresent(rows, body)) return Optional.empty();
-        if (install && draft.state() == ClaimDeskDraft.State.READY && notebook.kind(id) == Notebook.Kind.NOTES
+        if (access == ProofAccess.INSTALL && draft.state() == ClaimDeskDraft.State.READY && notebook.kind(id) == Notebook.Kind.NOTES
                 && draft.installAutomatic(notebook, id, edition)) {
             draft.finishAutomatic(notebook, id, edition);
             return automatic(notebook, id, edition, profile)
                     .filter(r -> r.approvalSha256().equals(AUTOMATIC + draft.token()));
         }
-        if (!draft.automatic(notebook, id, edition) || !matchesWorkingCopy(notebook, page)) return Optional.empty();
+        boolean available = access == ProofAccess.ARCHIVED
+                ? draft.archivedCopy(notebook, id, edition) : draft.automatic(notebook, id, edition);
+        if (!available || !matchesWorkingCopy(notebook, page)) return Optional.empty();
         return Optional.of(new Review(draft.challenge(), restoreRows(rows), List.of(), "", AUTOMATIC + draft.token()));
     }
 

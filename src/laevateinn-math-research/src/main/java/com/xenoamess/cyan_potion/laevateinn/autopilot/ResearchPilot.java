@@ -1139,6 +1139,18 @@ public final class ResearchPilot implements AutoCloseable {
             var calls = run.pending().calls();
             Received second = null;
             boolean scorecard = stage instanceof ReviewStage || policies.supplementary();
+            // A policy update can retire the local receipt while the paper and Lean sources stay unchanged.
+            // Restore it before freezing the scorecard. A missing Lean score prevents post-review checks.
+            if (scorecard && policies.proof() != null && ProofStage.passedForEdition(ctx)
+                    && !ProofStage.current(ctx)) {
+                update(ctx, "审稿前补验本版 Lean 与 Comparator 记录");
+                var gaps = new ArrayList<String>();
+                if (!ReviewStage.proofs(ctx, gaps)) {
+                    String detail = gaps.size() > 1 ? gaps.get(1) : gaps.getFirst();
+                    return Result.rejected("本版证明补验未通过，尚未发送审稿请求。" + detail);
+                }
+                check(ctx, round, grant, policies);
+            }
             var reviewMaterials = scorecard && grant.channel.workspaces() ? ReviewMaterials.freeze(ctx) : null;
             String frozenBody = scorecard
                     ? ctx.notebook().draft(ctx.id(), ctx.edition()).orElseThrow(IOException::new).body() : "";

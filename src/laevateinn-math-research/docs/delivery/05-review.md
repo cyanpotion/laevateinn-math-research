@@ -48,7 +48,9 @@
 
 游戏要求两人检索时只用公开学术概念，不向搜索服务发送未公开稿件、证明、私人信息或本机路径。主笔用命令访问网站不能替代规定的网页检索。主笔补查的来源也不能替代独立审稿人自己的[检索记录](../research-providers.md#怎样认定检索证据)。
 
-**按需查阅同版材料。** 双方用 `research_tools.read_evidence` 只读查阅本轮已核验的[三份稿件材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleReview.java)。本版有可核验的 Lean 记录时，另附[四份证明材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)。缺少同版证明时仍可核对前三份，不借用旧版证明。`read_evidence` 不提供修改冻结材料的操作。独立审稿人只能用这一项本机工具，无权读写主笔工作区或运行命令。
+**按需查阅同版材料。** 双方用 `research_tools.read_evidence` 只读查阅本轮已核验的[三份稿件材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleReview.java)。本版有可核验的 Lean 记录时，另附[四份证明材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)。从未通过本版形式化或已跳过该步时，仍可核对前三份，不借用旧版证明。`read_evidence` 不提供修改冻结材料的操作。独立审稿人只能用这一项本机工具，无权读写主笔工作区或运行命令。
+
+**换目录或更新规范后再审。** 如果流程记载同一版已通过第 4 步，但本机无法再确认原来的执行记录，游戏在第 5 步审稿或第 6 步补审前先[复验本版证明](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)。原目录的启用记录不会随副本转移。副本没有本地启用记录或人工标注时，游戏可只读核对已提交的自动证明、结论登记和工作区文件。核对不一致、缺件或本机复验失败时，游戏在派发评审前说明原因，不计模型轮次。复验成功才把七份材料交给评审。复验不会替玩家改动证明、采纳候选或通过审稿。
 
 **旧版直连记录。** 当时独立审稿人可在一次回复中同时索取不同文档或已知页段。游戏核对每项的工具名、调用标识和授权，按原顺序把结果一起送回。任何一项无效都不发送半批结果。预算按实际模型请求记账。主笔另有可修改稿件的工具，仍逐次调用，以便后续操作看到上次的结果。
 

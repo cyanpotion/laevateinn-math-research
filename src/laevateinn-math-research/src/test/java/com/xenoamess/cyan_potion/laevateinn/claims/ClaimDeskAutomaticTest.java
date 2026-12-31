@@ -93,6 +93,21 @@ final class ClaimDeskAutomaticTest {
         assertFalse(report.contains("请在最新研究笔记逐条标注"));
     }
 
+    @Test void movedProofCanBeReadForVerificationButCannotBeInstalledOrReplaced() throws IOException {
+        stage(1, ANSWER);
+        var review = activate(1);
+        Path other = home.resolve("other");
+        var original = committed(SOLUTION);
+        assertEquals(review, ClaimDesk.archivedProof(book, id, 1, other).orElseThrow());
+        assertTrue(ClaimDesk.automatic(book, id, 1, other).isEmpty());
+        assertTrue(ClaimDesk.activateAutomatic(book, id, 1, other).isEmpty());
+        assertArrayEquals(original, committed(SOLUTION));
+        var module = book.store().open(id).directory().resolve(SOLUTION);
+        Files.writeString(module, ANSWER + "-- local edit");
+        assertTrue(ClaimDesk.archivedProof(book, id, 1, other).isEmpty());
+        assertEquals(ANSWER + "-- local edit", Files.readString(module));
+    }
+
     @Test void aCorrectionAndANewEditionEachNeedTheirOwnExactCandidate() throws IOException {
         var declarations = new JsonMapper().createArrayNode();
         declarations.addObject().put("target", "Auto.one").put("statement", ": (1 : Nat) = 1").put("proof", "rfl");

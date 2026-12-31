@@ -936,9 +936,29 @@ public final class ProofStage implements Stage {
         return ClaimDesk.reviewed(c.notebook(), c.id(), c.edition(), c.profile());
     }
 
-    static Optional<ClaimDesk.Review> review(Context c) throws IOException {
+    static boolean passedForEdition(Context c) {
+        if (c.run().skipped().contains(4)) return false;
+        for (var event : c.run().history().reversed()) {
+            if (event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.step() == 4 && event.action() == ResearchRun.Action.PASS && event.report() != null)
+                return event.report().revision().equals(c.revision());
+        }
+        return false;
+    }
+
+    private record ProofSource(ClaimDesk.Review review, boolean mayRegister) { }
+
+    private static Optional<ProofSource> source(Context c) throws IOException {
         var approved = manual(c);
-        return approved.isPresent() ? approved : ClaimDesk.automatic(c.notebook(), c.id(), c.edition(), c.profile());
+        if (approved.isEmpty()) approved = ClaimDesk.automatic(c.notebook(), c.id(), c.edition(), c.profile());
+        if (approved.isPresent()) return Optional.of(new ProofSource(approved.get(), true));
+        if (c.run().step() < 5 || !passedForEdition(c)) return Optional.empty();
+        return ClaimDesk.archivedProof(c.notebook(), c.id(), c.edition(), c.profile())
+                .map(review -> new ProofSource(review, false));
+    }
+
+    static Optional<ClaimDesk.Review> review(Context c) throws IOException {
+        return source(c).map(ProofSource::review);
     }
 
     private static void guard(Context c) throws IOException, InterruptedException {
@@ -959,8 +979,8 @@ public final class ProofStage implements Stage {
             return Evidence.awaiting(c, "预留请求与当前稿件版本不符，请重新核对。");
         var store = c.notebook().store();
         var root = store.open(c.id()).directory();
-        var approved = review(c);
-        if (approved.isEmpty()) {
+        var input = source(c);
+        if (input.isEmpty()) {
             var gaps = new ArrayList<String>();
             if (store.readEvidence(c.id(), "lean/Challenge.lean").isEmpty())
                 gaps.add(MISSING_CHALLENGE);
@@ -968,39 +988,40 @@ public final class ProofStage implements Stage {
             if (LeanToolchains.readLock(root).isEmpty()) gaps.add(PIN);
             return new Evidence(c.revision(), List.of(), gaps, true);
         }
+        var approved = input.get().review();
         String policy = rules(c);
         if (c.run().step() == 4 && !policy.equals(c.run().pending().rulesVersion()))
             return Evidence.awaiting(c, RULES_CHANGED);
-        if (ClaimDesk.automatic(approved.get())) {
-            String error = premiseError(approved.get().rows());
+        if (ClaimDesk.automatic(approved)) {
+            String error = premiseError(approved.rows());
             if (error != null) return Evidence.missing(c, error);
         }
         var session = UUID.randomUUID().toString();
         Formalization.Inventory inventory;
         try {
-            inventory = read(c, approved.get(), session, true);
+            inventory = read(c, approved, session, input.get().mayRegister());
         } catch (IOException | IllegalArgumentException bad) {
             guard(c);
             return Evidence.awaiting(c, INVENTORY_MISMATCH);
         }
         guard(c);
         if (!policy.equals(rules(c))) return Evidence.awaiting(c, RULES_CHANGED);
-        var previous = submission ? ProofRevision.reuse(c, root, policy, approved.get(), inventory, prepared)
+        var previous = submission ? ProofRevision.reuse(c, root, policy, approved, inventory, prepared)
                 : Optional.<LocalProofVerifier.Outcome>empty();
         guard(c);
         var outcome = previous.isPresent() ? previous.get() : verifier.verify(c.profile(), root, inventory, prepared);
         guard(c);
-        if (!approved.equals(review(c)) || !policy.equals(rules(c))
+        if (!input.equals(source(c)) || !policy.equals(rules(c))
                 || !inventory.equals(JSON.readValue(outcome.inventoryBytes(), Formalization.Inventory.class)))
             return Evidence.awaiting(c, "声明、核定记录、核验会话或规范已变更，请重新核定本版。");
-        var pin = new Pin(session, policy, hash(JSON.writeValueAsBytes(approved.get())),
+        var pin = new Pin(session, policy, hash(JSON.writeValueAsBytes(approved)),
                 archive(c, outcome.inventoryBytes()), archive(c, outcome.replayBytes()));
         guard(c);
         var checked = verify(c, pin);
         if (!checked.receipts().equals(outcome.result().receipts()))
             return Evidence.awaiting(c, "回读结果与本机执行记录不同，请复核冻结输入并重新运行。");
         guard(c);
-        if (!approved.equals(review(c)) || !policy.equals(rules(c)))
+        if (!input.equals(source(c)) || !policy.equals(rules(c)))
             return Evidence.awaiting(c, "核验期间清单或规范已变更，请重新核定。");
         var gaps = new LinkedHashSet<String>();
         if (!outcome.result().passed() || !checked.passed()) {
@@ -1023,7 +1044,7 @@ public final class ProofStage implements Stage {
             if (!current(c)) return Evidence.awaiting(c, "无法回读本版核验结果，请重新核对。");
         }
         return new Evidence(c.revision(), checked.receipts(), List.copyOf(gaps),
-                !gaps.isEmpty() && (!ClaimDesk.automatic(approved.get()) || outcome.environmentUnavailable()
+                !gaps.isEmpty() && (!ClaimDesk.automatic(approved) || outcome.environmentUnavailable()
                         || LeanToolchains.readLock(root).isEmpty()));
     }
 
