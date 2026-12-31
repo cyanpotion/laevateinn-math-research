@@ -264,7 +264,7 @@ class PublicSourceTest {
         assertEquals(Availability.READY, SourceDesk.probe(book, paper, 1, profile, external));
         assertTrue(SourceDesk.matchQuote(book, paper, 1, profile, ORIGIN, SECOND).isEmpty());
         assertTrue(save("操作=定位\n编号=" + id + "\n关键词=cycles").contains("不可读"));
-        assertFalse(attach(1, ORIGIN));
+        assertTrue(eligible(1, ORIGIN));
         Path restored = dir.resolve(original.getFileName());
         Files.write(restored, PublicPreprintTest.stamped(VERSION, "Altered copy."));
         assertEquals(Availability.STALE, SourceDesk.probe(book, paper, 1, profile, ORIGIN));
@@ -453,18 +453,123 @@ class PublicSourceTest {
         assertFalse(Files.exists(conflict));
     }
 
-    @Test void replacedCacheCannotBeRepairedByAnotherAutomaticDownload() throws IOException {
+    @Test void staleCacheIsReplacedOnlyByAVerifiedCopyAndRetainsItsPreviousRecordAndBytes() throws IOException {
         book.saveDraft(paper, "Original", BODY);
         assertTrue(attach(1, ORIGIN));
         Path saved = cache();
         var replacement = PublicPreprintTest.stamped(VERSION, "Different contents.");
         Files.write(saved, replacement);
         assertEquals(Availability.STALE, SourceDesk.probe(book, paper, 1, profile, ORIGIN));
-        assertFalse(attach(1, ORIGIN));
+        assertTrue(eligible(1, ORIGIN));
+        assertFalse(SourceDesk.registerPublic(book, paper, 1, profile, ORIGIN, VERSION,
+                PublicPreprintTest.stamped("2401.12346v2", "Another paper.")));
+        assertTrue(attach(1, ORIGIN));
+        assertFalse(eligible(1, ORIGIN));
+        book = new Notebook(home, profile);
+        assertTrue(SourceDesk.template(book, paper, 1, home, profile).contains("已失效，保留旧版记录"));
+        assertTrue(SourceDesk.matchQuote(book, paper, 1, profile, ORIGIN, SECOND).isPresent());
+        assertTrue(SourceDesk.matchQuote(book, paper, 1, profile, ORIGIN, "Different contents.").isEmpty());
+        assertFalse(SourceDesk.needsReview(SourceDesk.excerpt(book, paper, 1, home, profile)));
         book.saveDraft(paper, "Revised", BODY);
-        assertEquals(0, SourceDesk.carryUnchanged(book, paper, 2, profile));
+        assertEquals(1, SourceDesk.carryUnchanged(book, paper, 2, profile));
         assertFalse(attach(2, ORIGIN));
         assertArrayEquals(replacement, Files.readAllBytes(saved));
+    }
+
+    @Test void missingOriginalOnPreviousEditionPreservesThePlayersNarrowerRange() throws IOException {
+        book.saveDraft(paper, "Original", BODY);
+        manual("S1", ORIGIN, pdf);
+        Files.delete(home.resolve("S1.pdf"));
+        book.saveDraft(paper, "Revised", BODY);
+        assertEquals(0, SourceDesk.carryUnchanged(book, paper, 2, profile));
+        assertTrue(eligible(2, ORIGIN));
+        assertTrue(attach(2, ORIGIN));
+        assertTrue(SourceDesk.matchQuote(book, paper, 2, profile, ORIGIN, FIRST, 1).isPresent());
+        assertThrows(SourceDesk.UnregisteredPage.class,
+                () -> SourceDesk.matchQuote(book, paper, 2, profile, ORIGIN, SECOND, 2));
+        assertFalse(Files.exists(home.resolve("S1.pdf")));
+    }
+
+    @Test void workspaceStampRegistersThisPaperOnlyAndWithdrawalSurvivesRestartAndRevisions() throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        Path workspace = Files.createDirectories(book.store().open(paper).directory().resolve("private/workspace/sources"));
+        Files.write(workspace.resolve("source.pdf"), pdf);
+        Files.writeString(workspace.resolve("source.pdf.url"), ALIAS + "\n");
+        Files.writeString(workspace.resolve("broken.pdf"), "Incomplete download");
+        var other = book.start(book.topics().add("Other", "Another question").id(), "stable").id();
+        book.saveDraft(other, "Other", PINNED);
+        assertEquals(0, SourceDesk.collectWorkspace(book, other, 1, profile));
+        assertEquals(1, SourceDesk.collectWorkspace(book, paper, 1, profile));
+        assertEquals(0, SourceDesk.collectWorkspace(book, paper, 1, profile));
+        assertArrayEquals(pdf, Files.readAllBytes(cache()));
+        assertEquals("sha256:" + SourceDesk.hash(pdf) + "#page=2",
+                SourceDesk.matchQuote(book, paper, 1, profile, ALIAS, SECOND).orElseThrow());
+        String id = SourceDesk.template(book, paper, 1, home, profile).lines()
+                .filter(line -> line.contains(ALIAS)).findFirst().orElseThrow().split(" ")[1];
+        String remove = "操作=移除\n编号=" + id;
+        String code = save(remove).lines().filter(line -> line.startsWith("确认码=")).findFirst().orElseThrow();
+        assertTrue(save(remove + "\n" + code).contains("已移除"));
+        Files.delete(workspace.resolve("source.pdf.url"));
+        book.saveDraft(paper, "Revised", BODY);
+        book = new Notebook(home, profile);
+        assertEquals(0, SourceDesk.collectWorkspace(book, paper, 2, profile));
+        assertFalse(eligible(2, ORIGIN));
+        assertFalse(SourceDesk.canRegisterPublic(book, paper, 2, profile, ORIGIN, "https://example.org/trees.pdf"));
+        assertEquals(Availability.MISSING, SourceDesk.probe(book, paper, 2, profile, ORIGIN));
+    }
+
+    @Test void aWorkspaceUrlAloneCannotProveAnUnrelatedOrUnverifiedPdf() throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        Path folder = Files.createDirectories(book.store().open(paper).directory().resolve("private/workspace"));
+        byte[] unrelated = PublicPreprintTest.stamped("2401.12346v2", "Another paper about paths.");
+        Files.write(folder.resolve("other.pdf"), unrelated);
+        Files.writeString(folder.resolve("other.pdf.url"), ALIAS);
+        Files.write(folder.resolve("unknown.pdf"), PublicPreprintTest.stamped("2401.12347v1", FIRST));
+        Files.writeString(folder.resolve("unknown.pdf.url"), "https://example.org/x?token=private");
+        Path linked = Files.write(home.resolve("private.pdf"), pdf);
+        Files.createLink(folder.resolve("hardlink.pdf"), linked);
+        assertEquals(2, SourceDesk.collectWorkspace(book, paper, 1, profile));
+        assertEquals(0, SourceDesk.collectWorkspace(book, paper, 1, profile));
+        String template = SourceDesk.template(book, paper, 1, home, profile);
+        assertTrue(template.contains("出处待核，仅供阅读"));
+        assertTrue(template.contains("出处未知"));
+        assertTrue(template.contains(ALIAS));
+        assertTrue(template.contains(SourceDesk.hash(unrelated)));
+        assertFalse(template.contains("token="));
+        assertFalse(template.contains("other.pdf"));
+        String id = "W" + SourceDesk.hash(unrelated).substring(0, 15);
+        assertTrue(save("操作=定位\n编号=" + id + "\n关键词=paths").contains("匹配 PDF 第 1 页"));
+        assertTrue(save("操作=登记\n编号=" + id + "\n页码=1").contains("仅供查阅"));
+        assertTrue(SourceDesk.excerpt(book, paper, 1, home, profile).isEmpty());
+        assertEquals(Availability.MISSING, SourceDesk.probe(book, paper, 1, profile, ALIAS));
+        assertTrue(SourceDesk.matchQuote(book, paper, 1, profile, ALIAS, "Another paper").isEmpty());
+        assertTrue(eligible(1, ALIAS));
+        assertTrue(attach(1, ALIAS));
+        assertTrue(SourceDesk.matchQuote(book, paper, 1, profile, ALIAS, FIRST).isPresent());
+        assertTrue(SourceDesk.matchQuote(book, paper, 1, profile, ALIAS, "Another paper").isEmpty());
+    }
+
+    @Test void authorSuggestedAlternateMustIdentifyTheWorkAndWithdrawalBlocksBothEndpoints() throws IOException {
+        String doi = "https://doi.org/10.1234/trees";
+        book.saveDraft(paper, "Original", BODY.replace(ORIGIN, doi));
+        assertTrue(SourceDesk.canRegisterPublic(book, paper, 1, profile, doi, ALIAS));
+        for (String text : List.of(FIRST, "doi:10.1234/trees-erratum", "Abstract\nWe cite 10.1234/trees",
+                "doi:10.1234/trees\n10.1234/conflict")) {
+            var other = PublicPreprint.verify(ALIAS, PublicPreprintTest.stamped(VERSION, text));
+            assertFalse(SourceDesk.registerPublic(book, paper, 1, profile, doi, ALIAS, other), text);
+        }
+        byte[] copy = PublicPreprintTest.stamped(VERSION, "doi:10.1234/Trees\n" + FIRST);
+        assertTrue(SourceDesk.registerPublic(book, paper, 1, profile, doi, ALIAS, PublicPreprint.verify(ALIAS, copy)));
+        book = new Notebook(home, profile);
+        assertTrue(SourceDesk.matchQuote(book, paper, 1, profile, doi, FIRST).isPresent());
+        String display = SourceDesk.template(book, paper, 1, home, profile);
+        assertTrue(display.contains("副本 " + ALIAS));
+        String id = display.lines().filter(line -> line.contains(doi)).findFirst().orElseThrow().split(" ")[1];
+        String remove = "操作=移除\n编号=" + id;
+        String code = save(remove).lines().filter(line -> line.startsWith("确认码=")).findFirst().orElseThrow();
+        assertTrue(save(remove + "\n" + code).contains("已移除"));
+        book.saveDraft(paper, "Revised", BODY);
+        assertFalse(eligible(2, ORIGIN));
     }
 
     @Test void cancellationAndAnUnsafeProfileCannotLeaveACopyBehind() throws IOException {
