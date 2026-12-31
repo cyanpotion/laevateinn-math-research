@@ -897,7 +897,8 @@ public final class ResearchPilot implements AutoCloseable {
                 meaning = StepReport.Meaning.INCOMPLETE;
             }
         }
-        boolean searched = search || scorecard && !independent && !raw.searchSources().isEmpty();
+        boolean searched = search || !independent && (scorecard || stage instanceof OptimizeStage
+                || stage instanceof ReferenceStage) && !raw.searchSources().isEmpty();
         return new Received(reply, new Stage.Answer(data, request.toString(), searched,
                 start, end, independent, meaning, raw.searchSources(),
                 round.step() == 4 && !independent ? raw.sources() : null,
@@ -1202,7 +1203,18 @@ public final class ResearchPilot implements AutoCloseable {
                 principal = new Message(principal.instructions() + coordination.instructions(),
                         principal.input() + coordination.comparisonMaterial());
             }
-            if (run.step() >= 1 && run.step() <= 3) {
+            boolean reuse = grant.channel.carryRegisteredSources() && grant.channel.canSearchOnDemand()
+                    && RegisteredEvidence.canReuse(ctx, stage instanceof ReferenceStage && !scorecard && second == null);
+            boolean search = run.step() == 1 || run.step() == 2 || !reuse && (run.step() == 3
+                    || run.step() == 6 && !policies.supplementary());
+            if (reuse) {
+                principal = new Message(principal.instructions() + """
+
+                        本版书目的登记原文均有可核对的文字页。文件仅供本机核验，不随请求发送。
+                        能复查的同版文献可沿用。新增或变更的引用、估计依据和可能过期的资料须补查。
+                        逐项核对原文、版本、用途和适用条件。不得把本机登记当作已读原文或本轮网页检索。
+                        """, principal.input());
+            } else if (run.step() >= 1 && run.step() <= 3) {
                 String feedback = run.gaps().contains(MISSING_RESEARCH_SOURCE) ? MISSING_RESEARCH_SOURCE + "\n" : "";
                 principal = new Message(principal.instructions() + "\n" + feedback + SEARCH_EVIDENCE, principal.input());
             }
@@ -1236,10 +1248,6 @@ public final class ResearchPilot implements AutoCloseable {
                     grant.formatRetry = null;
                 }
             }
-            // Only the citation audit requires the coordinator to search. A supplementary review
-            // shares step five's optional lookup, while both independent readers still search.
-            boolean search = run.step() == 1 || run.step() == 2 || run.step() == 3
-                    || run.step() == 6 && !policies.supplementary();
             if (policies.supplementary()) update(ctx, "新版补审 · 主笔复核审稿意见");
             else if (stage instanceof ReferenceStage)
                 update(ctx, second == null ? "引用初核 · 主笔逐条查证" : "引用对照 · 主笔核对两份表");
@@ -1335,7 +1343,7 @@ public final class ResearchPilot implements AutoCloseable {
                         var lookup = grant.channel.preprints();
                         if (lookup.isEmpty()) return;
                         check(ctx, round, grant, policies);
-                        absentSources.putAll(ReferenceStageSources.obtain(ctx, lookup.get(),
+                        absentSources.putAll(ReferenceStageSources.obtain(ctx, answer, lookup.get(),
                                 grant::active, activity -> update(ctx, activity)));
                         checkRules(round, grant, policies);
                         if (!grant.active()) throw new IOException("委托失效。");
