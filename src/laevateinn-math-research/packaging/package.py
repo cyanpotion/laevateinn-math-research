@@ -637,13 +637,23 @@ def full_jdk(source, destination, platform):
                     if not member.is_dir():
                         output(member.filename, archive.open(member))
         else:
-            with tarfile.open(fileobj=raw, mode="r:gz") as archive:
-                # Materialize the distribution's in-archive legal links on Windows too.
-                for member in archive.getmembers():
-                    if member.isfile() or member.issym():
+            # Stream once. Seeking backwards through gzip for every license link
+            # would decompress the JDK hundreds of times.
+            links = []
+            with tarfile.open(fileobj=raw, mode="r|gz") as archive:
+                for member in archive:
+                    if member.isfile():
                         output(member.name, archive.extractfile(member))
+                    elif member.issym():
+                        links.append((member.name, member.linkname))
                     elif not member.isdir():
                         raise ValueError("Unexpected JDK file type.")
+            for name, target in links:
+                relative = name.split("/", 1)[1]
+                actual = (destination / relative).parent.joinpath(target).resolve(strict=True)
+                if not actual.is_relative_to((destination / "legal").resolve()):
+                    raise ValueError("Unexpected JDK link target.")
+                output(name, actual.open("rb"))
     for tool in ("java", "javac", "jar"):
         name = tool + (".exe" if platform == "windows" else "")
         with (destination / "bin" / name).open("rb") as binary:

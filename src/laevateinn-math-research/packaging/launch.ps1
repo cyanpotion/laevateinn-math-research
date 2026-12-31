@@ -28,7 +28,19 @@ try {
             $destination = [IO.Path]::Combine($working, $relative)
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
             [IO.File]::Copy([IO.Path]::Combine($game, $relative), $destination)
-            if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $expected) {
+            # PowerShell 5.1 may inherit an incompatible PSModulePath from pwsh.
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try {
+                $inputFile = [IO.File]::OpenRead($destination)
+                try {
+                    $actual = [BitConverter]::ToString($sha.ComputeHash($inputFile)).Replace('-', '')
+                } finally {
+                    $inputFile.Dispose()
+                }
+            } finally {
+                $sha.Dispose()
+            }
+            if ($actual -ne $expected) {
                 throw "Runtime file checksum mismatch: $relative"
             }
         }
