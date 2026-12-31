@@ -75,6 +75,12 @@ final class CommandTranscript implements AutoCloseable {
             hide = true;
             hideNext = CONTINUED.matcher(line).find();
         }
+        // A label and its separator can straddle lines, e.g. "password\n=...".
+        // Use the same normalized check as a complete line, including non-ASCII labels.
+        if (!hide && line.endsWith("\n") && !line.isBlank()) {
+            try { OutboundMaterial.check(line + "=", false); }
+            catch (IOException danglingLabel) { hide = hideNext = true; }
+        }
         if (hide) target.append(HIDDEN).append(line.endsWith("\n") ? "\n" : "");
         else target.append(line);
     }

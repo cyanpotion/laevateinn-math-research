@@ -121,6 +121,35 @@ class AuthorCommandStreamsTest {
         assertFalse(Files.exists(paper.resolve("marker")));
     }
 
+    @Test void queuedWriterStartsAsSoonAsItsPredecessorExitsWithoutConsumingTheReply() throws Exception {
+        try (var ignored = open()) {
+            String first = start(WAIT + THEN + "echo first", "marker");
+            String second = start("echo next>marker", "marker");
+            String reply = call("write_stdin", args().put("session_id", first).put("chars", "go\r\n")
+                    .put("end_input", true).put("yield_time_ms", 0));
+            long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (!Files.isRegularFile(paper.resolve("marker")) && System.nanoTime() < until) Thread.sleep(20);
+            assertTrue(Files.isRegularFile(paper.resolve("marker")));
+            if (reply.startsWith("session_id=")) reply += complete(first, "");
+            assertTrue(reply.contains("first"));
+            assertTrue(complete(second, "").startsWith("exit=0"));
+        }
+    }
+
+    @Test void sensitiveLabelsAndMultilineMaterialDoNotLeakThroughHistory() throws Exception {
+        try (var ignored = open()) {
+            String source = "ordinary\npassword\n=private-one\naccess_token:\nprivate-two\n"
+                    + "-----BEGIN PRIVATE KEY-----\nprivate-three\n-----END PRIVATE KEY-----\nresumed\n";
+            Files.writeString(paper.resolve("sample.txt"), source);
+            String result = call("run_shell", args().put("command", CAT + "sample.txt"));
+            assertTrue(result.startsWith("exit=0\nordinary\n"));
+            assertTrue(result.endsWith("resumed\n"));
+            assertTrue(result.contains("未回传"));
+            assertFalse(result.contains("private-"));
+            assertEquals(result, history().getFirst());
+        }
+    }
+
     @Test void longCommandsUseTemporaryScriptsAndKeepTheOriginalExitStatus() throws Exception {
         try (var ignored = open()) {
             String source = (WINDOWS ? "rem buffer\r\n" : "# buffer\n").repeat(17000)

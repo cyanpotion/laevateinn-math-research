@@ -23,8 +23,8 @@ record CommandScript(String invocation, Path path, Object key) implements AutoCl
         if (command.length() <= 8000) return new CommandScript(command, null, null);
         // A batch script lifts the limit on the whole command, but cmd still bounds each logical line.
         var python = PYTHON.matcher(command);
-        if (python.matches()) return create(root, ".py", python.group(3), command.substring(0, python.end(1))
-                + (python.group(2) == null ? "" : python.group(2)) + " ");
+        if (python.matches()) return create(root, ".py", python.group(3),
+                command.substring(0, python.end(2) < 0 ? python.end(1) : python.end(2)) + " ");
         var echo = ECHO.matcher(command);
         if (echo.matches()) return create(root, ".txt", echo.group(1) + "\r\n", "type ");
         if (command.lines().anyMatch(line -> line.length() > 8191))
@@ -40,9 +40,17 @@ record CommandScript(String invocation, Path path, Object key) implements AutoCl
 
     private static CommandScript create(Path root, String suffix, String text, String prefix) throws IOException {
         String name = ".research-" + UUID.randomUUID() + suffix;
-        Path path = root.resolve(name);
+        Path temporary = root.resolve(".author-tmp");
+        Path path;
+        try {
+            if (!RecoveryFiles.attributes(temporary).isDirectory()) throw new IOException();
+            path = temporary.resolve(name);
+        } catch (NoSuchFileException missing) {
+            // Disposable shells and low-level callers need no persistent author directory.
+            path = root.resolve(name);
+        }
         Files.writeString(path, text, UTF_8, CREATE_NEW, NOFOLLOW_LINKS);
-        return new CommandScript(prefix + name, path, RecoveryFiles.fileKey(path));
+        return new CommandScript(prefix + root.relativize(path), path, RecoveryFiles.fileKey(path));
     }
 
     @Override public void close() throws IOException {

@@ -24,6 +24,7 @@ final class WorkspaceCommands implements AutoCloseable {
     private final BooleanSupplier valid;
     private final CommandTranscript.Archive archive;
     private final Map<String, Job> jobs = new LinkedHashMap<>();
+    private Thread watcher;
 
     WorkspaceCommands(WorkspaceSession.Launcher launcher, BooleanSupplier valid) {
         this(launcher, valid, null);
@@ -35,18 +36,18 @@ final class WorkspaceCommands implements AutoCloseable {
         this.archive = archive;
     }
 
-    boolean active() { return !jobs.isEmpty(); }
+    synchronized boolean active() { return !jobs.isEmpty(); }
 
-    String busy() {
+    synchronized String busy() {
         return "session_id=" + jobs.keySet().iterator().next() + "\n命令占用工作目录。请用 write_stdin 读取至退出，或先用 stop_command 终止。";
     }
 
     /** A trial accepts no input. Yield the same live child to write_stdin if it hasn't exited. */
-    String trial(String command) throws IOException, InterruptedException {
+    synchronized String trial(String command) throws IOException, InterruptedException {
         return start(new Job("apply_patch_and_check", command, null), FIRST_WAIT_MS);
     }
 
-    String run(String command) throws IOException, InterruptedException {
+    synchronized String run(String command) throws IOException, InterruptedException {
         return start(new Job("run_shell", command, null), 1000);
     }
 
@@ -74,7 +75,7 @@ final class WorkspaceCommands implements AutoCloseable {
         return targets;
     }
 
-    String invoke(String name, JsonNode args) throws IOException, InterruptedException {
+    synchronized String invoke(String name, JsonNode args) throws IOException, InterruptedException {
         if (name.equals("list_commands")) {
             if (!args.isEmpty() || archive == null) return INVALID;
             schedule();
@@ -114,7 +115,7 @@ final class WorkspaceCommands implements AutoCloseable {
     }
 
     // A queued job cannot pass an earlier writer of an overlapping path, even if that writer
-    // is itself waiting. Polling any job or listing commands also advances the queue.
+    // is itself waiting. A job frees its paths after its process tree exits, even before a poll.
     private void schedule() throws InterruptedException {
         var earlier = new ArrayList<Job>();
         for (var job : jobs.values()) {
@@ -126,12 +127,28 @@ final class WorkspaceCommands implements AutoCloseable {
                     job.child = launcher.start(job.command, archive == null ? TIMEOUT_MS : 0,
                             archive == null ? ResearchTools.REPLY_BUFFER : CommandPipe.STREAM, valid);
                     job.command = null;
-                } catch (IOException unavailable) {
+                } catch (IOException | RuntimeException unavailable) {
                     job.failed = true;
                     continue;
                 }
             }
+            if (job.child == null && watcher == null)
+                watcher = Thread.ofVirtual().name("author-output-queue").start(this::advance);
             earlier.add(job);
+        }
+    }
+
+    // Only watch while there is a queued writer. Do not consume a completed job's output.
+    private synchronized void advance() {
+        try {
+            while (watcher == Thread.currentThread() && jobs.values().stream().anyMatch(j -> j.child == null && !j.failed)) {
+                wait(100);
+                if (watcher == Thread.currentThread()) schedule();
+            }
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (watcher == Thread.currentThread()) watcher = null;
         }
     }
 
@@ -170,7 +187,9 @@ final class WorkspaceCommands implements AutoCloseable {
         jobs.remove(job.id);
     }
 
-    @Override public void close() throws IOException {
+    @Override public synchronized void close() throws IOException {
+        watcher = null;
+        notifyAll();
         IOException failure = null;
         for (var job : List.copyOf(jobs.values())) {
             try { remove(job); }
