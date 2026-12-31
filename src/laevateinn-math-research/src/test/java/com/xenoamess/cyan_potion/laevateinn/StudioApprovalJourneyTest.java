@@ -235,7 +235,7 @@ final class StudioApprovalJourneyTest {
                 expected.turn(Integer.MAX_VALUE);
                 expected.paint(canvas);
                 int[] last = canvas.frame.getRGB(78, 264, 766, 367, null, 0, 766);
-                var approval = new StudioApproval(null);
+                var approval = new StudioApproval(null, room.profile);
                 var accepted = new ArrayDeque<String>();
                 approval.review(heading, title, payload, false, accepted::add);
                 approval.paint(canvas);

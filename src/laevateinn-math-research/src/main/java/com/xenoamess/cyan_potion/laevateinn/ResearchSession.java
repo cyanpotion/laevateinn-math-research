@@ -127,7 +127,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     Consumer<PdfFilePicker.FilesReply> pdfImportChooser = PdfFilePicker::chooseFiles;
     final StudioChoiceMenu picker = new StudioChoiceMenu();
     private int secretScope;
-    final StudioApproval approval = new StudioApproval(this::accountUpdate);
+    final StudioApproval approval;
     Prompt editor;
     @FunctionalInterface interface FileManager { void open(Path directory) throws IOException; }
     FileManager fileManager = path -> Desktop.getDesktop().open(path.toFile());
@@ -418,6 +418,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         execution = new StudioExecution(this.profile);
         career = new StudioCareer(this.profile);
         story = new StudioStory(this.profile);
+        approval = new StudioApproval(this::accountUpdate, this.profile);
         consent = new StudioConsent(this.profile);
         queue = new StudioQueue(this, this.profile, this.home, consent);
         budget = new StudioBudget(this.profile, execution);

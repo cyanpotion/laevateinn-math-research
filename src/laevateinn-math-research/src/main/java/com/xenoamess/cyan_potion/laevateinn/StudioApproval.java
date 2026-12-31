@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.function.Consumer;
 
 /** Desktop-only confirmation of a fixed payload. The callback may itself open a new approval. */
@@ -31,9 +33,38 @@ final class StudioApproval implements ResearchSession.Prompt {
     private ResearchSession.Prompt input;
     private StudioApprovalPanel panel;
     private Runnable submit;
+    private Runnable cancel;
+    private final Path profile;
+    private boolean acknowledged;
 
-    StudioApproval(Consumer<Runnable> onGameThread) {
+    StudioApproval(Consumer<Runnable> onGameThread, Path profile) {
         this.onGameThread = onGameThread;
+        this.profile = profile;
+    }
+
+    boolean usageKnown() {
+        return acknowledged || (acknowledged = StudioUsageNotice.known(profile));
+    }
+
+    void usage(Runnable action) { usage(action, null); }
+
+    void usage(Runnable action, Runnable cancelled) {
+        if (showing()) throw new IllegalStateException();
+        if (usageKnown()) {
+            action.run();
+            return;
+        }
+        panel = StudioApprovalPanel.usage();
+        cancel = cancelled;
+        submit = () -> {
+            acknowledged = true;
+            try {
+                StudioUsageNotice.remember(profile);
+            } catch (IOException | SecurityException unavailable) {
+                // A read-only profile will be reminded again on restart.
+            }
+            action.run();
+        };
     }
 
     void bind(ResearchSession.Prompt editor) { input = editor; }
@@ -43,6 +74,16 @@ final class StudioApproval implements ResearchSession.Prompt {
     }
 
     @Override public void review(String heading, String title, String payload, boolean rebind, Consumer<String> accept) {
+        if (StudioApprovalPanel.PORTAL_ACTION.equals(heading)) {
+            decision(heading, title, payload, rebind, accept);
+        } else if (rebind) {
+            decision(heading, title, payload, true, value -> usage(() -> accept.accept(value)));
+        } else {
+            usage(() -> accept.accept(payload));
+        }
+    }
+
+    private void decision(String heading, String title, String payload, boolean rebind, Consumer<String> accept) {
         if (showing()) throw new IllegalStateException();
         String body = payload;
         if (heading.equals("委托自动研究") || heading.equals("批量委托")) {
@@ -65,6 +106,9 @@ final class StudioApproval implements ResearchSession.Prompt {
         if (panel != null) panel.cancel();
         panel = null;
         submit = null;
+        Runnable cleanup = cancel;
+        cancel = null;
+        if (cleanup != null) cleanup.run();
     }
 
     void press(ResearchSession room, String id) {
@@ -74,11 +118,12 @@ final class StudioApproval implements ResearchSession.Prompt {
             case "approval_next" -> panel.turn(1);
             case "approval_cancel" -> {
                 clear();
-                room.message = "已取消本次授权，未发送。";
+                room.message = "已取消，未发送。";
             }
             case "approval_confirm" -> {
                 if (!panel.presented()) return;
                 Runnable confirmed = submit;
+                cancel = null;
                 clear();
                 confirmed.run();
             }
