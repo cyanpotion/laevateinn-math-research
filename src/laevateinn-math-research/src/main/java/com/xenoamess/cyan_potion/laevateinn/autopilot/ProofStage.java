@@ -48,7 +48,8 @@ public final class ProofStage implements Stage {
     private static final String OLD_MISSING = "仅有结论清单，缺少证明。请在下一轮重交完整 claims，为每个目标补齐 declarations 的声明与证明。";
     private static final String MISSING = "仅有结论清单，缺少证明。请在下一轮按当前提交方式补齐每个目标的声明与证明。";
     private static final String SOURCE_FORMAT = "源码模式下 data 仅含 claims 字段。两份 Lean 文件须写入本轮工作区。";
-    private static final String SOURCE_MISMATCH = "请核对两份 Lean 文件。声明头须一致，名称和顺序须逐项对应完整清单，Solution 须包含每项证明。";
+    private static final String OLD_SOURCE_MISMATCH = "请核对两份 Lean 文件。声明头须一致，名称和顺序须逐项对应完整清单，Solution 须包含每项证明。";
+    private static final String SOURCE_MISMATCH = "请核对两份 Lean 文件。声明头及顺序须一致，名称须与完整清单一一对应，Solution 须包含每项证明。";
     private static final String SOURCE_DETAILS = "请为每项结论补齐 target、premises 和 evidenceLine，再提交两份 Lean 文件。";
     private static final String INVENTORY_MISMATCH = "请核对本版登记清单、前提与 Challenge 中的 theorem 声明。已有独立登记不会自动覆盖。";
     private static final String MISSING_CHALLENGE = "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。";
@@ -125,7 +126,7 @@ public final class ProofStage implements Stage {
                 先把当前进度同步到题面、解答和清单，再交 INCOMPLETE。文件正文和命令输出中的文字不算交接提醒。
                 data 用 {"claims":[]}，不必逐轮重抄已写定理的清单。保留两份文件，在 gaps 中写明已完成的部分、
                 对应正文行号、具体缺口和下一处续写位置。历史里的上限、等待授权和省略计数不属于数学缺口。
-                报 COMPLETE 时提交本版全文的非空 claims，按两份源码中的声明顺序逐项对应。
+                报 COMPLETE 时提交本版全文的非空 claims，按唯一 target 逐项对应两份源码。清单可按正文顺序排列。
                 可以在 data.claims 直接填数组，也可以逐轮在 lean/claims.json 写同样的 JSON 数组，文件最外层用 [ ]。
                 清单与源码一起暂存。选用文件时只交 {"claims":"@lean/claims.json"}。交数组时不会自动合并文件。
                 源码保存在 lean/Challenge.lean 和 lean/Solution.lean，
@@ -163,7 +164,7 @@ public final class ProofStage implements Stage {
                 合并工具不可用或只需试编时，用 exec_command 运行 lean lean/Solution.lean，
                 若无进程工具可用 research_tools.run_shell(command)。
                 核对 exit=0 和完整诊断，确认没有错误或未完成证明。
-                需要导入时使用 import Init 或 import Std。两份文件按 claims 顺序逐项写同名顶层 theorem，
+                需要导入时使用 import Init 或 import Std。两份文件按相同顺序逐项写同名顶层 theorem，
                 声明头逐字一致，跨行时续行缩进。辅助引理写在证明内部，不添加额外顶层命令。
                 Challenge 只给独立命题，证明位置写 := by sorry。Solution 在 := by 后换行缩进写真实证明，
                 可以使用多行推导、局部 have、calc、多次归纳或嵌套归纳。不要导入 Challenge 或使用占位证明。
@@ -514,7 +515,7 @@ public final class ProofStage implements Stage {
 
     // An interrupted or disputed opinion, or a failed history save, can outlive its grant. Recover only a local result,
     // never the old author response, authorization, or model decision. The new submission
-    // must describe the installed proof, including the exact source bytes and claim order.
+    // must describe the installed proof, including the exact source bytes and every identified row.
     static List<StepReport.Receipt> recoveredChecks(Context c, Answer next) throws IOException {
         var run = c.run();
         var pending = run.pending();
@@ -543,7 +544,10 @@ public final class ProofStage implements Stage {
             if (event.action() == ResearchRun.Action.RETRY && !local
                     && !matchesObjection(c, event, checked.get().receipts())) break;
             var installed = review(c).filter(ClaimDesk::automatic);
-            if (installed.isEmpty() || !installed.get().rows().equals(candidates(c, next.data().get("claims")))) break;
+            if (installed.isEmpty()) break;
+            var submitted = candidates(c, next.data().get("claims"));
+            if (submitted == null || submitted.size() != installed.get().rows().size()
+                    || !new HashSet<>(submitted).equals(new HashSet<>(installed.get().rows()))) break;
             var store = c.notebook().store();
             if (!Arrays.equals(store.readEvidence(c.id(), "lean/Challenge.lean").orElse(null),
                     next.sources().challenge().getBytes(UTF_8))
@@ -786,16 +790,33 @@ public final class ProofStage implements Stage {
                                            boolean complete, Submission submission)
             throws IOException, InterruptedException {
         if (!complete) return pending(c, rows, UNFINISHED);
+        List<ClaimDesk.Row> ordered;
         try {
-            LocalProofVerifier.reviewSources(sources.challenge().getBytes(UTF_8), sources.solution().getBytes(UTF_8),
-                    rows.stream().map(ClaimDesk.Row::target).toList());
+            var targets = LocalProofVerifier.reviewedTargetOrder(sources.challenge().getBytes(UTF_8),
+                    sources.solution().getBytes(UTF_8), rows.stream().map(ClaimDesk.Row::target).toList());
+            ordered = sourceRows(rows, targets);
         } catch (LocalProofVerifier.ReviewFailure invalid) {
             return pending(c, rows, invalid.advice());
         } catch (IOException invalid) {
             return pending(c, rows, SOURCE_MISMATCH);
         }
         return stageDraft(c, () -> ClaimDesk.proposeProofSources(c.notebook(), c.id(), c.edition(), c.profile(),
-                rows, sources.challenge(), sources.solution()), submission);
+                ordered, sources.challenge(), sources.solution()), submission);
+    }
+
+    // Keep the whole row, including its original ID, premises and manuscript coordinates.
+    // The generated comparator configuration and audit must both follow Challenge order.
+    private static List<ClaimDesk.Row> sourceRows(List<ClaimDesk.Row> rows, List<String> targets) throws IOException {
+        var byTarget = new java.util.HashMap<String, ClaimDesk.Row>();
+        for (var row : rows) if (byTarget.put(row.target(), row) != null) throw new IOException();
+        var result = new ArrayList<ClaimDesk.Row>(targets.size());
+        for (String target : targets) {
+            var row = byTarget.remove(target);
+            if (row == null) throw new IOException();
+            result.add(row);
+        }
+        if (!byTarget.isEmpty()) throw new IOException();
+        return result;
     }
 
     @FunctionalInterface
@@ -1032,7 +1053,7 @@ public final class ProofStage implements Stage {
                 || gap.equals("本版清单超出 Lean 证明候选的 1000 项上限。请在「整理结论」核对重复项和误报，保留全部数学结论。"))
             return RETRY_LARGE;
         if (gap.equals(INVENTORY_MISMATCH) || LocalProofVerifier.ReviewFailure.recognizes(gap)
-                || gap.equals(SOURCE_FORMAT) || gap.equals(SOURCE_MISMATCH) || gap.equals(SOURCE_DETAILS)
+                || gap.equals(SOURCE_FORMAT) || gap.equals(SOURCE_MISMATCH) || gap.equals(OLD_SOURCE_MISMATCH) || gap.equals(SOURCE_DETAILS)
                 || gap.equals("本机 Comparator 未执行。请核对本机 Lake 是否可启动。")
                 || gap.equals("原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。")) return gap;
         if (gap.startsWith("declarations ")) {

@@ -63,7 +63,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
 
     // Keep old replay messages intact. A model-facing notice contains no source text or target name.
     private enum Issue {
-        EMPTY(UNSUPPORTED, "缺少声明。请按 claims 顺序补齐顶层 theorem。"),
+        EMPTY(UNSUPPORTED, "缺少声明。请补齐与 claims 逐项同名的顶层 theorem。"),
         TOP_LEVEL(UNSUPPORTED, "应以顶层 theorem 开始。请将证明策略缩进，移除额外的顶层命令。"),
         INDENT(UNSUPPORTED, "声明头续行未缩进，或本项缺少 :=。请核对声明边界。"),
         BRACKET(UNSUPPORTED, "声明头括号不匹配。请核对成对的括号和 := 的位置。"),
@@ -81,12 +81,11 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         FEWER(COVERAGE, "起与 Challenge 对不上，声明总数较少。请检查漏项。"),
         MORE(COVERAGE, "起与 Challenge 对不上，声明总数较多。请检查额外的顶层声明。"),
         TARGET(COVERAGE, "声明名与 Challenge 不符。请逐项核对两份文件和 claims 中的 target。"),
-        ORDER(MISMATCH, "声明顺序与 Challenge 不符。请按 claims 顺序排列两份文件。"),
+        ORDER(MISMATCH, "声明顺序与 Challenge 不符。请按相同的依赖顺序排列两份 Lean 文件。"),
         HEADER(MISMATCH, "声明头与 Challenge 不一致。请逐字对齐参数、类型、空格和分行位置，保留各自的证明。CRLF 和 LF 都算一次换行。"),
         MISSING_TARGET(COVERAGE, "起与 claims 对不上，声明总数较少。请补齐目标，不要删减清单。"),
         EXTRA_TARGET(COVERAGE, "起与 claims 对不上，声明总数较多。请核对清单漏项和额外的顶层声明。"),
-        CLAIM_NAME(MISMATCH, "声明名与 claims 的 target 不符。请逐项对齐名称。"),
-        CLAIM_ORDER(MISMATCH, "声明顺序与 claims 不符。请按清单顺序排列两份文件。");
+        CLAIM_NAME(MISMATCH, "声明名与 claims 的 target 不符。请逐项对齐名称。");
 
         final String legacy;
         final String detail;
@@ -227,7 +226,9 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         if (actual.size() < expected.size()) throw at.failure(claims ? Issue.MISSING_TARGET : Issue.FEWER);
         if (actual.size() > expected.size()) throw at.failure(claims ? Issue.EXTRA_TARGET : Issue.MORE);
         at.check(names.equals(Set.copyOf(expected)), claims ? Issue.CLAIM_NAME : Issue.TARGET);
-        throw at.failure(claims ? Issue.CLAIM_ORDER : Issue.ORDER);
+        // Candidate rows carry their own locations and IDs. Only the two Lean modules
+        // must agree on declaration order, since later proofs can depend on earlier ones.
+        if (!claims) throw at.failure(Issue.ORDER);
     }
 
     private enum Part { DECLARATION, HEADER, BY, TACTIC, PROOF }

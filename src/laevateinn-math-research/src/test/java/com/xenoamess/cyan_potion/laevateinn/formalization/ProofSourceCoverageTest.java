@@ -48,7 +48,11 @@ class ProofSourceCoverageTest {
         rejects(a + b, x + y.replace("n = n", "n  = n"), "Solution 第 2 项声明头与 Challenge 不一致", targets);
         rejects(a + b, x + y, "两份 Lean 文件 第 2 项起与 claims 对不上，声明总数较多", "Trial.first");
         rejects(a, x, "两份 Lean 文件 第 2 项起与 claims 对不上，声明总数较少", targets);
-        rejects(b + a, y + x, "两份 Lean 文件 第 1 项声明顺序与 claims 不符", targets);
+        LocalProofVerifier.reviewSources((b + a).getBytes(UTF_8), (y + x).getBytes(UTF_8), List.of(targets));
+        assertEquals(List.of("Trial.last", "Trial.first"), LocalProofVerifier.reviewedTargetOrder(
+                (b + a).getBytes(UTF_8), (y + x).getBytes(UTF_8), List.of(targets)));
+        rejects(a + b, x + y, "两份 Lean 文件 第 2 项声明名与 claims 的 target 不符", "Trial.first", "Trial.first");
+        rejects(b + a, y + x.replace("True", "False"), "Solution 第 2 项声明头与 Challenge 不一致", targets);
         rejects(a + b, x + y, "两份 Lean 文件 第 2 项声明名与 claims 的 target 不符", "Trial.first", "Private.extra");
         rejects(ProofPrelude.TEXT + a, x, "两份 Lean 文件的内置定义前缀不一致", "Trial.first");
     }

@@ -97,9 +97,17 @@ public final class LocalProofVerifier {
         return ProofSource.matchingHeaders(challenge, solution, true);
     }
 
-    /** Bind the author's first differing declaration to its position in the submitted inventory. */
+    /** A complete one-to-one inventory may list the same targets in manuscript order. */
     public static void reviewSources(byte[] challenge, byte[] solution, List<String> targets) throws IOException {
-        ProofSource.requireTargets(targets, reviewHeaders(challenge, solution).keySet(), true);
+        reviewedTargetOrder(challenge, solution, targets);
+    }
+
+    /** Preserve both source files verbatim and use their common order for the comparator and axiom audit. */
+    public static List<String> reviewedTargetOrder(byte[] challenge, byte[] solution, List<String> targets)
+            throws IOException {
+        var names = reviewHeaders(challenge, solution).keySet();
+        ProofSource.requireTargets(targets, names, true);
+        return List.copyOf(names);
     }
 
     /**

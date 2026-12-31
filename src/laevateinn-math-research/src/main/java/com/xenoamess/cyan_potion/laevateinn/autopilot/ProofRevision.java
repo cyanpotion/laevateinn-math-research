@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -58,7 +59,7 @@ final class ProofRevision {
                 return Optional.empty();
             var proposal = store.readCommittedEvidence(c.id(), "research/proofs/candidates/v" + prior + ".json")
                     .orElseThrow(IOException::new);
-            var projected = project(review, c.edition(), hash(proposal));
+            var projected = project(review, c.edition(), hash(proposal), old);
             if (!pin.review().equals(hash(JSON.writeValueAsBytes(projected)))
                     || !generated(c.id(), prior, hash(store.readVersion(c.id(), prior).getBytes(UTF_8)), projected, old)
                     || !generated(c.id(), c.edition(), hash(store.readVersion(c.id(), c.edition()).getBytes(UTF_8)),
@@ -78,14 +79,24 @@ final class ProofRevision {
         return null;
     }
 
-    // Automatic IDs include the edition. Restore only that component, preserving every
-    // statement, premise, order, dependency, evidence location and target for digest comparison.
-    private static ClaimDesk.Review project(ClaimDesk.Review current, int edition, String candidate) throws IOException {
+    // Automatic IDs follow the submitted list, which can differ from Challenge order.
+    // Restore each target's actual previous ID before comparing the full review and dependency pins.
+    private static ClaimDesk.Review project(ClaimDesk.Review current, int edition, String candidate, Inventory old)
+            throws IOException {
+        if (old.claims().size() != current.rows().size()) throw new IOException();
+        var currentIds = new HashSet<String>();
+        var previousIds = new HashSet<String>();
+        for (int i = 1; i <= current.rows().size(); i++) {
+            currentIds.add("V" + edition + "C" + i);
+            previousIds.add("V" + (edition - 1) + "C" + i);
+        }
         var ids = new HashMap<String, String>();
-        for (var row : current.rows()) {
-            String suffix = "C" + (ids.size() + 1);
-            if (!row.id().equals("V" + edition + suffix)) throw new IOException();
-            ids.put(row.id(), "V" + (edition - 1) + suffix);
+        for (int i = 0; i < current.rows().size(); i++) {
+            var row = current.rows().get(i);
+            var before = old.claims().get(i);
+            if (before == null || !row.target().equals(before.target())
+                    || !currentIds.remove(row.id()) || !previousIds.remove(before.id())) throw new IOException();
+            ids.put(row.id(), before.id());
         }
         var rows = new ArrayList<ClaimDesk.Row>();
         for (var row : current.rows()) {
