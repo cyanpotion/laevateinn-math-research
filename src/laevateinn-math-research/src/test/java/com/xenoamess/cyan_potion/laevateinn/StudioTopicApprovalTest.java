@@ -58,8 +58,8 @@ final class StudioTopicApprovalTest {
         assertTrue(room.input("ui_click", coordinates(id)).path("ok").asBoolean(), () -> id + " " + room.message);
     }
 
-    private void preview() {
-        // The native text editor handles only the focus. The fixed request stays inside the game.
+    private void requestTen() {
+        // Supply only the focus. The usage notice still goes through the game's own buttons.
         room.approval.bind((title, initial, accept) -> {
             assertTrue(title.contains("综合池") && title.contains("选题要求"), title);
             accept.accept(FOCUS);
@@ -67,9 +67,16 @@ final class StudioTopicApprovalTest {
         room.editor = room.approval;
         room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
         click("draw_10");
+        assertUsageNotice();
+    }
+
+    private void assertUsageNotice() {
         assertTrue(room.approval.showing(), () -> room.message);
         assertFalse(room.researchInProgress());
         assertNull(control("draw_10"));
+        assertNull(control("approval_back"));
+        assertNull(control("approval_next"));
+        assertNotEquals(coordinates("approval_confirm"), coordinates("approval_cancel"));
     }
 
     @Test void customCountKeepsEachPoolAndDoesNotSendTheQuantityAsPartOfTheFocus() throws Exception {
@@ -105,7 +112,7 @@ final class StudioTopicApprovalTest {
         }
     }
 
-    @Test void customCountAloneOpensASeparatePrivateApprovalAndCancelSpendsNothing() throws Exception {
+    @Test void customCountAloneOpensTheUsageNoticeAndCancelSpendsNothing() throws Exception {
         room.nativeEditor();
         room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
         click("draw_custom");
@@ -114,31 +121,30 @@ final class StudioTopicApprovalTest {
         room.chatText("17");
         click("form_confirm");
         assertFalse(room.formOpen());
-        assertTrue(room.approval.showing(), () -> room.message);
+        assertUsageNotice();
         assertArrayEquals(mask, room.screenshot());
         assertNull(control("draw_custom"));
         click("approval_cancel");
+        assertFalse(StudioUsageNotice.known(room.profile));
         assertNotNull(control("draw_custom"));
         assertFalse(room.researchInProgress());
         assertTrue(room.notebook.topics().batches().isEmpty());
         assertTrue(Files.notExists(bindings));
     }
 
-    @Test void topicHistoryStaysLocalWhilePagingAndCancelling() throws Exception {
+    @Test void topicHistoryStaysLocalWhenCancellingTheSinglePageNotice() throws Exception {
         room.execute("add_topic", JSON.createObjectNode().put("title", "Existing tree question")
                 .put("question", "Count the leaves of a labelled tree."));
         var before = room.notebook.topics().inventory();
-        preview();
+        requestTen();
         var state = room.state().toString();
         assertFalse(state.contains(FOCUS) || state.contains("Existing tree question"));
         assertThrows(IllegalArgumentException.class, () -> room.execute("add_topic",
                 JSON.createObjectNode().put("title", "New question").put("question", "Count the edges.")));
         room.nativeCapture(() -> fail("Topic history must stay out of automation screenshots"));
         assertTrue(room.screenshot().length > 0);
-        click("approval_next");
-        click("approval_back");
-        assertNull(control("approval_back"));
-        assertTrue(room.approval.showing());
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", coordinates("approval_cancel")));
+        assertUsageNotice();
         click("approval_cancel");
         assertFalse(room.approval.showing());
         assertNotNull(control("draw_10"));
@@ -147,8 +153,8 @@ final class StudioTopicApprovalTest {
         assertEquals(before, room.notebook.topics().inventory());
     }
 
-    @Test void signingInAgainUnderTheSameRegistrationVoidsThePreview() throws Exception {
-        preview();
+    @Test void signingInAgainUnderTheSameRegistrationStopsThePendingDraw() throws Exception {
+        requestTen();
         var confirm = coordinates("approval_confirm");
         assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", confirm));
         assertTrue(room.approval.showing());
@@ -160,16 +166,17 @@ final class StudioTopicApprovalTest {
         assertTrue(Files.notExists(bindings));
     }
 
-    @Test void cancellingTheSecondConfirmationKeepsThePriorTopicOwner() throws Exception {
+    @Test void acceptingUsageDoesNotAuthorizeSharingTopicHistoryWithAnotherAccount() throws Exception {
         var previous = room.advisor.addAccount("原账号");
         Files.writeString(bindings, JSON.createObjectNode().put("topics", previous.toString()).toString());
         var before = Files.readAllBytes(bindings);
-        preview();
+        requestTen();
         var first = coordinates("approval_confirm");
         assertTrue(room.input("ui_click", first).path("ok").asBoolean());
+        assertTrue(StudioUsageNotice.known(room.profile));
         assertTrue(room.approval.showing(), () -> room.message);
         assertNotEquals(first, coordinates("approval_confirm"));
-        // A double click on the first confirmation must not authorize the new account.
+        // A double click on the usage notice must not authorize the new account.
         assertTrue(room.input("ui_click", first).path("ok").asBoolean());
         assertTrue(room.approval.showing());
         assertFalse(room.researchInProgress());

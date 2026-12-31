@@ -95,10 +95,17 @@ final class StudioDrawWaitJourneyTest {
         room.accounts.refresh.close();
         room.nativeEditor();
         if (owner == null) owner = advisor.addAccount("合成抽卡账号");
-        advisor.login(owner);
-        assertTrue(advisor.followPriority());
-        advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
+        login(owner);
         room.execute("press", JSON.createObjectNode().put("id", "pool"));
+    }
+
+    private void login(UUID id) throws Exception {
+        var advisor = room.advisor;
+        advisor.login(id);
+        assertTrue(advisor.followPriority());
+        assertEquals(id, advisor.selectedAccount().orElseThrow());
+        advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
+        owner = id;
     }
 
     @AfterEach void close() {
@@ -297,22 +304,31 @@ final class StudioDrawWaitJourneyTest {
         assertNull(room.drawWait);
     }
 
-    private void preview(int target) {
+    private void requestDraw(int target) {
         if (!room.drawPoolOpen()) room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
         click("draw_" + target);
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);
         click("form_confirm");
+    }
+
+    private void assertUsageNotice() {
+        assertFalse(StudioUsageNotice.known(room.profile));
         assertTrue(room.approval.showing(), () -> room.message);
         assertNull(room.drawWait);
+        assertNotNull(control("approval_confirm"));
+        assertNotNull(control("approval_cancel"));
+        assertNull(control("approval_next"));
+        assertNull(control("approval_back"));
+        assertTrue(calls.isEmpty());
     }
 
     @ParameterizedTest @EnumSource(value = Ending.class, names = {"COMPLETE", "CANCEL", "DONE_ONLY"})
     void switchingViewsNeverResendsAndOnlyCompletionRevealsCards(Ending ending) throws Exception {
         var reply = new Reply(1, 10);
         replies.add(reply);
-        preview(10);
-        assertTrue(calls.isEmpty());
+        requestDraw(10);
+        assertUsageNotice();
         room.nativeCapture(() -> fail("A draw must not expose the native framebuffer"));
         mask = room.screenshot();
         assertTrue(mask.length > 0);
@@ -379,7 +395,8 @@ final class StudioDrawWaitJourneyTest {
         var history = List.of(new Turn(question, chat.text));
         replies.addAll(List.of(draw, chat));
 
-        preview(10);
+        requestDraw(10);
+        assertUsageNotice();
         var privateScreen = room.screenshot();
         click("approval_confirm");
         await(() -> calls.size() == 1);
@@ -394,6 +411,7 @@ final class StudioDrawWaitJourneyTest {
         assertTrue(room.chatOpen());
         room.chatText(question);
         click("chat_send");
+        assertFalse(room.approval.showing());
         assertTrue(room.chat.busy(), () -> room.chat.hint);
         await(() -> calls.size() == 2);
         var request = calls.getLast();
@@ -454,10 +472,15 @@ final class StudioDrawWaitJourneyTest {
     private String confirmDraw(int target, Reply reply) throws Exception {
         int previous = replies.size();
         replies.add(reply);
-        preview(target);
-        await(() -> control("approval_confirm") != null);
         assertEquals(previous, calls.size());
-        click("approval_confirm");
+        requestDraw(target);
+        if (previous == 0) {
+            assertUsageNotice();
+            click("approval_confirm");
+        }
+        assertTrue(StudioUsageNotice.known(room.profile));
+        assertFalse(room.approval.showing(), () -> room.message);
+        assertNotNull(room.drawWait);
         await(() -> calls.size() > previous);
         assertEquals(previous + 1, calls.size());
         var request = calls.getLast();
@@ -482,6 +505,61 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(requestId, room.notebook.topics().latestReveal().orElseThrow().id());
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
         room.execute("press", JSON.createObjectNode().put("id", "reveal_skip"));
+    }
+
+    @Test void cancelLeavesTheNoticePendingAndContinueCoversConsecutiveDrawsAcrossRestart() throws Exception {
+        requestDraw(1);
+        assertUsageNotice();
+        click("approval_cancel");
+        assertFalse(room.approval.showing());
+        assertFalse(StudioUsageNotice.known(room.profile));
+        assertNull(room.drawWait);
+        assertTrue(calls.isEmpty());
+        assertTrue(room.notebook.topics().batches().isEmpty());
+        room.close();
+
+        openRoom();
+        completeDraw(1, new Reply(1, 1));
+        completeDraw(10, new Reply(2, 3));
+        assertEquals(2, calls.size());
+        assertEquals(3, room.notebook.topics().cards().size());
+        room.close();
+
+        openRoom();
+        assertTrue(StudioUsageNotice.known(room.profile));
+        completeDraw(1, new Reply(4, 4));
+        assertEquals(3, calls.size());
+        assertEquals(3, calls.stream().map(Request::clientId).distinct().count());
+        assertEquals(3, room.notebook.topics().batches().size());
+        assertEquals(4, room.notebook.topics().cards().size());
+    }
+
+    @Test void changingAccountsRequiresOnlyTheSeparateTopicHistoryDecision() throws Exception {
+        completeDraw(1, new Reply(1, 1));
+        var bindings = room.profile.resolve("send-accounts.json");
+        assertEquals(owner.toString(), JSON.readTree(Files.readString(bindings)).required("topics").textValue());
+
+        var next = room.advisor.addAccount("第二个合成抽卡账号");
+        room.advisor.moveAccount(next, 0);
+        login(next);
+        var reply = new Reply(2, 2);
+        replies.add(reply);
+        requestDraw(1);
+        assertTrue(StudioUsageNotice.known(room.profile));
+        assertTrue(room.approval.showing());
+        assertNull(room.drawWait);
+        assertEquals(1, calls.size());
+        click("approval_confirm");
+        assertFalse(room.approval.showing());
+        await(() -> calls.size() == 2);
+        assertNotEquals(calls.getFirst().auth(), calls.getLast().auth());
+        assertEquals("Bearer synthetic-" + next, calls.getLast().auth());
+        assertEquals(next.toString(), JSON.readTree(Files.readString(bindings)).required("topics").textValue());
+        reply.first.complete(null);
+        reply.second.complete(null);
+        finish(reply, Ending.COMPLETE);
+        assertEquals(2, room.notebook.topics().cards().size());
+        assertEquals(2, calls.size());
     }
 
     @ParameterizedTest
@@ -554,7 +632,7 @@ final class StudioDrawWaitJourneyTest {
         room.execute("press", JSON.createObjectNode().put("id", "deck_row_0"));
         assertNull(control("discard_rescue"));
         click("topic_recheck");
-        assertTrue(calls.isEmpty());
+        assertUsageNotice();
         replies.add(reply);
         click("approval_confirm");
         assertTrue(room.drawWait.rechecking());
@@ -832,8 +910,13 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(first, pool.latestReveal().orElseThrow());
         assertEquals(first.cards(), pool.cards());
         assertEquals(1, pool.batches().size());
-        preview(10);
-        click("approval_cancel");
+        room.execute("press", JSON.createObjectNode().put("id", "deck_draw"));
+        click("draw_10");
+        assertTrue(room.formOpen());
+        click("form_cancel");
+        assertFalse(room.formOpen());
+        assertFalse(room.approval.showing());
+        assertNull(room.drawWait);
         assertEquals(sent, calls.size());
 
         var fresh = new Reply(11, 20);
