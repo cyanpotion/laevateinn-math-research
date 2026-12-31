@@ -432,10 +432,13 @@ public final class Career {
                 // Step four requires the independent local proof check against the saved revision.
                 case 5 -> earned.add(Achievement.PEER_REVIEW);
                 case 6 -> earned.add(Achievement.CITATIONS);
-                case 7 -> earned.add(Achievement.LESSON);
             }
         }
-        if (finished(run) && run.skipped().isEmpty() && passed.containsAll(List.of(1, 2, 3, 4, 5, 6, 7))
+        // A stale citation audit leaves the rejected lesson PASS in history. Award only
+        // after the notebook accepts the final pass, including one held for resume.
+        if (!finished(run) || run.history().getLast().action() == Action.SKIP || !passed.contains(7)) return;
+        earned.add(Achievement.LESSON);
+        if (run.skipped().isEmpty() && passed.containsAll(List.of(1, 2, 3, 4, 5, 6))
                 && Evidence.provedRevision(run).isPresent()) earned.add(Achievement.NO_SKIPS);
     }
 

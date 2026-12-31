@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.career.Career.Achievement;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -128,6 +129,39 @@ class ResearchAchievementTest {
         assertFalse(awards.containsKey(NO_SKIPS));
     }
 
+    @Test void rejectedLessonCannotUnlockOnRefreshOrAfterOnlyRecheckingCitations() throws Exception {
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        var id = book.start(book.topics().add("Trees", "Count leaves.").id(), "stable").id();
+        book.saveDraft(id, "Trees", "Consider a tree with two vertices.");
+        String revision = LessonBook.revision(book.store(), id);
+        var run = book.run(id).orElseThrow();
+        for (int step : List.of(1, 2, 3, 4, 5, 5, 6, 7)) {
+            assertEquals(step, run.step());
+            run = settle(run.dispatch(revision, "outdated"));
+        }
+        run = book.saveRun(id, run);
+        assertEquals(ResearchRun.Action.RECHECK, run.history().getLast().action());
+        var career = new Career(profile);
+        assertFalse(career.refresh(book).achievements().contains(LESSON));
+
+        book = new Notebook(Path.of("."), profile, book.collection());
+        career.observe(book);
+        var ledger = new AchievementLedger(profile);
+        run = book.saveRun(id, book.run(id).orElseThrow().reaudit());
+        var rules = book.rules().snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+        run = book.saveRun(id, settle(run.dispatch(revision, rules)));
+        assertEquals(7, run.step());
+        assertEquals(ResearchRun.Status.READY, run.status());
+        assertFalse(ledger.read().containsKey(LESSON.name()));
+        assertEquals(0, career.refresh(book).completed());
+
+        var done = book.saveRun(id, settle(run.dispatch(revision, rules)));
+        assertEquals(ResearchRun.Status.SHELVED, done.status());
+        assertFalse(ledger.read().get(LESSON.name()).backfilled());
+        assertEquals(1, career.refresh(book).completed());
+    }
+
     @Test void anOfflineShelfCountsDistinctPapersRatherThanEditionsAtTheTenthFinish() throws Exception {
         Path profile = home.resolve("profile");
         var book = new Notebook(home, profile);
@@ -153,8 +187,13 @@ class ResearchAchievementTest {
         var checks = EnumSet.copyOf(StepReport.required(pending.step()));
         if (pending.step() == 3) checks.add(StepReport.Check.TARGET);
         var receipts = checks.stream().map(check -> new StepReport.Receipt(check, attempt.revision(),
-                attempt.id(), "sha256:" + "%032x%032x".formatted(attempt.number(), check.ordinal()))).toList();
-        String conclusion = pending.step() == 4 ? "本版全文所有数学结论均已完成形式化证明。" : "已完成。";
+                check == StepReport.Check.BLIND ? attempt.id() + "-blind" : attempt.id(),
+                "sha256:" + "%032x%032x".formatted(attempt.number(), check.ordinal()))).toList();
+        String conclusion = switch (pending.step()) {
+            case 4 -> "本版全文所有数学结论均已完成形式化证明。";
+            case 6 -> "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+            default -> "已完成。";
+        };
         return pending.finish(attempt.id(), new StepReport(attempt.revision(), conclusion, StepReport.Meaning.COMPLETE,
                 conclusion, List.of(), receipts));
     }
