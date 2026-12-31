@@ -200,8 +200,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     StudioZenodo.SettingsPrompt zenodoSettingsPrompt;
     volatile Object zenodoSettingsVisit;
 
+    final StudioProjectExport projectExport = new StudioProjectExport();
+
     public boolean researchInProgress() {
-        return drawing() || pilot != null && pilot.busy() || worker != null || chat.anyBusy() || queue.active();
+        return drawing() || pilot != null && pilot.busy() || worker != null || chat.anyBusy() || queue.active() || projectExport.busy();
     }
 
     int delegatedPapers() { return pilot == null ? 0 : pilot.delegated(); }
@@ -1920,6 +1922,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             deckAction(id);
             return;
         }
+        if (id.equals("project_dismiss")) {
+            projectExport.dismiss();
+            return;
+        }
+        if (id.equals("project_status")) {
+            Path zip = projectExport.destination();
+            String detail = projectExport.status() + (zip == null ? "" : "\n\n保存位置\n" + zip);
+            edit("论文工程导出详情  ·  可复制保存位置", detail, ignored -> {});
+            return;
+        }
         if (id.startsWith("desk_")) {
             deskAction(id);
             return;
@@ -2401,9 +2413,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void editPath(String title, String initial, StudioPathPicker.Kind kind, Edit edit) {
+        pickPath(title, initial, kind, checkedInput(edit));
+    }
+
+    // The project includes all editions. A new edition may arrive while choosing a ZIP.
+    void editProject(String title, String initial, StudioPathPicker.Kind kind, Edit edit) {
+        pickPath(title, initial, kind, checkedInput(edit, true));
+    }
+
+    private void pickPath(String title, String initial, StudioPathPicker.Kind kind, Consumer<String> answer) {
         if (form.showing()) return;
-        edit(title, initial, edit);
-        if (editor != approval || !form.showing()) return;
+        editor.request(title, initial, answer);
+        if (kind == null || editor != approval || !form.showing()) return;
         form.pathPicker(kind, picked -> {
             PdfFilePicker.FilesReply reply = (paths, warning) ->
                     accountUpdate(() -> picked.complete(paths, warning));
@@ -2432,13 +2453,20 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private Consumer<String> checkedInput(Edit edit) {
+        return checkedInput(edit, false);
+    }
+
+    private Consumer<String> checkedInput(Edit edit, boolean wholeProject) {
         var origin = screen;
         var book = paper;
         var originalNotebook = notebook;
         int originalEdition = edition;
         return value -> {
             try {
-                if (origin != screen || paper != book || notebook != originalNotebook || edition != originalEdition) {
+                boolean matches = wholeProject
+                        ? book != null && paper != null && book.id().equals(paper.id()) && book.directory().equals(paper.directory())
+                        : paper == book && edition == originalEdition;
+                if (origin != screen || notebook != originalNotebook || !matches) {
                     throw new IllegalStateException();
                 }
                 edit.accept(value);
@@ -3882,6 +3910,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     @Override public void close() {
+        projectExport.close();
         pdfImportVisit = null;
         leanRefresh.close();
         closeSubmission();

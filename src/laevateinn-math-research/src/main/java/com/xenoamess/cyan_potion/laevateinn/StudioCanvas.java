@@ -363,6 +363,20 @@ final class StudioCanvas {
         if (!s.reply.isEmpty() && s.screen != ResearchSession.Screen.REPLY)
             button("reply", "回信", 809, 28, 93, 46, false, false);
         button("more", "更多功能", 1256, 28, 144, 46, s.screen == ResearchSession.Screen.MORE, false);
+        if (!s.projectExport.status().isBlank()) exportNotice(s.projectExport);
+    }
+
+    // Keep the outcome visible across pages. The selected path belongs in the local detail view only.
+    private void exportNotice(StudioProjectExport export) {
+        int x = find("reply") == null ? 809 : 915;
+        int width = 1244 - x;
+        g.setColor(new Color(0xffefd0));
+        g.fillRoundRect(x, 12, width, 70, 16, 16);
+        g.setColor(new Color(0xba873b));
+        g.drawRoundRect(x, 12, width, 70, 16, 16);
+        lines(export.status(), x + 12, 39, width - 119, 16, 2, new Color(0x143e37));
+        button("project_status", "详情", 1138, 28, 65, 39, false, true);
+        button("project_dismiss", "×", 1208, 28, 30, 39, false, true);
     }
 
     private static boolean fullDesk(ResearchSession s) {
