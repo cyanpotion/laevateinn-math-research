@@ -15,10 +15,18 @@ import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.security.GeneralSecurityException;
+import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -34,6 +42,12 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
     private static final Transport HTTPS = new Transport(HttpClient::sendAsync, Duration.ofSeconds(15));
     private final ProxySelector proxy;
     private final Transport transport;
+    private final Clock clock;
+    // A service belongs to one grant. A blind reviewer must perform their own lookup.
+    private final Map<String, Cached> records = new HashMap<>();
+    private record Cached(Instant expires, String result) {
+        @Override public String toString() { return "Publication update record"; }
+    }
 
     /** Use the game's current network selector. The caller supplies a live permission check for each term. */
     public PublicLiteratureService(ProxySelector proxy) {
@@ -41,28 +55,57 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
     }
 
     PublicLiteratureService(ProxySelector proxy, Transport transport) {
-        this.proxy = Objects.requireNonNull(proxy);
-        this.transport = transport;
+        this(proxy, transport, Clock.systemUTC());
     }
 
-    /** Read one public Crossref work without registering a watch or following any links in the record. */
-    public String publicationUpdates(String doi, BooleanSupplier permitted) throws IOException, InterruptedException {
+    PublicLiteratureService(ProxySelector proxy, Transport transport, Clock clock) {
+        this.proxy = Objects.requireNonNull(proxy);
+        this.transport = transport;
+        this.clock = clock;
+    }
+
+    /** Accept a receipt only for an exact public lookup URL, including its encoded identifier. */
+    public static boolean updatePage(String doi, String page) {
+        return Crossref.work(doi).toASCIIString().equals(page) || DataCite.work(doi).toASCIIString().equals(page);
+    }
+
+    /** Coalesce repeat lookups within a grant. Never cache failures or follow links from index responses. */
+    public synchronized String publicationUpdates(String doi, BooleanSupplier permitted)
+            throws IOException, InterruptedException {
         try {
-            String term = WatchTarget.validatedTerm(Kind.PUBLISHED, doi);
-            URI uri = Crossref.work(term);
-            byte[] body = transport.get(proxy, uri, true, Kind.PUBLISHED, permitted);
-            String result;
-            try {
-                var updates = Crossref.updates(term, JSON.readTree(body));
-                result = JSON.writeValueAsString(updates.put("url", uri.toASCIIString()));
-            } catch (IOException | RuntimeException invalid) {
-                throw new IOException("Crossref 更新记录不完整或与所查 DOI 不符。");
-            }
+            String term = WatchTarget.publicationDoi(doi);
             Transport.requirePermission(permitted);
-            return result;
+            var previous = records.get(term);
+            if (previous != null && previous.expires().isAfter(clock.instant())) return previous.result();
+            if (!term.startsWith("10.48550/arxiv.") && !term.startsWith("10.5281/zenodo.")) {
+                try {
+                    return lookup(term, true, permitted);
+                } catch (IndexUnavailable unavailable) {
+                    Transport.requirePermission(permitted);
+                }
+            }
+            return lookup(term, false, permitted);
         } catch (RuntimeException invalid) {
-            throw new IOException("无法核对期刊 DOI 或网络设置。");
+            throw new IOException("无法核对公开 DOI 或网络设置。");
         }
+    }
+
+    private String lookup(String term, boolean crossref, BooleanSupplier permitted)
+            throws IOException, InterruptedException {
+        URI uri = crossref ? Crossref.work(term) : DataCite.work(term);
+        byte[] body = transport.get(proxy, uri, Kind.PUBLISHED, permitted);
+        Instant checked = clock.instant();
+        String result;
+        try {
+            var data = JSON.readTree(body);
+            var record = crossref ? Crossref.updates(term, data) : DataCite.versions(term, data);
+            result = JSON.writeValueAsString(record.put("url", uri.toASCIIString()).put("checkedAt", checked.toString()));
+        } catch (IOException | RuntimeException invalid) {
+            throw new IndexUnavailable("公开索引记录不完整或与所查 DOI 不符。");
+        }
+        Transport.requirePermission(permitted);
+        records.put(term, new Cached(checked.plus(Duration.ofMinutes(5)), result));
+        return result;
     }
 
     @Override public Result check(Query query, BooleanSupplier permitted) throws IOException, InterruptedException {
@@ -76,7 +119,7 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
                 throw new IOException("此文献来源不支持本次查询。");
             }
             URI uri = crossref ? Crossref.uri(query) : OpenCitations.uri(query);
-            byte[] body = transport.get(proxy, uri, crossref, query.kind(), permitted);
+            byte[] body = transport.get(proxy, uri, query.kind(), permitted);
             try {
                 var data = JSON.readTree(body);
                 return crossref ? Crossref.parse(query, data) : OpenCitations.parse(query, data);
@@ -95,10 +138,18 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
                                                      HttpResponse.BodyHandler<byte[]> handler);
     }
 
+    /** An unavailable index permits fallback. A routing or permission failure never does. */
+    private static final class IndexUnavailable extends IOException {
+        private static final long serialVersionUID = 1L;
+        IndexUnavailable(String message) { super(message); }
+    }
+
     /** Share provider limits across profiles, but never share proxy routes, cookies or TLS connections. */
     static final class Transport {
-        private final Gate crossref = new Gate();
-        private final Gate citations = new Gate();
+        // Anonymous pools: Crossref 5 lookups/s (1 search/s), OpenCitations 180/min,
+        // DataCite 500/5 min (https://support.datacite.org/docs/rate-limit).
+        private final Map<String, Gate> providers = Map.of("api.crossref.org", new Gate(200),
+                "api.opencitations.net", new Gate(334), "api.datacite.org", new Gate(600));
         private final Sender sender;
         private final Duration timeout;
 
@@ -107,25 +158,33 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
             this.timeout = timeout;
         }
 
-        private byte[] get(ProxySelector proxy, URI uri, boolean useCrossref, Kind kind, BooleanSupplier permitted)
+        private byte[] get(ProxySelector proxy, URI uri, Kind kind, BooleanSupplier permitted)
                 throws IOException, InterruptedException {
-            String accept = useCrossref ? "application/vnd.crossref-api-message+json, application/json" : "application/json";
+            Gate gate = providers.get(uri.getHost());
+            if (gate == null) throw new IOException("文献来源不可用。");
+            String accept = "api.crossref.org".equals(uri.getHost())
+                    ? "application/vnd.crossref-api-message+json, application/json" : "application/json";
             var request = HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", accept)
                     .header("User-Agent", "LaevateinnMathResearch/1.0").GET().build();
-            Gate gate = useCrossref ? crossref : citations;
             synchronized (gate) {
                 gate.await();
                 requirePermission(permitted);
                 var client = client(proxy, uri);
                 try {
                     requirePermission(permitted);
-                    // Crossref public pool: 1 search/s or 5 lookups/s. OpenCitations: 180/min.
-                    gate.delay(useCrossref ? (kind == Kind.ACTIVE ? 1000 : 200) : 334);
-                    var response = send(client, request);
-                    if (response.statusCode() == 429) gate.delay(60_000);
-                    if (response.statusCode() != 200) {
-                        throw new IOException("公开书目查询失败，HTTP " + response.statusCode() + "。");
+                    gate.delay(kind == Kind.ACTIVE ? 1000 : gate.spacing);
+                    HttpResponse<byte[]> response;
+                    try {
+                        response = send(client, request);
+                    } catch (IndexUnavailable unavailable) {
+                        gate.backoff(0);
+                        throw unavailable;
                     }
+                    gate.received(response.statusCode(), response.headers());
+                    if (response.statusCode() != 200) {
+                        throw new IndexUnavailable("公开书目查询失败，HTTP " + response.statusCode() + "。");
+                    }
+                    requirePermission(permitted);
                     return response.body();
                 } finally {
                     client.shutdownNow();
@@ -139,7 +198,7 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
             try {
                 return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
             } catch (TimeoutException | ExecutionException unavailable) {
-                throw new IOException("公开书目查询超时或响应读取失败。");
+                throw new IndexUnavailable("公开书目查询超时或响应读取失败。");
             } finally {
                 if (!pending.isDone()) pending.cancel(true);
             }
@@ -170,16 +229,45 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
     }
 
     private static final class Gate {
+        final long spacing;
         private long next = System.nanoTime();
+        private long retrySeconds = 1;
+
+        Gate(long spacing) {
+            this.spacing = spacing;
+        }
 
         void delay(long millis) {
             next = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
         }
 
+        void received(int status, HttpHeaders headers) {
+            if (status == 429 || status >= 500) {
+                long fallback = status == 429 ? 60 : 2;
+                String retry = headers.firstValue("Retry-After").orElse(Long.toString(fallback));
+                try {
+                    long seconds = retry.matches("[0-9]+") ? Long.parseLong(retry)
+                            : Duration.between(Instant.now(), ZonedDateTime.parse(retry,
+                                    DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()).toSeconds() + 1;
+                    backoff(seconds);
+                } catch (NumberFormatException | DateTimeException invalid) {
+                    backoff(fallback);
+                }
+            } else {
+                retrySeconds = 1;
+            }
+        }
+
+        void backoff(long seconds) {
+            delay(TimeUnit.SECONDS.toMillis(Math.max(retrySeconds, seconds)));
+            retrySeconds = Math.min(60, retrySeconds * 2);
+        }
+
         void await() throws IOException, InterruptedException {
             long remaining;
             while ((remaining = next - System.nanoTime()) > 0) {
-                if (remaining > TimeUnit.SECONDS.toNanos(1)) throw new IOException("公开书目来源限流，请稍后重试。");
+                if (remaining > TimeUnit.SECONDS.toNanos(1))
+                    throw new IndexUnavailable("公开书目来源限流，请稍后重试。");
                 TimeUnit.NANOSECONDS.sleep(remaining);
             }
         }

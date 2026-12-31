@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.tracking;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.provider.PublicationUpdates;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Kind;
 import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Query;
@@ -24,6 +27,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -49,6 +53,15 @@ class PublicLiteratureServiceTest {
     private static final String WORK = """
             {"status":"ok","message-type":"work","message":{"DOI":"10.1234/A+B","title":["Trees"],
              "URL":"https://private.invalid/","references":[{"DOI":"10.1234/private"}]}}
+            """;
+    private static final String PREPRINT = """
+            {"data":{"id":"10.48550/arxiv.2101.00001","type":"dois","attributes":{
+             "doi":"10.48550/arXiv.2101.00001","titles":[{"title":"Graphs"}],
+             "url":"https://private.invalid","creators":[{"name":"private"}],
+             "relatedIdentifiers":[
+              {"relationType":"IsVersionOf","relatedIdentifierType":"DOI","relatedIdentifier":"10.1234/A+B"},
+              {"relationType":"Cites","relatedIdentifierType":"DOI","relatedIdentifier":"10.1234/private"},
+              {"relationType":"HasVersion","relatedIdentifierType":"URL","relatedIdentifier":"https://private.invalid"}]}}}
             """;
 
     private record Reply(HttpRequest request, int statusCode, byte[] body)
@@ -107,11 +120,12 @@ class PublicLiteratureServiceTest {
         assertEquals(json.createArrayNode(), result.get("updated-by"));
         assertEquals(json.createArrayNode(), result.get("update-to"));
         assertTrue(result.path("note").asText().contains("不能证明从未更正或撤稿"));
-        assertEquals(6, result.size());
+        assertDoesNotThrow(() -> Instant.parse(result.path("checkedAt").asText()));
+        assertEquals(7, result.size());
         assertFalse(result.toString().contains("private"));
     }
 
-    @Test void updateLookupRequiresABareApprovedJournalDoiAndLivePermission() {
+    @Test void updateLookupRequiresABareApprovedDoiAndLivePermission() {
         var denied = service((client, request, handler) -> fail("must not send"));
         for (var term : List.of("", " 10.1234/a", "https://doi.org/10.1234/a", "10.1234/../a", "10.1234/a?secret",
                 "10.1234/a#private", "10.1234/a%2Fb", "10.1234/sk-privatesynthetic", "10.48550/arxiv.123")) {
@@ -144,16 +158,116 @@ class PublicLiteratureServiceTest {
         }
     }
 
-    @Test void optionalLookupSharesTheCrossrefRateLimitWithTheWatch() {
-        var sent = new AtomicInteger();
+    @Test void fallbackIsIndependentAndWatchStillOnlyUsesItsApprovedSource() {
+        var sent = new ArrayList<String>();
         var service = service((client, request, handler) -> {
-            sent.incrementAndGet();
+            sent.add(request.uri().getHost());
             return response(429, WORK).send(client, request, handler);
         });
         assertThrows(IOException.class, () -> service.publicationUpdates("10.1234/a+b", () -> true));
+        assertThrows(IOException.class, () -> service.publicationUpdates("10.1234/b", () -> true));
         var search = new Query(Kind.ACTIVE, "trees", "crossref", Instant.EPOCH, 3, false, RULES);
         assertThrows(IOException.class, () -> service.check(search, () -> true));
+        assertEquals(List.of("api.crossref.org", "api.datacite.org"), sent);
+    }
+
+    @Test void syntheticReviewBatchKeepsNoticesAndVersionLeadsSeparate() throws Exception {
+        var sent = new ArrayList<String>();
+        var service = service((client, request, handler) -> {
+            assertEquals(HttpClient.Redirect.NEVER, client.followRedirects());
+            assertTrue(client.authenticator().isEmpty() && client.cookieHandler().isEmpty());
+            assertEquals(Set.of("Accept", "User-Agent"), request.headers().map().keySet());
+            sent.add(request.uri().toASCIIString());
+            if ("api.datacite.org".equals(request.uri().getHost()))
+                return response(200, PREPRINT).send(client, request, handler);
+            return response(200, WORK.replace("\"URL\"", """
+                    "updated-by":[{"DOI":"10.1234/notice","type":"retraction"}],"URL"
+                    """)).send(client, request, handler);
+        });
+        var updates = new PublicationUpdates(service, () -> true);
+        var review = ResearchTools.citationReview(updates, () -> true);
+        var json = new JsonMapper();
+        var answer = json.readTree(review.call("batch", "publication_updates", json.createObjectNode().put("doi", """
+                [1] Graphs (2021). https://arxiv.org/abs/2101.00001v1
+                [2] https://doi.org/10.1234/A%2BB
+                doi:10.1234/a+b
+                """)));
+        assertEquals(List.of("https://api.datacite.org/dois/10.48550/arxiv.2101.00001",
+                "https://api.crossref.org/v1/works/10.1234/a%2Bb"), sent);
+        assertEquals(sent, updates.includeIn(List.of()));
+        assertTrue(answer.path("gaps").isEmpty());
+        assertEquals("10.1234/a+b", answer.at("/records/0/versions/0/DOI").textValue());
+        assertEquals(1, answer.at("/records/0/versions").size());
+        assertFalse(answer.at("/records/0").has("updated-by"));
+        assertEquals("retraction", answer.at("/records/1/updated-by/0/type").textValue());
+        assertFalse(answer.toString().contains("private"));
+    }
+
+    @Test void serviceFailureFallsBackToMatchedMetadataOnlyAndRechecksPermission() throws Exception {
+        var sent = new ArrayList<String>();
+        var service = service((client, request, handler) -> {
+            sent.add(request.uri().getHost());
+            boolean primary = "api.crossref.org".equals(request.uri().getHost());
+            String work = PREPRINT.replace("10.48550/arxiv.2101.00001", "10.1234/a+b")
+                    .replace("10.48550/arXiv.2101.00001", "10.1234/a+b");
+            return response(primary ? 503 : 200, work).send(client, request, handler);
+        });
+        var result = service.publicationUpdates("10.1234/A+B", () -> true);
+        assertTrue(result.contains("未取得 Crossref") && result.contains("api.datacite.org"));
+        assertFalse(result.contains("private"));
+        assertThrows(IOException.class, () -> service.publicationUpdates("10.1234/b", () -> true));
+        assertEquals(List.of("api.crossref.org", "api.datacite.org", "api.datacite.org"), sent);
+        var live = new AtomicBoolean(true);
+        var cancelled = service((client, request, handler) -> {
+            assertTrue(live.getAndSet(false));
+            return response(429, WORK).send(client, request, handler);
+        });
+        assertThrows(IOException.class, () -> cancelled.publicationUpdates("10.1234/a+b", live::get));
+    }
+
+    @Test void malformedOrMismatchedVersionMetadataNeverYieldsEvidenceOrAPermanentMiss() throws Exception {
+        String doi = "10.48550/arxiv.2101.00001";
+        var sent = new AtomicInteger();
+        var service = service((client, request, handler) -> {
+            assertEquals("api.datacite.org", request.uri().getHost());
+            return response(200, sent.incrementAndGet() == 1 ? PREPRINT.replace("10.48550/arXiv.2101.00001",
+                    "10.1234/private") : PREPRINT).send(client, request, handler);
+        });
+        var updates = new PublicationUpdates(service, () -> true);
+        var tools = ResearchTools.citationReview(updates, () -> true);
+        var args = new JsonMapper().createObjectNode().put("doi", doi);
+        String failed = tools.call("first", "publication_updates", args);
+        assertTrue(failed.contains("未取得"));
+        assertFalse(failed.contains("private"));
+        assertTrue(updates.includeIn(List.of()).isEmpty());
+        assertTrue(tools.call("again", "publication_updates", args).contains("IsVersionOf"));
+        assertEquals(List.of(DataCite.work(doi).toASCIIString()), updates.includeIn(List.of()));
+        assertEquals(2, sent.get());
+    }
+
+    @Test void cacheReusesOnlyFreshValidatedResultsWithinOneGrant() throws Exception {
+        var sent = new AtomicInteger();
+        var transport = new Transport((client, request, handler) -> {
+            sent.incrementAndGet();
+            return response(200, WORK).send(client, request, handler);
+        }, Duration.ofSeconds(3));
+        var clock = new Clock() {
+            Instant now = Instant.EPOCH;
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { throw new UnsupportedOperationException(); }
+            @Override public Instant instant() { return now; }
+        };
+        var service = new PublicLiteratureService(HttpClient.Builder.NO_PROXY, transport, clock);
+        String first = service.publicationUpdates("10.1234/A+B", () -> true);
+        clock.now = clock.now.plusSeconds(299);
+        assertEquals(first, service.publicationUpdates("10.1234/a+b", () -> true));
+        assertThrows(IOException.class, () -> service.publicationUpdates("10.1234/a+b", () -> false));
         assertEquals(1, sent.get());
+        var independent = new PublicLiteratureService(HttpClient.Builder.NO_PROXY, transport, clock);
+        assertNotEquals(first, independent.publicationUpdates("10.1234/a+b", () -> true));
+        clock.now = clock.now.plusSeconds(1);
+        assertNotEquals(first, service.publicationUpdates("10.1234/a+b", () -> true));
+        assertEquals(3, sent.get());
     }
 
     @Test void anonymousGetsUseOnlyApprovedTermsOnTheSelectedRoute() throws Exception {
@@ -223,11 +337,15 @@ class PublicLiteratureServiceTest {
     @Test void unsupportedProxySelectionCannotBecomeADirectConnection() {
         var socks = new Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved("test.invalid", 1080));
         var unsupported = new ProxySelector() {
-            public List<Proxy> select(URI uri) { return List.of(socks, Proxy.NO_PROXY); }
+            public List<Proxy> select(URI uri) {
+                assertNotEquals("api.datacite.org", uri.getHost(), "routing failures must not trigger fallback");
+                return List.of(socks, Proxy.NO_PROXY);
+            }
             public void connectFailed(URI uri, SocketAddress address, IOException error) { fail(); }
         };
         var service = service(unsupported, (client, request, handler) -> fail("must not bypass proxy"));
         assertThrows(IOException.class, () -> service.check(CITATIONS, () -> true));
+        assertThrows(IOException.class, () -> service.publicationUpdates("10.1234/a+b", () -> true));
     }
 
     @Test void refusesRedirectsTruncationDuplicateKeysTrailingJsonAndOversizedBodies() {

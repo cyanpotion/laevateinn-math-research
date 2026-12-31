@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.tracking;
 
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 
 import java.io.IOException;
@@ -50,6 +52,16 @@ public record WatchTarget(LiteratureWatch.Kind kind, String paperId, String term
     static boolean validDoi(String value) {
         return value != null && value.length() <= 256 && DOI.matcher(value).matches()
                 && !UNSAFE_SEGMENT.matcher(value).find();
+    }
+
+    /** A one-time lookup can check a preprint without treating it as a journal publication. */
+    public static String publicationDoi(String value) {
+        if (!validDoi(value) || ResponsesClient.publicPage("https://doi.org/" + value).isEmpty())
+            throw new IllegalArgumentException("请核对公开 DOI。");
+        String doi = value.toLowerCase(Locale.ROOT);
+        if (doi.startsWith("10.48550/arxiv.") && "arXiv".equals(PublicPreprint.provider(doi))
+                || doi.matches("10\\.5281/zenodo\\.[1-9][0-9]*")) return doi;
+        return validatedTerm(LiteratureWatch.Kind.PUBLISHED, doi);
     }
 
     public static String validatedTerm(LiteratureWatch.Kind kind, String term) {

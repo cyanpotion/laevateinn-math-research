@@ -97,6 +97,16 @@ class WatchTargetTest {
         assertThrows(IllegalArgumentException.class, () -> new WatchTarget(ACTIVE, "paper", term, ""));
     }
 
+    @Test void oneTimePreprintChecksDoNotTurnIntoPublicationSubscriptions() {
+        for (var doi : List.of("10.48550/arXiv.2101.00001", "10.48550/arXiv.math/0601001", "10.5281/Zenodo.123")) {
+            assertEquals(doi.toLowerCase(java.util.Locale.ROOT), WatchTarget.publicationDoi(doi));
+            assertThrows(IllegalArgumentException.class, () -> WatchTarget.validatedTerm(PUBLISHED, doi));
+        }
+        for (var unsafe : List.of("10.5072/zenodo.1", "10.5281/zenodo.private", "10.48550/arxiv.2101.00001v2",
+                "10.48550/arxiv.9913.002", "10.1234/a/../b", "10.1234/sk-privatesynthetic", "10.1234/access-token"))
+            assertThrows(IllegalArgumentException.class, () -> WatchTarget.publicationDoi(unsafe));
+    }
+
     @Test void publicationQueriesAreCanonicalAndIncomingPreprintsAreNotSubscriptions() {
         assertEquals("10.1234/vol.2(a);n+/1", WatchTarget.validatedTerm(PUBLISHED, "10.1234/Vol.2(A);n+/1"));
         for (String doi : List.of("10.5281/zenodo.1", "10.5072/Zenodo.1", "10.48550/arXiv.123")) {

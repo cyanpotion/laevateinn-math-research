@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -67,14 +68,79 @@ class PublicationUpdatesTest {
         int id = 0;
         for (var args : List.of(JSON.createObjectNode(), JSON.createObjectNode().put("doi", 12),
                 JSON.createObjectNode().putNull("doi"), JSON.createObjectNode().put("doi", DOI).put("url", URL),
-                JSON.createObjectNode().put("doi", ""), JSON.createObjectNode().put("doi", URL),
+                JSON.createObjectNode().put("doi", ""), JSON.createObjectNode().put("doi", "https://localhost/" + DOI),
                 JSON.createObjectNode().put("doi", "10.1234/../private"),
-                JSON.createObjectNode().put("doi", "10.48550/arXiv.2101.00001"),
-                JSON.createObjectNode().put("doi", DOI + "\nprivate"))) {
+                JSON.createObjectNode().put("doi", "file:///tmp/" + DOI),
+                JSON.createObjectNode().put("doi", "https://example.org/path?doi=" + DOI),
+                JSON.createObjectNode().put("doi", "https://example.org/path#" + DOI),
+                JSON.createObjectNode().put("doi", "https://user@example.org/" + DOI),
+                JSON.createObjectNode().put("doi", "https://example.org/" + DOI + "?token=private"),
+                JSON.createObjectNode().put("doi", "10.48550/arXiv.2101.123"),
+                JSON.createObjectNode().put("doi", "Bearer " + DOI))) {
             String feedback = tools.call("bad" + id++, TOOL, args);
             assertTrue(feedback.contains("仅填写"));
             assertFalse(feedback.contains("private"));
         }
+        assertTrue(updates.includeIn(List.of()).isEmpty());
+    }
+
+    @Test void batchOnlySendsCanonicalIdentifiersAndRecordsMatchingUrlsInFirstUseOrder() throws Exception {
+        var calls = new ArrayList<String>();
+        var updates = new PublicationUpdates((doi, permitted) -> {
+            assertTrue(permitted.getAsBoolean());
+            calls.add(doi);
+            if (doi.endsWith("missing")) throw new IOException("private error");
+            String page = "https://api.crossref.org/v1/works/" + doi.replace("(", "%28").replace(")", "%29");
+            if (doi.endsWith("mismatch")) page = URL;
+            if (doi.endsWith("wrong")) doi = DOI;
+            return JSON.createObjectNode().put("DOI", doi).put("url", page).toString();
+        }, () -> true);
+        var tools = ResearchTools.citationReview(updates, () -> true);
+        var args = JSON.createObjectNode().put("doi", """
+                [1] Article A. DOI:10.1234/EXAMPLE. https://dx.doi.org/10.1234/Example
+                [2] No public identifier
+                10.1234/missing, 10.1234/mismatch;10.1234/wrong
+                private_key=private
+                [3] (https://journal.org/article/10.1234/Vol(1)).
+                """);
+        var output = JSON.readTree(tools.call("all", TOOL, args));
+        assertEquals(List.of(DOI, "10.1234/missing", "10.1234/mismatch", "10.1234/wrong", "10.1234/vol(1)"), calls);
+        assertEquals(2, output.path("records").size());
+        assertEquals(5, output.path("gaps").size());
+        assertEquals(2, output.at("/gaps/0/line").asInt());
+        assertEquals("10.1234/missing", output.at("/gaps/2/DOI").textValue());
+        assertFalse(output.toString().contains("private"));
+        assertEquals(List.of(URL, "https://api.crossref.org/v1/works/10.1234/vol%281%29"),
+                updates.includeIn(List.of()));
+    }
+
+    @Test void bibliographiesCanMixDoiResolverUrlsAndVersionedArxivUrls() {
+        var ids = PublicationIdentifiers.parse("""
+                doi = {10.1234/EXAMPLE},
+                https://doi.org/10.1234/a%2Bb?download=1
+                arXiv:2101.00001v2 https://arxiv.org/pdf/2101.00001v3.pdf
+                https://arxiv.org/abs/math/0601001
+                DOI: 10.5281/zenodo.21
+                """);
+        assertEquals(List.of(DOI, "10.1234/a+b", "10.48550/arxiv.2101.00001", "10.48550/arxiv.math/0601001",
+                "10.5281/zenodo.21"), ids.dois());
+        assertTrue(ids.gaps().isEmpty());
+    }
+
+    @Test void revocationMidBatchDiscardsEvenTheFirstReceiptAndStopsLaterLookups() {
+        var review = new AtomicBoolean(true);
+        var calls = new AtomicInteger();
+        var updates = new PublicationUpdates((doi, _) -> {
+            if (calls.incrementAndGet() == 2) {
+                review.set(false);
+                throw new IOException();
+            }
+            return JSON.createObjectNode().put("DOI", doi).put("url", URL).toString();
+        }, () -> true);
+        var tools = ResearchTools.citationReview(updates, review::get);
+        var args = JSON.createObjectNode().put("doi", DOI + "\n10.1234/b\n10.1234/c");
+        assertThrows(IOException.class, () -> tools.call("all", TOOL, args));
+        assertEquals(2, calls.get());
         assertTrue(updates.includeIn(List.of()).isEmpty());
     }
 
@@ -150,7 +216,8 @@ class PublicationUpdatesTest {
         String error = updates.call(args);
         assertTrue(error.contains("未取得"));
         assertFalse(error.contains("private"));
-        assertEquals(error, updates.call(args.put("doi", "10.1234/other")));
+        assertEquals("10.1234/other", JSON.readTree(updates.call(args.put("doi", "10.1234/other")))
+                .at("/gaps/0/DOI").textValue());
         assertEquals(2, count.get());
         assertEquals(List.of(), updates.includeIn(List.of()));
     }
