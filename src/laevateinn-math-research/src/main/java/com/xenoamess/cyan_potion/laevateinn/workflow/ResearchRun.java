@@ -20,6 +20,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
     /** An unbounded paper still records every attempt. Step zero has a separate draw contract. */
     public static final int UNLIMITED = -1;
+    public static final String REFERENCE_CHOICE = "引用核验暂时没有进展。";
 
     public boolean unlimited() { return groupLimit() == UNLIMITED; }
 
@@ -113,7 +114,15 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                         @JsonInclude(JsonInclude.Include.NON_NULL) InstructionReceipt instructionReceipt,
                         @JsonInclude(JsonInclude.Include.NON_NULL) Integer nextLimit,
                         @JsonInclude(JsonInclude.Include.NON_NULL) String proofRevision,
-                        @JsonInclude(JsonInclude.Include.NON_NULL) TransportIssue transportIssue) {
+                        @JsonInclude(JsonInclude.Include.NON_NULL) TransportIssue transportIssue,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String referenceChoiceRevision) {
+        public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
+                     StepReport report, List<String> gaps, InstructionReceipt receipt, Integer nextLimit,
+                     String proofRevision, TransportIssue transportIssue) {
+            this(action, step, group, attempt, instruction, report, gaps, receipt, nextLimit, proofRevision,
+                    transportIssue, null);
+        }
+
         public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
                      StepReport report, List<String> gaps, InstructionReceipt receipt, Integer nextLimit,
                      String proofRevision) {
@@ -137,6 +146,10 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
         public Event {
             Objects.requireNonNull(action);
+            if (referenceChoiceRevision != null && (referenceChoiceRevision.isBlank() || step != 6 || group < 1
+                    || action != Action.SKIP && action != Action.RECOVER && action != Action.EXTEND
+                    || attempt != null || report != null || instruction != null || instructionReceipt != null
+                    || nextLimit != null)) throw new IllegalArgumentException("引用核验选择与稿件不符");
             if (transportIssue != null && (action != Action.UNKNOWN || attempt == null
                     || attempt.step != step || attempt.group != group || instruction != null || report != null
                     || instructionReceipt != null && attempt.calls != null
@@ -184,7 +197,8 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 || (phase == Status.PENDING || phase == Status.UNKNOWN) != (pending != null)
                 || pending != null && (pending.step != step || pending.group != group || bounded && used >= rounds
                 || pending.number != used + 1)
-                || !matchesDispatch(id, phase, pending, history) || !validReservations(id, history)) {
+                || !matchesDispatch(id, phase, pending, history) || !validReservations(id, history)
+                || !matchesReferenceChoice(history, step, group, used, phase, gaps)) {
             throw new IllegalArgumentException("研究进度与请求记录不符");
         }
     }
@@ -214,21 +228,33 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     private static boolean validReservations(String id, List<Event> history) {
         var seen = new HashSet<UUID>();
         int dispatch = -1;
+        Event waiting = null;
+        boolean held = false;
         for (int i = 0; i < history.size(); i++) {
             var event = history.get(i);
+            if (waiting != null) {
+                if (event.step != 6 || event.group != waiting.group || !event.gaps.equals(waiting.gaps)) return false;
+                if (event.referenceChoiceRevision != null) {
+                    if (held || !waiting.report.revision().equals(event.referenceChoiceRevision)) return false;
+                    waiting = null;
+                } else if (!referenceControl(event)) return false;
+            } else if (event.referenceChoiceRevision != null) return false;
             switch (event.action) {
                 case DISPATCH -> {
                     dispatch = i;
                     var calls = event.attempt == null ? null : event.attempt.calls;
                     if (calls != null && (!seen.add(calls.independent) || !seen.add(calls.coordinator))) return false;
                 }
-                case PAUSE, STOP, RESUME, INSTRUCT -> { }
+                case PAUSE, STOP -> held = true;
+                case RESUME -> held = false;
+                case INSTRUCT -> { }
                 default -> {
                     // Validate attributed events even after the request has been settled.
-                    if (event.transportIssue != null && (dispatch < 0
+                    if (referenceChoice(event)) waiting = event;
+                    if ((event.transportIssue != null || waiting != null) && (dispatch < 0
                             || !event.attempt.equals(history.get(dispatch).attempt)
                             || !event.attempt.id.equals(id + "-attempt-" + (dispatch + 1)))) return false;
-                    dispatch = -1;
+                    if (event.action != Action.UNKNOWN) dispatch = -1;
                 }
             }
         }
@@ -528,6 +554,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
     /** Restored in-flight requests need reconciliation. Clear a known blocker only once resolved. */
     public ResearchRun recover() {
+        if (referenceBlock() != null) return this;
         return switch (phase) {
             case PENDING -> uncertain(pending.id);
             case BLOCKED -> change(Action.RECOVER, next(used), used, null, gaps, null);
@@ -759,12 +786,14 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Explicit grant of one more group for the same step. */
     public ResearchRun extend() {
         require(Status.LIMIT);
+        if (awaitingReferenceChoice()) throw new IllegalStateException("请先处理引用核验选择。");
         return record(Action.EXTEND, Status.READY, hold, step, group + 1, 0, null, gaps, null, null).routeRevision();
     }
 
     /** A fresh local decision after exhaustion, separate from permission to send requests. */
     public ResearchRun extend(int rounds) {
         require(Status.LIMIT);
+        if (awaitingReferenceChoice()) throw new IllegalStateException("请先处理引用核验选择。");
         var events = new ArrayList<>(history);
         events.add(new Event(Action.EXTEND, step, group, null, null, null, gaps, null, rounds));
         return new ResearchRun(id, limit, step, group + 1, 0, Status.READY, hold, null, gaps, events).routeRevision();
@@ -825,6 +854,100 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         // A last-slot edit first renews its own group. Its separate proof group may also be full.
         var next = extend();
         return next.step == 4 && next.status() == Status.LIMIT ? next.extend() : next;
+    }
+
+    /** A local audit hold, never a choice inferred from model-authored gaps. */
+    public static boolean referenceChoice(Event event) {
+        return event.action == Action.BLOCK && event.step == 6 && event.attempt != null
+                && event.attempt.step == 6 && event.attempt.group == event.group
+                && event.report != null && event.report.meaning() == StepReport.Meaning.BLOCKED
+                && event.attempt.revision.equals(event.report.revision())
+                && event.report.localGaps().stream().anyMatch(gap -> gap.startsWith(REFERENCE_CHOICE));
+    }
+
+    private static boolean referenceControl(Event event) {
+        return switch (event.action) {
+            case PAUSE, STOP, RESUME, INSTRUCT -> true;
+            default -> false;
+        };
+    }
+
+    // Holding the task or appending instructions does not answer a pending choice.
+    private static Event unresolvedChoice(List<Event> history) {
+        for (var event : history.reversed()) {
+            if (!referenceControl(event)) return referenceChoice(event) ? event : null;
+        }
+        return null;
+    }
+
+    private static boolean matchesReferenceChoice(List<Event> history, int step, int group, int used,
+                                                  Status phase, List<String> gaps) {
+        var waiting = unresolvedChoice(history);
+        return waiting == null || step == 6 && (phase == Status.BLOCKED || phase == Status.LIMIT)
+                && waiting.group == group && waiting.attempt.number == used && waiting.gaps.equals(gaps);
+    }
+
+    private Event referenceBlock() {
+        return step == 6 && (phase == Status.BLOCKED || phase == Status.LIMIT) ? unresolvedChoice(history) : null;
+    }
+
+    public boolean awaitingReferenceChoice() {
+        return hold == Hold.NONE && referenceBlock() != null;
+    }
+
+    public Optional<String> pendingReferenceRevision() {
+        var waiting = referenceBlock();
+        return hold == Hold.NONE && waiting != null ? Optional.of(waiting.report.revision()) : Optional.empty();
+    }
+
+    public String referenceChoiceReason() {
+        var blocked = referenceBlock();
+        if (hold != Hold.NONE || blocked == null) return "";
+        for (var gap : blocked.report.localGaps()) {
+            if (gap.startsWith(REFERENCE_CHOICE)) return gap.substring(REFERENCE_CHOICE.length()).strip();
+        }
+        return "";
+    }
+
+    /** A local retry is distinct from ordinary blocker recovery and automatic group renewal. */
+    public static boolean retriedReferences(Event event) {
+        return event.referenceChoiceRevision != null && (event.action == Action.RECOVER || event.action == Action.EXTEND);
+    }
+
+    public ResearchRun retryReferences() {
+        return decideReferences(phase == Status.LIMIT ? Action.EXTEND : Action.RECOVER);
+    }
+
+    /** Advance with the outstanding audit gaps in the journal and without a pass receipt. */
+    public ResearchRun acceptUnverifiedReferences() {
+        return decideReferences(Action.SKIP);
+    }
+
+    private ResearchRun decideReferences(Action action) {
+        var blocked = referenceBlock();
+        if (hold != Hold.NONE || blocked == null) throw new IllegalStateException("当前没有待处理的引用核验选择。");
+        var events = new ArrayList<>(history);
+        events.add(new Event(action, step, group, null, null, null, gaps, null, null, null, null,
+                blocked.report.revision()));
+        boolean skip = action == Action.SKIP;
+        return new ResearchRun(id, limit, skip ? 7 : step, skip ? 1 : action == Action.EXTEND ? group + 1 : group,
+                action == Action.RECOVER ? used : 0, Status.READY, Hold.NONE, null, skip ? List.of() : gaps, events);
+    }
+
+    public boolean acceptedUnverifiedReferences() {
+        return acceptedReferenceRevision().isPresent();
+    }
+
+    /** Legacy manual skips deliberately carry no such edition-specific decision. */
+    public Optional<String> acceptedReferenceRevision() {
+        if (step != 7) return Optional.empty();
+        for (var event : history.reversed()) {
+            if (event.action == Action.DERIVE || event.action == Action.REAUDIT) break;
+            if (event.step == 6) {
+                return event.action == Action.SKIP ? Optional.ofNullable(event.referenceChoiceRevision) : Optional.empty();
+            }
+        }
+        return Optional.empty();
     }
 
     /** Reason this step requires a pass even at the group limit, or empty for optional steps. */

@@ -159,7 +159,8 @@ public final class Notebook {
             // Legacy single-group checkpoints can predate full replay. Unlimited runs always
             // carry their complete history, including the count when an edit returns to proof.
             if (run.limit() != ResearchRun.UNLIMITED && run.group() == 1 && run.phase() != ResearchRun.Status.SHELVED
-                    && history.stream().noneMatch(e -> e.group() != 1 || e.action() == Action.EXTEND || e.action() == Action.REPROVE)) return true;
+                    && history.stream().noneMatch(e -> e.group() != 1 || e.action() == Action.EXTEND
+                    || e.action() == Action.REPROVE || e.referenceChoiceRevision() != null)) return true;
             // A standalone checkpoint can begin at any paper step. Track grants, not the old
             // semantic pass rules, which may have changed since these answers were received.
             Group[] groups = new Group[8];
@@ -203,7 +204,10 @@ public final class Notebook {
                     }
                     case INSTRUCT -> late = false;
                     case REJECT, INTERRUPT, COLLISION -> blocked = true;
-                    case RECOVER -> blocked = false;
+                    case RECOVER -> {
+                        if (event.referenceChoiceRevision() != null && (!blocked || !current.hasRoom())) return false;
+                        blocked = false;
+                    }
                     case BLOCK -> blocked = current.hasRoom();
                     case RECHECK -> { late = false; blocked = current.hasRoom(); }
                     case PASS -> {
@@ -218,7 +222,12 @@ public final class Notebook {
                     }
                     case RETRY -> needsProof = !proofSkipped && ResearchRun.requiresRevisionProof(event);
                     case EXTEND, SKIP -> {
-                        if (pending != null || held || late || blocked || current.hasRoom()) return false;
+                        if (pending != null || held || late) return false;
+                        // Only the explicit choice bound to a local step-six hold can skip with slots left.
+                        if (action == Action.SKIP && event.referenceChoiceRevision() != null) {
+                            if (blocked != current.hasRoom()) return false;
+                            blocked = false;
+                        } else if (blocked || current.hasRoom()) return false;
                         if (action == Action.EXTEND) {
                             current.extend(event.nextLimit() == null ? run.limit() : event.nextLimit());
                         } else {
@@ -857,7 +866,9 @@ public final class Notebook {
         for (var event : run.history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;
             if (event.step() != 6) continue;
-            if (event.action() == ResearchRun.Action.SKIP) return true;
+            if (event.action() == ResearchRun.Action.SKIP) {
+                return event.referenceChoiceRevision() == null || event.referenceChoiceRevision().equals(revision);
+            }
             if (event.action() == ResearchRun.Action.PASS) {
                 if (event.attempt() == null || event.report() == null || !event.gaps().isEmpty()
                         || !revision.equals(event.report().revision())
@@ -1234,6 +1245,7 @@ public final class Notebook {
                 if (!entry.has("nextLimit")) entry.putNull("nextLimit");
                 if (!entry.has("proofRevision")) entry.putNull("proofRevision");
                 if (!entry.has("transportIssue")) entry.putNull("transportIssue");
+                if (!entry.has("referenceChoiceRevision")) entry.putNull("referenceChoiceRevision");
             }
             // Pre-attribution reports have no trusted local gaps.
             if (event.path("report") instanceof ObjectNode report
