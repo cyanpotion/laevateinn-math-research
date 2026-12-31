@@ -276,7 +276,11 @@ final class ResearchPilotFlowTest {
                 + (unchecked ? "政策尚未核查。" : "");
         var channel = new LocalChannel() {
             @Override String answer(int step, Message message) {
-                if (main.size() > 1) return BLOCKED; // Stop on the next dispatch, whether retry or advance.
+                // After an incomplete policy survey the next turn is still a real journal stage.
+                if (main.size() > 1) return """
+                        {"status":"BLOCKED","summary":"是否改投另一家期刊？","quote":"改投另一家期刊",
+                         "gaps":["是否改投另一家期刊？"],"data":{"playerDecision":"VENUE"}}
+                        """;
                 assertEquals(2, step);
                 var survey = JournalStageTest.sample();
                 survey.putObject("selfCheck").put("policy", !unchecked).put("cost", true).put("fit", true);

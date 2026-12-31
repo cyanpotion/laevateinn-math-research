@@ -37,7 +37,7 @@ final class ResearchPilotFormatTest {
             {"status":"COMPLETE","summary":"本轮核对完成。","quote":"核对完成。","gaps":[],"data":{"done":true}}
             """;
     private static final String BLOCKED = """
-            {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{}}
+            {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{"playerDecision":"PRIVATE_SCOPE"}}
             """;
     private static final List<String> SEARCH = List.of("https://synthetic.invalid/original");
     @TempDir Path home;
