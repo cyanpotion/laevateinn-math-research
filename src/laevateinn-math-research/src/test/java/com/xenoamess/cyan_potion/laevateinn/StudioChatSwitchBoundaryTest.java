@@ -73,7 +73,8 @@ final class StudioChatSwitchBoundaryTest {
             if (body.has("tools")) {
                 var sources = output.addObject().put("type", "web_search_call").put("id", "ws_" + index)
                         .put("status", "completed").putObject("action").put("type", "search").putArray("sources");
-                sources.addObject().put("type", "url").put("url", "https://example.test/page" + index + "?private=1");
+                sources.addObject().put("type", "url").put("url", "https://example.test/page" + index + "?utm_source=test");
+                sources.addObject().put("type", "url").put("url", "https://example.test/restricted?private=1");
                 sources.addObject().put("type", "url").put("url", "http://localhost/private");
             }
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
