@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -49,7 +50,7 @@ final class ReferenceBlindRetryJourneyTest {
 
     private static Stage.Answer reader(Stage.Context context, ObjectNode data, boolean blind, Meaning meaning) {
         var calls = context.run().pending().calls();
-        var start = Instant.EPOCH.plusSeconds(context.run().pending().number() * 5L + (blind ? 0 : 2));
+        var start = Instant.EPOCH.plusSeconds(context.run().history().size() * 5L + (blind ? 0 : 2));
         return new Stage.Answer(data, (blind ? calls.independent() : calls.coordinator()).toString(),
                 true, start, start.plusMillis(1), blind, meaning, List.of(ORIGIN));
     }
@@ -58,7 +59,8 @@ final class ReferenceBlindRetryJourneyTest {
         var unresolved = new ArrayList<>(gaps);
         unresolved.addAll(checked.gaps());
         if (!gaps.isEmpty()) unresolved.add(ResearchPilot.INDEPENDENT_INCOMPLETE);
-        var report = new StepReport(revision, "本轮尚未查清。", Meaning.INCOMPLETE, "", unresolved,
+        var report = new StepReport(revision, "本轮尚未查清。",
+                checked.requiresPlayer() ? Meaning.BLOCKED : Meaning.INCOMPLETE, "", unresolved,
                 checked.receipts(), unresolved.size() - gaps.size());
         return book.saveRun(id, context.run().finish(context.run().pending().id(), report));
     }
@@ -105,6 +107,18 @@ final class ReferenceBlindRetryJourneyTest {
         resume(afterSeal());
     }
 
+    private static String lesson(String input) {
+        var code = Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
+        assertTrue(code.find());
+        return """
+                {"status":"COMPLETE","summary":"已完成","quote":"已完成","gaps":[],
+                 "data":{"selfCheck":{"evidence":true,"scope":true,"nextAction":true},"binding":"%s",
+                 "anchor":"%s","judgment":"起初以为所有树都含至少一条边。",
+                 "discovery":"单顶点树没有边，必须区分顶点数量。","scope":"适用于允许单顶点的有限树。",
+                 "nextCheck":"先核对单顶点的边界情形。"}}
+                """.formatted(code.group(1), SECOND);
+    }
+
     private void resume(ResearchRun ready) throws Exception {
         boolean mixed = ready.history().getLast().attempt().number() == 1;
         book = new Notebook(home, profile);
@@ -115,17 +129,7 @@ final class ReferenceBlindRetryJourneyTest {
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
                 String input = message.input();
-                if (step == 7) {
-                    var code = Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
-                    assertTrue(code.find());
-                    return """
-                            {"status":"COMPLETE","summary":"已完成","quote":"已完成","gaps":[],
-                             "data":{"selfCheck":{"evidence":true,"scope":true,"nextAction":true},"binding":"%s",
-                             "anchor":"%s","judgment":"起初以为所有树都含至少一条边。",
-                             "discovery":"单顶点树没有边，必须区分顶点数量。","scope":"适用于允许单顶点的有限树。",
-                             "nextCheck":"先核对单顶点的边界情形。"}}
-                            """.formatted(code.group(1), SECOND);
-                }
+                if (step == 7) return lesson(input);
                 assertEquals(6, step);
                 var pending = book.run(id).orElseThrow().pending();
                 int turn = pending.number();
@@ -236,6 +240,104 @@ final class ReferenceBlindRetryJourneyTest {
         assertFalse(hint.contains(calls.independent().toString()));
         assertFalse(hint.contains(attempt.id()));
         assertTrue(hint.contains("已隐藏"));
+    }
+
+    private static ObjectNode pending(int trial) {
+        var data = audit(OLD + trial, ORIGIN);
+        data.withArray("pending").add("R1");
+        ((ObjectNode) data.at("/rows/0/checks/CORRECTIONS")).put("result", "PENDING");
+        if (trial == 2 || trial == 3) ((ObjectNode) data.at("/rows/0/checks/METADATA")).put("result", "PENDING");
+        return data;
+    }
+
+    @Test void aResealAfterAnOlderUnlinkedBlindFailureDoesNotEraseItsBestCoverage() throws Exception {
+        var earlier = reserve(afterSeal());
+        var index = ReferenceStageInventory.read(earlier);
+        // Older clients wrote a rejection with a COMMIT only, without an unfinishedBlind link.
+        var packet = ReferenceStageArchive.packet(earlier, reader(earlier, compare(), false, Meaning.COMPLETE),
+                reader(earlier, pending(1), true, Meaning.INCOMPLETE), Set.of(ISSUE, "I1-R1-CORRECTIONS"));
+        packet.put("manifest", index.manifest()).put("pdf", index.pdfHash()).put("gap", ReferenceStageArchive.BLIND_GAP);
+        var sites = packet.putObject("manuscriptSites");
+        index.sites().forEach((id, site) -> sites.put(id, site.locator()));
+        var rejected = new Stage.Evidence(revision, List.of(ReferenceStageArchive.save(earlier, packet)),
+                List.of(ReferenceStageArchive.BLIND_GAP));
+        var reseal = reserve(finish(earlier, rejected, List.of(BLIND_GAP)));
+        assertFalse(stage.needsIndependent(reseal));
+        var sealed = stage.apply(reseal, reader(reseal, audit("重核", ORIGIN), false, Meaning.INCOMPLETE), null);
+        var ready = finish(reseal, sealed, List.of());
+        for (int trial : List.of(2, 3)) {
+            if (ready.status() == ResearchRun.Status.LIMIT) ready = book.saveRun(id, ready.extend());
+            var ctx = reserve(ready);
+            assertTrue(stage.needsIndependent(ctx));
+            assertFalse(stage.context(ctx).contains(SEALED));
+            var evidence = stage.apply(ctx, reader(ctx, compare(), false, Meaning.INCOMPLETE),
+                    reader(ctx, pending(trial), true, Meaning.INCOMPLETE));
+            assertEquals(trial == 3, evidence.requiresPlayer());
+            ready = finish(ctx, evidence, List.of(BLIND_GAP + trial));
+        }
+        assertTrue(ready.awaitingReferenceChoice());
+        assertTrue(ready.referenceChoiceReason().contains("6/7"), ready.referenceChoiceReason());
+    }
+
+    @Test void noNewBestPausesAndManualRetryKeepsOnlyTheSealAcrossGroupsAndRestarts() throws Exception {
+        var ready = afterSeal();
+        var readers = new ArrayList<UUID>();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                String input = message.input();
+                if (step == 7) return lesson(input);
+                assertEquals(6, step);
+                if (!search) {
+                    assertEquals(5, readers.size());
+                    assertTrue(independent && input.contains(SEALED) && !input.contains(OLD));
+                    return ReferenceVerdictTest.pass(input);
+                }
+                if (independent) {
+                    readers.add(request);
+                    for (String hidden : List.of(SEALED, OLD, BLIND_GAP, ISSUE, ResearchRun.REFERENCE_CHOICE))
+                        assertFalse((message.instructions() + input).contains(hidden), hidden);
+                    if (readers.size() < 5) return incompleteReply(pending(readers.size()), BLIND_GAP + readers.size());
+                    return completeReply(audit("重新查明。", ORIGIN), "本版独立盲核已完成。");
+                }
+                assertTrue(input.contains(SEALED), "Re-running the initial audit would discard previous progress");
+                if (readers.size() < 5) return incompleteReply(compare(), MAIN_GAP + readers.size());
+                var decision = compare();
+                for (var key : List.of(ISSUE, "I1-R1-CORRECTIONS", "I1-R1-METADATA")) {
+                    assertTrue(input.contains(key), key);
+                    decision.withArray("rechecks").addObject().put("id", key).put("now", "R1")
+                            .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS")
+                            .put("basis", "按出版方原始书目与勘误记录核实，定义未变。");
+                }
+                return completeReply(decision, "本版全篇参考文献及引用均已核验完成，无遗留问题。");
+            }
+        };
+        for (int trial : List.of(3, 4, 5)) {
+            try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(6, stage, 7, new LessonsStage()), e -> {})) {
+                ready = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(180, TimeUnit.SECONDS);
+            }
+            assertEquals(trial, readers.size());
+            assertEquals(trial, readers.stream().distinct().count());
+            book = new Notebook(home, profile);
+            assertEquals(ready, book.run(id).orElseThrow());
+            if (trial == 5) break;
+            assertTrue(ready.awaitingReferenceChoice(), ready.gaps()::toString);
+            var rejected = ready.history().getLast();
+            assertEquals(ResearchRun.Action.BLOCK, rejected.action());
+            assertEquals(List.of(Check.COMMIT), rejected.report().receipts().stream().map(StepReport.Receipt::check).toList());
+            String gap = rejected.report().localGaps().getFirst();
+            assertTrue(gap.startsWith(ResearchRun.REFERENCE_CHOICE) && gap.contains(trial + " 次")
+                    && gap.contains("6/7") && gap.contains("R1") && gap.contains("撤稿及勘误"), gap);
+            assertFalse(gap.contains(OLD));
+            ready = book.saveRun(id, ready.retryReferences());
+            assertEquals(trial == 3 ? ResearchRun.Action.EXTEND : ResearchRun.Action.RECOVER,
+                    ready.history().getLast().action());
+        }
+        assertEquals(ResearchRun.Status.SHELVED, ready.status(), ready.gaps()::toString);
+        var rounds = ready.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();
+        var result = ReferenceStage.verifiedPublication(book, id, rounds.getLast());
+        assertEquals(rounds.getFirst().attempt().id(), result.comparison().path("initialAttempt").asText());
+        assertEquals(readers.getLast().toString(), result.comparison().at("/blind/session").asText());
     }
 
     private static String incompleteReply(ObjectNode data, String gap) {

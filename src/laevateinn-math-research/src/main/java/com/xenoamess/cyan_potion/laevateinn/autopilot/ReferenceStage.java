@@ -466,7 +466,10 @@ public final class ReferenceStage implements Stage {
                 }
             }
             String gap = failure instanceof SourceMismatch mismatch ? mismatch.record(packet) : failure.getMessage();
-            if (ReferenceStageArchive.BLIND_GAP.equals(gap)) ReferenceStageArchive.linkIncomplete(previous, packet);
+            if (ReferenceStageArchive.BLIND_GAP.equals(gap) && ReferenceStageArchive.linkIncomplete(previous, packet)) {
+                var choice = ReferenceBlindProgress.choice(c, index, previous, packet);
+                if (!choice.isEmpty()) return failed(c, packet, List.of(choice), true);
+            }
             return failed(c, packet, List.of(gap), failure instanceof UnavailableBuild);
         }
     }
@@ -547,8 +550,8 @@ public final class ReferenceStage implements Stage {
         }
     }
 
-    private static ReferenceStageTable readInitial(Context c, Previous previous, ReferenceStageInventory index,
-                                                    Freeze freeze) throws IOException {
+    static ReferenceStageTable readInitial(Context c, Previous previous, ReferenceStageInventory index,
+                                           Freeze freeze) throws IOException {
         var initial = ReferenceStageTable.read(c, index, freeze, previous.initial(), previous.digest());
         for (var page : initial.locations().entrySet()) {
             require(page.getValue().equals(previous.pages().path(page.getKey()).textValue()),
@@ -883,7 +886,7 @@ public final class ReferenceStage implements Stage {
         for (var event : run.history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;
             if (event.step() != 6 || event.report() == null) {
-                if (found && !ReferenceStageArchive.uninterrupted(event)) uninterrupted = false;
+                if (found && !ReferenceStageArchive.uninterrupted(event, revision)) uninterrupted = false;
                 continue;
             }
             if (!found) {

@@ -120,6 +120,10 @@ final class ReferenceStageArchive {
         return load(notebook, id, event.attempt(), event.report().receipts(), null);
     }
 
+    static JsonNode sameRevision(Context c, ResearchRun.Event event) throws IOException {
+        return load(c.notebook(), c.id(), event.attempt(), event.report().receipts(), c.revision());
+    }
+
     static JsonNode pending(Context c, List<Receipt> receipts) throws IOException {
         require(c.run().pending() != null && c.revision().equals(c.run().pending().revision()), "核验记录不属于本版稿件。");
         return load(c.notebook(), c.id(), c.run().pending(), receipts, c.revision());
@@ -181,11 +185,11 @@ final class ReferenceStageArchive {
 
     // A failed comparison never supplies any part of a new table. This local link can only
     // identify the earlier initial receipt. Older packets without a link remain diagnostic.
-    static void linkIncomplete(Previous previous, ObjectNode packet) throws IOException {
-        if (previous.initial() != null && unfinished(packet)) {
-            packet.putObject(RETRY).put("attempt", previous.attempt()).put("initial", previous.digest())
-                    .put("pages", digest(previous.pages()));
-        }
+    static boolean linkIncomplete(Previous previous, ObjectNode packet) throws IOException {
+        if (previous.initial() == null || !unfinished(packet)) return false;
+        packet.putObject(RETRY).put("attempt", previous.attempt()).put("initial", previous.digest())
+                .put("pages", digest(previous.pages()));
+        return true;
     }
 
     private static boolean unfinished(JsonNode packet) {
@@ -227,11 +231,23 @@ final class ReferenceStageArchive {
         @Override public String toString() { return "Seal[private]"; }
     }
 
-    static boolean uninterrupted(ResearchRun.Event event) {
+    static boolean uninterrupted(ResearchRun.Event event, String revision) {
+        if (ResearchRun.retriedReferences(event)) return revision.equals(event.referenceChoiceRevision());
         return event.step() == 6 && switch (event.action()) {
             case DISPATCH, EXTEND, PAUSE, STOP, RESUME -> true;
             default -> false;
         };
+    }
+
+    static boolean failedBlind(ResearchRun.Event event, JsonNode packet) {
+        String gap = packet.path("gap").asText("");
+        var report = event.report();
+        return (event.action() == ResearchRun.Action.RETRY && report.meaning() == Meaning.INCOMPLETE && BLIND_GAP.equals(gap)
+                || event.action() == ResearchRun.Action.BLOCK && report.meaning() == Meaning.BLOCKED
+                && gap.startsWith(ResearchRun.REFERENCE_CHOICE))
+                && report.localGaps().equals(List.of(gap, ResearchPilot.INDEPENDENT_INCOMPLETE))
+                && report.receipts().size() == 1 && unfinished(packet)
+                && event.attempt().calls().independent().toString().equals(packet.at("/blind/session").textValue());
     }
 
     /** The live retry and the cold publication check must accept exactly the same intervening reports. */
@@ -244,11 +260,11 @@ final class ReferenceStageArchive {
             var event = run.history().get(i);
             if (event.step() != 6) return null;
             if (event.report() == null) {
-                if (!uninterrupted(event)) return null;
+                if (!uninterrupted(event, revision)) return null;
                 continue;
             }
             var attempt = event.attempt();
-            if (attempt == null || attempt.calls() == null || event.action() != ResearchRun.Action.RETRY
+            if (attempt == null || attempt.calls() == null
                     || !revision.equals(attempt.revision()) || !revision.equals(event.report().revision())
                     || !rules.equals(attempt.rulesVersion()) || instructions != attempt.instructionCount()) return null;
             if (ResearchPilot.missingSourceRetry(event, revision)) continue;
@@ -266,7 +282,7 @@ final class ReferenceStageArchive {
             if (packet.path("sealed").asBoolean()) {
                 var original = packet.path("coordinator");
                 var answer = restore(original);
-                if (answer.blindReadOnly() || !ReferenceSubmission.isAudit(answer.data())
+                if (event.action() != ResearchRun.Action.RETRY || answer.blindReadOnly() || !ReferenceSubmission.isAudit(answer.data())
                         || !packet.path("sourcePages").isObject() || packet.path("sourcePages").isEmpty()
                         || answer.meaning() != Meaning.COMPLETE && answer.meaning() != Meaning.INCOMPLETE
                         || packet.has("issuesBeforeSeal")
@@ -280,11 +296,7 @@ final class ReferenceStageArchive {
                                 "sha256:" + hash)) || receipts.size() != 2) return null;
                 return new Seal(event, packet, ReferenceStageIssues.stored(last.path("issues")));
             }
-            if (!unfinished(packet) || !BLIND_GAP.equals(packet.path("gap").textValue())
-                    || !packet.has(RETRY) || !last.path(RETRY).equals(packet.path(RETRY))
-                    || receipts.size() != 1 || event.report().meaning() != Meaning.INCOMPLETE
-                    || !event.report().localGaps().equals(List.of(BLIND_GAP, ResearchPilot.INDEPENDENT_INCOMPLETE))
-                    || !attempt.calls().independent().toString().equals(packet.at("/blind/session").textValue()))
+            if (!failedBlind(event, packet) || !packet.has(RETRY) || !last.path(RETRY).equals(packet.path(RETRY)))
                 return null;
         }
         return null;
@@ -297,7 +309,7 @@ final class ReferenceStageArchive {
         boolean reopened = false;
         boolean crossingProof = false;
         for (var event : c.run().history().reversed()) {
-            if (event.report() == null && !uninterrupted(event)) canRetain = false;
+            if (event.report() == null && !uninterrupted(event, c.revision())) canRetain = false;
             if (event.action() == ResearchRun.Action.DERIVE) break;
             if (event.action() == ResearchRun.Action.REAUDIT) {
                 if (crossingProof) break;
@@ -354,7 +366,7 @@ final class ReferenceStageArchive {
             JsonNode packet = checked == null ? committed(c.notebook(), c.id(), event)
                     : load(c.notebook(), c.id(), event.attempt(), receipts, event.report().revision());
             var issues = ReferenceStageIssues.stored(packet.path("issues"));
-            if (!fresh || event.action() != ResearchRun.Action.RETRY
+            if (!fresh || (event.action() != ResearchRun.Action.RETRY && event.action() != ResearchRun.Action.BLOCK)
                     || !c.revision().equals(event.attempt().revision()) || !c.revision().equals(event.report().revision())
                     || !c.revision().equals(packet.path("revision").textValue())
                     || !policy.equals(packet.path("rules").textValue())) {
@@ -374,6 +386,7 @@ final class ReferenceStageArchive {
                 }
                 return Previous.retry(issues, ReferenceStageIssues.followUp(packet, event.report()));
             }
+            if (event.action() != ResearchRun.Action.RETRY) return Previous.empty(issues);
             if (checked != null) require(checked.pdfHash().equals(packet.path("pdf").textValue()),
                     "初核封存的稿件 PDF 已变化。");
             var main = packet.path("coordinator");
