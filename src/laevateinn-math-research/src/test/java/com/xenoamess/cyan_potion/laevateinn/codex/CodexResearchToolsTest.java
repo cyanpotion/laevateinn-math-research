@@ -3,12 +3,15 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
@@ -16,6 +19,7 @@ import java.io.PipedOutputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -76,6 +80,39 @@ final class CodexResearchToolsTest {
             String text = parts.at("/1/text").asText();
             assertTrue(text.contains("INCOMPLETE"));
             assertTrue(text.contains("lean/claims.json"));
+        }
+    }
+
+    @Test void onlyTheCurrentCoordinatorCanReturnAnInstructionImageAlongsideWorkspaceTools() throws Exception {
+        var path = root.resolve("private.png");
+        ImageIO.write(new BufferedImage(3, 4, BufferedImage.TYPE_INT_RGB), "png", path.toFile());
+        var image = ChatDocument.file(path);
+        var group = UUID.randomUUID();
+        var tools = new CodexResearchTools(grant((_, _) -> "ordinary")
+                .withInstructionFiles(id -> group.equals(id) ? List.of(image) : List.of(), () -> true));
+        var wire = new CodexAppServerTest.FakeProcess();
+        try (var rpc = new CodexStdio(wire)) {
+            rpc.enableResearchTools(tools);
+            assertFalse(tools.chatAttachments());
+            var request = (ObjectNode) JSON.readTree(CALL);
+            request.withObject("/params").put("tool", "read_research_attachment").putObject("arguments")
+                    .put("group", group.toString()).put("document", 1).put("format", "image").putNull("cursor")
+                    .putArray("pages").add(1);
+            assertEquals(CodexResearchTools.Reply.HANDLED,
+                    tools.reply(rpc, request, System.nanoTime() + WAIT.toNanos(), () -> true));
+            var parts = wire.reply("0").at("/result/contentItems");
+            assertEquals("inputText", parts.at("/0/type").textValue());
+            assertEquals(1, JSON.readTree(parts.at("/0/text").textValue()).at("/0/image").intValue());
+            assertEquals("inputImage", parts.at("/1/type").textValue());
+            assertEquals(image.image(1), parts.at("/1/imageUrl").textValue());
+            assertFalse(reply(tools, rpc, wire, "A", 1).path("success").asBoolean(true));
+            assertProofReply(reply(tools, rpc, wire, "A", 2), "ordinary", false);
+            tools.release();
+            tools.bind(grant((_, _) -> "new").withInstructionFiles(_ -> List.of(), () -> true));
+            request.put("id", 3);
+            assertEquals(CodexResearchTools.Reply.HANDLED,
+                    tools.reply(rpc, request, System.nanoTime() + WAIT.toNanos(), () -> true));
+            assertEquals(1, wire.reply("3").at("/result/contentItems").size());
         }
     }
 
@@ -362,6 +399,50 @@ final class CodexResearchToolsTest {
             data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"finished"}]}}
 
             """;
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
+    void nativeCoordinatorCanReadAnImageSubmittedAfterTheTurnStarted() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonNode>();
+        var path = root.resolve("private-name.png");
+        ImageIO.write(new BufferedImage(4, 3, BufferedImage.TYPE_INT_RGB), "png", path.toFile());
+        var picture = ChatDocument.file(path);
+        var group = UUID.randomUUID();
+        var args = JSON.createObjectNode().put("group", group.toString()).put("document", 1)
+                .put("format", "auto").putNull("cursor");
+        args.putArray("pages").add(1);
+        var call = FUNCTION.replace("fixture_prefix", "read_research_attachment")
+                .replace(JSON.writeValueAsString("{\"number\":2}"), JSON.writeValueAsString(args.toString()));
+        var submitted = new CopyOnWriteArrayList<ChatDocument>();
+        CodexRoundProbeTest.runLocal(root.resolve("server"), exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody()));
+                int n = requests.size();
+                if (n == 1) submitted.add(picture);
+                CodexRoundProbeTest.stream(exchange, """
+                        data: {"type":"response.created","response":{"id":"resp_%d","status":"in_progress"}}
+
+                        %sdata: {"type":"response.completed","response":{"id":"resp_%d","status":"completed","output":[]}}
+
+                        """.formatted(n, n == 1 ? call : MESSAGE, n));
+            }
+        }, server -> {
+            var tools = grant((_, _) -> fail()).withInstructionFiles(id -> group.equals(id) ? submitted : List.of(),
+                    () -> true);
+            server.enableResearchTools(tools);
+            server.startCoordinatorThread("gpt-5.4", 128_000, 0);
+            server.startCoordinatorTurn("Read submitted materials only.", "Check the image.", "high", tools);
+            assertEquals("finished", server.awaitCompletion(WAIT, _ -> {}).text());
+        });
+        assertEquals(2, requests.size());
+        assertFalse(requests.getFirst().toString().contains("data:image"));
+        assertFalse(requests.getLast().toString().contains("private-name.png"));
+        var output = requests.getLast().path("input").valueStream()
+                .filter(item -> "function_call_output".equals(item.path("type").asText())).findFirst().orElseThrow();
+        assertEquals("call_1", output.path("call_id").textValue());
+        assertEquals("input_text", output.at("/output/0/type").textValue());
+        assertEquals("input_image", output.at("/output/1/type").textValue());
+        assertEquals(picture.image(1), output.at("/output/1/image_url").textValue());
+    }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
     void nativeCoordinatorKeepsItsHistoryButCallsOnlyTheCurrentWorkspace() throws Exception {

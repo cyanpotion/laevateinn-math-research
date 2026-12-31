@@ -5,19 +5,24 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -191,6 +196,59 @@ class ResponsesResearchToolsTest {
                 .put("status", "completed");
         return item.put("arguments", JSON.createObjectNode().put("path", path)
                 .put("offset", offset).put("length", length).toString()).toString();
+    }
+
+    @Test void writerSendsSelectedImageAndThenOrdinaryWorkspaceOutputInTheSameRound(@TempDir Path root)
+            throws Exception {
+        var path = root.resolve("private.png");
+        ImageIO.write(new BufferedImage(2, 3, BufferedImage.TYPE_INT_RGB), "png", path.toFile());
+        var image = ChatDocument.file(path);
+        var group = UUID.randomUUID();
+        tools = tools.withInstructionFiles(id -> group.equals(id) ? List.of(image) : List.of(), () -> true);
+        var args = JSON.createObjectNode().put("group", group.toString()).put("document", 1)
+                .put("format", "auto").putNull("cursor");
+        args.putArray("pages").add(1);
+        var read = JSON.createObjectNode().put("type", "function_call").put("namespace", "research_tools")
+                .put("name", "read_research_attachment").put("id", "fc_file").put("call_id", "call_file")
+                .put("status", "completed").put("arguments", args.toString());
+        replies.add(completed("resp_attachment", REASON, read.toString()));
+        replies.add(completed("resp_workspace", CALL));
+        replies.add(completed("resp_final", ANSWER));
+        assertEquals("done", ask(3).text());
+        var first = requests.remove().body();
+        assertEquals("read_research_attachment", first.at("/tools/0/tools/1/name").textValue());
+        assertFalse(first.toString().contains("private.png"));
+        assertFalse(first.toString().contains("data:image"));
+        var output = requests.remove().body().at("/input/3");
+        assertEquals("call_file", output.path("call_id").textValue());
+        assertEquals("input_text", output.at("/output/0/type").textValue());
+        assertEquals(1, JSON.readTree(output.at("/output/0/text").textValue()).at("/0/image").intValue());
+        assertEquals("input_image", output.at("/output/1/type").textValue());
+        assertEquals("high", output.at("/output/1/detail").textValue());
+        assertEquals(image.image(1), output.at("/output/1/image_url").textValue());
+        var continuation = requests.remove().body().path("input");
+        assertEquals(output, continuation.get(3));
+        assertEquals("compile-fixture", continuation.get(5).path("output").textValue());
+    }
+
+    @Test void revocationWhileLoadingAnInstructionCannotSendAnyFollowUp() throws Exception {
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        tools = tools.withInstructionFiles(_ -> {
+            active.set(false);
+            return List.of(ChatDocument.text("private-name", "private material"));
+        }, active::get);
+        var args = JSON.createObjectNode().put("group", UUID.randomUUID().toString()).put("document", 1)
+                .put("format", "text").putNull("cursor");
+        args.putArray("pages").add(1);
+        var call = JSON.createObjectNode().put("type", "function_call").put("namespace", "research_tools")
+                .put("name", "read_research_attachment").put("id", "fc_once").put("call_id", "call_once")
+                .put("status", "completed").put("arguments", args.toString());
+        replies.add(completed("resp_read", call.toString()));
+        replies.add(completed("resp_unexpected", ANSWER));
+        assertEquals(Kind.TOOL, assertThrows(Failure.class, () -> ask(2)).kind());
+        assertFalse(active.get());
+        assertEquals(1, requests.size());
+        assertFalse(requests.remove().body().toString().contains("private"));
     }
 
     @Test void independentReviewReturnsOrderedEvidenceInOneFollowUp() throws Exception {

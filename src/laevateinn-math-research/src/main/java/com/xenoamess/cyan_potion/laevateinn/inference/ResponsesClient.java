@@ -849,8 +849,9 @@ public final class ResponsesClient implements AutoCloseable {
                     if (length > remaining) throw new Failure(Kind.INCOMPLETE, "input_too_long").afterOutput();
                     remaining -= (int) length;
                     var output = input.addObject().put("type", "function_call_output").put("call_id", toolCall.id());
-                    if (materials == null) output.put("output", result.text());
-                    else addContent(output.putArray("output"), result.text(), result.images());
+                    if (grant.supportsImages(toolCall.name()))
+                        addContent(output.putArray("output"), result.text(), result.images());
+                    else output.put("output", result.text());
                 }
             }
             for (Read read : pending) {

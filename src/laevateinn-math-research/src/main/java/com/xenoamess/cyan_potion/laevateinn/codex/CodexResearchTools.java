@@ -133,6 +133,7 @@ final class CodexResearchTools {
             case "read_file" -> "读取文件";
             case "read_files" -> "批量读取文件";
             case "read_evidence" -> "查阅核验材料";
+            case "read_research_attachment" -> "读取研究附件";
             case "list_files" -> "列出文件";
             case "search_files" -> "查找文件内容";
             case "write_file" -> "写入文件";
@@ -224,6 +225,7 @@ final class CodexResearchTools {
                 || !registered(params, "callId")) return Reply.INVALID;
         FutureTask<ResearchTools.Output> job;
         boolean proofSubmission;
+        boolean attachment;
         synchronized (this) {
             rpc.requireConnected();
             if (cancelled) return Reply.HANDLED;
@@ -231,6 +233,7 @@ final class CodexResearchTools {
             var current = grant;
             if (current == null) return Reply.INVALID;
             proofSubmission = current.proofSubmission();
+            attachment = current.supportsImages(params.path("tool").textValue());
             job = new FutureTask<>(() -> mayContinue(continuation)
                     ? current.invoke(params.path("callId").textValue(), params.path("tool").textValue(),
                             params.get("arguments")) : null);
@@ -251,7 +254,7 @@ final class CodexResearchTools {
             parts.add(Map.of("type", "inputText", "text",
                     page(params.path("tool").textValue(), params.path("arguments"), output.text())));
             for (String image : output.images()) {
-                if (!chatAttachments) throw new IOException("Unexpected research image");
+                if (!attachment) throw new IOException("Unexpected research image");
                 parts.add(Map.of("type", "inputImage", "imageUrl", inlineImage(image)));
             }
             // Keep file ranges, JSON and command receipts verbatim. No extra request or hard deadline.
@@ -270,8 +273,8 @@ final class CodexResearchTools {
                 throw new InterruptedIOException("Research tool interrupted");
             if (failure.getCause() instanceof Error) throw new IOException("Research tool failed");
             // A cancelled attachment check must close the turn. Even an error result would start a new request.
-            if (chatAttachments && failure.getCause() instanceof RuntimeException)
-                throw new IOException("Chat attachment authorization unavailable");
+            if (attachment && failure.getCause() instanceof RuntimeException)
+                throw new IOException("Attachment authorization unavailable");
             // No local diagnostics, paths or arguments may be echoed to the model.
             result = Map.of("success", false, "errorMessage", "Research tool unavailable");
         } catch (TimeoutException timeout) {

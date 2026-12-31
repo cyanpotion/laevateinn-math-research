@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
@@ -21,6 +22,7 @@ public final class ResearchTools {
     private final List<Definition> definitions;
     private final Handler handler;
     private final ChatMaterials materials;
+    private final InstructionAttachments instructions;
     private final boolean proofInventory;
     private final boolean proofSubmission;
     private final ReviewEvidence review;
@@ -54,6 +56,12 @@ public final class ResearchTools {
         String invoke(String name, JsonNode arguments) throws IOException, InterruptedException;
     }
 
+    /** Resolve a submitted group for the active manuscript and coordinator on every read. */
+    @FunctionalInterface
+    public interface InstructionSource {
+        List<ChatDocument> load(UUID group) throws IOException;
+    }
+
     public ResearchTools(List<Definition> definitions, Handler handler) {
         this(definitions, handler, false);
     }
@@ -65,13 +73,14 @@ public final class ResearchTools {
 
     /** Trial tools are available throughout the project. Only the proof writer submits source files. */
     public ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory, boolean proofSubmission) {
-        this(definitions, handler, proofInventory, proofSubmission, new HashSet<>());
+        this(definitions, handler, proofInventory, proofSubmission, new HashSet<>(), null);
     }
 
     private ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory, boolean proofSubmission,
-                          Set<String> seen) {
+                          Set<String> seen, InstructionAttachments instructions) {
         this.definitions = List.copyOf(definitions);
         this.handler = Objects.requireNonNull(handler);
+        this.instructions = instructions;
         this.materials = null;
         this.proofInventory = proofInventory;
         this.proofSubmission = proofSubmission;
@@ -85,6 +94,7 @@ public final class ResearchTools {
     // Independent grants bind a specific reader. Neither accepts a caller-provided handler.
     private ResearchTools(ReviewEvidence review) {
         this.review = review;
+        this.instructions = null;
         this.citation = null;
         this.materials = null;
         definitions = List.of(review.definition());
@@ -96,6 +106,7 @@ public final class ResearchTools {
 
     private ResearchTools(PublicationUpdates updates, BooleanSupplier active) {
         this.review = null;
+        this.instructions = null;
         this.citation = () -> updates.available(active);
         this.materials = null;
         definitions = List.of(PublicationUpdates.definition());
@@ -108,6 +119,7 @@ public final class ResearchTools {
     // Only the selected document snapshots can confer a chat grant.
     ResearchTools(ChatMaterials materials) {
         this.materials = Objects.requireNonNull(materials);
+        this.instructions = null;
         this.definitions = List.of(materials.definition());
         this.handler = null;
         this.proofInventory = false;
@@ -118,6 +130,12 @@ public final class ResearchTools {
     }
 
     public boolean chatAttachments() { return materials != null; }
+
+    /** Only actual attachment readers may return inline images, regardless of tool names in other grants. */
+    public boolean supportsImages(String name) {
+        return materials != null && "read_attachment".equals(name)
+                || instructions != null && InstructionAttachments.NAME.equals(name);
+    }
 
     public record Output(String text, List<String> images) {
         public Output {
@@ -156,7 +174,7 @@ public final class ResearchTools {
         var tools = new ArrayList<>(definitions);
         tools.add(evidence.definition());
         return new ResearchTools(tools, (name, args) -> ReviewEvidence.NAME.equals(name)
-                ? evidence.read(name, args) : handler.invoke(name, args), proofInventory, proofSubmission, seen);
+                ? evidence.read(name, args) : handler.invoke(name, args), proofInventory, proofSubmission, seen, instructions);
     }
 
     public ResearchTools withPublicationUpdates(PublicationUpdates updates) {
@@ -166,7 +184,16 @@ public final class ResearchTools {
         var tools = new ArrayList<>(definitions);
         tools.add(PublicationUpdates.definition());
         return new ResearchTools(tools, (name, args) -> PublicationUpdates.NAME.equals(name)
-                ? updates.call(args) : handler.invoke(name, args), proofInventory, proofSubmission, seen);
+                ? updates.call(args) : handler.invoke(name, args), proofInventory, proofSubmission, seen, instructions);
+    }
+
+    public ResearchTools withInstructionFiles(InstructionSource files, BooleanSupplier active) {
+        if (chatAttachments() || readOnlyReview())
+            throw new IllegalStateException("Only coordinator tools can be extended");
+        var reader = new InstructionAttachments(files, active);
+        var tools = new ArrayList<>(definitions);
+        tools.add(AttachmentPages.definition(true));
+        return new ResearchTools(tools, handler, proofInventory, proofSubmission, seen, reader);
     }
 
     public List<Definition> definitions() { return definitions; }
@@ -186,7 +213,7 @@ public final class ResearchTools {
     }
 
     public String call(String callId, String name, JsonNode arguments) throws IOException, InterruptedException {
-        if (chatAttachments()) throw new IOException("Chat material requires a multimodal result");
+        if (supportsImages(name)) throw new IOException("Attachment reads require a multimodal result");
         return invoke(callId, name, arguments).text();
     }
 
@@ -198,8 +225,8 @@ public final class ResearchTools {
         synchronized (seen) {
             if (!seen.add(callId)) throw new IOException("Research tool call already handled");
         }
-        if (materials != null) {
-            var output = materials.read(arguments.deepCopy());
+        if (supportsImages(name)) {
+            var output = materials != null ? materials.read(arguments.deepCopy()) : instructions.read(arguments.deepCopy());
             if (Thread.interrupted()) throw new InterruptedException();
             return output;
         }
