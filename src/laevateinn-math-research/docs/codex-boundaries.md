@@ -2,9 +2,9 @@
 
 《与 Lævateinn 博士一起的快乐数学研究时光》 · 2026-12-31 · [候选版本 `9eeb0a192`](https://github.com/xenoamess-s-civilization/xenoamess-s-civilization/tree/9eeb0a192534b9543db13ec0a1a7491093451b64/src/laevateinn-math-research)
 
-**79 项  ·  建议移除 11 项，调整 51 项，保留 17 项  ·  玩家决定全部待定**
+**原始评估共 79 项，建议移除 11 项，调整 51 项，保留 17 项。**
 
-另有[自动化优先方案](codex-automation-options.md)，按相同编号比较两版建议。
+此表保留旧版代码位置和当时的建议，供回溯。现行原则为默认自主研究，仅在需要玩家决定时询问。请以[自动化优先方案及已接入功能](codex-automation-options.md)和[操作指南](automatic-research.md)为准。
 
 本表记录首版 Codex 路径上由游戏设置的限制及其影响，包含提示词要求、程序拒绝条件、工具能力和验收条件。提示词只要求模型遵守，程序拒绝会实际挡住操作。外部服务的访问政策、订阅额度、网络故障和已退役的旧限制不计入。
 
