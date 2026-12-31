@@ -91,7 +91,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile BiConsumer<UUID, Boolean> deskDispatch;
     private boolean firstPost;
     private volatile ProjectConversation.Location conversation;
-    private record Live(UUID request, ResearchRoutes.Opened opened) { }
+    private record Live(UUID request, ResearchRoutes.Opened opened, boolean writer) { }
     private volatile Live active;
     private CompletableFuture<Void> instructions;
 
@@ -701,9 +701,18 @@ final class StudioChannel implements ResearchPilot.Channel {
                             必须核实当前稿件和本步要求的全部证据，不得据局部材料判定全文完成。
                             """.formatted(message.input().codePointCount(0, message.input().length()));
                 }
-                var instructions = new Message(message.instructions() + "\n" + help, input);
-                if (!revision.equals(Stage.revisionOf(room.notebook, id)))
+                var notebook = room.notebook;
+                var state = notebook.researchSnapshot(id);
+                if (!revision.equals(state.revision()))
                     throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                var materials = new StudioInstructionMaterials(notebook, id, state, step, request, () -> {
+                    var current = active;
+                    return current != null && current.request().equals(request) && notebook == room.notebook
+                            && continuation.getAsBoolean() && valid();
+                });
+                tools = materials.attach(tools);
+                var instructions = new Message(message.instructions() + "\n" + help
+                        + StudioInstructionMaterials.help(state), input);
                 ResearchPilot.Response response;
                 try {
                     if (activity != null) work.onProofActivity(activity);
@@ -1027,7 +1036,8 @@ final class StudioChannel implements ResearchPilot.Channel {
             synchronized (this) {
                 if (closed || active != null) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
                 instructions = CompletableFuture.completedFuture(null);
-                active = new Live(request.id(), opened);
+                active = new Live(request.id(), opened, !request.independent() && request.stageReply()
+                        && request.tools() != null);
             }
             try {
                 if (!control.continuation().getAsBoolean()) throw ResearchPilot.Unavailable.withdrawn();
@@ -1072,7 +1082,8 @@ final class StudioChannel implements ResearchPilot.Channel {
         instructions = instructions.thenRunAsync(() -> {
             if (current != active || !valid() || !continuation.getAsBoolean() || current != active) return;
             try {
-                if (!current.opened().session().steerConfirmed(text)) return;
+                String message = current.writer() ? StudioInstructionMaterials.steer(text) : text;
+                if (!current.opened().session().steerConfirmed(message)) return;
                 synchronized (this) {
                     if (!closed && current == active) acknowledged.run();
                 }
