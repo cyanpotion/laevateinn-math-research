@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** A time-based overlay of one saved draw. Painting never reads the pool or requests research. */
@@ -47,10 +48,13 @@ final class StudioReveal {
     private BufferedImage fadeTarget;
     private WritableRaster fadeView;
     private long fadeRevision;
+    private StudioCanvas destination;
+    private long finishAfter;
     private Future<BufferedImage> openingFace;
     private final boolean reducedMotion;
     private final long start, duration;
     private final int groups;
+    private int requestedGroup = -1;
     private long goldenAt = Long.MAX_VALUE, lastFrame = Long.MIN_VALUE;
     private boolean heard;
     private final Material[] badges, best;
@@ -153,13 +157,30 @@ final class StudioReveal {
         return active(nowNanos) && (reducedMotion || duration - (nowNanos - start) >= FADE);
     }
 
-    // Prepare the destination once as the final page settles. This keeps each layer's
-    // original alpha during the fade, including translucent shadows and the live Skip button.
+    // Spread the background and controls across idle game ticks. Leave the live canvas
+    // and its Skip control alone. A time jump or a later view change falls back to paintOverView.
+    void prepareFade(StudioCanvas c, ResearchSession session, long nowNanos) {
+        long elapsed = nowNanos - start;
+        if (fadeView != null || elapsed < finalHold + FRAME || elapsed >= duration - FADE - FRAME) return;
+        if (fadeTarget == null) {
+            destination = c.revealBackground(session);
+            fadeTarget = c.frame;
+            fadeRevision = session.revision();
+            finishAfter = elapsed + FRAME;
+        } else if (destination != null && elapsed >= finishAfter) {
+            if (fadeTarget == c.frame && fadeRevision == session.revision()) {
+                destination.finishRevealDestination(session);
+                fadeView = destination.frame.getRaster();
+            }
+            destination = null;
+        }
+    }
+
     boolean paintBeforeView(StudioCanvas c, long nowNanos, long revision) {
         if (!active(nowNanos)) return false;
-        if (nowNanos - start >= finalHold) {
-            if (fadeTarget != c.frame || fadeRevision != revision) return false;
-            if (!opaque(nowNanos)) c.frame.getRaster().setDataElements(0, 0, fadeView);
+        if (!opaque(nowNanos)) {
+            if (fadeView == null || fadeTarget != c.frame || fadeRevision != revision) return false;
+            c.frame.getRaster().setDataElements(0, 0, fadeView);
         }
         paint(c, nowNanos);
         return true;
@@ -167,6 +188,7 @@ final class StudioReveal {
 
     void paintOverView(StudioCanvas c, long nowNanos, long revision) {
         if (!active(nowNanos)) return;
+        destination = null;
         fadeView = c.frame.copyData(fadeView);
         fadeTarget = c.frame;
         fadeRevision = revision;
@@ -197,6 +219,15 @@ final class StudioReveal {
         return true;
     }
 
+    // Queue just one page on the existing portrait decoder. The next page can start
+    // decoding during the preceding page's reading pause, before its first fold.
+    void requestPortraits(int group, Consumer<Card> request) {
+        if (group == requestedGroup) return;
+        requestedGroup = group;
+        int first = group * faces.length;
+        for (int i = 0; i < count(group); i++) request.accept(dealt.get(first + i));
+    }
+
     void paint(StudioCanvas c, long nowNanos) {
         if (!active(nowNanos)) return;
         c.controls.clear();
@@ -205,10 +236,12 @@ final class StudioReveal {
         c.g = g;
         try {
             long elapsed = nowNanos - start;
-            if (!reducedMotion && elapsed < OPENING) prepareFirstFace(g);
             int group = group(elapsed);
             long local = elapsed - OPENING - group * GROUP;
             int first = group * 10, count = count(group);
+            requestPortraits(group + 1 < groups && local >= settledAt(count - 1, count) ? group + 1 : group,
+                    StudioSubjectArt::portrait);
+            if (!reducedMotion && elapsed < OPENING) prepareFirstFace(g);
             float alpha = reducedMotion ? 1 : (float) ease((duration - elapsed) / (double) FADE);
             g.setComposite(AlphaComposite.SrcOver.derive(alpha));
             // The pool underneath already contains the new cards. Hide it even on the first frame.

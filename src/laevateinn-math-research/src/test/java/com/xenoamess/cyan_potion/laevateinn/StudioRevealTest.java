@@ -26,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -410,6 +412,91 @@ class StudioRevealTest {
     }
 
     @Test
+    void portraitRequestsStayWithinOnePageAndDoNotRepeatAtEveryFrame() {
+        var draw = batch(23);
+        var reveal = new StudioReveal(draw, START);
+        var requested = new ArrayList<Card>();
+        reveal.requestPortraits(0, requested::add);
+        reveal.requestPortraits(0, requested::add);
+        assertEquals(draw.cards().subList(0, 10), requested);
+        reveal.requestPortraits(1, requested::add);
+        assertEquals(draw.cards().subList(0, 20), requested);
+        reveal.requestPortraits(2, requested::add);
+        reveal.requestPortraits(2, requested::add);
+        assertEquals(draw.cards(), requested);
+    }
+
+    @Test
+    void preparingTheDeckKeepsTheLiveFrameAndSkipButtonUntilTheFade(@TempDir Path home) throws Exception {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            for (int i = 1; i <= 8; i++) session.notebook.topics().add("测试题 " + i, "如何选择 " + i + " 个顶点？");
+            session.execute("press", JSON.createObjectNode().put("id", "pool"));
+            session.execute("press", JSON.createObjectNode().put("id", "deck_next"));
+            session.hovered = "deck_row_0";
+            var live = new StudioCanvas();
+            var expected = new StudioCanvas();
+            live.paint(session);
+            expected.paint(session);
+            var reveal = new StudioReveal(batch(10), START);
+            var reference = new StudioReveal(batch(10), START);
+            long revision = session.revision();
+            live.g = live.frame.createGraphics();
+            expected.g = expected.frame.createGraphics();
+            try {
+                assertTrue(reveal.paintBeforeView(live, START + 3_925_000_000L, revision));
+                var pixels = ((DataBufferInt) live.frame.getRaster().getDataBuffer()).getData();
+                var snapshot = pixels.clone();
+                var controls = List.copyOf(live.controls);
+                assertEquals(List.of("reveal_skip"), controls.stream().map(StudioCanvas.Control::id).toList());
+                reveal.prepareFade(live, session, START + 4_200_000_000L);
+                reveal.prepareFade(live, session, START + 4_250_000_000L);
+                assertArrayEquals(snapshot, pixels);
+                assertEquals(controls, live.controls);
+                assertEquals(revision, session.revision());
+                long fading = START + 5_810_000_000L;
+                assertTrue(reveal.redraw(fading));
+                assertTrue(reveal.paintBeforeView(live, fading, revision + 1));
+                reference.paint(expected, fading);
+                assertArrayEquals(((DataBufferInt) expected.frame.getRaster().getDataBuffer()).getData(), pixels);
+                assertEquals(controls, live.controls);
+                assertFalse(reveal.paintBeforeView(live, fading, revision + 2));
+                assertFalse(reveal.paintBeforeView(expected, fading, revision + 1));
+            } finally {
+                live.g.dispose();
+                expected.g.dispose();
+            }
+        }
+    }
+
+    @Test
+    void scrollingDuringPreparationCannotReuseTheOldDeckOrExposeItsButtons(@TempDir Path home) throws Exception {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            for (int i = 1; i <= 7; i++) session.notebook.topics().add("测试题 " + i, "如何选择 " + i + " 个顶点？");
+            session.execute("press", JSON.createObjectNode().put("id", "pool"));
+            var canvas = new StudioCanvas();
+            canvas.paint(session);
+            var reveal = new StudioReveal(batch(10), START);
+            canvas.g = canvas.frame.createGraphics();
+            try {
+                assertTrue(reveal.paintBeforeView(canvas, START + 4_000_000_000L, session.revision()));
+                reveal.prepareFade(canvas, session, START + 4_200_000_000L);
+                long fading = START + 5_800_000_000L;
+                assertFalse(reveal.paintBeforeView(canvas, fading, session.revision()));
+                session.chatWheel(-1);
+                assertEquals(1, session.deck.page());
+                reveal.prepareFade(canvas, session, START + 4_400_000_000L);
+                assertFalse(reveal.paintBeforeView(canvas, fading, session.revision()));
+                assertEquals(List.of("reveal_skip"), canvas.controls.stream().map(StudioCanvas.Control::id).toList());
+            } finally {
+                canvas.g.dispose();
+            }
+            canvas.paint(session);
+            assertNotNull(canvas.find("deck_row_0"));
+            assertNull(canvas.find("deck_row_1"));
+        }
+    }
+
+    @Test
     void fadeMatchesFreshLayersAndRefreshesWhenTheViewOrCanvasChanges() throws IOException {
         var draw = batch(10, 16);
         var replay = new StudioReveal(draw, START);
@@ -433,7 +520,8 @@ class StudioRevealTest {
                     revision++;
                 }
                 boolean painted = replay.paintBeforeView(canvas, now, revision);
-                assertEquals(ms != 8024 && ms != 9850, painted, "at " + ms);
+                // A jump straight into the fade has no idle tick to prepare the first destination.
+                assertEquals(ms != 9770 && ms != 9850, painted, "at " + ms);
                 if (!painted) {
                     canvas.g.setColor(view);
                     canvas.g.fillRect(0, 0, 1440, 900);

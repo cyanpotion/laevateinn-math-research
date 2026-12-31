@@ -1115,6 +1115,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             } else {
                 if (reveal.firstGolden(now)) music.cue("gold");
                 if (reveal.redraw(now)) revision++;
+                else if (rendered == revision && screen == Screen.POOL && !modal()) {
+                    reveal.prepareFade(canvas, this, now);
+                }
             }
         }
         ResearchAgent agent = running;

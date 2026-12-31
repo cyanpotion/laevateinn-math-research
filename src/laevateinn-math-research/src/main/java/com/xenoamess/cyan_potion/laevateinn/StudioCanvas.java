@@ -51,6 +51,41 @@ final class StudioCanvas {
         }
     }
 
+    // A reveal needs only the destination pixels. Keep its controls and graphics private,
+    // and reuse the already scaled room when the same background is still visible.
+    private StudioCanvas(BufferedImage studio) { this.studio = studio; }
+
+    StudioCanvas revealBackground(ResearchSession s) {
+        var destination = new StudioCanvas(studio);
+        if (backdropSource == portrait(s.expression())) {
+            destination.backdropSource = backdropSource;
+            destination.backdrop = backdrop;
+        }
+        destination.g = destination.frame.createGraphics();
+        try {
+            destination.renderingHints();
+            destination.paintBackdrop(portrait(s.expression()));
+            if (!s.drawPoolOpen()) destination.paper(s);
+        } finally {
+            destination.g.dispose();
+        }
+        return destination;
+    }
+
+    void finishRevealDestination(ResearchSession s) {
+        g = frame.createGraphics();
+        try {
+            renderingHints();
+            hover = s.hovered;
+            if (s.drawPoolOpen()) StudioDrawBanner.paint(this, s);
+            else StudioPool.paint(this, s);
+            navigation(s);
+            dialogue(s);
+        } finally {
+            g.dispose();
+        }
+    }
+
     private static Font family(String... names) {
         for (var name : names) {
             var font = new Font(name, Font.PLAIN, 20);
@@ -194,18 +229,22 @@ final class StudioCanvas {
         paint(s, LocalDateTime.now());
     }
 
+    private void renderingHints() {
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+    }
+
     void paint(ResearchSession s, LocalDateTime now) {
         if (s.screen != readingScreen) readingPages = null;
         g = frame.createGraphics();
         try {
             hover = s.hovered;
             controls.clear();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            renderingHints();
             long frameTime = System.nanoTime();
             var reveal = s.formOpen() ? null : s.reveal;
-            // Capture the destination as the last page settles, then refresh it on visual changes.
+            // A stale or missing fade destination is drawn through the normal view path.
             if (reveal != null && reveal.paintBeforeView(this, frameTime, s.revision())) {
                 if (s.picker.showing()) s.picker.paint(this);
                 return;
@@ -326,7 +365,7 @@ final class StudioCanvas {
         button("more", "更多功能", 1256, 28, 144, 46, s.screen == ResearchSession.Screen.MORE, false);
     }
 
-    private void interior(ResearchSession s) {
+    private void paper(ResearchSession s) {
         g.setColor(new Color(5, 23, 19, 49));
         g.fillRect(0, 0, 1440, 900);
         int w = switch (s.screen) {
@@ -341,6 +380,10 @@ final class StudioCanvas {
         g.fillRoundRect(35, 91, w, height, 25, 25);
         g.setColor(new Color(0xc39a62));
         g.drawRoundRect(42, 98, w - 14, height - 14, 20, 20);
+    }
+
+    private void interior(ResearchSession s) {
+        paper(s);
         switch (s.screen) {
             case POOL -> StudioPool.paint(this, s);
             case LIBRARY -> StudioLibrary.paint(this, s);
