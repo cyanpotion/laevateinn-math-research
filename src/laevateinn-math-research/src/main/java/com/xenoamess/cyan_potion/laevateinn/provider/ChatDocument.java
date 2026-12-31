@@ -41,6 +41,8 @@ public final class ChatDocument {
 
     private static final int COLUMNS = 3, CELL_WIDTH = 360, CELL_HEIGHT = 480;
     static final int CONTACT_SHEET_PAGES = COLUMNS * 3;
+    private static final String PNG_HEADER = "\u0089PNG\r\n\u001a\n";
+    private static final String PNG_URL = "data:image/png;base64,";
 
     private static final Pattern PRIVATE_FILE = Pattern.compile(
             "(?i)\\.env(?:\\..*)?|\\.(?:netrc|npmrc|pypirc|git-credentials)|id_(?:rsa|dsa|ecdsa|ed25519)"
@@ -65,17 +67,21 @@ public final class ChatDocument {
     private final byte[] pdf;
     private final String image;
 
-    private ChatDocument(String title, byte[] source, Kind kind, int page, String[] text, String image)
+    private ChatDocument(String title, String digest, Kind kind, int page, String[] text, byte[] pdf, String image)
             throws IOException {
         this.title = title;
+        this.digest = digest;
         this.kind = kind;
         this.page = page;
         this.text = text;
-        this.pdf = kind == Kind.PDF ? source : null;
+        this.pdf = pdf;
         this.image = image;
         checkPage(page);
+    }
+
+    static String sha256(byte[] source) throws IOException {
         try {
-            digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source));
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source));
         } catch (NoSuchAlgorithmException unavailable) {
             throw new IOException();
         }
@@ -89,23 +95,51 @@ public final class ChatDocument {
             byte[] bytes = RecoveryFiles.read(path.toAbsolutePath());
             String header = new String(bytes, 0, Math.min(bytes.length, 8), ISO_8859_1);
             if (header.startsWith("%PDF-")) return book(name, bytes, 1);
-            if (header.equals("\u0089PNG\r\n\u001a\n") || header.startsWith("\u00ff\u00d8\u00ff")) {
-                try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
-                    var readers = ImageIO.getImageReaders(input);
-                    if (!readers.hasNext()) throw new IOException();
-                    var reader = readers.next();
-                    try {
-                        reader.setInput(input, true, true);
-                        return new ChatDocument(name, bytes, Kind.IMAGE, 1, new String[]{""}, png(reader.read(0)));
-                    } finally {
-                        reader.dispose();
-                    }
-                }
+            if (header.equals(PNG_HEADER) || header.startsWith("\u00ff\u00d8\u00ff")) {
+                return picture(name, bytes, sha256(bytes));
             }
             String lower = name.toLowerCase(Locale.ROOT);
             if (lower.endsWith(".pdf") || lower.endsWith(".png") || lower.endsWith(".jpg")
                     || lower.endsWith(".jpeg")) throw new IOException();
             return plain(name, UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString(), bytes);
+        });
+    }
+
+    private static ChatDocument picture(String name, byte[] bytes, String digest) throws IOException {
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
+            var readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) throw new IOException();
+            var reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                return new ChatDocument(name, digest, Kind.IMAGE, 1, new String[]{""}, null, png(reader.read(0)));
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    /** Only the selected snapshot can reach the paper. Images have already been stripped of metadata. */
+    byte[] snapshot() throws IOException {
+        return read(() -> switch (kind) {
+            case PDF -> pdf.clone();
+            case TEXT -> text[0].getBytes(UTF_8);
+            case IMAGE -> Base64.getDecoder().decode(image.substring(PNG_URL.length()));
+        });
+    }
+
+    static ChatDocument restore(String title, Kind kind, int page, byte[] bytes, String sourceDigest) throws IOException {
+        return read(() -> {
+            if (!label(title).equals(title) || kind != Kind.PDF && page != 1) throw new IOException();
+            return switch (kind) {
+                case PDF -> book(title, bytes.clone(), page);
+                case TEXT -> plain(title, UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString(), bytes);
+                case IMAGE -> {
+                    // The stored PNG has its own checksum. The attachment ID still identifies the selected source.
+                    if (!new String(bytes, 0, PNG_HEADER.length(), ISO_8859_1).equals(PNG_HEADER)) throw new IOException();
+                    yield picture(title, bytes, sourceDigest);
+                }
+            };
         });
     }
 
@@ -124,7 +158,7 @@ public final class ChatDocument {
                     pages[getCurrentPageNo() - 1] = source.isBlank() ? "" : source;
                 }
             }.extract(document);
-            return new ChatDocument(name, data, Kind.PDF, page, pages, "");
+            return new ChatDocument(name, sha256(data), Kind.PDF, page, pages, data, "");
         });
     }
 
@@ -147,15 +181,15 @@ public final class ChatDocument {
             var bytes = new ByteArrayOutputStream();
             writePng(pixels, bytes);
             byte[] data = bytes.toByteArray();
-            return new ChatDocument("剪贴板截图.png", data, Kind.IMAGE, 1, new String[]{""},
-                    "data:image/png;base64," + Base64.getEncoder().encodeToString(data));
+            return new ChatDocument("剪贴板截图.png", sha256(data), Kind.IMAGE, 1, new String[]{""}, null,
+                    PNG_URL + Base64.getEncoder().encodeToString(data));
         });
     }
 
     private static ChatDocument plain(String name, String body, byte[] bytes) throws IOException {
         if (BINARY.matcher(body).find()) throw new IOException();
         checkCredentials(body);
-        return new ChatDocument(name, bytes, Kind.TEXT, 1, new String[]{body}, "");
+        return new ChatDocument(name, sha256(bytes), Kind.TEXT, 1, new String[]{body}, null, "");
     }
 
     private static String label(String title) throws IOException {
@@ -272,7 +306,7 @@ public final class ChatDocument {
     // Re-encode decoded pixels only. No source metadata, filenames or PDF streams enter the URL.
     private static String png(BufferedImage pixels) throws IOException {
         var bytes = new ByteArrayOutputStream();
-        bytes.writeBytes("data:image/png;base64,".getBytes(ISO_8859_1));
+        bytes.writeBytes(PNG_URL.getBytes(ISO_8859_1));
         try (var encoded = Base64.getEncoder().wrap(bytes)) {
             writePng(pixels, encoded);
         }
