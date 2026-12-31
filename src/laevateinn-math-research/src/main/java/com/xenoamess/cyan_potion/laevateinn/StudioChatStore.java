@@ -24,16 +24,14 @@ final class StudioChatStore implements AutoCloseable {
         try {
             var existing = ProfileFiles.readChats(profile);
             if (existing.isEmpty()) return List.of();
-            var entries = StudioChatArchive.decode(existing.get());
-            for (var entry : entries) {
-                for (var turn : entry.turns()) {
-                    if (!StudioDialogue.safe(turn.question()) || !StudioDialogue.safe(turn.answer())) {
-                        throw new IOException();
-                    }
-                }
+            var recovery = StudioChatArchive.recover(existing.get());
+            if (recovery.isolated() != 0) {
+                readOnly = true;
+                notice = "已隔离异常记录，原件只读保留。新对话仅本次可见";
+            } else {
+                expected = fingerprint(existing.get());
             }
-            expected = fingerprint(existing.get());
-            return entries;
+            return recovery.entries();
         } catch (IOException | RuntimeException | OutOfMemoryError invalid) {
             notice = "历史读取失败，未覆盖本机记录";
             readOnly = true;

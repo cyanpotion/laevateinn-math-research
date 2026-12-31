@@ -11,8 +11,10 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -109,7 +111,18 @@ final class StudioChatArchive {
         }
     }
 
+    record Recovery(List<Entry> entries, int isolated) { }
+
     static List<Entry> decode(byte[] bytes) throws IOException {
+        return decode(bytes, false).entries();
+    }
+
+    /** Keep the whole-file digest and framing checks even when individual pairs are quarantined. */
+    static Recovery recover(byte[] bytes) throws IOException {
+        return decode(bytes, true);
+    }
+
+    private static Recovery decode(byte[] bytes, boolean recover) throws IOException {
         try {
             if (bytes.length < HEADER) throw new IOException(INVALID);
             String version = new String(bytes, 0, V1.length(), US_ASCII);
@@ -121,37 +134,103 @@ final class StudioChatArchive {
             }
             var in = ByteBuffer.wrap(bytes, HEADER, bytes.length - HEADER);
             var entries = new ArrayList<Entry>();
+            int isolated = 0;
             for (int n = length(in); n > 0; n--) {
-                Instant started = instant(in);
-                Instant updated = instant(in);
-                Choice choice = flag(in) ? preference(new Choice(text(in), text(in))) : null;
-                boolean history = flag(in);
-                boolean search = flag(in);
+                var metadata = new Fields(in);
+                Instant started = metadata.timestamp();
+                Instant updated = metadata.timestamp();
+                Choice choice = flag(in) ? preference(new Choice(metadata.text(), metadata.text())) : null;
+                boolean history = metadata.scalar();
+                boolean search = metadata.scalar();
                 var turns = new ArrayList<Turn>();
                 var sources = new ArrayList<Sources>();
                 var times = new ArrayList<TurnTimes>();
-                for (int t = length(in); t > 0; t--) {
-                    turns.add(new Turn(text(in), text(in)));
-                    boolean searched = flag(in);
+                int count = length(in);
+                boolean usable = metadata.valid && displayable(started) && displayable(updated)
+                        && !updated.isBefore(started);
+                if (count == 0) {
+                    if (!recover) throw new IOException(INVALID);
+                    isolated++;
+                    continue;
+                }
+                int before = isolated;
+                for (int t = count; t > 0; t--) {
+                    var pair = new Fields(in);
+                    String question = pair.text(), answer = pair.text();
+                    boolean searched = pair.scalar();
                     var pages = new ArrayList<String>();
                     var opened = new HashSet<String>();
                     for (int p = length(in); p > 0; p--) {
-                        String page = text(in);
+                        String page = pair.text();
                         pages.add(page);
-                        if (evidence && flag(in)) opened.add(page);
+                        if (evidence && pair.scalar()) opened.add(page);
                     }
-                    sources.add(new Sources(pages, searched, opened));
-                    times.add(timed ? new TurnTimes(flag(in) ? instant(in) : null, flag(in) ? instant(in) : null)
-                            : TurnTimes.UNKNOWN);
+                    var source = new Sources(pages, searched, opened);
+                    var time = timed ? new TurnTimes(pair.time(), pair.time()) : TurnTimes.UNKNOWN;
+                    if (!usable || !pair.valid || !valid(source, time) || recover
+                            && (!StudioDialogue.safe(question) || !StudioDialogue.safe(answer))) {
+                        if (!recover) throw new IOException(INVALID);
+                        // An omitted turn is a hard replay boundary. Never join the two sides,
+                        // even when the player later enables history for a recovered fragment.
+                        isolated++;
+                        if (!turns.isEmpty()) {
+                            entries.add(new Entry(started, updated, choice, false, search, turns, sources, times));
+                            turns.clear();
+                            sources.clear();
+                            times.clear();
+                        }
+                        continue;
+                    }
+                    turns.add(new Turn(question, answer));
+                    sources.add(source);
+                    times.add(time);
                 }
-                var entry = new Entry(started, updated, choice, history, search, turns, sources, times);
-                validate(entry);
-                entries.add(entry);
+                if (!turns.isEmpty()) {
+                    entries.add(new Entry(started, updated, choice, history && before == isolated, search,
+                            turns, sources, times));
+                }
             }
             if (in.hasRemaining()) throw new IOException(INVALID);
-            return List.copyOf(entries);
+            return new Recovery(List.copyOf(entries), isolated);
         } catch (IOException | RuntimeException invalid) {
             throw new IOException(INVALID);
+        }
+    }
+
+    // Only an invalid scalar with a known end can be skipped. Counts, sizes, presence flags
+    // and short reads still go through the strict parser. There are no sync markers to scan for.
+    private static final class Fields {
+        final ByteBuffer in;
+        boolean valid = true;
+
+        Fields(ByteBuffer in) { this.in = in; }
+
+        String text() throws IOException {
+            try {
+                return StudioChatArchive.text(in);
+            } catch (CharacterCodingException malformed) {
+                valid = false;
+                return "";
+            }
+        }
+
+        boolean scalar() {
+            byte value = in.get();
+            if (value != 0 && value != 1) valid = false;
+            return value == 1;
+        }
+
+        Instant time() throws IOException {
+            return flag(in) ? timestamp() : null;
+        }
+
+        Instant timestamp() {
+            try {
+                return instant(in);
+            } catch (DateTimeException | IOException malformed) {
+                valid = false;
+                return null;
+            }
         }
     }
 
@@ -172,18 +251,20 @@ final class StudioChatArchive {
                 || entry.turns().size() != entry.sources().size()
                 || entry.turns().size() != entry.times().size()) throw new IOException(INVALID);
         if (entry.choice() != null && preference(entry.choice()) == null) throw new IOException(INVALID);
+        for (int i = 0; i < entry.turns().size(); i++) {
+            if (!valid(entry.sources().get(i), entry.times().get(i))) throw new IOException(INVALID);
+        }
+    }
+
+    private static boolean valid(Sources sources, TurnTimes times) {
         // Wall time can move backwards when a player corrects the system clock.
-        for (TurnTimes times : entry.times()) {
-            if (!displayable(times.askedAt()) || !displayable(times.answeredAt())) throw new IOException(INVALID);
+        if (!displayable(times.askedAt()) || !displayable(times.answeredAt())) return false;
+        if (!sources.searched() && !sources.pages().isEmpty()) return false;
+        if (!sources.opened().isEmpty() && !new HashSet<>(sources.pages()).containsAll(sources.opened())) return false;
+        for (String page : sources.pages()) {
+            if (ResponsesClient.publicPage(page).filter(page::equals).isEmpty()) return false;
         }
-        for (Sources sources : entry.sources()) {
-            if (!sources.searched() && !sources.pages().isEmpty()) throw new IOException(INVALID);
-            if (!sources.opened().isEmpty() && !new HashSet<>(sources.pages()).containsAll(sources.opened()))
-                throw new IOException(INVALID);
-            for (String page : sources.pages()) {
-                if (ResponsesClient.publicPage(page).filter(page::equals).isEmpty()) throw new IOException(INVALID);
-            }
-        }
+        return true;
     }
 
     private static boolean displayable(Instant time) {
