@@ -30,6 +30,24 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ChatDocumentTest {
     @TempDir Path home;
 
+    @Test void clipboardImageFreezesOnlyPixelsAndUsesTheEncodedPngDigest() throws Exception {
+        var image = new BufferedImage(31, 17, BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(2, 1, 0x7f123456);
+        var screenshot = ChatDocument.screenshot(image);
+        assertEquals(ChatDocument.Kind.IMAGE, screenshot.kind());
+        assertEquals("剪贴板截图.png", screenshot.title());
+        assertEquals(screenshot.digest(), ChatDocument.screenshot(image).digest());
+        image.setRGB(2, 1, Color.RED.getRGB());
+        assertNotEquals(screenshot.digest(), ChatDocument.screenshot(image).digest());
+        var bytes = Base64.getDecoder().decode(screenshot.image(1).substring("data:image/png;base64,".length()));
+        assertEquals(sha(bytes), screenshot.digest());
+        var saved = ImageIO.read(new ByteArrayInputStream(bytes));
+        assertEquals(31, saved.getWidth());
+        assertEquals(17, saved.getHeight());
+        assertEquals(0x7f123456, saved.getRGB(2, 1));
+        checkBounds(screenshot);
+    }
+
     private static String sha(byte[] data) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
     }

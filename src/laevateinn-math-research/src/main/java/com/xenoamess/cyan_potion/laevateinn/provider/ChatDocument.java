@@ -11,12 +11,14 @@ import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.awt.Color;
 import java.awt.Font;
+import java.awt.Image;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -128,6 +130,26 @@ public final class ChatDocument {
 
     public static ChatDocument text(String title, String body) throws IOException {
         return read(() -> plain(label(title), body, body.getBytes(UTF_8)));
+    }
+
+    /** Freeze clipboard pixels in memory. Do not keep a live clipboard image or create a temporary file. */
+    public static ChatDocument screenshot(Image image) throws IOException {
+        return read(() -> {
+            var loaded = new javax.swing.ImageIcon(image);
+            var pixels = new BufferedImage(loaded.getIconWidth(), loaded.getIconHeight(), BufferedImage.TYPE_INT_ARGB);
+            var g = pixels.createGraphics();
+            try {
+                g.setComposite(java.awt.AlphaComposite.Src);
+                if (!g.drawImage(image, 0, 0, null)) throw new IOException();
+            } finally {
+                g.dispose();
+            }
+            var bytes = new ByteArrayOutputStream();
+            writePng(pixels, bytes);
+            byte[] data = bytes.toByteArray();
+            return new ChatDocument("剪贴板截图.png", data, Kind.IMAGE, 1, new String[]{""},
+                    "data:image/png;base64," + Base64.getEncoder().encodeToString(data));
+        });
     }
 
     private static ChatDocument plain(String name, String body, byte[] bytes) throws IOException {
@@ -249,15 +271,20 @@ public final class ChatDocument {
 
     // Re-encode decoded pixels only. No source metadata, filenames or PDF streams enter the URL.
     private static String png(BufferedImage pixels) throws IOException {
-        checkCancelled();
         var bytes = new ByteArrayOutputStream();
         bytes.writeBytes("data:image/png;base64,".getBytes(ISO_8859_1));
-        try (var encoded = Base64.getEncoder().wrap(bytes);
-             var output = new MemoryCacheImageOutputStream(encoded)) {
+        try (var encoded = Base64.getEncoder().wrap(bytes)) {
+            writePng(pixels, encoded);
+        }
+        return bytes.toString(ISO_8859_1);
+    }
+
+    private static void writePng(BufferedImage pixels, OutputStream target) throws IOException {
+        checkCancelled();
+        try (var output = new MemoryCacheImageOutputStream(target)) {
             if (!ImageIO.write(pixels, "png", output)) throw new IOException();
         }
         checkCancelled();
-        return bytes.toString(ISO_8859_1);
     }
 
     @FunctionalInterface private interface Reader<T> { T read() throws IOException; }
