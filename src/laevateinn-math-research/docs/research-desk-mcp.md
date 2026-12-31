@@ -9,6 +9,7 @@
 | 状态字段 | 含义 |
 | --- | --- |
 | `state.deskConversation` | 为真时正在 `DESK` 查看本篇研究对话 |
+| `state.deskReferenceChoice` | 本篇第 6 步连续未取得核验依据，在研究对话中等待玩家选择。仅提供状态，不回传问题和输入内容 |
 | `state.deskPdf` | 为真时正在 `READER` 查看本篇论文 PDF。尚未生成 PDF 时也可进入，此时 `page` 和 `pages` 均为 0 |
 | `state.deskStep` | 在对话中，`-1` 表示跟随当前研究步骤，`0` 至 `7` 表示选中查看的节点。离开对话后返回 `-1` |
 | `state.step`、`state.status`、`state.autoResearch` | 论文实际步骤、研究状态及本篇是否正在自动研究。点击节点只改变查看位置 |
@@ -26,7 +27,7 @@
 
 行索引和版号以当前控件为准，例如 `desk_toggle_12` 和 `desk_version_2`。对话中也可以用 `ui_key` 发送 `UP`、`DOWN` 小步滚动，`PAGE_UP`、`PAGE_DOWN` 大步滚动，或用 `END` 回到最新进度。例如 `{"name":"ui_key","arguments":{"key":"END"}}`。
 
-研究桌的输入、引用和发送控件 `desk_input`、`desk_uncite`、`desk_send`、`desk_cite` 只接受桌面输入。研究对话上的 `auto_start`、`pause`、`desk_resume`、`desk_retry`、`desk_receipt` 和 `desk_decide` 也限桌面操作。独立「研究记录」页的 `pause`、`resume` 以该页的 `nativeOnly` 标记为准。既有 `instruct` 命令可在未自动研究的可写最新笔记上保存本地指令，调用本身不会发送请求。
+研究桌的输入、引用和发送控件 `desk_input`、`desk_uncite`、`desk_send`、`desk_cite` 只接受桌面输入。研究对话上的 `auto_start`、`pause`、`desk_resume`、`desk_retry`、`desk_receipt` 和 `desk_decide` 也限桌面操作。等待核验决定时，玩家可用 `desk_reference_retry` 再试一次、用 `desk_reference_next` 保留未核记录进入第 7 步，或在原输入框发出自己的做法。按钮不会发送输入框里的草稿。两项选择和发送均限本机。独立「研究记录」页的 `pause`、`resume` 以该页的 `nativeOnly` 标记为准。既有 `instruct` 命令可在未自动研究的可写最新笔记上保存本地指令，调用本身不会发送请求。
 
 ## 用合成题目验证
 

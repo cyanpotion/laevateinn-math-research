@@ -65,6 +65,7 @@
 | --- | --- |
 | 题卡和队列 | 远程 `press` 选择 `start` 只在本机创建或打开论文，即使已登录也不会启动推理。可以查看队列。批量启动 `queue_start` 和本篇启动 `auto_start` 只接受桌面输入 |
 | 研究对话 | `state.deskConversation=true` 时，`desk_graph` 收放节点图，`desk_step_0` 至 `desk_step_7` 定位记录。查看节点改变 `deskStep`，不会改变实际步骤 `step`。用 `desk_latest` 或 End 回到最新，`deskStep` 恢复为 `-1` |
+| 引用核验等待玩家 | `state.deskReferenceChoice` 为真时，`desk_reference_retry`、`desk_reference_next` 和 `desk_send` 仅供桌面玩家操作。远程指令不能替玩家选择或解除等待 |
 | PDF 和版本 | `reader` 切到 `state.deskPdf=true` 的阅读页，无稿件时 `pages=0`。用 `reader_fit` 适宽、`reader_whole` 看整页、`older` 和 `newer` 切换可读版本、`reader_close` 回对话。通过 `paper_tools` → `manuscript` 查看稿件操作，`manuscript_back` 返回对话 |
 | 本篇插话和调度 | 研究对话的输入、引用、移除引用、发送、暂停、继续、重试和核对原请求只接受桌面输入。远程 `ui_key` 的 Enter 不能提交玩家草稿。单独的 `instruct` 命令仅在本篇未运行自动研究、处于可编辑的最新笔记且研究尚未结束时记录本地指令。它不会立即发送，之后开始本篇研究时可能带上这些指令 |
 

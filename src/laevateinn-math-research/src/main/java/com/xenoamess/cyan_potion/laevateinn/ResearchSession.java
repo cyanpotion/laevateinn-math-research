@@ -1423,7 +1423,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (reveal == null && !cards.isEmpty()) result.put("badge", cards.get(selected).badge());
         boolean desk = StudioConversationDesk.active(this);
         result.put("deskConversation", desk).put("deskPdf", StudioDeskPdf.active(this))
-                .put("deskStep", desk ? conversation.current(this).selected : -1);
+                .put("deskStep", desk ? conversation.current(this).selected : -1)
+                .put("deskReferenceChoice", desk && run.awaitingReferenceChoice());
         if (paper != null) result.put("kind", kind.name()).put("versions", paper.versions().size());
         var shortcuts = result.putObject("shortcuts");
         if (!privateReading() && acceptsNavigation()) {
@@ -1442,7 +1443,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @Override public byte[] screenshot() throws IOException {
         var out = new ByteArrayOutputStream();
         boolean privatePage = privateReading() || privateDraftReport()
-                || StudioConversationDesk.active(this) && (advisor.signedIn()
+                || StudioConversationDesk.active(this) && (advisor.signedIn() || run.awaitingReferenceChoice()
                 || !conversation.current(this).composer.input.text().isEmpty()
                 || conversation.current(this).composer.hasCitation() || !run.instructions().isEmpty()
                 || conversation.current(this).events.revision() > 0)
@@ -2249,6 +2250,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "desk_latest" -> { view.feed.latest(); view.selected = -1; }
             case "desk_uncite" -> view.composer.clearCitation();
             case "desk_send" -> sendInstruction();
+            case "desk_reference_retry", "desk_reference_next" -> answerReferenceChoice(id.equals("desk_reference_next"));
             case "desk_receipt", "desk_decide" -> {
                 navigate(Screen.RESEARCH);
                 StudioDecisions.handle(this, profile, id.equals("desk_receipt") ? "reconcile" : "manual_review");
@@ -2276,6 +2278,40 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
+    private void answerReferenceChoice(boolean advance) {
+        var view = conversation.current(this);
+        if (!StudioConversationDesk.editable(this) || automating() || !progress.isEmpty()
+                || !run.awaitingReferenceChoice()) return;
+        try {
+            var latest = notebook.run(paper.id()).orElseThrow(IOException::new);
+            if (!latest.equals(run)) {
+                view.notice = "研究记录已更新，请重新打开本篇查看。";
+                return;
+            }
+            if (advance && !latest.pendingReferenceRevision().orElseThrow(IOException::new)
+                    .equals(Stage.revisionOf(notebook, paper.id()))) {
+                view.notice = "稿件已更新，请选「再试一次」核对新版。";
+                return;
+            }
+            checkpoint(advance ? latest.acceptUnverifiedReferences() : latest.retryReferences());
+        } catch (IOException | IllegalStateException unavailable) {
+            view.notice = "选择未能保存，请重新打开本篇核对进度。";
+            return;
+        }
+        // A button never sends or erases a draft in the adjacent composer.
+        view.feed.latest();
+        view.selected = -1;
+        continueAfterAnswer();
+    }
+
+    private void continueAfterAnswer() {
+        try {
+            authorizeResearch();
+        } catch (IOException | IllegalStateException unavailable) {
+            conversation.current(this).notice = "回答已保存，请检查本篇研究状态。";
+        }
+    }
+
     private void sendInstruction() {
         if (!StudioConversationDesk.editable(this)) return;
         var view = conversation.current(this);
@@ -2285,11 +2321,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         try {
             String text = view.composer.text();
             com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial.check(text, false);
-            if (automating()) run = pilot.instruct(paper.id(), text);
-            else {
+            if (automating()) {
+                if (run.awaitingReferenceChoice()) throw new IllegalStateException();
+                run = pilot.instruct(paper.id(), text);
+            } else {
                 // The previous turn may have committed between drawing this frame and pressing Enter.
                 var latest = notebook.run(paper.id()).orElseThrow(IOException::new);
                 answering = latest.equals(run) && ResearchPilot.awaitingChoice(latest) && progress.isEmpty();
+                if (latest.awaitingReferenceChoice() || run.awaitingReferenceChoice()) {
+                    // Custom instructions steer a retry. Only an explicit choice can skip verification.
+                    if (!answering) throw new IllegalStateException();
+                    latest = latest.retryReferences();
+                }
                 checkpoint(latest.instruct(UUID.randomUUID().toString(), text));
             }
         } catch (IOException | RuntimeException unavailable) {
@@ -2308,13 +2351,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             view.notice = "插话已保存，时间记录写入失败。";
         }
         // Re-enter through the normal account, scope, version and budget checks.
-        if (answering) {
-            try {
-                authorizeResearch();
-            } catch (IOException | IllegalStateException unavailable) {
-                view.notice = "回答已保存，请检查本篇研究状态。";
-            }
-        }
+        if (answering) continueAfterAnswer();
     }
 
     private void recordInstruction(String text) throws IOException {
@@ -3114,7 +3151,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (!block.isEmpty()) throw new StudioConsent.Unavailable(block);
         var selected = StudioConsent.previewAccount(advisor.profiles());
         String current = Stage.revisionOf(notebook, id);
-        if (expected.pending() != null || pilot != null && pilot.active(id)
+        if (expected.pending() != null || expected.awaitingReferenceChoice() || pilot != null && pilot.active(id)
                 || notebook.run(id).filter(expected::equals).isEmpty()) throw new IOException();
         boolean fresh = expected.step() == 1 && current.equals("opening-" + id)
                 && expected.history().stream().allMatch(event -> event.action() == ResearchRun.Action.INSTRUCT);

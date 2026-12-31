@@ -40,7 +40,9 @@ final class StudioCommands {
             + "From PAPER_TOOLS, manuscript opens manual tools (DESK, state.deskConversation=false). "
             + "manuscript_back returns to the conversation. edit, compile_article, discuss and codex require desktop input. "
             + "Desktop-only desk controls include desk_input, desk_uncite, desk_send, desk_cite, "
-            + "desk_resume, desk_retry, desk_receipt, desk_decide, auto_start and pause. ";
+            + "desk_resume, desk_retry, desk_receipt, desk_decide, auto_start and pause. "
+            + "When state.deskReferenceChoice=true, only the player can use desk_reference_retry to retry, "
+            + "desk_reference_next to proceed with unverified citations or desk_send to give new instructions.";
     private static final List<Spec> COMMANDS = List.of(
             new Spec("ui_click", "Click a logical position in the 1440×900 room. Use x and y from "
                     + "state.controls with nativeOnly=false. A click outside a control can have no effect.",
