@@ -24,8 +24,9 @@ final class StudioLocalPathJourneyTest {
         Files.createDirectory(source.resolve("papers"));
         try (var room = new ResearchSession(root.resolve("game"), root.resolve("player"), true)) {
             room.nativeEditor();
+            room.pdfImportChooser = ignored -> fail("An old workspace must not open the PDF chooser");
             room.directoryChooser = reply -> reply.complete(source, "");
-            click(room, "library", "import", "legacy_import");
+            click(room, "library", "import_legacy");
             choose(room, "form_choose_directory", source);
             click(room, "form_confirm");
             finish(room);

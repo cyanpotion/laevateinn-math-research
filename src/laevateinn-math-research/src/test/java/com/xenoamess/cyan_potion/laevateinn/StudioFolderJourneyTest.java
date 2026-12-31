@@ -43,12 +43,7 @@ final class StudioFolderJourneyTest {
                 accept.accept(secondShelf.toString());
             };
             click(room, "settings", "collection");
-            long start = System.nanoTime();
-            while (room.switchingCollection()) {
-                assertTrue(System.nanoTime() - start < Duration.ofSeconds(30).toNanos(), () -> room.progress);
-                Thread.sleep(10);
-                room.tick();
-            }
+            awaitShelf(room);
             assertEquals(secondShelf, room.collection, () -> room.message);
             assertNull(room.paper);
             click(room, "library", "book_0", "folder");
@@ -76,13 +71,18 @@ final class StudioFolderJourneyTest {
         }
     }
 
-    @Test void importedPaperOpensOnlyTheLocalCopyAndRejectsAReplacedDirectory() throws IOException {
+    @Test void importedPaperOpensOnlyTheLocalCopyAndRejectsAReplacedDirectory() throws IOException, InterruptedException {
         Path source = Files.write(root.resolve("reading.pdf"), PaperPdf.draft("Reading", "An imported paper."));
         var opened = new ArrayList<Path>();
         try (var room = new ResearchSession(root.resolve("game"), root.resolve("player"), false)) {
             room.fileManager = opened::add;
-            room.editor = (title, initial, accept) -> accept.accept(source.toString());
+            room.nativeEditor();
+            room.pdfImportChooser = reply -> reply.complete(List.of(source), "");
             click(room, "library", "import");
+            assertFalse(room.formOpen());
+            assertNull(room.paper);
+            awaitShelf(room);
+            assertEquals(ResearchSession.Screen.DESK, room.screen, () -> room.message);
             assertEquals(Notebook.Kind.IMPORTED, room.kind);
             Path copy = room.paper.directory();
             assertTrue(copy.startsWith(room.collection.toRealPath()));
@@ -97,6 +97,16 @@ final class StudioFolderJourneyTest {
             assertFalse(room.input("ui_click", folder).path("ok").asBoolean());
             assertEquals(List.of(copy), opened);
             assertEquals("Unrelated file", Files.readString(copy));
+        }
+    }
+
+    private static void awaitShelf(ResearchSession room) throws InterruptedException {
+        long start = System.nanoTime();
+        room.tick();
+        while (room.switchingCollection() || !room.progress.isEmpty()) {
+            assertTrue(System.nanoTime() - start < Duration.ofSeconds(30).toNanos(), () -> room.progress);
+            Thread.sleep(10);
+            room.tick();
         }
     }
 

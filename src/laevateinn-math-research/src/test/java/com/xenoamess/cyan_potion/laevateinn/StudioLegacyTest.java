@@ -46,12 +46,14 @@ class StudioLegacyTest {
     private Dialog preview(ResearchSession room, Path source) throws Exception {
         var legacyEditor = room.editor;
         room.nativeEditor();
-        local(room, "import");
+        room.directoryChooser = reply -> reply.complete(source, "");
+        local(room, "import_legacy");
         assertTrue(room.formOpen());
-        room.editor = legacyEditor;
-        local(room, "legacy_import");
+        local(room, "form_choose_directory");
+        room.tick();
+        local(room, "form_confirm");
         assertFalse(room.formOpen());
-        dialogs.remove().confirm.accept(source.toString());
+        room.editor = legacyEditor;
         await(room);
         assertFalse(dialogs.isEmpty(), () -> room.message);
         return dialogs.remove();
@@ -64,6 +66,7 @@ class StudioLegacyTest {
                 "\\documentclass{article}\n\\begin{document}\nA singleton has no edges.\n\\end{document}\n");
         String original = Files.readString(manuscript);
         try (var s = new ResearchSession(root.resolve("game"), root.resolve("player"), true)) {
+            s.pdfImportChooser = ignored -> fail("An old workspace must not open the PDF chooser");
             s.editor = (title, text, accept) -> dialogs.add(new Dialog(text, accept));
             press(s, "library");
             var first = preview(s, source);

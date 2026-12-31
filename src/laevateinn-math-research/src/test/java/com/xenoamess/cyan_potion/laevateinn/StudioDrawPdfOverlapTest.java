@@ -139,8 +139,10 @@ final class StudioDrawPdfOverlapTest {
         fail(room.drawStatus() + " " + room.message);
     }
 
-    private String importPdf() throws IOException {
-        click("library", "import", "form_choose_pdf", "form_confirm");
+    private String importPdf() throws IOException, InterruptedException {
+        click("library", "import");
+        assertFalse(room.formOpen());
+        await(() -> room.progress.isEmpty());
         assertEquals(ResearchSession.Screen.DESK, room.screen, () -> room.message);
         assertEquals(Notebook.Kind.IMPORTED, room.kind);
         assertTrue(room.pages > 1);
