@@ -214,8 +214,18 @@ class ArticleReviewTest {
         String pages = docs.get("pages.txt");
         String first = pages.substring(pages.indexOf("[PDF page 1]"), pages.indexOf("[PDF page 2]"));
         assertTrue(first.contains("First sum.") && first.contains("n(n") && first.contains("27"));
-        String last = pages.substring(pages.indexOf("[PDF page " + count + "]"));
+        // The generated acknowledgment can start a new page after the end of the proof.
+        String[] physical = pages.split("(?m)(?=^\\[PDF page [0-9]+\\]$)");
+        assertEquals(count + 1, physical.length);
+        for (int page = 1; page <= count; page++) {
+            assertTrue(physical[page].startsWith("[PDF page " + page + "]\n"));
+        }
+        int closingPage = physical[count].contains("End of argument.") ? count : count - 1;
+        assertTrue(closingPage > 1);
+        String last = physical[closingPage];
         assertTrue(last.contains("Last integral.") && last.contains("dx") && last.contains("End of argument."));
+        assertTrue(pages.indexOf("End of argument.") < pages.indexOf("Acknowledgments"));
+        assertTrue(physical[count].contains("The author thanks Dr. Lævateinn"));
         assertTrue(pages.contains("不能核定图像、版面或公式排版"));
         for (String text : docs.values()) {
             assertFalse(text.contains(id) || text.contains(home.toString()) || text.contains("Private topic"));
