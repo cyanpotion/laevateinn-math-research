@@ -80,6 +80,9 @@ final class StudioDiscussionTransferTest {
             submit.accept(QUESTION);
         };
         click("codex");
+        assertNull(room.consent.binding(paper));
+        assertFalse(room.researchInProgress());
+        click("approval_confirm");
         room.editor = (title, initial, submit) -> fail("Handoff requires the local preview");
         awaitIdle();
         assertEquals(ResearchSession.Screen.REPLY, room.screen);

@@ -74,6 +74,7 @@ class StudioQuotaCrashTest {
 
     @Test void coldRestartCannotReplayAHandoffWhenTheOriginalLoginRecovers(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         var roster = SyntheticAccounts.open(profile);
         var a = roster.add("甲");
         var b = roster.add("乙");

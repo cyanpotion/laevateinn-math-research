@@ -82,6 +82,10 @@ final class RoomTrayResearchContinuityTest {
             click(room, "library", "book_0", "research_record");
             assertEquals(0, sends.get());
             click(room, "auto_start");
+            assertFalse(room.researchInProgress());
+            assertTrue(BudgetLog.load(profile).receipts().isEmpty());
+            assertEquals(0, sends.get());
+            click(room, "approval_confirm");
             assertTrue(waiting.await(15, TimeUnit.SECONDS));
             frame(room, tray, window);
             assertTrue(room.researchInProgress());
@@ -173,7 +177,7 @@ final class RoomTrayResearchContinuityTest {
         try (var room = open(home, home.resolve("profile"), server.getAddress().getPort());
              var tray = new RoomTray(window, task -> fail(), () -> false, () -> fail(), () -> fail())) {
             room.nativeCollision(review -> tray.collision(review, (title, body) -> messages.add(title + " / " + body)));
-            click(room, "library", "book_0", "research_record", "auto_start");
+            click(room, "library", "book_0", "research_record", "auto_start", "approval_confirm");
             assertTrue(firstWaiting.await(15, TimeUnit.SECONDS));
             click(room, "library", "book_1", "research_record");
             // Let the first paper accrue a full second of room usage while the player reads the second record.
