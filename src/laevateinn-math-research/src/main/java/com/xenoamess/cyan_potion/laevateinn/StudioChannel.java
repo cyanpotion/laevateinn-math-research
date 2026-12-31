@@ -837,6 +837,9 @@ final class StudioChannel implements ResearchPilot.Channel {
 
                 请用 research_tools.publication_updates 逐项查本版提供的 DOI。工具还会用公开标识向 doi.org 请求跳转地址。
                 doiRedirect 列出解析时间、状态码和首次跳转目标，未取得时为 null。请把它与登记、刊方和实际引用的版本交叉核对。
+                Crossref 返回的 issuedYear、volume、issue、page、article-number 可直接核对登记的年份、卷期、页码和文章号。
+                matchesRegisteredTarget=true 表示实际首次跳转到 Crossref 登记的出版地址。若题名、刊名、标识与登记信息相符，
+                可据此核实 DOI 和书目字段，注明依据。若缺项、地址不同或证据冲突，另查出版记录，不凭地址差异判错。
                 destinationRead=false 表示该工具未访问目标网页。解析记录不能代替对照原文，也不能证明期刊页已打开。
                 """ : "";
         return new Message(message.instructions() + resolution + """

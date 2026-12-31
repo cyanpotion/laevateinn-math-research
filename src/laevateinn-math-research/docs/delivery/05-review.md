@@ -31,7 +31,9 @@
 
 主笔在第 5 步审稿和第 6 步补审、引用初核及对照时，可在已授权的公开检索范围内调用 `research_tools.publication_updates`。第 6 步[引用盲核](06-references.md#初核表与独立盲核表)也可在自己的独立请求中调用此工具。盲核者看不到初核表、主笔的查询记录或工作区。第 5 步独立审稿、第 6 步独立补审、最终独立复核、格式修正和第 4 步均不开放此工具。
 
-每次只填一个来自公开来源的期刊文章或通知 DOI，不填网址。游戏向 Crossref 发起匿名查询，结果回传给发起查询的角色。
+按行提供公开 DOI、含 DOI 的出版网址、书目或 arXiv 标识。游戏只向 Crossref 或 DataCite 查询提取出的标识。多项查询在 `records` 和 `gaps` 分别返回结果和缺口。只在当次独立请求中复用短期缓存。
+
+引用核查可读取 Crossref 登记的 `issuedYear`、`volume`、`issue`、`page`、`article-number`。合期保留原写法。工具另向 doi.org 请求首次跳转，`doiRedirect` 记录时间、状态码和目标，未取得则为 `null`。其中 `matchesRegisteredTarget=true` 表示目标与登记的出版地址相同。若题名、作者、刊名及版本也吻合，可据此核实 DOI 和相应书目字段。地址不同或缺少记录时须另找证据。工具不跟随跳转，`destinationRead=false`，不得据此声称已读出版社网页。所引内容仍须核对实际引用的原文。
 
 1. 核对题名和所引版本。原文的 `updated-by` 可指向出版方或 Retraction Watch 登记的更新。
 2. 再查通知的 DOI，用 `update-to` 核实关联。查阅通知原文，说明修改内容及其对所引结论的影响。勘误本身不能推出所引用的结论错误。

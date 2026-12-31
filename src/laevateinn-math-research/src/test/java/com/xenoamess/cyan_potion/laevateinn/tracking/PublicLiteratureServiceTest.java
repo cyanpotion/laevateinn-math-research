@@ -204,6 +204,33 @@ class PublicLiteratureServiceTest {
         assertThrows(IOException.class, () -> service.citationUpdates("10.1234/a+b", () -> false));
     }
 
+    @Test void combinedIssueAndResolverMatchAreCheckableWithoutThePublisherSite() throws Exception {
+        String target = "https://publisher.org/doi/full/10.1234/a+b";
+        for (String registered : List.of(target, "https://publisher.org/other", "http://127.0.0.1/")) {
+            String deposit = """
+                    {"status":"ok","message-type":"work","message":{"DOI":"10.1234/A+B",
+                     "volume":"5","issue":"4-5","page":"355-377","issued":{"date-parts":[[1999,1]]},
+                     "article-number":{"ignored":1},"resource":{"primary":{"URL":"%s"}}}}
+                    """.formatted(registered);
+            var lookup = service((client, request, handler) -> switch (request.uri().getHost()) {
+                case "api.crossref.org" -> response(200, deposit).send(client, request, handler);
+                case "doi.org" -> redirect(request, 302, target);
+                default -> fail("Unrequested page");
+            });
+            var result = new JsonMapper().readTree(lookup.citationUpdates("10.1234/A+B", () -> true));
+            assertEquals(1999, result.path("issuedYear").intValue());
+            assertEquals("5", result.path("volume").textValue());
+            assertEquals("4-5", result.path("issue").textValue());
+            assertEquals("355-377", result.path("page").textValue());
+            assertFalse(result.has("article-number"));
+            assertFalse(result.has("resource"));
+            var match = result.at("/doiRedirect/matchesRegisteredTarget");
+            if (registered.startsWith("http:")) assertTrue(match.isMissingNode());
+            else assertEquals(target.equals(registered), match.booleanValue());
+            if (!registered.equals(target)) assertFalse(result.toString().contains(registered));
+        }
+    }
+
     private static CompletableFuture<HttpResponse<byte[]>> redirect(HttpRequest request, int code, String... targets) {
         var headers = HttpHeaders.of(Map.of("Location", List.of(targets)), (k, v) -> true);
         return CompletableFuture.completedFuture(new Reply(request, code, new byte[0], headers));

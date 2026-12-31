@@ -93,6 +93,23 @@ final class Crossref {
     }
 
     private static void journal(JsonNode record, ObjectNode result) {
+        // The deposited issue may be a combined issue (e.g. 4-5). Preserve the original spelling.
+        for (String name : List.of("volume", "issue", "page", "article-number")) {
+            String value = record.path(name).textValue();
+            if (value != null && value.length() <= 64 && value.matches("[\\p{L}0-9][\\p{L}0-9 .()/,–—-]*")
+                    && value.matches(".*[0-9].*")) {
+                try {
+                    OutboundMaterial.check(value, true);
+                    result.put(name, value);
+                } catch (IOException ignored) {
+                    // Skip unusable hints independently of any update notices.
+                }
+            }
+        }
+        var year = record.at("/issued/date-parts/0/0");
+        if (year.isIntegralNumber() && year.canConvertToInt() && year.intValue() >= 1000 && year.intValue() <= 9999) {
+            result.put("issuedYear", year.intValue());
+        }
         for (String name : List.of("container-title", "ISSN")) {
             var fields = record.path(name);
             if (!fields.isArray()) continue;

@@ -48,7 +48,7 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
     // A service belongs to one grant. A blind reviewer must perform their own lookup.
     private final Map<String, Cached> records = new HashMap<>();
     private final Map<String, Cached> resolutions = new HashMap<>();
-    private record Cached(Instant expires, String result) {
+    private record Cached(Instant expires, String result, String registeredTarget) {
         @Override public String toString() { return "Publication update record"; }
     }
 
@@ -113,7 +113,7 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
                         var evidence = result.putObject("doiRedirect").put("resolver", resolver.toASCIIString())
                                 .put("status", reply.statusCode()).put("location", target)
                                 .put("checkedAt", checked.toString()).put("destinationRead", false);
-                        resolutions.put(term, new Cached(checked.plus(Duration.ofMinutes(5)), evidence.toString()));
+                        resolutions.put(term, new Cached(checked.plus(Duration.ofMinutes(5)), evidence.toString(), null));
                     });
                 }
             } catch (IOException | IllegalArgumentException unavailable) {
@@ -122,6 +122,12 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
         }
         Transport.requirePermission(permitted);
         if (!result.has("doiRedirect")) result.putNull("doiRedirect");
+        else {
+            // Compare with the latest deposit even when the hop came from the short-lived cache.
+            var hop = (ObjectNode) result.get("doiRedirect");
+            var primary = records.get(term).registeredTarget();
+            if (primary != null) hop.put("matchesRegisteredTarget", primary.equals(hop.path("location").textValue()));
+        }
         return result.toString();
     }
 
@@ -135,15 +141,21 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
         byte[] body = transport.get(proxy, uri, Kind.PUBLISHED, permitted);
         Instant checked = clock.instant();
         String result;
+        String primary = null;
         try {
             var data = JSON.readTree(body);
             var record = crossref ? Crossref.updates(term, data) : DataCite.versions(term, data);
+            // The primary URL is local comparison data only. Never visit it or forward the field.
+            if (crossref) {
+                var value = data.at("/message/resource/primary/URL");
+                if (value.isTextual()) primary = ResponsesClient.exactPublicPage(value.textValue()).orElse(null);
+            }
             result = JSON.writeValueAsString(record.put("url", uri.toASCIIString()).put("checkedAt", checked.toString()));
         } catch (IOException | RuntimeException invalid) {
             throw new IndexUnavailable("公开索引记录不完整或与所查 DOI 不符。");
         }
         Transport.requirePermission(permitted);
-        records.put(term, new Cached(checked.plus(Duration.ofMinutes(5)), result));
+        records.put(term, new Cached(checked.plus(Duration.ofMinutes(5)), result, primary));
         return result;
     }
 
