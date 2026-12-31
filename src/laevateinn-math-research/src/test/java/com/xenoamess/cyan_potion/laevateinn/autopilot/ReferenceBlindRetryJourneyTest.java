@@ -63,7 +63,7 @@ final class ReferenceBlindRetryJourneyTest {
         return book.saveRun(id, context.run().finish(context.run().pending().id(), report));
     }
 
-    private ResearchRun incomplete(Meaning comparisonStatus) throws Exception {
+    private ResearchRun afterSeal() throws Exception {
         assumeTrue(TexCompiler.available());
         copyRules(home, 6);
         profile = home.resolve("profile");
@@ -81,7 +81,11 @@ final class ReferenceBlindRetryJourneyTest {
         var first = reserve(run.skip());
         var sealed = stage.apply(first, reader(first, audit(SEALED, ORIGIN), false, Meaning.INCOMPLETE), null);
         assertTrue(sealed.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL));
-        var second = reserve(finish(first, sealed, List.of()));
+        return finish(first, sealed, List.of());
+    }
+
+    private ResearchRun incomplete(Meaning comparisonStatus) throws Exception {
+        var second = reserve(afterSeal());
         var data = audit(OLD, ORIGIN);
         data.withArray("pending").add("R1");
         var comparison = compare();
@@ -94,7 +98,15 @@ final class ReferenceBlindRetryJourneyTest {
     }
 
     @Test void incompleteReadersCannotReplaceTheSealedTableOrTeachTheNextBlindReader() throws Exception {
-        var ready = incomplete(Meaning.INCOMPLETE);
+        resume(incomplete(Meaning.INCOMPLETE));
+    }
+
+    @Test void completeComparisonWithAnUnfinishedBlindAuditRetainsOnlyTheInitialSeal() throws Exception {
+        resume(afterSeal());
+    }
+
+    private void resume(ResearchRun ready) throws Exception {
+        boolean mixed = ready.history().getLast().attempt().number() == 1;
         book = new Notebook(home, profile);
         assertEquals(ready, book.run(id).orElseThrow());
         var readers = new ArrayList<UUID>();
@@ -129,18 +141,37 @@ final class ReferenceBlindRetryJourneyTest {
                     readers.add(request);
                     for (String hidden : List.of(SEALED, ISSUE, MAIN_GAP, BLIND_GAP, OLD, "后续缺口"))
                         assertFalse((message.instructions() + input).contains(hidden), hidden);
+                    if (turn == 2) {
+                        var unfinished = audit(OLD, ORIGIN);
+                        unfinished.putArray("omissions");
+                        unfinished.withArray("pending").add("R1");
+                        ((ObjectNode) unfinished.at("/rows/0/checks/CORRECTIONS")).put("result", "PENDING");
+                        return incompleteReply(unfinished, BLIND_GAP);
+                    }
                     if (turn == 3) return incompleteReply(audit(OLD, ORIGIN), BLIND_GAP + "，后续缺口");
                     return completeReply(audit("新盲核核实定义。", ORIGIN), "本版独立盲核已完成。");
                 }
+                if (turn == 2) {
+                    assertTrue(input.contains(SEALED) && input.contains(OLD));
+                    var comparison = compare();
+                    comparison.putArray("omissions");
+                    comparison.withArray("rulings").addObject().put("id", "R1").put("metric", "CORRECTIONS")
+                            .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS").put("basis", OLD);
+                    return completeReply(comparison, "本版全篇参考文献及引用均已核验完成，无遗留问题。");
+                }
                 assertTrue(input.contains(SEALED) && input.contains(ISSUE), "Must compare against the sealed initial");
-                assertTrue(input.contains(MAIN_GAP) && input.contains(BLIND_GAP));
+                assertTrue(input.contains(BLIND_GAP));
+                if (mixed) assertTrue(input.contains("I1-R1-CORRECTIONS"));
+                if (!mixed || turn == 4) assertTrue(input.contains(MAIN_GAP));
                 if (turn == 3) return incompleteReply(compare(), MAIN_GAP + "，后续缺口");
                 assertTrue(input.contains("后续缺口"));
                 assertFalse(input.contains(OLD));
                 var decision = compare();
-                decision.withArray("rechecks").addObject().put("id", ISSUE).put("now", "R1")
-                        .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS")
-                        .put("basis", "核对出版方勘误通知与登记原文，定义未变。");
+                for (String issue : mixed ? List.of(ISSUE, "I1-R1-CORRECTIONS") : List.of(ISSUE)) {
+                    decision.withArray("rechecks").addObject().put("id", issue).put("now", "R1")
+                            .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS")
+                            .put("basis", "核对出版方勘误通知与登记原文，定义未变。");
+                }
                 return completeReply(decision, "本版全篇参考文献及引用均已核验完成，无遗留问题。");
             }
         };
@@ -149,9 +180,15 @@ final class ReferenceBlindRetryJourneyTest {
             done = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(180, TimeUnit.SECONDS);
         }
         assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
-        assertEquals(2, readers.stream().distinct().count());
+        assertEquals(mixed ? 3 : 2, readers.stream().distinct().count());
         var rounds = done.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();
         assertEquals(4, rounds.size());
+        var rejected = rounds.get(1);
+        assertEquals(ResearchRun.Action.RETRY, rejected.action());
+        assertEquals(Meaning.INCOMPLETE, rejected.report().meaning());
+        assertEquals(List.of(Check.COMMIT), rejected.report().receipts().stream().map(StepReport.Receipt::check).toList());
+        assertEquals(mixed ? "COMPLETE" : "INCOMPLETE",
+                ReferenceStageArchive.committed(book, id, rejected).at("/coordinator/meaning").textValue());
         var reopened = new Notebook(home, profile);
         var result = ReferenceStage.verifiedPublication(reopened, id, rounds.getLast());
         assertEquals(rounds.getFirst().attempt().id(), result.comparison().path("initialAttempt").asText());
@@ -162,6 +199,7 @@ final class ReferenceBlindRetryJourneyTest {
 
     @Test void staleInstructionsRulesOrOriginalsCannotResumeTheBlindRound() throws Exception {
         var ready = incomplete(Meaning.INCOMPLETE);
+        assertFalse(stage.needsIndependent(new Stage.Context(book, home, profile, ready, 1, 70, revision + "-changed")));
         var edited = ready.instruct("recheck", "从头复点全部引文");
         assertFalse(stage.needsIndependent(new Stage.Context(book, home, profile, edited, 1, 70, revision)));
         var retry = reserve(ready);

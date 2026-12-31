@@ -190,14 +190,37 @@ final class ReferenceStageArchive {
 
     private static boolean unfinished(JsonNode packet) {
         return "INCOMPLETE".equals(packet.at("/blind/meaning").textValue())
-                && "INCOMPLETE".equals(packet.at("/coordinator/meaning").textValue())
                 && packet.at("/blind/searched").asBoolean() && packet.at("/coordinator/searched").asBoolean()
                 && packet.at("/blind/blindReadOnly").asBoolean() && !packet.at("/coordinator/blindReadOnly").asBoolean(true)
                 && "audit".equals(packet.at("/blind/data/mode").textValue())
                 && "compare".equals(packet.at("/coordinator/data/mode").textValue())
+                && retryableComparison(packet)
                 && !ReferenceOmissions.reported((ObjectNode) packet)
                 && !packet.has("revised") && !packet.has("sealed") && !packet.has("initialAttempt")
                 && !packet.has("sourceGaps") && !packet.has("sourcePages");
+    }
+
+    // A coordinator can report all disputes resolved while the independent reader still has doubts.
+    // Discard both submissions and keep their issue IDs. A contradictory completion still breaks the link.
+    private static boolean retryableComparison(JsonNode packet) {
+        String status = packet.at("/coordinator/meaning").textValue();
+        if ("INCOMPLETE".equals(status)) return true;
+        if (!"COMPLETE".equals(status)) return false;
+        var data = packet.at("/coordinator/data");
+        var sites = packet.path("manuscriptSites");
+        try {
+            ReferenceSubmission.validate(data, false);
+        } catch (IOException malformed) {
+            return false;
+        }
+        var compared = data.path("compared");
+        if (!data.path("pending").isEmpty() || !sites.isObject() || sites.isEmpty()
+                || compared.size() != sites.size() || !compared.valueStream().allMatch(id -> sites.has(id.textValue())))
+            return false;
+        for (String key : List.of("rulings", "rechecks")) {
+            for (var row : data.path(key)) if (!"PASS".equals(row.path("result").asText().strip())) return false;
+        }
+        return true;
     }
 
     record Seal(ResearchRun.Event event, JsonNode packet, Set<String> outstanding) {
