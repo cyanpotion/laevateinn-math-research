@@ -323,7 +323,11 @@ final class StudioChatConcurrentTurnsTest {
             assertEquals(List.of(turn), room.chat.dialogue.turns());
             assertEquals(turn == A ? List.of(SOURCE) : List.of(), room.chat.dialogue.sources(0));
             assertDraft("", null);
-            assertNull(room.chat.dialogue.activity(0));
+            var activity = room.chat.dialogue.activity(0);
+            assertNotNull(activity);
+            assertTrue(activity.summary().contains("已收到完整回复"));
+            assertEquals(turn == A, activity.archive().stream().anyMatch(event -> event.action().equals("检索")));
+            assertEquals(List.of(turn), room.chat.dialogue.context());
         }
         assertEquals(2, requests.size());
     }

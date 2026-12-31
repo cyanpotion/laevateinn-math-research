@@ -170,7 +170,7 @@ final class StudioChatPage {
         }
         String storage = chat.dialogue.temporary()
                 ? "临时对话和草稿只保留到退出游戏。点「临时对话」可改为本机保存。"
-                : "本机只保存已完成的问答，退出游戏后草稿会清除。点「本机保存」可改为临时对话。";
+                : "本机保存已完成的问答和公开活动，退出时清除草稿。点「本机保存」可改为临时对话。";
         c.text(storage, 444 - c.width(storage, 17) / 2, 624, 17, WARM);
     }
 
@@ -252,7 +252,7 @@ final class StudioChatPage {
     private void history() {
         c.title("历史对话", 80, 194, 29, INK);
         String notice = chat.storageNotice();
-        c.text(notice.isEmpty() ? "本机只保存已完成的问答。临时对话和草稿只保留到退出游戏。" : notice,
+        c.text(notice.isEmpty() ? "本机保存已完成的问答和公开活动。临时对话和草稿只保留到退出游戏。" : notice,
                 80, 842, 18, WARM);
         var rows = chat.dialogue.threads();
         if (rows.isEmpty()) {

@@ -205,6 +205,61 @@ final class StudioChatRestartTest {
         assertTrue(StudioChatArchive.decode(ProfileFiles.readChats(profile()).orElseThrow()).isEmpty());
     }
 
+    @Test void reopensOnlyPublicEventsOfCompletedPersistentPairsWithTheirOriginalTimes() throws Exception {
+        List<StudioChatActivity.Event> publicEvents;
+        try (var room = open()) {
+            var dialogue = room.chat.dialogue;
+            var first = dialogue.begin(room, "讲解这份资料");
+            dialogue.activity(first, "读取附件", "附件 1  ·  提取文字  ·  页码 [2, 3]");
+            dialogue.activity(first, "已读取", "本轮附件 1  ·  第 2 页 / 共 3 页  ·  已提供文字");
+            dialogue.activity(first, "检索", "几何与拓扑");
+            dialogue.activity(first, "打开网页", "https://example.test/geometry");
+            dialogue.activity(first, "公开摘要", "正在对照两个结论");
+            dialogue.activity(first, "进度说明", "password: hidden");
+            dialogue.activity(first, "打开网页", "https://example.test/note?private=hidden");
+            dialogue.activity(first, "未批准事件", "不可保存的附件正文");
+            dialogue.activity(first, "读取附件", "附件 1  ·  附件正文");
+            dialogue.activity(first, "读取提示", "C:\\private\\hidden.pdf");
+            publicEvents = dialogue.activityFor(first).archive();
+            assertEquals(5, publicEvents.size());
+            assertTrue(dialogue.completed(room, first, "这是第一份解答"));
+            var secret = dialogue.begin(room, "不存这一轮");
+            dialogue.activity(secret, "检索", "仅私密轮次");
+            assertTrue(dialogue.completed(room, secret, "token: hidden"));
+            var second = dialogue.begin(room, "同一主题");
+            dialogue.activity(second, "进度说明", "第二份公开说明");
+            assertTrue(dialogue.completed(room, second, "这是后续解答"));
+            var cancelled = dialogue.begin(room, "取消的提问");
+            dialogue.activity(cancelled, "检索", "取消的活动");
+            dialogue.cancel();
+            dialogue.create();
+            dialogue.toggleTemporary();
+            var temporary = dialogue.begin(room, "临时提问");
+            dialogue.activity(temporary, "检索", "临时检索");
+            assertTrue(dialogue.completed(room, temporary, "临时回答"));
+        }
+        byte[] bytes = ProfileFiles.readChats(profile()).orElseThrow();
+        var text = new String(bytes, UTF_8);
+        assertTrue(text.startsWith("chat-history-v5"));
+        for (String marker : List.of("hidden", "仅私密轮次", "临时检索", "取消的活动", "未批准事件", "附件正文")) {
+            assertFalse(text.contains(marker));
+        }
+        assertArrayEquals(bytes, StudioChatArchive.encode(StudioChatArchive.decode(bytes)));
+        try (var room = open()) {
+            var dialogue = room.chat.dialogue;
+            assertTrue(dialogue.select(dialogue.threads().getFirst().id()));
+            assertEquals(publicEvents, dialogue.activity(0).archive());
+            assertTrue(dialogue.activity(1).summary().contains("第二份公开说明"));
+            assertNull(dialogue.activity(2));
+            assertTrue(dialogue.sources(0).isEmpty());
+            assertTrue(dialogue.openedPages(0).isEmpty());
+            assertFalse(dialogue.searched(0));
+            assertEquals(List.of(dialogue.turns().getLast()), dialogue.context());
+            assertEquals("这是后续解答", dialogue.context().getFirst().answer());
+            assertFalse(room.state().toString().contains("几何与拓扑"));
+        }
+    }
+
     @Test void failedAllocationInBackgroundWriterCannotHangProfileClose() throws Exception {
         var store = new StudioChatStore(profile());
         assertTrue(store.load().isEmpty());

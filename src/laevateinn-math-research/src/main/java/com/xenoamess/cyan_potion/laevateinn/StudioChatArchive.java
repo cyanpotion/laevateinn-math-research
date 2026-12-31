@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.StudioChatActivity.Event;
 import com.xenoamess.cyan_potion.laevateinn.StudioDialogue.Sources;
 import com.xenoamess.cyan_potion.laevateinn.StudioDialogue.TurnTimes;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
@@ -34,6 +35,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class StudioChatArchive {
     private static final String V1 = "chat-history-v1\t", V2 = "chat-history-v2\t";
     private static final String V3 = "chat-history-v3\t", V4 = "chat-history-v4\t";
+    private static final String V5 = "chat-history-v5\t";
     private static final int HEADER = V1.length() + 64 + 1;
     private static final String INVALID = "聊天历史格式或内容不完整，请核对本地记录。";
     private static final Pattern NAME = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._:+/-]*");
@@ -44,10 +46,12 @@ final class StudioChatArchive {
     private StudioChatArchive() { }
 
     record Entry(Instant startedAt, Instant updatedAt, Choice choice, boolean includeHistory, boolean autoSearch,
-                 List<Turn> turns, List<Sources> sources, List<TurnTimes> times, Set<Integer> gaps) {
+                 List<Turn> turns, List<Sources> sources, List<TurnTimes> times, Set<Integer> gaps,
+                 List<List<Event>> activities) {
         Entry(Instant startedAt, Instant updatedAt, Choice choice, boolean includeHistory, boolean autoSearch,
               List<Turn> turns, List<Sources> sources, List<TurnTimes> times) {
-            this(startedAt, updatedAt, choice, includeHistory, autoSearch, turns, sources, times, Set.of());
+            this(startedAt, updatedAt, choice, includeHistory, autoSearch, turns, sources, times, Set.of(),
+                    Collections.nCopies(turns.size(), List.of()));
         }
 
         Entry(Instant startedAt, Instant updatedAt, Choice choice, boolean includeHistory, boolean autoSearch,
@@ -61,6 +65,7 @@ final class StudioChatArchive {
             sources = List.copyOf(sources);
             times = List.copyOf(times);
             gaps = Set.copyOf(gaps);
+            activities = activities.stream().map(List::copyOf).toList();
         }
 
         @Override public String toString() { return "Entry[private chat]"; }
@@ -69,7 +74,8 @@ final class StudioChatArchive {
     static byte[] encode(List<Entry> entries) throws IOException {
         try {
             // Upgrade only when a record uses a newer field.
-            boolean segmented = entries.stream().anyMatch(entry -> !entry.gaps().isEmpty());
+            boolean activity = entries.stream().flatMap(entry -> entry.activities().stream()).anyMatch(log -> !log.isEmpty());
+            boolean segmented = activity || entries.stream().anyMatch(entry -> !entry.gaps().isEmpty());
             boolean timed = segmented || entries.stream().flatMap(entry -> entry.times().stream())
                     .anyMatch(times -> !times.equals(TurnTimes.UNKNOWN));
             boolean evidence = timed || entries.stream().flatMap(entry -> entry.sources().stream())
@@ -110,11 +116,22 @@ final class StudioChatArchive {
                             optionalInstant(out, times.answeredAt());
                         }
                         if (segmented) out.writeBoolean(entry.gaps().contains(i + 1));
+                        if (activity) {
+                            var log = entry.activities().get(i);
+                            out.writeInt(log.size());
+                            for (var event : log) {
+                                if (!event.archivable()) throw new IOException(INVALID);
+                                text(out, event.time());
+                                text(out, event.action());
+                                text(out, event.detail());
+                            }
+                        }
                     }
                 }
             }
             byte[] result = bytes.toByteArray();
-            System.arraycopy(header(result, segmented ? V4 : timed ? V3 : evidence ? V2 : V1), 0, result, 0, HEADER);
+            String version = activity ? V5 : segmented ? V4 : timed ? V3 : evidence ? V2 : V1;
+            System.arraycopy(header(result, version), 0, result, 0, HEADER);
             return result;
         } catch (IOException | RuntimeException invalid) {
             // Parser and encoder diagnostics must never include a message, model name or address.
@@ -137,7 +154,8 @@ final class StudioChatArchive {
         try {
             if (bytes.length < HEADER) throw new IOException(INVALID);
             String version = new String(bytes, 0, V1.length(), US_ASCII);
-            boolean segmented = V4.equals(version);
+            boolean activity = V5.equals(version);
+            boolean segmented = activity || V4.equals(version);
             boolean timed = segmented || V3.equals(version);
             boolean evidence = timed || V2.equals(version);
             if (!evidence && !V1.equals(version)
@@ -157,6 +175,7 @@ final class StudioChatArchive {
                 var turns = new ArrayList<Turn>();
                 var sources = new ArrayList<Sources>();
                 var times = new ArrayList<TurnTimes>();
+                var activities = new ArrayList<List<Event>>();
                 int count = length(in);
                 var gaps = new HashSet<Integer>();
                 if (segmented && flag(in)) gaps.add(0);
@@ -182,6 +201,18 @@ final class StudioChatArchive {
                     var source = new Sources(pages, searched, opened);
                     var time = timed ? new TurnTimes(pair.time(), pair.time()) : TurnTimes.UNKNOWN;
                     boolean gap = segmented && flag(in);
+                    var log = new ArrayList<Event>();
+                    for (int e = activity ? length(in) : 0; e > 0; e--) {
+                        var fields = new Fields(in);
+                        var event = new Event(fields.text(), fields.text(), fields.text());
+                        if (fields.valid && event.archivable()) {
+                            log.add(event);
+                        } else {
+                            // A rejected activity never changes the text or its citation evidence.
+                            if (!recover) throw new IOException(INVALID);
+                            isolated++;
+                        }
+                    }
                     if (!usable || !pair.valid || !valid(source, time) || recover
                             && (!StudioDialogue.safe(question) || !StudioDialogue.safe(answer))) {
                         if (!recover) throw new IOException(INVALID);
@@ -189,10 +220,12 @@ final class StudioChatArchive {
                         // even when the player later enables history for a recovered fragment.
                         isolated++;
                         if (!turns.isEmpty()) {
-                            entries.add(new Entry(started, updated, choice, false, search, turns, sources, times, gaps));
+                            entries.add(new Entry(started, updated, choice, false, search,
+                                    turns, sources, times, gaps, activities));
                             turns.clear();
                             sources.clear();
                             times.clear();
+                            activities.clear();
                         }
                         gaps.clear();
                         if (gap) gaps.add(0);
@@ -201,11 +234,12 @@ final class StudioChatArchive {
                     turns.add(new Turn(question, answer));
                     sources.add(source);
                     times.add(time);
+                    activities.add(log);
                     if (gap) gaps.add(turns.size());
                 }
                 if (!turns.isEmpty()) {
                     entries.add(new Entry(started, updated, choice, history && before == isolated, search,
-                            turns, sources, times, gaps));
+                            turns, sources, times, gaps, activities));
                 }
             }
             if (in.hasRemaining()) throw new IOException(INVALID);
@@ -267,6 +301,7 @@ final class StudioChatArchive {
         if (entry.startedAt().isBefore(EARLIEST) || entry.updatedAt().isAfter(LATEST)
                 || entry.updatedAt().isBefore(entry.startedAt()) || entry.turns().isEmpty()
                 || entry.turns().size() != entry.sources().size()
+                || entry.turns().size() != entry.activities().size()
                 || entry.turns().size() != entry.times().size()) throw new IOException(INVALID);
         if (entry.choice() != null && preference(entry.choice()) == null) throw new IOException(INVALID);
         for (int gap : entry.gaps()) if (gap < 0 || gap > entry.turns().size()) throw new IOException(INVALID);

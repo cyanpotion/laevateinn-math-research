@@ -138,4 +138,29 @@ final class StudioChatStoreTest {
             assertArrayEquals(original, ProfileFiles.readChats(profile).orElseThrow());
         }
     }
+
+    @Test void unsafeSavedActivityIsIsolatedWithoutLosingItsAnswerOrAlteringEvidence() throws Exception {
+        var query = new StudioChatActivity.Event("11:43:08", "检索", "public-query");
+        var visible = new StudioChatActivity.Event("11:43:09", "进度说明", "正在核对公开资料");
+        var good = new Entry(NOW, NOW, CHOICE, true, false, List.of(FIRST), List.of(OPENED),
+                List.of(TIMES), Set.of(), List.of(List.of(query, visible)));
+        byte[] bytes = StudioChatArchive.encode(List.of(good));
+        int position = new String(bytes, US_ASCII).indexOf(query.detail());
+        byte[] secret = "token: value".getBytes(US_ASCII);
+        assertEquals(query.detail().length(), secret.length);
+        System.arraycopy(secret, 0, bytes, position, secret.length);
+        reseal(bytes);
+        assertThrows(IOException.class, () -> StudioChatArchive.decode(bytes));
+        ProfileFiles.updateChats(profile, _ -> bytes);
+        try (var store = new StudioChatStore(profile)) {
+            var saved = store.load().getFirst();
+            assertEquals(List.of(FIRST), saved.turns());
+            assertEquals(List.of(OPENED), saved.sources());
+            assertEquals(List.of(List.of(visible)), saved.activities());
+            assertTrue(store.notice().contains("隔离"));
+            assertFalse(store.notice().contains("token"));
+            store.save(List.of());
+        }
+        assertArrayEquals(bytes, ProfileFiles.readChats(profile).orElseThrow());
+    }
 }

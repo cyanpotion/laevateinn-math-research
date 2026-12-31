@@ -743,12 +743,10 @@ final class StudioChat {
         var visible = stream.grant != null && stream.grant.autoSearch()
                 ? pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream()).distinct().toList()
                 : List.<String>of();
-        var log = dialogue.activityFor(expected);
-        if (!dialogue.completed(s, expected, answer, visible)) {
+        if (!dialogue.completed(s, expected, answer, visible, true)) {
             finish(stream, "没有收到完整回复。");
             return false;
         }
-        if (log != null) log.add("完成", "已收到完整回复");
         finish(stream, null);
         return true;
     }

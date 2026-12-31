@@ -157,8 +157,9 @@ final class StudioDialogue {
         // Local references follow the visible transcript. Only text pairs enter the replay context.
         final List<Sources> sourcesByTurn = new ArrayList<>();
         final List<TurnTimes> timesByTurn = new ArrayList<>();
-        // Tool activity is local to the live conversation, never archived or sent as chat history.
+        // Only the public events of completed pairs can be saved. They never enter model context.
         final Map<Integer, StudioChatActivity.Log> activities = new HashMap<>();
+        final List<List<StudioChatActivity.Event>> completedActivity = new ArrayList<>();
         Turn[] entries = new Turn[0];
         List<Turn> turns = List.of();
         List<Turn> context = List.of();
@@ -265,6 +266,9 @@ final class StudioDialogue {
             for (int i = 0; i < entry.turns().size(); i++) {
                 if (entry.gaps().contains(i)) thread.gap();
                 thread.append(entry.turns().get(i), entry.sources().get(i), entry.times().get(i));
+                var events = entry.activities().get(i);
+                thread.completedActivity.add(events);
+                if (!events.isEmpty()) thread.activities.put(i, StudioChatActivity.Log.restore(events));
             }
             if (entry.gaps().contains(entry.turns().size())) thread.gap();
             thread.startedAt = entry.startedAt();
@@ -306,7 +310,8 @@ final class StudioDialogue {
         var choice = thread.restoredWithoutChoice ? null : StudioChatArchive.preference(thread.choice);
         thread.saved = new StudioChatArchive.Entry(thread.startedAt, thread.updatedAt, choice,
                 thread.includeHistory, thread.autoSearch, thread.retained(thread.turns),
-                thread.retained(thread.sourcesByTurn), thread.retained(thread.timesByTurn), thread.gaps);
+                thread.retained(thread.sourcesByTurn), thread.retained(thread.timesByTurn), thread.gaps,
+                thread.retained(thread.completedActivity));
         save();
     }
 
@@ -564,6 +569,10 @@ final class StudioDialogue {
     }
 
     boolean completed(ResearchSession s, Object ticket, String answer, List<String> sources) {
+        return completed(s, ticket, answer, sources, false);
+    }
+
+    boolean completed(ResearchSession s, Object ticket, String answer, List<String> sources, boolean finishActivity) {
         var selected = selected(s);
         sync(selected);
         var pending = request(ticket);
@@ -581,7 +590,11 @@ final class StudioDialogue {
         // A turn sent with history off shares only its own pair. Earlier turns may still
         // need consent when history is turned back on, however long ago they were sent.
         int known = thread.lastLogin != null && thread.lastLogin.matches(selected) ? thread.knownSuffix : 0;
+        var log = thread.activities.get(thread.turns.size());
         thread.append(new Turn(pending.question, answer), new Sources(sources, searched, opened), pending.times);
+        if (finishActivity && log != null) log.add("完成", "已收到完整回复");
+        thread.completedActivity.add(log == null || thread.temporary || thread.privatePairs.get(thread.turns.size() - 1)
+                ? List.of() : log.archive());
         active.remove(thread.id);
         thread.lastLogin = login;
         thread.restoredWithoutChoice = false;

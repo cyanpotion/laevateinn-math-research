@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
@@ -16,6 +18,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Local, read-only view of the public activity for one chat turn. */
 final class StudioChatActivity {
@@ -25,7 +29,31 @@ final class StudioChatActivity {
     private static final int VISIBLE = 20, STRIDE = 31, TEXT_X = 197, WIDTH = 608;
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
 
-    private record Event(String time, String action, String detail) {
+    private static final Set<String> PUBLIC = Set.of("已发送", "已读取", "读取附件", "读取范围", "分批读取",
+            "读取提示", "读取失败", "检索", "打开网页", "页内查找", "公开摘要", "进度说明",
+            "压缩上下文", "重新连接", "完成");
+    private static final Pattern TIME = Pattern.compile("(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]");
+    private static final Pattern LINK = Pattern.compile("(?i)https?://\\S+");
+    private static final Pattern PAGES = Pattern.compile(
+            "附件 [1-9][0-9]*  ·  (?:缩略索引|提取文字|完整页图|自动读取)  ·  页码 \\[[0-9, ]++]");
+    private static final Pattern READ = Pattern.compile(
+            "本轮附件 [1-9][0-9]*  ·  第 [1-9][0-9]* 页 / 共 [1-9][0-9]* 页  ·  已提供(?:页图|文字)");
+
+    record Event(String time, String action, String detail) {
+        // New tool kinds remain live-only until their public display fields have been reviewed.
+        boolean archivable() {
+            if (!TIME.matcher(time).matches() || !PUBLIC.contains(action) || !StudioDialogue.safe(detail)) return false;
+            if (action.equals("读取附件")) return PAGES.matcher(detail).matches();
+            if (action.equals("已读取")) return READ.matcher(detail).matches();
+            if (action.equals("打开网页")) return ResponsesClient.publicPage(detail).filter(detail::equals).isPresent();
+            var links = LINK.matcher(detail);
+            while (links.find()) {
+                String address = links.group();
+                if (ResponsesClient.publicPage(address).filter(address::equals).isEmpty()) return false;
+            }
+            return true;
+        }
+
         @Override public String toString() { return "Event[local]"; }
     }
 
@@ -37,11 +65,26 @@ final class StudioChatActivity {
         Log() { this(Clock.systemDefaultZone()); }
         Log(Clock clock) { this.clock = clock; }
 
+        static Log restore(List<Event> saved) {
+            var log = new Log();
+            saved.forEach(log::append);
+            return log;
+        }
+
+        synchronized List<Event> archive() {
+            return events.stream().filter(Event::archivable).toList();
+        }
+
         synchronized void add(String action, String detail) {
             action = Objects.requireNonNullElse(action, "");
             detail = Objects.requireNonNullElse(detail, "");
             if (action.isBlank() && detail.isBlank()) return;
-            events.add(new Event(CLOCK.format(LocalTime.now(clock)), action, detail));
+            append(new Event(CLOCK.format(LocalTime.now(clock)), action, detail));
+        }
+
+        private void append(Event event) {
+            events.add(event);
+            String action = event.action(), detail = event.detail();
             summary = detail.isBlank() ? action : action.isBlank() ? detail : action + " · " + detail;
         }
 
