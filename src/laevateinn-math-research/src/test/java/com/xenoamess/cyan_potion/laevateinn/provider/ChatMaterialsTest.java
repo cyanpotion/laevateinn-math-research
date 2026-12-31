@@ -77,13 +77,15 @@ final class ChatMaterialsTest {
         materials.read(request(1, "text", 1, 2));
         materials.read(request(1, "image", 2));
         materials.read(request(1, "private_argument", 2));
-        assertEquals(9, events.size());
+        assertEquals(11, events.size());
         assertTrue(events.get(0).contains("缩略索引") && events.get(0).contains("[1, 2]"));
         assertEquals(List.of("page 1", "page 2"), events.subList(1, 3));
-        assertTrue(events.get(3).contains("提取文字"));
-        assertTrue(events.get(5).contains("第 2 页") && events.get(5).contains("无可提取文字"));
-        assertTrue(events.get(6).contains("完整页图"));
-        assertTrue(events.get(8).startsWith("读取提示"));
+        assertTrue(events.get(3).contains("仅缩略图 1-2"));
+        assertTrue(events.get(4).contains("提取文字"));
+        assertTrue(events.get(6).contains("第 2 页") && events.get(6).contains("无可提取文字"));
+        assertTrue(events.get(7).contains("文字或页图 1") && events.get(7).contains("仅缩略图 2"));
+        assertTrue(events.get(8).contains("完整页图"));
+        assertTrue(events.get(10).startsWith("读取提示"));
         assertFalse(events.toString().matches("(?s).*(Lemma|shelf|book|private_argument).*"));
     }
 
@@ -101,6 +103,13 @@ final class ChatMaterialsTest {
         assertEquals(1, manifest.at("/1/image").intValue());
         assertFalse(prompt.contains("Lemma on page one") || prompt.contains("shelf/"));
         assertEquals(List.of(book.image(2)), materials.images());
+        var indexed = materials.prompt("Locate the lemma");
+        var hints = JSON.readTree(indexed.lines().filter(line -> line.startsWith("[{")).findFirst().orElseThrow())
+                .at("/1/pageIndex");
+        assertEquals("2", hints.get("noTextPages").asText());
+        assertEquals("1", hints.get("relevantPages").asText());
+        assertEquals(JSON.readTree("[1,2]"), hints.get("suggestedOverview"));
+        assertFalse(indexed.contains("Lemma on page one"));
 
         var tools = materials.tools();
         var mixed = tools.invoke("mixed", READ, request(2, "auto", 2, 1, 2));
@@ -167,7 +176,8 @@ final class ChatMaterialsTest {
         assertEquals(READ, definitions.getFirst().name());
         var schema = definitions.getFirst().inputSchema();
         assertFalse(schema.path("additionalProperties").asBoolean(true));
-        assertEquals(JSON.valueToTree(List.of("document", "pages", "format")), schema.path("required"));
+        assertEquals(JSON.valueToTree(List.of("document", "pages", "format", "cursor")), schema.path("required"));
+        assertEquals(JSON.valueToTree(List.of("string", "null")), schema.at("/properties/cursor/type"));
         assertEquals(JSON.valueToTree(List.of("auto", "text", "image", "overview")), schema.at("/properties/format/enum"));
         assertFalse(schema.path("properties").has("path"));
         assertFalse(new ResearchTools(definitions, (_, _) -> fail()).chatAttachments());

@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.paperio.BookTextStripper;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
@@ -158,6 +159,10 @@ public final class ChatDocument {
     public Kind kind() { return kind; }
     public int pages() { return text.length; }
     public int page() { return page; }
+
+    ObjectNode pageIndex(String question) {
+        return ChatPageIndex.index(text, page, question);
+    }
 
     public String text(int page) throws IOException {
         checkPage(page);
