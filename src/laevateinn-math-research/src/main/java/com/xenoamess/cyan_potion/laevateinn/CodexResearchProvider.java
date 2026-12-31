@@ -7,7 +7,6 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
-import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
@@ -20,7 +19,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
-import java.util.regex.Pattern;
 
 /** One paper delegation. Only its coordinator may retain an ephemeral native thread. */
 final class CodexResearchProvider implements ResearchProvider {
@@ -159,10 +157,6 @@ final class CodexResearchProvider implements ResearchProvider {
 
     /** Observe only complete public notifications. The stage envelope is private even before parsing. */
     private record DeskPreview(Consumer<String> display) implements ResponseActivity {
-        private static final Pattern STRUCTURED = Pattern.compile(
-                "(?m)^\\h*+(?:\\{|\\[\\s*+[\\[{\"]|~~~|```|\\*\\*\\* Begin Patch|\\\\(?:documentclass|begin\\{document}))"
-                        + "|\\{\\s*+\"[^\"]*+\"\\s*+:");
-
         @Override public boolean stageReply() { return true; }
         @Override public void activity(Phase phase) {
             if (phase == Phase.RETRYING) display.accept("原版 Codex 正在同轮接续。");
@@ -170,17 +164,7 @@ final class CodexResearchProvider implements ResearchProvider {
         @Override public void accept(String delta) { }
 
         @Override public void chatActivity(String action, String detail) {
-            if (STRUCTURED.matcher(detail).find()) {
-                display.accept(action + " · 已隐藏稿件或结构化数据。");
-                return;
-            }
-            try {
-                OutboundMaterial.check(detail, true);
-                display.accept(action + " · " + detail);
-            } catch (IOException privateMaterial) {
-                // A public notification may still quote signed manuscript metadata.
-                display.accept(action + " · 已隐藏可能含有私人信息的内容。");
-            }
+            StudioResearchPreview.show(display, action, detail);
         }
     }
 

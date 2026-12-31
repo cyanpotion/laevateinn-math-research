@@ -1461,6 +1461,7 @@ public final class Advisor implements AutoCloseable {
                             ? guarded(request, round, observer::stopped) : ignored -> {};
             private final Consumer<List<String>> opened = listener == null ? ignored -> {}
                     : presentation(request, grant, round, listener::chatOpenedPages);
+            private final Consumer<Runnable> activity = presentation(request, grant, round, Runnable::run);
             private final Consumer<String> queries = listener == null || lookup != Lookup.DRAW ? ignored -> {}
                     : presentation(request, grant, round, listener::searchQuery);
             private final Consumer<String> pages = listener == null || lookup != Lookup.DRAW ? ignored -> {}
@@ -1501,6 +1502,10 @@ public final class Advisor implements AutoCloseable {
                         && listener instanceof ResponsesClient.StreamObserver observer) {
                     presentation(request, grant, round, observer::withheldSearchDraft).accept(text);
                 }
+            }
+            @Override public void chatActivity(String action, String detail) {
+                if (listener != null && lookup != Lookup.DRAW)
+                    activity.accept(() -> listener.chatActivity(action, detail));
             }
             @Override public void chatOpenedPages(List<String> pages) { opened.accept(pages); }
             @Override public void searchQuery(String text) { queries.accept(text); }

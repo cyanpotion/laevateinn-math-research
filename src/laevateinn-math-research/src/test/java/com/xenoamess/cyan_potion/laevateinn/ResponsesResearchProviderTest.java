@@ -32,6 +32,7 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -156,10 +157,71 @@ class ResponsesResearchProviderTest {
     }
 
     private Session withTools(UUID id, boolean search, ResearchTools.Handler handler) {
+        return withTools(id, search, handler, false);
+    }
+
+    private Session withTools(UUID id, boolean search, ResearchTools.Handler handler, boolean stage) {
         var schema = JsonNodeFactory.instance.objectNode().put("type", "object").put("additionalProperties", false);
         schema.putObject("properties");
         var grant = new ResearchTools(List.of(new ResearchTools.Definition("check", "Check a statement", schema)), handler);
-        return provider.open(new Request(id, new Message("Check", "Trees"), "gpt-6-astra", "high", search, false, grant));
+        return provider.open(new Request(id, new Message("Check", "Trees"), "gpt-6-astra", "high", search, false,
+                grant, stage));
+    }
+
+    @Test void onlyTheCoordinatorReceivesPublicNarrationAndNeverItsStageEnvelope() throws Exception {
+        String summaries = """
+                {"type":"reasoning","id":"rs","content":[{"type":"reasoning_text","text":"private"}],
+                "summary":[{"type":"summary_text","text":"先核对边界。"}],"encrypted_content":"opaque"},
+                {"type":"message","role":"assistant","phase":"commentary","status":"completed",
+                "content":[{"type":"output_text","text":"已查阅材料。"}]},
+                {"type":"message","role":"assistant","phase":"partial_answer","status":"completed",
+                "content":[{"type":"output_text","text":"再检查叶节点。"}]},
+                {"type":"message","role":"assistant","phase":"partial_answer","status":"completed",
+                "content":[{"type":"output_text","text":"\\\\author{Someone}"}]},
+                """.replace("\n", "");
+        answer = COMPLETE.replace("\"output\":[", "\"output\":[" + summaries)
+                .replace("\"role\":\"assistant\",\"status\"", "\"role\":\"assistant\",\"phase\":\"final_answer\",\"status\"")
+                .replace("Answer", "{\\\"draft\\\":\\\"Untagged manuscript\\\"}");
+        for (boolean independent : List.of(false, true)) {
+            var events = new ArrayList<String>();
+            var request = new Request(UUID.randomUUID(), new Message("Search", "Trees"), "gpt-6-astra", "high",
+                    true, independent, null, true);
+            try (var session = provider.open(request)) {
+                assertEquals("{\"draft\":\"Untagged manuscript\"}", session.execute(READY, events::add).text());
+            }
+            assertEquals(independent ? List.of() : List.of("公开摘要 · 先核对边界。", "进度说明 · 已查阅材料。",
+                    "进度说明 · 再检查叶节点。", "进度说明 · 已隐藏可能含有私人信息的内容。"), events);
+        }
+        assertEquals(2, calls.get());
+    }
+
+    @Test void aToolRoundWithOnlyATerminalSnapshotPublishesItsOwnNarrationBeforeTheTool() throws Exception {
+        var notes = new ArrayList<String>();
+        String preface = """
+                {"type":"message","role":"assistant","phase":"partial_answer","status":"completed",
+                "content":[{"type":"output_text","text":"现在核对。"}]},
+                {"type":"message","role":"assistant","status":"completed",
+                "content":[{"type":"output_text","text":"读取本篇材料。"}]},
+                """.replace("\n", "");
+        answer = TOOL.replace("\"output\":[", "\"output\":[" + preface);
+        try (var session = withTools(UUID.randomUUID(), true, (name, arguments) -> {
+            assertEquals(List.of("进度说明 · 现在核对。", "进度说明 · 读取本篇材料。"), notes);
+            answer = COMPLETE;
+            return "local-result";
+        }, true)) {
+            assertEquals("Answer", session.execute(new Tickets().control(), notes::add).text());
+        }
+        assertEquals(2, notes.size(), "An unphased final answer must stay private");
+        assertEquals(2, calls.get());
+    }
+
+    @Test void theSharedDeskFilterRecognizesQuotedAndEscapedProposalFragments() {
+        var notes = new ArrayList<String>();
+        for (String text : List.of("{\"draft\":\"private\"}", "data {\\\"draft\\\":\\\"private\\\"}",
+                "\"draft\": \"private\"", "~~~tex\nprivate\n~~~", "\\documentclass{article}")) {
+            StudioResearchPreview.show(notes::add, "进度说明", text);
+            assertEquals("进度说明 · 已隐藏稿件或结构化数据。", notes.getLast());
+        }
     }
 
     private static class Tickets implements Posts {

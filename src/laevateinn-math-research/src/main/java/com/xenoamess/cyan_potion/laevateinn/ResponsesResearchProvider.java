@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /** One isolated research round on the approved registration, with a separate ticket for each POST. */
 final class ResponsesResearchProvider implements ResearchProvider {
@@ -25,6 +26,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
         private final Path profile;
         private final boolean stageReply;
         private final boolean mayCarryDraft;
+        private final Consumer<String> activity;
         private final Control control;
         private final Set<UUID> used = new HashSet<>();
         private UUID id;
@@ -37,13 +39,14 @@ final class ResponsesResearchProvider implements ResearchProvider {
         private String searchDraft;
 
         Monitor(Path profile, UUID id) {
-            this(profile, id, null, NIL, null);
+            this(profile, id, null, NIL, null, null);
         }
 
-        private Monitor(Path profile, UUID id, Request request, UUID owner, Control control) {
+        private Monitor(Path profile, UUID id, Request request, UUID owner, Control control, Consumer<String> activity) {
             this.profile = profile;
             this.id = id;
             this.stageReply = request != null && request.stageReply();
+            this.activity = stageReply && !request.independent() ? activity : null;
             this.mayCarryDraft = stageReply && !request.independent() && request.searchMode() == WebSearch.REQUIRED;
             this.control = control;
             used.add(owner);
@@ -55,6 +58,10 @@ final class ResponsesResearchProvider implements ResearchProvider {
         @Override public UUID clientRequestId() { return id; }
         @Override public void activity(Phase phase) { }
         @Override public void accept(String preview) { }
+
+        @Override public void chatActivity(String action, String detail) {
+            if (activity != null) StudioResearchPreview.show(activity, action, detail);
+        }
 
         private boolean mayContinue() {
             if (!control.continuation().getAsBoolean()) withdrawn = true;
@@ -211,11 +218,15 @@ final class ResponsesResearchProvider implements ResearchProvider {
         Round(Request request) { this.request = request; }
 
         @Override public Result execute(Control control) throws IOException, InterruptedException {
+            return execute(control, null);
+        }
+
+        @Override public Result execute(Control control, Consumer<String> activity) throws IOException, InterruptedException {
             synchronized (this) {
                 if (closed || worker != null) throw new Unavailable(Delivery.REJECTED);
                 worker = Thread.currentThread();
             }
-            var monitor = new Monitor(profile, request.id(), request, owner, control);
+            var monitor = new Monitor(profile, request.id(), request, owner, control, activity);
             try (monitor) {
                 if (owner.equals(request.id()) || NIL.equals(request.id())) throw new Unavailable(Delivery.REJECTED);
                 var choice = new Advisor.Choice(request.model(), request.effort());

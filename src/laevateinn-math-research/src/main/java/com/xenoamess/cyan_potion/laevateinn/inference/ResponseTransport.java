@@ -643,7 +643,7 @@ final class ResponseTransport implements AutoCloseable {
 
         final ResponseBounds bounds;
         private final boolean draw;
-        private ResponseDrawPreview drawPreview;
+        private ResponseProgress preview;
         private ResponseContinuation continuation;
         private boolean accepted;
         // Unlike admission to one POST, evidence of generation survives transport reconnects.
@@ -710,7 +710,7 @@ final class ResponseTransport implements AutoCloseable {
             outputIndex = 0;
             itemOpen = false;
             displayed = new Preview();
-            if (draw && listener != null) drawPreview = new ResponseDrawPreview(listener);
+            if (listener != null) preview = new ResponseProgress(listener, draw);
             if (listener != null) listener.receipt(trace);
             signal(Phase.CONNECTING);
         }
@@ -769,7 +769,7 @@ final class ResponseTransport implements AutoCloseable {
         }
 
         private void item(JsonNode event, JsonNode item, boolean finished) throws Failure {
-            if (drawPreview != null) drawPreview.item(itemIndex(event), item, finished);
+            if (preview != null) preview.item(itemIndex(event), item, finished, false);
             String id = item.path("id").textValue();
             boolean visible = "message".equals(item.path("type").textValue())
                     && "assistant".equals(item.path("role").textValue())
@@ -795,16 +795,32 @@ final class ResponseTransport implements AutoCloseable {
         }
     }
 
+    // An intermediate tool response may contain completed messages only in its terminal snapshot.
+    void preview(Stream stream, JsonNode output, boolean toolRound) throws Failure, InterruptedException {
+        if (stream.preview == null) return;
+        // A later local tool call proves an unphased legacy message was intermediate.
+        // A trailing unphased message might itself be a private stage proposal.
+        int lastTool = -1;
+        if (toolRound) {
+            for (int i = output.size() - 1; i >= 0; i--) {
+                if ("function_call".equals(output.get(i).path("type").textValue())) {
+                    lastTool = i;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < output.size(); i++) {
+            checkActive();
+            stream.preview.item(i, output.get(i), true, i < lastTool);
+        }
+        checkActive();
+    }
+
     void finish(Stream stream, String answer, boolean searched, JsonNode output) throws Failure, InterruptedException {
         checkActive();
         if (stream.listener == null) return;
         if (searched) stream.confirmSearch();
-        if (stream.drawPreview != null) {
-            for (int i = 0; i < output.size(); i++) {
-                stream.drawPreview.item(i, output.get(i), true);
-                checkActive();
-            }
-        }
+        preview(stream, output, false);
         stream.text(stream.displayed.suffix(answer), null);
         // A listener may cancel from the terminal preview, just as it may from a delta.
         checkActive();
@@ -962,7 +978,7 @@ final class ResponseTransport implements AutoCloseable {
                     case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
                             "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done" -> {
                         // Never route summary text through part(), which also supplies the reconnect draft.
-                        if (stream.drawPreview != null) stream.drawPreview.summary(type, itemIndex(event), event);
+                        if (stream.preview != null) stream.preview.summary(type, itemIndex(event), event);
                         stream.signal(Phase.HEARTBEAT);
                     }
                     case "response.web_search_call.in_progress", "response.web_search_call.searching",

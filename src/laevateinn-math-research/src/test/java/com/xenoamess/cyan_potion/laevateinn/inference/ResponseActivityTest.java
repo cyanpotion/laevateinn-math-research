@@ -56,6 +56,7 @@ class ResponseActivityTest {
     private final List<Phase> phases = new ArrayList<>();
     private final List<String> previews = new ArrayList<>();
     private final List<String> progress = new ArrayList<>();
+    private final List<String> chatEvents = new ArrayList<>();
     private HttpServer server;
 
     private final ResponseActivity listener = new ResponseActivity() {
@@ -74,6 +75,7 @@ class ResponseActivityTest {
         }
 
         @Override public void searchQuery(String text) { progress.add("query " + text); }
+        @Override public void chatActivity(String action, String detail) { chatEvents.add(action + " " + detail); }
         @Override public void drawCommentary(String text) { progress.add("note " + text); }
         @Override public void drawSummary(String text) {
             assertSame(caller, Thread.currentThread());
@@ -289,15 +291,86 @@ class ResponseActivityTest {
         assertEquals(List.of("公开"), previews);
     }
 
-    @Test void publicSummariesAreNotForwardedOutsideDraws() throws Exception {
+    @Test void chatShowsOnlyPublicSummaryPartsAndConfirmedCommentsOutsideItsAnswer() throws Exception {
         String events = CREATED + REASONING + """
                 data: {"type":"response.reasoning_summary_text.done","item_id":"rs","output_index":1,"summary_index":0,"text":"summary for display"}
 
                 """ + COMPLETED.replace("\"encrypted_content\":\"secret\"",
                 "\"id\":\"rs\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"summary for display\"}]");
-        assertEquals("公开", send(events));
+        try (var client = new ResponsesClient(open(body -> body.write(events.getBytes(UTF_8))))) {
+            assertEquals("公开", client.respondChat("fixture", "chosen", "high", "rules", List.of(), "question",
+                    listener, null).text());
+        }
         assertTrue(ResponseTransport.JSON.readTree(posted.getFirst()).at("/reasoning/summary").isMissingNode());
         assertTrue(progress.isEmpty());
+        assertEquals(List.of("公开摘要 summary for display", "进度说明 aside"), chatEvents);
+        assertEquals(List.of("公开"), previews);
+    }
+
+    @Test void drawSharesTheCompletedPartialAnswerBeforeTheTerminalSnapshotAndOnlyOnce() throws Exception {
+        String note = """
+                {"type":"message","role":"assistant","id":"p","status":"completed","phase":"partial_answer",
+                "content":[{"type":"output_text","text":"先查树。\\n再查路径。api_"},{"type":"output_text","text":"key=fixture。"}]}
+                """.replace("\n", "");
+        String stream = CREATED + """
+                data: {"type":"response.output_item.added","output_index":0,"item":{"id":"p","type":"message","role":"assistant","phase":"partial_answer"}}
+
+                data: {"type":"response.output_text.delta","output_index":0,"item_id":"p","delta":"不要展示这个片段"}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":%s}
+
+                """.formatted(note);
+        String end = COMPLETED.replace("\"output\":[", "\"output\":[" + note + ",");
+        var early = new AtomicInteger();
+        var observer = new ResponseActivity() {
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String text) { previews.add(text); }
+            @Override public void drawCommentary(String text) { progress.add(text); release.countDown(); }
+            @Override public void chatActivity(String action, String detail) { fail(action); }
+        };
+        try (var client = new ResponsesClient(open(body -> {
+            body.write(stream.getBytes(UTF_8));
+            body.flush();
+            if (release.await(3, TimeUnit.SECONDS)) early.incrementAndGet();
+            body.write(end.getBytes(UTF_8));
+        }))) {
+            assertEquals("公开", client.respondDraw("fixture", "chosen", "high", "rules", "question", observer, null).text());
+        }
+        assertEquals(1, early.get());
+        assertEquals(List.of("先查树。\n再查路径。（内容已隐藏）。", "aside"), progress);
+        assertEquals(List.of("公开"), previews);
+        assertEquals(1, requests.get());
+    }
+
+    @Test void structuredAndWithheldItemsAreNeverProgressEvenWhenTheyClaimAPublicPhase() throws Exception {
+        String events = CREATED + """
+                data: {"type":"response.output_item.done","output_index":5,"item":{"type":"message","role":"assistant","status":"completed","phase":"partial_answer","moderation":{"display":{"mode":"hide"}},"content":[{"type":"output_text","text":"hidden"}]}}
+
+                data: {"type":"response.output_item.done","output_index":6,"item":{"type":"message","role":"assistant","status":"completed","phase":"commentary","content":[{"type":"output_text","text":"proposal {\\\"draft\\\":\\\"omitted\\\"}"}]}}
+
+                data: {"type":"response.output_item.done","output_index":7,"item":{"type":"message","role":"assistant","status":"completed","phase":"partial_answer","content":[{"type":"output_text","text":"\\\"draft\\\":\\\"omitted\\\""}]}}
+
+                """ + COMPLETED;
+        assertEquals("公开", send(events));
+        assertEquals(List.of("进度说明 aside"), chatEvents);
+        assertEquals(List.of("公开"), previews);
+    }
+
+    @Test void anExplicitStartCanLabelAMatchingCompletedItemButNeverItsDraftOrAnotherItem() throws Exception {
+        String events = CREATED + """
+                data: {"type":"response.output_item.added","output_index":6,"item":{"id":"a","type":"message","role":"assistant","phase":"partial_answer"}}
+
+                data: {"type":"response.output_text.delta","item_id":"a","delta":"unfinished"}
+
+                data: {"type":"response.output_item.done","item":{"id":"a","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"整项。"}]}}
+
+                data: {"type":"response.output_item.added","output_index":7,"item":{"id":"b","type":"message","role":"assistant","phase":"commentary"}}
+
+                data: {"type":"response.output_item.done","output_index":7,"item":{"id":"b","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"private proposal"}]}}
+
+                """ + COMPLETED;
+        assertEquals("公开", send(events));
+        assertEquals(List.of("进度说明 整项。", "进度说明 aside"), chatEvents);
         assertEquals(List.of("公开"), previews);
     }
 

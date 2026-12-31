@@ -11,17 +11,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Display-only progress from one draw stream. Never added to the answer, evidence or reconnect draft. */
-final class ResponseDrawPreview {
+/** Display-only events from a single POST. Never used to assemble an answer, evidence or a reconnect draft. */
+final class ResponseProgress {
     private final ResponseActivity listener;
+    private final boolean draw;
     private final Set<String> closedIds = new HashSet<>();
     private final Set<Integer> closedIndices = new HashSet<>();
+    private final Map<String, Integer> announced = new HashMap<>();
     private final Map<Integer, Summary> summaryByIndex = new HashMap<>();
     private final Map<String, Summary> summaryById = new HashMap<>();
     private final Summary withheld = new Summary();
 
-    ResponseDrawPreview(ResponseActivity listener) {
+    ResponseProgress(ResponseActivity listener, boolean draw) {
         this.listener = listener;
+        this.draw = draw;
     }
 
     // Keep both identities for private items and for items already shown. The terminal
@@ -31,12 +34,24 @@ final class ResponseDrawPreview {
         if (index >= 0) closedIndices.add(index);
     }
 
-    void item(int index, JsonNode item, boolean done) {
+    private static boolean visible(JsonNode item) {
+        if (!item.hasNonNull("moderation")) return true;
+        var moderation = item.path("moderation");
+        if (moderation.hasNonNull("display")) return "show".equals(moderation.at("/display/mode").textValue());
+        return moderation.path("moderated").isBoolean() && !moderation.path("moderated").booleanValue();
+    }
+
+    void item(int index, JsonNode item, boolean done, boolean beforeTool) {
         String id = item.path("id").textValue();
         String type = item.path("type").textValue();
+        if (!visible(item) || item.hasNonNull("error") || item.hasNonNull("incomplete_details")) {
+            close(index, id);
+            if (id != null) summaryById.put(id, withheld);
+            if (index >= 0) summaryByIndex.put(index, withheld);
+            return;
+        }
         boolean reasoning = "reasoning".equals(type);
         if (reasoning && index >= 0 && id != null && !id.isBlank() && !item.hasNonNull("role")
-                && !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")
                 && (!item.has("status") || "completed".equals(item.path("status").textValue())
                 || !done && "in_progress".equals(item.path("status").textValue()))) {
             close(index, id);
@@ -54,32 +69,50 @@ final class ResponseDrawPreview {
         if (id != null && !id.isBlank()) summaryById.put(id, withheld);
         if (index >= 0) summaryByIndex.put(index, withheld);
         boolean search = "web_search_call".equals(type);
-        if (!search && !("message".equals(type) && "assistant".equals(item.path("role").textValue()))) {
+        String phase = item.path("phase").textValue();
+        boolean commentary = "commentary".equals(phase) || "partial_answer".equals(phase);
+        if (!search && (!"message".equals(type) || !"assistant".equals(item.path("role").textValue())
+                || item.hasNonNull("phase") && !commentary)) {
             close(index, id);
             return;
         }
-        if (!done || closedIds.contains(id) || closedIndices.contains(index)
-                || !"completed".equals(item.path("status").textValue()) || ResponseTransport.invalidItem(item)) return;
+        Integer start = announced.get(id);
+        if (index < 0 && start != null) index = start;
+        if (index < 0 && (id == null || id.isBlank()) || closedIds.contains(id) || closedIndices.contains(index)) return;
+        if (!done) {
+            if (commentary && index >= 0 && id != null && !id.isBlank()) announced.putIfAbsent(id, index);
+            return;
+        }
+        if (!"completed".equals(item.path("status").textValue()) || ResponseTransport.invalidItem(item)) return;
+        if (start != null && start != index) return;
         if (search) {
-            if (action(item.path("action"))) close(index, id);
-        } else if ("commentary".equals(item.path("phase").textValue()) && item.path("content").isArray()) {
+            if (draw && action(item.path("action"))) close(index, id);
+        } else if ((commentary || start != null || beforeTool) && item.path("content").isArray()) {
+            // Never infer a message phase from a text delta. The completed item supplies the full text.
             var text = new StringBuilder();
             for (var part : item.path("content")) {
                 if (!"output_text".equals(part.path("type").textValue()) || ResponseTransport.invalidItem(part)
-                        || !part.path("text").isTextual()) return;
+                        || !visible(part) || !part.path("text").isTextual()) return;
                 text.append(part.path("text").textValue());
             }
-            ResponsesClient.publicProgress(text.toString()).ifPresent(comment -> {
-                close(index, id);
-                listener.drawCommentary(comment);
-            });
+            close(index, id);
+            publish(text.toString(), false);
         }
+    }
+
+    private void publish(String text, boolean summary) {
+        ResponsesClient.publicProgress(text).ifPresent(visible -> {
+            if (ResponsesClient.structuredProgress(visible)) return;
+            if (!draw) listener.chatActivity(summary ? "公开摘要" : "进度说明", visible);
+            else if (summary) listener.drawSummary(visible);
+            else listener.drawCommentary(visible);
+        });
     }
 
     void summary(String type, int index, JsonNode event) {
         var summary = summaryByIndex.get(index);
         int part = ResponseTransport.nonnegativeIndex(event.path("summary_index"));
-        if (summary == null || summary == withheld || summary.finished || part < 0
+        if (summary == null || summary == withheld || summary.finished || part < 0 || !visible(event)
                 || summary != summaryById.get(event.path("item_id").textValue()) || ResponseTransport.invalidItem(event)
                 || summary.shown.contains(part)) return;
         switch (type) {
@@ -98,7 +131,7 @@ final class ResponseDrawPreview {
     }
 
     private static String summaryText(JsonNode part) {
-        return "summary_text".equals(part.path("type").textValue()) && !ResponseTransport.invalidItem(part)
+        return "summary_text".equals(part.path("type").textValue()) && visible(part) && !ResponseTransport.invalidItem(part)
                 ? part.path("text").textValue() : null;
     }
 
@@ -112,7 +145,7 @@ final class ResponseDrawPreview {
         void show(int part, String text) {
             drafts.remove(part);
             if (text != null && !text.isBlank() && shown.add(part)) {
-                ResponsesClient.publicProgress(text).ifPresent(listener::drawSummary);
+                publish(text, true);
             }
         }
 

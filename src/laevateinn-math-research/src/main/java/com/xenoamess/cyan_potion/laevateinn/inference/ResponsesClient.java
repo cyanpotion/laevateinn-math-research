@@ -816,6 +816,7 @@ public final class ResponsesClient implements AutoCloseable {
                 }
                 return result;
             }
+            transport.preview(stream, response.path("output"), true);
             if (maxRequests != null && round >= maxRequests) {
                 throw new Failure(Kind.BUDGET, "request_budget");
             }
@@ -985,7 +986,18 @@ public final class ResponsesClient implements AutoCloseable {
         return offsets;
     }
 
-    /** Public draw commentary and search terms only. Never pass prompts or raw event payloads here. */
+    private static final Pattern ESCAPED_QUOTE = Pattern.compile("(?<!\\\\)\\\\++\"");
+    private static final Pattern STRUCTURED_PROGRESS = Pattern.compile(
+            "(?m)^\\h*+(?:\\{|\\[\\s*+[\\[{\"]|\"[^\"\\r\\n]++\"\\h*+:|\\*\\*\\* Begin Patch"
+                    + "|<<<DRAFT>>>|\\\\(?:documentclass|begin\\{document}))"
+                    + "|\\{\\s*+\"[^\"]*+\"\\s*+:|~~~|```");
+
+    /** A provider may quote an entire stage envelope or an escaped fragment in an aside. */
+    public static boolean structuredProgress(String text) {
+        return STRUCTURED_PROGRESS.matcher(ESCAPED_QUOTE.matcher(text).replaceAll("\"")).find();
+    }
+
+    /** Public commentary, public summaries and search terms only. Never pass raw event payloads here. */
     public static Optional<String> publicProgress(String text) {
         if (text == null) return Optional.empty();
         String visible = PROGRESS_CONTROLS.matcher(text).replaceAll("");

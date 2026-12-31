@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,6 +45,8 @@ class AdvisorChatTest {
                     reply = """
                             data: {"type":"response.output_text.delta","delta":"预览"}
 
+                            data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","role":"assistant","status":"completed","phase":"partial_answer","content":[{"type":"output_text","text":"先核对条件。"}]}}
+
                             data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"最终答案"}]}]}}
 
                             """;
@@ -62,6 +65,20 @@ class AdvisorChatTest {
     @AfterEach void close() {
         if (advisor != null) advisor.close();
         if (server != null) server.stop(0);
+    }
+
+    @Test void publicAsidesReachChatActivityWithoutBeingAppendedToTheReply() throws Exception {
+        var events = new ArrayList<String>();
+        var parts = new ArrayList<String>();
+        var listener = new ResponseActivity() {
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String text) { parts.add(text); }
+            @Override public void chatActivity(String action, String detail) { events.add(action + " " + detail); }
+        };
+        assertEquals("最终答案", advisor.chat(owner, List.of(), "请核对。", listener));
+        assertEquals(List.of("进度说明 先核对条件。"), events);
+        assertEquals(List.of("预览"), parts);
+        assertEquals(1, requests.size());
     }
 
     @Test void approvedPairsKeepTheirRolesAndNeverBecomeInstructionsOrImplicitMemory() throws Exception {
