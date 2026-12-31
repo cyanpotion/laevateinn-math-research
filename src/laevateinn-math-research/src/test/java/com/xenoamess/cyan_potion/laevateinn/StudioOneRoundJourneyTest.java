@@ -171,27 +171,44 @@ final class StudioOneRoundJourneyTest {
         fail("Requests " + requests.size() + " " + room.drawStatus() + " " + room.message);
     }
 
-    private void preview(int sent) throws InterruptedException {
-        preview(sent, 10);
-    }
-
-    private void preview(int sent, int count) throws InterruptedException {
+    private void enterFocus(int count) {
         click("draw_" + count);
         assertTrue(room.formOpen());
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);
-        click("form_confirm");
-        assertFalse(room.formOpen());
-        awaitPreview(sent);
     }
 
-    private void awaitPreview(int sent) throws InterruptedException {
-        assertTrue(room.approval.showing(), () -> room.message);
-        // Prior results can push the next preview past the asynchronous pagination threshold.
+    private void cancelFocus(int sent, int count) {
+        enterFocus(count);
+        click("form_cancel");
+        assertTrue(room.formOpen()); // Discard the edited focus before it can start a new draw.
+        click("form_cancel");
+        assertFalse(room.formOpen());
+        assertFalse(room.approval.showing());
+        assertFalse(room.drawing());
+        assertEquals(sent, requests.size());
+    }
+
+    private void startDraw(int sent, int count) throws InterruptedException {
+        assertEquals(sent, requests.size());
+        assertEquals(sent > 0, StudioUsageNotice.known(room.profile));
+        enterFocus(count);
+        click("form_confirm");
+        assertFalse(room.formOpen());
+        if (sent == 0) {
+            awaitApproval();
+            click("approval_confirm");
+            assertTrue(StudioUsageNotice.known(room.profile));
+        }
+        assertFalse(room.approval.showing());
+        assertTrue(room.drawing(), () -> room.message);
+    }
+
+    private void awaitApproval() throws InterruptedException {
         await(() -> {
             assertTrue(room.approval.showing(), () -> room.message);
             assertFalse(room.drawing());
-            assertEquals(sent, requests.size());
+            assertTrue(requests.isEmpty());
             var controls = room.state().path("controls");
             assertTrue(controls.valueStream().anyMatch(c -> "approval_cancel".equals(c.path("id").asText())));
             return controls.valueStream().anyMatch(c -> "approval_confirm".equals(c.path("id").asText()));
@@ -200,12 +217,13 @@ final class StudioOneRoundJourneyTest {
 
     @Test void longReviewCanBeCancelledAndOpenedAgainWithoutApprovingIt() throws Exception {
         for (int attempt = 0; attempt < 2; attempt++) {
-            room.approval.review("预览", "核对材料", "检查这段已选原文。\n".repeat(600), false,
+            room.approval.review("改用新账号", "核对材料", "检查这段已选原文。\n".repeat(600), true,
                     ignored -> fail("Preview must not send"));
-            awaitPreview(0);
+            awaitApproval();
             click("approval_next");
             click("approval_cancel");
             assertFalse(room.approval.showing());
+            assertFalse(StudioUsageNotice.known(room.profile));
             assertTrue(requests.isEmpty());
         }
     }
@@ -233,8 +251,7 @@ final class StudioOneRoundJourneyTest {
     }
 
     private Batch draw(int sent, int count) throws Exception {
-        preview(sent);
-        click("approval_confirm");
+        startDraw(sent, 10);
         await(() -> !room.drawing());
         assertEquals(sent + 1, requests.size(), () -> room.message);
         assertTrue(room.message.contains("收录 " + count + " 张"), () -> room.message);
@@ -258,9 +275,7 @@ final class StudioOneRoundJourneyTest {
         room.close();
         openPool();
         assertEquals(first, room.notebook.topics().latestReveal().orElseThrow());
-        preview(1);
-        click("approval_cancel");
-        assertEquals(1, requests.size());
+        cancelFocus(1, 10);
         var second = draw(1, 12);
         assertNotEquals(first.id(), second.id());
         room.close();
@@ -276,24 +291,20 @@ final class StudioOneRoundJourneyTest {
     }
 
     @Test void cancellingAnInFlightSearchNeverResendsOnReopen() throws Exception {
-        preview(0);
-        click("approval_confirm");
+        startDraw(0, 10);
         await(() -> !requests.isEmpty());
         click("cancel");
         await(() -> !room.drawing());
         completeStream.complete(false);
         room.close();
         openPool();
-        preview(1);
-        click("approval_cancel");
-        assertEquals(1, requests.size());
+        cancelFocus(1, 10);
         assertTrue(room.notebook.topics().cards().isEmpty());
         assertTrue(room.notebook.topics().batches().isEmpty());
     }
 
     @Test void brokenConnectionResumesTheSameDrawAndSettlesOnlyTheCompletedAnswer() throws Exception {
-        preview(0);
-        click("approval_confirm");
+        startDraw(0, 10);
         await(() -> room.drawWait != null && room.drawWait.stage().equals("已收到公开正文"));
         completeStream.complete(false);
         await(() -> !room.drawing());
@@ -321,8 +332,7 @@ final class StudioOneRoundJourneyTest {
     @ValueSource(booleans = {false, true})
     void aValidatedCompletionSettlesWithoutWaitingForHttpShutdown(boolean done) throws Exception {
         interruptedSuffix = done ? "data: [DONE]\n\n" : "";
-        preview(0);
-        click("approval_confirm");
+        startDraw(0, 10);
         await(() -> !room.drawing());
         assertFalse(completeStream.isDone());
         completeStream.complete(false);
@@ -339,8 +349,7 @@ final class StudioOneRoundJourneyTest {
 
     @Test void aSingleDrawCanReopenItsStopLocallyWithoutResendingThePreviousTrace() throws Exception {
         dropThrough = 6;
-        preview(0, 1);
-        click("approval_confirm");
+        startDraw(0, 1);
         await(() -> room.drawWait != null && room.drawWait.stage().equals("已收到公开正文"));
         completeStream.complete(false);
         await(() -> !room.drawing());
@@ -371,7 +380,11 @@ final class StudioOneRoundJourneyTest {
                 room.approval.review(heading, title, text, rebind, accept);
             }
         };
-        preview(6, 1);
+        cancelFocus(6, 1);
+        assertTrue(captions.isEmpty());
+        assertTrue(room.notebook.topics().batches().isEmpty());
+        startDraw(6, 1);
+        assertEquals(1, captions.size());
         String caption = captions.getFirst();
         assertTrue(caption.contains("上次同条件抽题未完成。" + summary + "。确认后会发起新请求。"), caption);
         var canvas = new StudioCanvas();
@@ -383,11 +396,6 @@ final class StudioOneRoundJourneyTest {
         } finally {
             canvas.g.dispose();
         }
-        click("approval_cancel");
-        assertEquals(6, requests.size(), () -> room.message);
-        assertTrue(room.notebook.topics().batches().isEmpty());
-        preview(6, 1);
-        click("approval_confirm");
         await(() -> !room.drawing());
         assertEquals(7, requests.size());
         var next = requests.getLast();
