@@ -65,8 +65,20 @@ public final class LessonsStage implements Stage {
     @Override public String format(Context context, boolean independent) {
         var run = context.run();
         String contract = format(independent);
+        if (independent || run.step() != 7) return contract;
+        if (run.acceptedReferenceRevision().filter(revision -> revision.equals(context.revision())).isPresent()) {
+            contract += """
+
+                    玩家选择保留本版第 6 步引用未核验的记录，继续整理经验，仅供本机归档。
+                    在 summary 写明引用未核验，不得声称已通过、可投稿或已获发布授权。
+                    本步的 gaps 和 data.selfCheck.nextAction 只排除这项已明确跳过的核验。
+                    不要重新查证或把它转入 nextCheck，也不能把未核实的引用当作经验依据。
+                    经验有独立依据且其余要求都满足时，可以报告 COMPLETE。若发现错误、仍需修稿或经验依据不足，
+                    仍须报告 INCOMPLETE，写明具体缺口。
+                    """;
+        }
         var pending = run.pending();
-        if (independent || run.step() != 7 || pending == null) return contract;
+        if (pending == null) return contract;
         // A player note can supplement a failed proposal. It travels separately in the
         // authorized input. Only exact local checks may be named in the new instructions.
         var history = run.history();

@@ -810,8 +810,91 @@ class LessonsStageTest {
         assertTrue(blocked.auditNeedsRecheck());
     }
 
+    private Context continueWithUnverifiedReferences() throws IOException {
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        String id = book.start(book.topics().add("Trees", "How many edges?").id(), "").id();
+        book.saveDraft(id, 0, "Trees", BODY);
+        String revision = LessonBook.revision(book.store(), id);
+        var audit = ResearchRun.start(id, 6).dispatch(revision, auditPolicy());
+        var report = new StepReport(revision, "未完成", StepReport.Meaning.BLOCKED, "未完成",
+                List.of(ResearchRun.REFERENCE_CHOICE + "缺少原文"), List.of(), 1);
+        book.saveRun(id, audit.finish(audit.pending().id(), report));
+
+        var decision = new Notebook(home, profile);
+        var waiting = decision.run(id).orElseThrow();
+        assertTrue(waiting.awaitingReferenceChoice());
+        decision.saveRun(id, waiting.acceptUnverifiedReferences());
+        var reopened = new Notebook(home, profile);
+        var ready = reopened.run(id).orElseThrow();
+        assertTrue(ready.acceptedUnverifiedReferences());
+        assertEquals(7, ready.step());
+        return new Context(reopened, home, profile, ready, 1, 50, revision);
+    }
+
+    @Test void acceptedUnverifiedReferencesPermitOnlyLocalLessonsAcrossRestarts() throws Exception {
+        var ready = continueWithUnverifiedReferences();
+        var calls = new AtomicInteger();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertEquals(7, step);
+                assertEquals(1, calls.incrementAndGet());
+                assertFalse(search || independent);
+                assertTrue(message.instructions().contains("第 6 步引用未核验"));
+                assertTrue(message.instructions().contains("仅供本机归档"));
+                assertTrue(message.input().contains("已跳过的步骤 [6]"));
+                var fields = proposal(message.input());
+                fields.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
+                return """
+                        {"status":"COMPLETE","summary":"已整理单点树的经验。第 6 步引用未核验。",
+                         "quote":"已整理单点树的经验。","gaps":[],"data":%s}
+                        """.formatted(fields);
+            }
+        };
+        try (var pilot = new ResearchPilot(ready.notebook(), home, ready.profile(), 1, Map.of(7, stage), ignored -> {})) {
+            var done = pilot.start(ready.run(), 50, ready.revision(), channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
+        }
+
+        var reopened = new Notebook(home, ready.profile());
+        var saved = reopened.run(ready.id()).orElseThrow();
+        assertEquals(Notebook.Kind.COMPLETED, reopened.kind(ready.id()));
+        assertTrue(saved.acceptedUnverifiedReferences());
+        assertEquals(java.util.Set.of(6), saved.skipped());
+        assertEquals(ready.run().history(), saved.history().subList(0, ready.run().history().size()));
+        assertTrue(saved.history().stream().noneMatch(e -> e.step() == 6 && e.action() == ResearchRun.Action.PASS));
+        var pass = saved.history().getLast();
+        assertEquals(ResearchRun.Action.PASS, pass.action());
+        assertEquals(7, pass.step());
+        assertEquals(StepReport.required(7), pass.report().receipts().stream()
+                .map(StepReport.Receipt::check).collect(Collectors.toSet()));
+        var stored = new LessonBook(home).inspect(reopened.store(), ready.id(), 1);
+        assertTrue(stored.indexed() && stored.checklistReady());
+        assertEquals(1, stored.lessons().size());
+        assertTrue(ReferenceAuditSummary.report(reopened, ready.id(), 1).contains("未验证"));
+        var career = new Career(ready.profile()).refresh(reopened);
+        assertEquals(java.util.Set.of(6), career.completions().getFirst().skipped());
+    }
+
+    @Test void acceptingAnUnverifiedAuditDoesNotCoverANewerEdition() throws Exception {
+        var ready = continueWithUnverifiedReferences();
+        var stale = answer(proposal(ready));
+        var book = ready.notebook();
+        book.saveDraft(ready.id(), 1, "Trees", BODY + "\nA new claim.");
+        String revision = ready.currentRevision();
+        var pending = ready.run().dispatch(revision, "test-lessons");
+        book.saveRun(ready.id(), pending);
+        var current = new Context(book, home, ready.profile(), pending, 2, 50, revision);
+        assertFalse(stage.format(current, false).contains("仅供本机归档"));
+        assertThrows(IOException.class, () -> stage.context(current));
+        assertTrue(stage.apply(current, stale, null).receipts().isEmpty());
+        assertTrue(Files.notExists(home.resolve("paper_lessons_learned")));
+    }
+
     @Test void anExplicitlySkippedAuditRemainsVisibleAndIsNotConvertedIntoAnAuditReceipt() throws Exception {
         var c = reserve("Trees", true);
+        assertFalse(stage.format(c, false).contains("仅供本机归档"));
         Files.delete(home.resolve(RULES).resolve(TEMPLATE));
         assertTrue(stage.context(c).contains("[6]"));
         var result = stage.apply(c, answer(proposal(c)), null);
