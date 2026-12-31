@@ -53,7 +53,7 @@ final class PaperProject {
             if (!Files.notExists(path.resolve(marker), NOFOLLOW_LINKS)) throw new IOException("本篇仍有待恢复的保存。");
         }
         ProjectGit.validate(path);
-        originals = ProjectFiles.scan(path, PaperProject::include);
+        originals = preserveHandoff(ProjectFiles.scan(path, PaperProject::include));
         var run = book.run(paper.id());
         if (!book.store().open(paper.id()).equals(paper)) throw new IOException("论文版本已变化。");
         String timeline = run.isPresent()
@@ -78,6 +78,28 @@ final class PaperProject {
         });
         add(HANDOFF + "SHA256SUMS", checks.toString());
         checkSnapshot();
+    }
+
+    // An extracted project may already have reading aids, possibly edited by its owner.
+    // Keep those bytes in the next ZIP without rewriting any local file or stale summary in place.
+    private static Map<String, ProjectFiles.Source> preserveHandoff(Map<String, ProjectFiles.Source> files) {
+        var aids = Set.of(HANDOFF + "README.md", HANDOFF + "timeline.md",
+                HANDOFF + "dialogue.md", HANDOFF + "SHA256SUMS");
+        if (files.keySet().stream().noneMatch(aids::contains)) return files;
+        var used = new java.util.HashSet<String>();
+        for (String name : files.keySet()) {
+            if (name.startsWith(HANDOFF)) {
+                int slash = name.indexOf('/', HANDOFF.length());
+                used.add((slash < 0 ? name : name.substring(0, slash)).toLowerCase(Locale.ROOT));
+            }
+        }
+        int index = 1;
+        while (used.contains(HANDOFF + "previous-" + index)) index++;
+        String archived = HANDOFF + "previous-" + index + "/";
+        var result = new LinkedHashMap<String, ProjectFiles.Source>();
+        files.forEach((name, source) -> result.put(aids.contains(name)
+                ? archived + name.substring(HANDOFF.length()) : name, source));
+        return result;
     }
 
     private static boolean include(String name) {
@@ -159,6 +181,7 @@ final class PaperProject {
                 - 未开始的环节没有对应文件。只导入了 PDF 的论文没有自动生成的源码。
                 - 运行 git log --oneline 可查看本篇历史，git status 可核对稿件改动。private/ 默认不随 Git 提交。
                   在外部继续写作时请另建分支，保留原始版本和回执。修改后应重新编译并核验。
+                - 以前解压时已有的交接说明和清单会收进 previous-数字/，仅供查阅。当前版本请以本目录为准。
                 - [文件摘要](SHA256SUMS) 使用工程根目录相对路径与 SHA-256，不含摘要文件本身。
 
                 ZIP 未附游戏账号、运行环境或系统工具链。使用在线助手前请检查材料中是否包含私人资料。

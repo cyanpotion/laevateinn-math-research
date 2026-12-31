@@ -93,6 +93,29 @@ class PaperProjectTest {
         assertEquals(3, external.open(id).versions().size());
         assertEquals(2, book.store().open(id).versions().size());
         assertEquals(2, ProjectConversation.files(external.open(id)).size());
+
+        // Re-export from the independent working copy, retaining all prior notes and the new reply.
+        Files.writeString(handoff.resolve("README.md"), "原来的手写批注");
+        Files.writeString(Files.createDirectory(handoff.resolve("previous-1")).resolve("timeline.md"), "旧版");
+        addTurn(external.open(id), false, "续写第三版");
+        var reopened = new Notebook(game, profile, outside);
+        var second = tmp.resolve("续写后的工程.zip");
+        PaperProject.preview(reopened, game, profile, external.open(id)).export(second);
+        String prefix = "paper-" + id + "/private/handoff/";
+        try (var archive = new ZipFile(second.toFile())) {
+            assertEquals("旧版", read(archive, prefix + "previous-1/timeline.md"));
+            assertEquals("原来的手写批注", read(archive, prefix + "previous-2/README.md"));
+            assertEquals(dialogue, read(archive, prefix + "previous-2/dialogue.md"));
+            assertTrue(read(archive, prefix + "dialogue.md").contains("续写第三版"));
+            assertTrue(read(archive, prefix + "README.md").contains("已保存 3 版"));
+        }
+        assertEquals("原来的手写批注", Files.readString(handoff.resolve("README.md")));
+    }
+
+    private static String read(ZipFile archive, String name) throws IOException {
+        try (var input = archive.getInputStream(archive.getEntry(name))) {
+            return new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
     }
 
     @Test void beforeFirstEditionAnyChangeAfterConfirmationRequiresANewExport() throws Exception {
