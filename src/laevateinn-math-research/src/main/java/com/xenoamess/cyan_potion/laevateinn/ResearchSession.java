@@ -277,10 +277,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             var journal = workflow.run().orElseThrow();
             eventSizes.put(id, journal.history().size());
             if (paper == null || !paper.id().equals(id)) return;
-            if (screen == Screen.DESK || screen == Screen.RESEARCH || StudioDeskPdf.active(this)) {
+            if (screen == Screen.DESK || screen == Screen.RESEARCH || screen == Screen.PAPER_TOOLS || StudioDeskPdf.active(this)) {
                 var saved = notebook.store().open(id);
                 if (!saved.equals(paper)) {
-                    if (StudioDeskPdf.active(this) && pdf != null) {
+                    if ((StudioDeskPdf.active(this) || screen == Screen.PAPER_TOOLS && StudioResearch.hasRecord(this)
+                            && conversation.current(this).reading) && pdf != null) {
                         // The user can finish reading an earlier edition while the next one builds.
                         paper = saved;
                         formalArticle = articleArchive && edition == saved.versions().size();
@@ -1659,6 +1660,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             return;
         }
+        if (screen == Screen.PAPER_TOOLS && key.equals("ESCAPE") && canvas.find("manuscript_back") != null) {
+            press("manuscript_back", local);
+            return;
+        }
         if (StudioConversationDesk.active(this)) {
             var view = conversation.current(this);
             switch (key) {
@@ -2031,7 +2036,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "diff_close" -> { diff = null; navigate(Screen.DESK); }
             case "paper_tools" -> navigate(Screen.PAPER_TOOLS);
-            case "manuscript_back" -> navigate(Screen.DESK);
+            case "manuscript_back" -> {
+                if (screen == Screen.PAPER_TOOLS && StudioResearch.hasRecord(this)
+                        && conversation.current(this).reading) readEdition(0);
+                else {
+                    if (StudioResearch.hasRecord(this)) conversation.current(this).reading = false;
+                    navigate(Screen.DESK);
+                }
+            }
             case "manuscript" -> {
                 navigate(Screen.DESK);
                 manuscriptTools = true;
@@ -2054,11 +2066,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 else navigate(Screen.DESK);
             }
             case "reader_close" -> {
-                if (StudioDeskPdf.active(this)) conversation.current(this).reading = false;
+                if (StudioResearch.hasRecord(this)) conversation.current(this).reading = false;
                 navigate(Screen.DESK);
             }
             case "reader_page", "reader" -> {
-                if (StudioConversationDesk.active(this)) readEdition(0);
+                if (StudioConversationDesk.active(this)
+                        || screen == Screen.PAPER_TOOLS && StudioResearch.hasRecord(this)) readEdition(0);
                 else navigate(Screen.READER);
             }
             case "reader_whole" -> StudioReader.whole(this);
@@ -2244,7 +2257,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             conversation.focused = true;
             return;
         }
-        if (!StudioConversationDesk.active(this)) throw new IllegalStateException();
+        boolean header = switch (id) {
+            case "desk_receipt", "desk_decide", "desk_resume", "desk_retry" -> true;
+            default -> false;
+        };
+        if (!StudioConversationDesk.active(this) && !(header && (StudioDeskPdf.active(this)
+                || screen == Screen.PAPER_TOOLS && StudioResearch.hasRecord(this)))) throw new IllegalStateException();
         switch (id) {
             case "desk_graph" -> view.collapsed = !view.collapsed;
             case "desk_latest" -> { view.feed.latest(); view.selected = -1; }
@@ -2526,7 +2544,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void renameOnShelf() {
-        if (paper == null || (screen != Screen.DESK && screen != Screen.READER)) throw new IllegalStateException();
+        if (paper == null || (screen != Screen.DESK && screen != Screen.READER && screen != Screen.PAPER_TOOLS)) throw new IllegalStateException();
         var book = paper;
         String before = displayTitle(book);
         edit("修改书架名称  ·  仅改变显示名称，原文件和论文正文不变。最多 256 字。", before, value -> {
@@ -3117,7 +3135,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void authorizeResearch() throws IOException {
-        if (screen != Screen.RESEARCH && screen != Screen.DESK || !StudioResearch.hasRecord(this)
+        if (screen != Screen.RESEARCH && screen != Screen.DESK && screen != Screen.PAPER_TOOLS
+                && !StudioDeskPdf.active(this) || !StudioResearch.hasRecord(this)
                 || kind != Notebook.Kind.NOTES || execution.legacy(activePaperMode)
                 || automating() || !progress.isEmpty()) throw new IllegalStateException();
         var view = conversation.current(this);

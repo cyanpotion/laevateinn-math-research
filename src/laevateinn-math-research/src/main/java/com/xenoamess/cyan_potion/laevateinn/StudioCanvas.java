@@ -283,7 +283,7 @@ final class StudioCanvas {
                 else if (s.drawPoolOpen()) StudioDrawBanner.paint(this, s);
                 else interior(s);
                 navigation(s);
-                if (s.switchingCollection() || s.importingWorkspace() || !StudioConversationDesk.active(s) && !StudioDeskPdf.active(s)) dialogue(s);
+                if (s.switchingCollection() || s.importingWorkspace() || !fullDesk(s)) dialogue(s);
                 if (s.screen == ResearchSession.Screen.ACCOUNTS) s.accounts.paintDrag(this);
             }
             if (reveal != null) reveal.paintOverView(this, frameTime, s.revision());
@@ -365,16 +365,21 @@ final class StudioCanvas {
         button("more", "更多功能", 1256, 28, 144, 46, s.screen == ResearchSession.Screen.MORE, false);
     }
 
+    private static boolean fullDesk(ResearchSession s) {
+        return StudioConversationDesk.active(s) || StudioDeskPdf.active(s)
+                || s.screen == ResearchSession.Screen.PAPER_TOOLS;
+    }
+
     private void paper(ResearchSession s) {
         g.setColor(new Color(5, 23, 19, 49));
         g.fillRect(0, 0, 1440, 900);
         int w = switch (s.screen) {
-            case DESK, READER, CARD, DIFF -> 1370;
+            case DESK, READER, PAPER_TOOLS, CARD, DIFF -> 1370;
             case REPORT -> s.knowledge.comparison() == null && !s.submissionOpen() && !s.preprintOpen() ? 852 : 1370;
             default -> 852;
         };
         g.setColor(new Color(18, 10, 6, 104));
-        int height = StudioConversationDesk.active(s) || StudioDeskPdf.active(s) ? 789 : 652;
+        int height = fullDesk(s) ? 789 : 652;
         g.fillRoundRect(39, 100, w, height, 25, 25);
         g.setPaint(new GradientPaint(35, 90, new Color(0xfffbec), 585, 737, new Color(0xf4e5c8)));
         g.fillRoundRect(35, 91, w, height, 25, 25);
