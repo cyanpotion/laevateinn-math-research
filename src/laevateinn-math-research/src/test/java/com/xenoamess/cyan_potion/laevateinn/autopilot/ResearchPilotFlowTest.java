@@ -330,7 +330,7 @@ final class ResearchPilotFlowTest {
         Files.writeString(library.resolve("rules.json"), """
                 {"format":1,"common":[],"steps":{"1":["MEMORY.md"]}}
                 """);
-        Files.writeString(library.resolve("MEMORY.md"), "Local only\nCheck isolated vertices.");
+        Files.writeString(library.resolve("MEMORY.md"), "Local only\nCheck isolated vertices.\nVerify vertex degrees.");
         var selection = new RuleSelection(home, profile);
         selection.choosePrivate(library);
         selection.approve(selection.preview("MEMORY.md", "2"));
@@ -345,7 +345,8 @@ final class ResearchPilotFlowTest {
                 @Override String answer(int step, Message message) throws IOException {
                     assertEquals(snapshot.digest(), notebook.run(id).orElseThrow().pending().rulesVersion());
                     assertTrue(message.instructions().contains("Check isolated vertices."));
-                    for (String hidden : List.of("my-local-library", "MEMORY.md", "Local only", snapshot.digest())) {
+                    for (String hidden : List.of("my-local-library", "MEMORY.md", "Local only",
+                            "Verify vertex degrees.", snapshot.digest())) {
                         assertFalse((message.instructions() + message.input()).contains(hidden));
                     }
                     return BLOCKED;
@@ -369,18 +370,53 @@ final class ResearchPilotFlowTest {
         }
     }
 
-    @Test void reapprovingTheSameExcerptAfterReservationNeedsANewDelegation() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"same", "expanded", "revoked", "edited"})
+    void onlyAnUnchangedPrivateApprovalCanContinueAfterReservation(String change) throws Exception {
         var selection = privateRules();
-        var channel = new LocalChannel();
+        var rules = RuleLoader.selected(home, profile);
+        var before = rules.snapshot(1, RuleLoader.Role.COORDINATOR);
+        var approval = rules.selectionRevision();
+        var changes = new AtomicInteger();
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) {
+                assertEquals("same", change);
+                assertTrue(message.instructions().contains("Check isolated vertices."));
+                assertFalse((message.instructions() + message.input()).contains("Local only"));
+                assertFalse((message.instructions() + message.input()).contains("Verify vertex degrees."));
+                // This private fixture grants only step one. Stop at its reply.
+                return BLOCKED;
+            }
+        };
         try (var pilot = pilot(progress -> {
             if (progress.activity().equals("研究与公开检索")) {
-                assertDoesNotThrow(() -> selection.approve(selection.preview("MEMORY.md", "2")));
+                changes.incrementAndGet();
+                assertDoesNotThrow(() -> {
+                    if (change.equals("revoked")) selection.revoke("MEMORY.md");
+                    if (change.equals("edited")) Files.writeString(selection.status().root().resolve("MEMORY.md"),
+                            "Local only, edited\nCheck isolated vertices.\nVerify vertex degrees.");
+                    selection.approve(selection.preview("MEMORY.md", change.equals("expanded") ? "2-3" : "2"));
+                });
             }
         })) {
             var stopped = run(pilot, channel);
-            assertEquals(Action.REJECT, stopped.history().getLast().action());
-            assertEquals(0, stopped.total());
-            assertTrue(channel.requests.isEmpty());
+            assertEquals(1, changes.get());
+            var event = stopped.history().getLast();
+            assertEquals(before.digest(), event.attempt().rulesVersion());
+            assertEquals(change.equals("same") || change.equals("edited"), approval.equals(rules.selectionRevision()));
+            assertEquals(change.equals("same") || change.equals("revoked"),
+                    before.equals(rules.snapshot(1, RuleLoader.Role.COORDINATOR)));
+            if (change.equals("same")) {
+                assertEquals(List.of(1), channel.main);
+                assertEquals(1, channel.requests.size());
+                assertEquals(1, stopped.total());
+                assertEquals(Action.BLOCK, event.action());
+            } else {
+                assertEquals(Action.REJECT, event.action());
+                assertEquals(0, stopped.total());
+                assertTrue(channel.requests.isEmpty());
+                assertTrue(applied.isEmpty());
+            }
         }
     }
 
