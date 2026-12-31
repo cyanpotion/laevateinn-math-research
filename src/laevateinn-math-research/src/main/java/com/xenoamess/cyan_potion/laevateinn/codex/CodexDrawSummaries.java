@@ -38,14 +38,21 @@ final class CodexDrawSummaries {
         String id = item.path("id").textValue();
         if (id == null || id.isBlank() || closed.contains(id)) return;
         interrupted.remove(id);
+        if (!CodexAppServer.visibleProgress(item)) {
+            open.remove(id);
+            closed.add(id);
+            return;
+        }
         open.computeIfAbsent(id, ignored -> new Section());
     }
 
-    void part(String method, JsonNode params) {
-        var section = open.get(params.path("itemId").textValue());
+    void part(String method, JsonNode params, boolean allowMissingStart) {
+        String id = params.path("itemId").textValue();
+        if (id == null || id.isBlank() || interrupted.contains(id) || closed.contains(id)) return;
         var index = params.path("summaryIndex");
-        if (section == null || !index.isIntegralNumber() || !index.canConvertToInt()
-                || index.intValue() < 0 || index.intValue() <= section.shown) return;
+        if (!index.isIntegralNumber() || !index.canConvertToInt() || index.intValue() < 0) return;
+        var section = allowMissingStart ? open.computeIfAbsent(id, ignored -> new Section()) : open.get(id);
+        if (section == null || index.intValue() <= section.shown) return;
         int n = index.intValue();
         if (PART.equals(method)) {
             // The next section closes the previous one, even before the item completes.
@@ -64,7 +71,7 @@ final class CodexDrawSummaries {
         String id = item.path("id").textValue();
         if (id == null || id.isBlank() || interrupted.contains(id) || !closed.add(id)) return;
         Section section = open.remove(id);
-        if (item.hasNonNull("error") || item.hasNonNull("incomplete_details")
+        if (!CodexAppServer.visibleProgress(item)
                 || item.hasNonNull("status") && !"completed".equals(item.path("status").textValue())) return;
         JsonNode summaries = item.path("summary");
         if (summaries.isArray() && !summaries.isEmpty()) {

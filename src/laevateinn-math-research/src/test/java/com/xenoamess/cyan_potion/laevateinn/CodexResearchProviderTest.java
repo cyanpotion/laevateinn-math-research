@@ -156,6 +156,74 @@ class CodexResearchProviderTest {
         }
     }
 
+    @Test void writerCombinesPublicStreamsWithTheFinalSnapshotOnlyOnce() throws Exception {
+        server.events = """
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":0,"delta":"核对"}}
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":0,"delta":"定义。"}}
+                {"method":"item/reasoning/summaryPartAdded","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":1}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","id":"r","summary":["核对定义。","列出例子。"],"content":["private reasoning"]}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"c","phase":"commentary"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"c","delta":"排除"}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"c","delta":"重边。"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"c"}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"p","phase":"partial_answer"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"p","delta":"unconfirmed"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"p","text":"找到一个反例。"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"p","phase":"partial_answer","text":"duplicate"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"u","phase":null,"text":"检查最后一步。"}}}
+                """ + completed("private proposal").replace("\"items\":[]", """
+                "items":[{"type":"reasoning","id":"r","summary":["duplicate"]},
+                {"type":"agentMessage","id":"c","phase":"commentary","text":"duplicate"},
+                {"type":"agentMessage","id":"s","phase":"commentary","text":"确认边界。"},
+                {"type":"reasoning","id":"rs","summary":["核对完毕。"],"content":["private"]}]""".replace("\n", ""));
+        var events = new ArrayList<String>();
+        try (var session = provider.open(coordinator("work"))) {
+            assertEquals("private proposal", session.execute(control, events::add).text());
+        }
+        assertEquals(List.of("公开摘要 · 核对定义。", "公开摘要 · 列出例子。", "进度说明 · 排除重边。",
+                "进度说明 · 找到一个反例。", "进度说明 · 检查最后一步。", "进度说明 · 确认边界。", "公开摘要 · 核对完毕。"), events);
+    }
+
+    @Test void writerDoesNotPublishStaleModeratedOrStructuredFragments() throws Exception {
+        server.events = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"old","phase":"commentary"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"old","delta":"unfinished"}}
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":0,"delta":"stale"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"draft","text":"previous proposal"}}}
+                {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true,"error":{"message":"private"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"old","phase":"commentary","text":"stale"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","id":"r","summary":["old"]}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","id":"h1","summary":["hidden summary"],"moderation":{"display":{"mode":"hide"}}}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"h","phase":"commentary","text":"hidden","moderation":{"display":{"mode":"hide"}}}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"b","phase":"partial_answer","moderation":{"display":{"mode":"block"}}}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"b","phase":"partial_answer","text":"blocked"}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"a","phase":"final_answer"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"a","phase":"commentary","text":"conflict"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"x","phase":"partial_answer","text":"invalid","status":"incomplete"}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"p","phase":"partial_answer"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"p","delta":"{\\"draft\\":"}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"p","delta":"\\"secret manuscript\\"}"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"p"}}}
+                {"method":"item/reasoning/textDelta","params":{"threadId":"T","turnId":"A","itemId":"rr","delta":"private reasoning"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","id":"rr","summary":[],"content":["private"]}}}
+                """ + completed("private proposal");
+        var events = new ArrayList<String>();
+        try (var session = provider.open(coordinator("work"))) {
+            assertEquals("private proposal", session.execute(control, events::add).text());
+        }
+        assertEquals(List.of("原版 Codex 正在同轮接续。", "进度说明 · 已隐藏稿件或结构化数据。"), events);
+    }
+
+    @Test void theLastUnphasedProposalStaysPrivateEvenWhenRepeatedInTheTurnSummary() throws Exception {
+        server.events = completed("private proposal").replace("\"phase\":\"final_answer\",", "")
+                .replace("\"items\":[]", "\"items\":[{\"type\":\"agentMessage\",\"id\":\"m\",\"text\":\"private proposal\"}]");
+        var events = new ArrayList<String>();
+        try (var session = provider.open(coordinator("work"))) {
+            assertEquals("private proposal", session.execute(control, events::add).text());
+        }
+        assertTrue(events.isEmpty());
+    }
+
     private static List<String> withoutDurations(List<String> events, int expected) {
         var cleaned = events.stream().map(text -> text.replaceFirst(" · 耗时 [0-9]+ 毫秒$", "")).toList();
         assertEquals(expected, events.stream().filter(text -> text.contains(" · 耗时 ")).count());
@@ -438,9 +506,14 @@ class CodexResearchProviderTest {
             prior.execute(control);
             server.pipe.send("""
                     {"id":3,"result":{"turn":{"id":"B"}}}
+                    {"method":"item/started","params":{"threadId":"T","turnId":"B","item":{"type":"agentMessage","id":"c","phase":"commentary"}}}
+                    {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"B","itemId":"c","delta":"old fragment"}}
+                    {"method":"item/started","params":{"threadId":"T","turnId":"B","item":{"type":"reasoning","id":"r"}}}
+                    {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"B","itemId":"r","summaryIndex":0,"delta":"old summary"}}
                     {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":20,"windowDurationMins":300}}}}
                     """);
-            var pending = new FutureTask<>(() -> active.execute(control));
+            var events = new ArrayList<String>();
+            var pending = new FutureTask<>(() -> active.execute(control, events::add));
             Thread.startVirtualThread(pending);
             assertTrue(running.await(5, TimeUnit.SECONDS));
             assertFalse(prior.steerConfirmed("stale"));
@@ -451,8 +524,13 @@ class CodexResearchProviderTest {
             assertTrue(active.steerConfirmed("current"));
             assertEquals("B", server.pipe.sent(3).at("/params/expectedTurnId").asText());
             assertEquals("current", server.pipe.sent(3).at("/params/input/0/text").asText());
-            server.pipe.send(completed("after steer", "B", 2));
+            server.pipe.send("""
+                    {"method":"item/completed","params":{"threadId":"T","turnId":"B","item":{"type":"agentMessage","id":"c","phase":"commentary","text":"late"}}}
+                    {"method":"item/completed","params":{"threadId":"T","turnId":"B","item":{"type":"reasoning","id":"r","summary":["late"]}}}
+                    {"method":"item/completed","params":{"threadId":"T","turnId":"B","item":{"type":"agentMessage","id":"fresh","phase":"commentary","text":"正在复核新条件。"}}}
+                    """ + completed("after steer", "B", 2));
             assertEquals(new Result("after steer", List.of(), 4, 2), pending.get(5, TimeUnit.SECONDS));
+            assertEquals(List.of("进度说明 · 正在复核新条件。"), events);
             assertEquals(1, bindings);
         }
     }

@@ -44,6 +44,61 @@ class CodexAppServerWorkspaceTest {
         }
     }
 
+    /** Exercise the 0.180.0 conversion from Responses events to app-server items and a turn summary. */
+    @Test @Timeout(60)
+    @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
+    void writerReportsPublicMessagesBeforeTheFinalAnswer(@TempDir Path root) throws Exception {
+        var tools = new ResearchTools(List.of(new ResearchTools.Definition(
+                "read_file", "Read", JSON.createObjectNode().put("type", "object"))), (_, _) -> fail());
+        var stream = """
+                data: {"type":"response.created","response":{"id":"resp_test","status":"in_progress"}}
+
+                data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_test","type":"reasoning","summary":[]}}
+
+                data: {"type":"response.reasoning_summary_part.added","item_id":"rs_test","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}
+
+                data: {"type":"response.reasoning_summary_text.delta","item_id":"rs_test","output_index":0,"summary_index":0,"delta":"核对条件。"}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_test","summary":[{"type":"summary_text","text":"核对条件。"}],"content":[{"type":"reasoning_text","text":"private_fixture"}]}}
+
+                """ + message(1, "commentary", "查找原文。") + message(2, "partial_answer", "找到定义。")
+                + message(3, null, "再验算一次。") + message(4, "final_answer", PAPER) + """
+                data: {"type":"response.completed","response":{"id":"resp_test","status":"completed","output":[]}}
+
+                """;
+        var events = new CopyOnWriteArrayList<String>();
+        CodexRoundProbeTest.runLocal(root, true, exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                CodexRoundProbeTest.stream(exchange, stream);
+            }
+        }, server -> {
+            server.enableStageReply();
+            server.enableResearchTools(tools);
+            server.startCoordinatorThread("gpt-5.4", 128_000, 0);
+            server.startCoordinatorTurn("Check the definition.", "Verify.", "high", tools);
+            var result = server.awaitCompletion(Duration.ofSeconds(30), new ResponseActivity() {
+                @Override public boolean stageReply() { return true; }
+                @Override public void activity(Phase phase) { }
+                @Override public void accept(String text) { }
+                @Override public void chatActivity(String action, String detail) { events.add(action + " " + detail); }
+            });
+            assertEquals(PAPER, result.text());
+        });
+        assertEquals(List.of("公开摘要 核对条件。", "进度说明 查找原文。", "进度说明 找到定义。", "进度说明 再验算一次。"), events);
+    }
+
+    private static String message(int index, String phase, String text) {
+        return """
+                data: {"type":"response.output_item.added","output_index":%1$d,"item":{"type":"message","id":"msg_%1$d","role":"assistant"%2$s,"content":[]}}
+
+                data: {"type":"response.output_text.delta","item_id":"msg_%1$d","output_index":%1$d,"content_index":0,"delta":"%3$s"}
+
+                data: {"type":"response.output_item.done","output_index":%1$d,"item":{"type":"message","id":"msg_%1$d","role":"assistant"%2$s,"content":[{"type":"output_text","text":"%3$s"}]}}
+
+                """.formatted(index, phase == null ? "" : ",\"phase\":\"" + phase + "\"", text);
+    }
+
     /** Only the model and its hosted search are synthetic. The paper files and command are real. */
     @Test @Timeout(90)
     @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")

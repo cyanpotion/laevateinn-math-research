@@ -716,6 +716,14 @@ public final class CodexAppServer implements AutoCloseable {
         return "agentMessage".equals(item.path("type").textValue()) && text != null && !text.isEmpty();
     }
 
+    static boolean visibleProgress(JsonNode item) {
+        if (item.hasNonNull("error") || item.hasNonNull("incomplete_details")) return false;
+        if (!item.hasNonNull("moderation")) return true;
+        var moderation = item.path("moderation");
+        if (moderation.hasNonNull("display")) return "show".equals(moderation.at("/display/mode").textValue());
+        return moderation.path("moderated").isBoolean() && !moderation.path("moderated").booleanValue();
+    }
+
     private record MessageStart(long sequence, String phase) {
         boolean possibleAnswer() {
             return phase == null || "final_answer".equals(phase);
@@ -840,6 +848,7 @@ public final class CodexAppServer implements AutoCloseable {
                     }
                 } : null;
         var searchTimers = research && chat != null && webSearch ? new HashMap<String, Long>() : null;
+        var narration = research ? new CodexResearchProgress(chat) : null;
         var summaries = draw != null ? new CodexDrawSummaries(draw::drawSummary)
                 : chat != null ? new CodexDrawSummaries(text -> chat.accept("公开摘要", text)) : null;
         var citations = chatCitations ? new CodexChatCitations() : null;
@@ -859,6 +868,7 @@ public final class CodexAppServer implements AutoCloseable {
         long lastRetry = 0;
         long settledSearchBefore = 0;
         long previewAfter = 0;
+        long narrationAfter = turnStarted;
         long lastTool = 0;
         boolean compacting = false;
         long compacted = 0;
@@ -875,11 +885,20 @@ public final class CodexAppServer implements AutoCloseable {
             JsonNode event = frame.body();
             JsonNode params = event.path("params");
             String method = event.path("method").textValue();
+            if (narration != null) {
+                long steer = confirmedSteer(active);
+                if (steer > narrationAfter) {
+                    narrationAfter = steer;
+                    narration.reset();
+                    summaries.retry();
+                }
+            }
             if (CodexResearchTools.CALL.equals(method)) {
                 if (researchTools == null || frame.sequence() <= turnStarted
                         || !threadId.equals(params.path("threadId").textValue())
                         || !active.equals(params.path("turnId").textValue())) return stopRestricted();
                 if (interruptRequested) continue;
+                if (narration != null && frame.sequence() > narrationAfter) narration.continued();
                 var reply = researchTools.reply(rpc, event, deadline, continuation, research ? chat : null);
                 if (reply == CodexResearchTools.Reply.INVALID) return stopRestricted();
                 if (reply == CodexResearchTools.Reply.PAUSED) {
@@ -928,14 +947,17 @@ public final class CodexAppServer implements AutoCloseable {
                 if (!active.equals(turn.path("id").textValue())) {
                     continue;
                 }
+                boolean preview = !interruptRequested && "completed".equals(turn.path("status").textValue())
+                        && !turn.hasNonNull("error") && (narration == null
+                        || notification == null && frame.sequence() > narrationAfter);
                 for (JsonNode item : turn.path("items")) {
                     if (searches != null && "webSearch".equals(item.path("type").textValue())) {
                         searches.observe(item, method, frame.sequence());
                     } else if (!allowedItem(item)) return stopRestricted();
-                    if (summaries != null && !interruptRequested && "completed".equals(turn.path("status").textValue())
-                            && !turn.hasNonNull("error") && "reasoning".equals(item.path("type").textValue())) {
+                    if (preview && summaries != null && "reasoning".equals(item.path("type").textValue()))
                         summaries.complete(item);
-                    }
+                    if (preview && narration != null && "agentMessage".equals(item.path("type").textValue()))
+                        narration.complete(item);
                     accepted |= modelMessage(item);
                 }
                 String status = turn.path("status").textValue();
@@ -1016,6 +1038,8 @@ public final class CodexAppServer implements AutoCloseable {
                 continue;
             }
             long progressAfter = Math.max(turnStarted, Math.max(lastRetry, lastSteer));
+            long publicAfter = Math.max(progressAfter, narrationAfter);
+            boolean narrate = narration != null && !interruptRequested && frame.sequence() > publicAfter;
             if ("rawResponseItem/completed".equals(method)) {
                 if (searches == null) return stopRestricted();
                 JsonNode item = params.path("item");
@@ -1041,6 +1065,7 @@ public final class CodexAppServer implements AutoCloseable {
                     if (notification != null && notification.diagnosticOnly() && notification.httpStatus() == 0
                             && notification.connectionFailure() == ConnectionFailure.NONE) notification = null;
                     if (summaries != null) summaries.retry();
+                    if (narration != null) narration.reset();
                     if (unphasedDraw != null) unphasedDraw.clear();
                     if (searchTimers != null) searchTimers.clear();
                     // An earlier, settled tool round stays in the native input. The interrupted
@@ -1062,8 +1087,8 @@ public final class CodexAppServer implements AutoCloseable {
                     notification = failed(params.path("error").path("codexErrorInfo")).withEarlierError(notification);
                 }
             } else if (CodexDrawSummaries.PART.equals(method) || CodexDrawSummaries.DELTA.equals(method)) {
-                if (summaries != null && !interruptRequested && frame.sequence() > progressAfter) {
-                    summaries.part(method, params);
+                if (summaries != null && !interruptRequested && frame.sequence() > publicAfter) {
+                    summaries.part(method, params, narrate);
                 }
             } else if ("item/agentMessage/delta".equals(method)) {
                 String id = params.path("itemId").textValue();
@@ -1071,6 +1096,7 @@ public final class CodexAppServer implements AutoCloseable {
                 String delta = params.path("delta").textValue();
                 if (delta != null && !delta.isEmpty()) {
                     accepted = true;
+                    if (narrate) narration.delta(id, delta);
                     if (chatting && id == null) {
                         // Legacy streams can send plain deltas with no item/started. Stream those
                         // immediately, unless a pending item could make this fragment commentary.
@@ -1102,12 +1128,13 @@ public final class CodexAppServer implements AutoCloseable {
                     continue;
                 }
                 if (searches != null && "webSearch".equals(item.path("type").textValue())) {
+                    if (narrate) narration.continued();
                     observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw, chat, searchTimers);
                     accepted = true;
                     continue;
                 }
                 if (!allowedItem(item)) return stopRestricted();
-                if (summaries != null && !interruptRequested && frame.sequence() > progressAfter
+                if (summaries != null && !interruptRequested && frame.sequence() > publicAfter
                         && "reasoning".equals(item.path("type").textValue())) {
                     if ("item/started".equals(method)) summaries.start(item);
                     else summaries.complete(item);
@@ -1115,6 +1142,7 @@ public final class CodexAppServer implements AutoCloseable {
                 if ("agentMessage".equals(item.path("type").textValue())) {
                     String id = item.path("id").textValue();
                     if ("item/started".equals(method)) {
+                        if (narrate) narration.start(item);
                         if (id != null) {
                             // A fresh start can reuse an item ID after a transport retry.
                             // A late completion without that new start keeps its old sequence.
@@ -1132,6 +1160,7 @@ public final class CodexAppServer implements AutoCloseable {
                     var started = starts.remove(id);
                     var draft = unphasedDraw == null ? null : unphasedDraw.remove(id);
                     long firstFrame = started == null ? frame.sequence() : started.sequence();
+                    if (narrate && firstFrame > publicAfter) narration.complete(item);
                     var preview = anonymous;
                     if (firstFrame > progressAfter) anonymous = AnonymousPreview.NONE;
                     String phase = item.path("phase").textValue();
@@ -1141,15 +1170,13 @@ public final class CodexAppServer implements AutoCloseable {
                     boolean complete = !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")
                             && (!item.hasNonNull("status") || "completed".equals(item.path("status").textValue()));
                     // Check complete public messages so a secret split across deltas cannot leak.
-                    if ((draw != null || chat != null) && !interruptRequested && firstFrame > progressAfter
+                    if (!research && (draw != null || chat != null) && !interruptRequested && firstFrame > progressAfter
                             && ("commentary".equals(phase) || draw != null && "partial_answer".equals(phase))
                             && (started == null || started.phase() == null || started.phase().equals(phase))
                             && complete) {
                         String text = item.path("text").textValue();
-                        var visible = ResponsesClient.publicProgress(text);
-                        if (research && chat != null && visible.isEmpty() && text != null && !text.isBlank())
-                            chat.accept("进度说明", "已隐藏可能含有私人信息的内容。");
-                        else visible.ifPresent(draw != null ? draw::drawCommentary : value -> chat.accept("进度说明", value));
+                        ResponsesClient.publicProgress(text).ifPresent(draw != null
+                                ? draw::drawCommentary : value -> chat.accept("进度说明", value));
                     }
                     if (!phased && (item.hasNonNull("phase") || phase != null)) {
                         phased = true;
