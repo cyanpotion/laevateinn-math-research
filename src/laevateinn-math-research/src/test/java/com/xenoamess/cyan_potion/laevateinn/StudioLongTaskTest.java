@@ -70,6 +70,7 @@ class StudioLongTaskTest {
 
     private void start(Ending ending, Integer budget) throws Exception {
         profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":["shared.md"],"steps":{"1":["first.md"]}}

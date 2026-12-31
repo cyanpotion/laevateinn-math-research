@@ -30,6 +30,7 @@ final class StudioResearchInstructionTest {
     void aRoundEndingWhileTypingKeepsTheDraftAndOneEnterRecordsItLocally(
             boolean processUpdates, @TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("opening.md"), "Check the tree draft.");

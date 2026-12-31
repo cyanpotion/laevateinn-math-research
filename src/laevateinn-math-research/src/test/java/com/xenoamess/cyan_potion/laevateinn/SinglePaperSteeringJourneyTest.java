@@ -68,6 +68,7 @@ class SinglePaperSteeringJourneyTest {
         Path installed = install(home);
         // Step four is the first coordinator turn without a mandatory web search.
         Path profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
         var book = new Notebook(home, profile);
         String id = book.start(book.topics().add("Trees", QUESTION).id(), "", 1).id();
         book.saveDraft(id, 0, "Trees", DRAFT);

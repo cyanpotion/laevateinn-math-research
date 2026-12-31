@@ -198,7 +198,83 @@ final class StudioAutoStartTest {
         room.budget.save(id, room.budget.template(id).replace("本篇累计请求=0", "本篇累计请求=1"));
     }
 
+    private void answerUsageNotice(String choice, UUID expectedOwner) throws IOException {
+        assertTrue(room.approval.showing(), () -> room.message);
+        assertFalse(StudioUsageNotice.known(room.profile));
+        assertFalse(shown("approval_next"));
+        assertFalse(shown("approval_back"));
+        assertFalse(room.automating());
+        assertEquals(expectedOwner, room.consent.binding(room.paper.id()));
+        assertEquals(0, room.budget.preview(room.paper.id()).paper().requests());
+        assertTrue(calls.isEmpty());
+        var point = coordinates(choice, true);
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point));
+        assertTrue(room.approval.showing());
+        assertTrue(room.input("ui_click", point).path("ok").asBoolean());
+        assertFalse(room.approval.showing());
+    }
+
+    @Test void freshOpeningCanCancelBeforeSendingAndContinueOnceForTheWholeProfile() throws Exception {
+        room.nativeEditor();
+        press("pool");
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Paths")
+                .put("question", "How many vertices does a path have?"));
+        assertTrue(room.input("ui_click", coordinates("start", false)).path("ok").asBoolean());
+        String first = room.paper.id();
+        answerUsageNotice("approval_cancel", null);
+        room.tick();
+        assertFalse(StudioUsageNotice.known(room.profile));
+        assertFalse(room.automating());
+        assertNull(room.consent.binding(first));
+        assertEquals(Status.READY, saved().status());
+        assertTrue(saved().history().isEmpty());
+        assertTrue(StudioDeskResume.read(room.profile, room.collection).isEmpty());
+        assertTrue(calls.isEmpty());
+
+        assertTrue(room.input("ui_click", coordinates("auto_start", true)).path("ok").asBoolean());
+        answerUsageNotice("approval_confirm", null);
+        assertTrue(StudioUsageNotice.known(room.profile));
+        assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
+        assertEquals(owner, room.consent.binding(first));
+        assertEquals(1, settle(Status.BLOCKED).used());
+        assertEquals(1, calls.size());
+        assertTrue(calls.getFirst().input().contains("How many vertices does a path have?"));
+
+        press("pool");
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Cycles")
+                .put("question", "How many edges does a cycle have?"));
+        assertTrue(room.input("ui_click", coordinates("start", false)).path("ok").asBoolean());
+        assertNotEquals(first, room.paper.id());
+        assertFalse(room.approval.showing());
+        assertEquals(owner, room.consent.binding(room.paper.id()));
+        assertEquals(1, settle(Status.BLOCKED).used());
+        assertEquals(2, calls.size());
+        assertTrue(calls.getLast().input().contains("How many edges does a cycle have?"));
+    }
+
+    @Test void cancellingTheFirstNoticeAfterABudgetWaitAlsoWithdrawsTheSavedOpening() throws Exception {
+        room.nativeEditor();
+        String id = startFreshWithoutBudget();
+        assertFalse(StudioUsageNotice.known(room.profile));
+        assertEquals(id, StudioDeskResume.read(room.profile, room.collection).getFirst().paperId());
+        restoreBudget(id);
+        while (!room.approval.showing()) {
+            room.tick();
+            assertTrue(calls.isEmpty());
+            Thread.sleep(10);
+        }
+        answerUsageNotice("approval_cancel", owner);
+        room.tick();
+        assertFalse(StudioUsageNotice.known(room.profile));
+        assertTrue(StudioDeskResume.read(room.profile, room.collection).isEmpty());
+        assertTrue(shown("auto_start"));
+        assertEquals(Status.READY, saved().status());
+        assertEquals(0, room.delegatedPapers());
+        assertTrue(calls.isEmpty());
+    }
+
     @Test void writingAFreshPaperWaitsForItsFirstPermitWithoutAnotherStart() throws Exception {
+        StudioUsageNotice.remember(room.profile);
         String id = startFreshWithoutBudget();
         press("research_record");
         assertFalse(shown("auto_start"));
@@ -229,6 +305,7 @@ final class StudioAutoStartTest {
     }
 
     @Test void aPendingOpeningSurvivesRestartWithoutSwitchingAccounts() throws Exception {
+        StudioUsageNotice.remember(room.profile);
         String id = startFreshWithoutBudget();
         var profile = room.profile;
         room.close();
@@ -290,6 +367,8 @@ final class StudioAutoStartTest {
         assertTrue(room.advisor.usageLimited());
         assertTrue(room.advisor.profiles().getFirst().usageStoppedAt().isPresent());
         assertEquals(StudioAccounts.usagePauseHint(false), room.message);
+        assertFalse(room.approval.showing());
+        assertFalse(StudioUsageNotice.known(room.profile));
         assertTrue(prompts.isEmpty());
         assertFalse(room.automating());
         room.advisor.resumeAfterUsageCheck(owner);
@@ -336,6 +415,7 @@ final class StudioAutoStartTest {
     }
 
     private void start() throws Exception {
+        StudioUsageNotice.remember(room.profile);
         clickStart();
         assertTrue(room.automating(), () -> room.message);
         assertTrue(received.await(15, TimeUnit.SECONDS), () -> { room.tick(); return room.message; });
@@ -382,6 +462,7 @@ final class StudioAutoStartTest {
         press("research_record");
         assertTrue(authorizationText().contains("累计 0/0"));
         clickStart();
+        assertFalse(StudioUsageNotice.known(room.profile));
         var blocked = settle(Status.BLOCKED);
         assertEquals(0, blocked.used());
         assertTrue(blocked.gaps().stream().anyMatch(gap -> gap.contains("预算")));
@@ -447,6 +528,7 @@ final class StudioAutoStartTest {
         var current = authorizationText();
         assertTrue(current.contains("上轮开题线索（未核实）\n" + summary));
         assertFalse(current.contains("private unfinished work"));
+        StudioUsageNotice.remember(room.profile);
         clickStart();
         assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
         settle(Status.BLOCKED);
@@ -476,6 +558,7 @@ final class StudioAutoStartTest {
         assertFalse(approval.contains(previous));
         assertTrue(approval.contains(current + "\n" + STEER));
         assertTrue(calls.isEmpty());
+        StudioUsageNotice.remember(room.profile);
         clickStart();
         assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
         // The synthetic answer has no independently archived derivative goal.

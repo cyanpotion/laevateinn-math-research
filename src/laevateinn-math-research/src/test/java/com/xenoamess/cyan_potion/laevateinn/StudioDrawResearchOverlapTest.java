@@ -151,9 +151,11 @@ final class StudioDrawResearchOverlapTest {
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);
         click("form_confirm");
+        assertFalse(StudioUsageNotice.known(room.profile));
         assertTrue(room.approval.showing());
         assertTrue(calls.isEmpty());
         click("approval_confirm");
+        assertTrue(StudioUsageNotice.known(room.profile));
         await(() -> calls.size() == 1);
         var waiting = room.drawWait;
         assertNotNull(waiting);
