@@ -1,0 +1,151 @@
+package com.xenoamess.cyan_potion.laevateinn.codex;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class CodexAppServerWorkspaceTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String PAPER = "synthetic-author-only";
+    private static final String PAGE = "https://example.org/reference";
+
+    @Test void identicalSchemasCannotMoveAnIndependentGrantIntoAnAuthorThread(@TempDir Path root) throws Exception {
+        var review = ResearchTools.reviewEvidence(Map.of("article.txt", "anonymous"), () -> true);
+        try (var wire = new SyntheticCodexPipe(); var server = wire.open(root, "")) {
+            server.enableResearchTools(review);
+            assertThrows(IllegalStateException.class, () -> server.startCoordinatorThread("chosen", 0, 0));
+            assertThrows(IndexOutOfBoundsException.class, () -> wire.sent(0));
+        }
+        var author = new ResearchTools(review.definitions(), (_, _) -> PAPER);
+        try (var wire = new SyntheticCodexPipe(); var server = wire.open(root, "")) {
+            server.enableResearchTools(author);
+            server.startCoordinatorThread("chosen", 0, 0);
+            assertThrows(IllegalStateException.class,
+                    () -> server.startCoordinatorTurn("Instructions", "Question", "high", review));
+            assertThrows(IndexOutOfBoundsException.class, () -> wire.sent(1));
+        }
+    }
+
+    /** Only the model and its hosted search are synthetic. The paper files and command are real. */
+    @Test @Timeout(90)
+    @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
+    void oneAuthorCanSearchEditAndRunWhileTheReviewerSeesOnlyItsSnapshot(@TempDir Path root) throws Exception {
+        Path collection = Files.createDirectory(root.resolve("researches"));
+        String id = UUID.randomUUID().toString();
+        var authorPosts = new CopyOnWriteArrayList<JsonNode>();
+        var reviewPosts = new CopyOnWriteArrayList<JsonNode>();
+        try (var paper = PaperWorkspace.author(root, collection, id, "v1", PAPER, "", () -> true, null)) {
+            var grant = paper.authorTools(false);
+            CodexRoundProbeTest.runLocal(root.resolve("author"), true, exchange -> {
+                try (exchange) {
+                    authorPosts.add(JSON.readTree(exchange.getRequestBody()));
+                    int n = authorPosts.size();
+                    String result = switch (n) {
+                        case 1 -> call(n, "read_file", Map.of("path", "request.txt"));
+                        case 2 -> call(n, "write_file", Map.of("path", "sample.txt", "content", "first\n"));
+                        case 3 -> call(n, "apply_patch", Map.of("patch",
+                                "*** Begin Patch\n*** Update File: sample.txt\n@@\n-first\n+" + PAPER + "\n*** End Patch"));
+                        case 4 -> call(n, "run_shell", Map.of("command",
+                                File.separatorChar == '\\' ? "type sample.txt" : "cat sample.txt"));
+                        default -> CodexWebSearchProbeTest.chatResponse("finished", PAGE, null);
+                    };
+                    CodexRoundProbeTest.stream(exchange, result);
+                }
+            }, server -> {
+                server.enableResearchTools(grant);
+                server.startCoordinatorThread("gpt-5.4", 128_000, 0);
+                server.startCoordinatorTurn("Apply the current rules.", "Work locally.", "high", grant);
+                var answer = server.awaitCompletion(Duration.ofSeconds(30), _ -> {});
+                assertEquals("finished", answer.text());
+                assertTrue(answer.searchSources().contains(PAGE));
+            });
+            assertEquals(5, authorPosts.size());
+            checkTools(authorPosts.getFirst(), grant, true);
+            assertTrue(authorPosts.getFirst().at("/input/0/content/0/text").asText().contains("web_search"));
+            assertEquals(PAPER, output(authorPosts.get(1)));
+            assertEquals("saved", output(authorPosts.get(2)));
+            assertEquals("patched", output(authorPosts.get(3)));
+            assertEquals("exit=0\n" + PAPER, output(authorPosts.get(4)).strip());
+            assertEquals(PAPER, Files.readString(root.resolve("research-workspaces/paper-" + id + "/sample.txt")).strip());
+
+            var review = ResearchTools.reviewEvidence(Map.of("article.txt", "anonymous"), () -> true);
+            CodexRoundProbeTest.runLocal(root.resolve("reviewer"), exchange -> {
+                try (exchange) {
+                    reviewPosts.add(JSON.readTree(exchange.getRequestBody()));
+                    CodexRoundProbeTest.stream(exchange, reviewPosts.size() == 1
+                            ? call(1, "read_evidence", Map.of("path", "article.txt"))
+                            : CodexWebSearchProbeTest.chatResponse("reviewed", null, null));
+                }
+            }, server -> {
+                server.enableResearchTools(review);
+                server.startRoundThread("gpt-5.4", "Read only the supplied document.");
+                server.startTurn("Review.", "high");
+                assertEquals("reviewed", server.awaitCompletion(Duration.ofSeconds(30), _ -> {}).text());
+            });
+            assertEquals(2, reviewPosts.size());
+            for (var post : reviewPosts) {
+                checkTools(post, review, false);
+                assertFalse(post.toString().contains(PAPER));
+                assertFalse(post.toString().contains(id));
+                assertFalse(post.toString().contains(PAGE));
+            }
+            assertEquals("anonymous", output(reviewPosts.getLast()));
+        }
+    }
+
+    private static void checkTools(JsonNode request, ResearchTools tools, boolean search) {
+        int namespaces = 0, searches = 0;
+        for (var entry : request.path("tools")) {
+            if ("web_search".equals(entry.path("type").textValue())) {
+                assertTrue(entry.path("external_web_access").booleanValue());
+                searches++;
+            } else if (!"message_user".equals(entry.path("name").textValue())) {
+                assertEquals("research_tools", entry.path("name").textValue());
+                assertEquals(tools.definitions().stream().map(ResearchTools.Definition::name).sorted().toList(),
+                        entry.path("tools").valueStream().map(t -> t.path("name").textValue()).sorted().toList());
+                namespaces++;
+            }
+        }
+        assertEquals(1, namespaces);
+        assertEquals(search ? 1 : 0, searches);
+    }
+
+    private static String output(JsonNode request) {
+        return request.path("input").valueStream().filter(i -> "function_call_output".equals(i.path("type").textValue()))
+                .toList().getLast().path("output").textValue();
+    }
+
+    private static String call(int n, String tool, Map<String, ?> arguments) throws IOException {
+        var added = JSON.createObjectNode().put("type", "function_call").put("namespace", "research_tools")
+                .put("id", "fc_" + n).put("call_id", "call_" + n).put("name", tool)
+                .put("arguments", "").put("status", "in_progress");
+        var done = added.deepCopy().put("arguments", JSON.writeValueAsString(arguments)).put("status", "completed");
+        return """
+                data: {"type":"response.created","response":{"id":"resp_%d","status":"in_progress"}}
+
+                data: {"type":"response.output_item.added","output_index":0,"item":%s}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":%s}
+
+                data: {"type":"response.completed","response":{"id":"resp_%d","status":"completed","output":[]}}
+
+                """.formatted(n, added, done, n);
+    }
+}
