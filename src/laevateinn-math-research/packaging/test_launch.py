@@ -12,6 +12,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -156,30 +157,35 @@ public class TrayProbe {
             try {
                 Path root = Path.of(folder);
                 var source = ImageIO.read(Path.of("resources/www/icon/laevateinn.png").toFile());
-                while (!Files.exists(root.resolve("quit"))) Thread.sleep(100);
-                EventQueue.invokeAndWait(() -> {
-                    for (var icon : SystemTray.getSystemTray().getTrayIcons()) {
-                        for (var listener : icon.getMouseListeners()) {
-                            if (listener instanceof TrayPopup popup) {
-                                var size = SystemTray.getSystemTray().getTrayIconSize();
-                                int w = size.width, h = size.height;
-                                var expected = source.getScaledInstance(w, h, java.awt.Image.SCALE_AREA_AVERAGING);
-                                if (!java.util.Arrays.equals(pixels(expected, w, h), pixels(icon.getImage(), w, h)))
-                                    throw new AssertionError("Tray image differs from the window icon");
-                                System.out.println("Verified hairpin tray " + w + "x" + h);
-                                var button = popup.item(1);
-                                if (!"保存并退出".equals(button.getText()) && !"Save and Exit".equals(button.getText()))
-                                    throw new AssertionError("Unexpected tray action");
-                                button.doClick();
-                                System.out.println("Pressed Save and Exit");
-                                return;
-                            }
-                        }
-                    }
-                    throw new AssertionError("Missing game tray menu");
-                });
+                for (String action : new String[]{"open", "quit"}) {
+                    while (!Files.exists(root.resolve(action))) Thread.sleep(100);
+                    EventQueue.invokeAndWait(() -> select(source, action.equals("open")));
+                }
             } catch (Exception e) { throw new AssertionError(e); }
         });
+    }
+
+    private static void select(BufferedImage source, boolean open) {
+        for (var icon : SystemTray.getSystemTray().getTrayIcons()) {
+            for (var listener : icon.getMouseListeners()) {
+                if (listener instanceof TrayPopup popup) {
+                    var size = SystemTray.getSystemTray().getTrayIconSize();
+                    int w = size.width, h = size.height;
+                    var expected = source.getScaledInstance(w, h, java.awt.Image.SCALE_AREA_AVERAGING);
+                    if (!java.util.Arrays.equals(pixels(expected, w, h), pixels(icon.getImage(), w, h)))
+                        throw new AssertionError("Tray image differs from the window icon");
+                    System.out.println("Verified hairpin tray " + w + "x" + h);
+                    var button = popup.item(open ? 0 : 1);
+                    String label = open ? "Open Research Room" : "Save and Exit";
+                    if (!(open ? "打开研究室" : "保存并退出").equals(button.getText()) && !label.equals(button.getText()))
+                        throw new AssertionError("Unexpected tray action");
+                    button.doClick();
+                    System.out.println("Pressed " + label);
+                    return;
+                }
+            }
+        }
+        throw new AssertionError("Missing game tray menu");
     }
 }
 """
@@ -343,6 +349,15 @@ class TraySmokeTest(unittest.TestCase):
         studio = self.profile / "studio"
         studio.mkdir(parents=True)
         (studio / "room.txt").write_text("触碰=关\n动态光照=关\n按时问候=关\n安静时段=关\n音乐音量=0\n静音=开\n", "utf-8")
+        # The interactive startup checks the Lean catalog. Reserve a loopback port without
+        # listening so the check fails locally even on machines with a working system proxy.
+        offline = self.enterContext(socket.socket())
+        offline.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        offline.bind(("127.0.0.1", 0))
+        network = self.profile / "network"
+        network.mkdir()
+        route = f"v1\t{uuid.uuid4()}\t127.0.0.1:{offline.getsockname()[1]}".encode("ascii")
+        (network / "proxy.tsv").write_bytes(route + b"\t" + hashlib.sha256(route).hexdigest().encode("ascii") + b"\n")
         self.desktop = PrivateDesktop(self, self.root, self.folder)
 
     @staticmethod
@@ -385,11 +400,36 @@ class TraySmokeTest(unittest.TestCase):
         self.assertEqual(room, self.room)
         print(f"GLFW pid={room[1]} hwnd={room[0]} visible={shown} minimized={minimized}", flush=True)
 
-    def reopen(self, tag):
-        self.exited(self.desktop.launch(tag))
+    def reopen(self, *tags):
+        # Launch both contenders before waiting. A later request may arrive after the
+        # window is already visible, so wait for the owner to consume that signal too.
+        launchers = [self.desktop.launch(tag) for tag in tags]
+        for launcher in launchers:
+            self.exited(launcher)
         self.expect_room(True, False)
+        self.wait_until(lambda: not list(self.profile.glob(".desktop-*.wake")), "last wake signal consumed")
         self.assertEqual(self.desktop.system.WaitForSingleObject(self.primary, 0), 258)  # WAIT_TIMEOUT
-        self.assertFalse(list(self.profile.glob(".desktop-*.wake")))
+        self.assertEqual(self.desktop.windows("GLFW30"), [self.room])
+
+    def open_and_exit_from_tray(self, tag):
+        self.desktop.post(self.room, 0x10)
+        self.expect_room(False, False)
+        (self.root / "open").touch()
+        self.expect_room(True, False)
+        self.desktop.post(self.room, 0x10)
+        self.expect_room(False, False)
+        (self.root / "quit").touch()
+        self.exited(self.primary)
+        log = (self.root / f"{tag}.log").read_bytes()
+        self.assertEqual(log.count(b"Pressed Open Research Room"), 1)
+        self.assertEqual(log.count(b"Pressed Save and Exit"), 1)
+        self.assertIn(b"Verified hairpin tray ", log)
+        print(next(line.decode("ascii") for line in log.splitlines() if line.startswith(b"Verified hairpin tray ")))
+        self.assertFalse(self.desktop.windows("GLFW30"))
+        self.assertFalse(self.desktop.windows("SunAwtTrayIcon"))
+        self.wait_until(lambda: not self.desktop.active(), "all game and launcher processes to exit")
+        (self.root / "open").unlink()
+        (self.root / "quit").unlink()
 
     def test_default_launch_reopens_then_tray_exits(self):
         java = Path(os.environ["JAVA_HOME"]) / "bin"
@@ -403,10 +443,12 @@ class TraySmokeTest(unittest.TestCase):
         ]:
             subprocess.run([java / (name + ".exe"), *args], cwd=self.root, check=True, timeout=45,
                            creationflags=subprocess.CREATE_NO_WINDOW)
-        self.primary = self.desktop.launch("first", f"-javaagent:{self.root}/probe.jar={self.root}")
+        probe = f"-javaagent:{self.root}/probe.jar={self.root}"
+        self.primary = self.desktop.launch("first", probe)
         self.room, = self.wait_until(lambda: self.desktop.windows("GLFW30"), "room window")
         self.expect_room(True, False)
-        self.assertEqual(len(list(self.profile.glob(".desktop-*.lock"))), 1)
+        lock, = self.profile.glob(".desktop-*.lock")
+        self.reopen("already-visible")
         self.desktop.post(self.room, 0x112, 0xF020)  # WM_SYSCOMMAND / SC_MINIMIZE
         self.expect_room(True, True)
         self.assertFalse(self.desktop.windows("SunAwtTrayIcon"))
@@ -414,18 +456,14 @@ class TraySmokeTest(unittest.TestCase):
         self.desktop.post(self.room, 0x10)  # WM_CLOSE
         self.expect_room(False, False)
         self.assertEqual([pid for _, pid in self.desktop.windows("SunAwtTrayIcon")], [self.room[1]])
-        self.reopen("after-close")
-        self.desktop.post(self.room, 0x10)
-        self.expect_room(False, False)
-        (self.root / "quit").touch()
-        self.exited(self.primary)
-        log = (self.root / "first.log").read_bytes()
-        self.assertIn(b"Pressed Save and Exit", log)
-        self.assertIn(b"Verified hairpin tray ", log)
-        print(next(line.decode("ascii") for line in log.splitlines() if line.startswith(b"Verified hairpin tray ")))
-        self.assertFalse(self.desktop.windows("GLFW30"))
-        self.assertFalse(self.desktop.windows("SunAwtTrayIcon"))
-        self.wait_until(lambda: not self.desktop.active(), "all game and launcher processes to exit")
+        self.reopen("after-close", "after-close-again")
+        self.open_and_exit_from_tray("first")
+
+        self.primary = self.desktop.launch("second", probe)
+        self.room, = self.wait_until(lambda: self.desktop.windows("GLFW30"), "restarted interactive room")
+        self.expect_room(True, False)
+        self.assertEqual(list(self.profile.glob(".desktop-*.lock")), [lock])
+        self.open_and_exit_from_tray("second")
 
         # Restart the released launcher on the same profile. Disabling AWT leaves GLFW and the engine running.
         # This part checks fallback and recovery only. Its launcher is stopped by the test job's cleanup.
