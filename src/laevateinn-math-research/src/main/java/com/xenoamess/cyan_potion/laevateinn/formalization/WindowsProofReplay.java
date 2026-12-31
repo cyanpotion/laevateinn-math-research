@@ -47,6 +47,15 @@ final class WindowsProofReplay {
             this.observations = List.copyOf(observations);
         }
 
+        // A successful trial already measured both versions. Leave the continuation intact
+        // until the previous proof has been checked, in case a full replay is required.
+        synchronized LocalProofVerifier.Versions versions(Path root, Path installation, NativeToolEvidence current,
+                                                         Formalization.Inputs inputs) throws IOException {
+            require(replay != null && paper.equals(root.toRealPath()) && tools.equals(current)
+                    && replay.installation.equals(installation) && digest.equals(inputs.solutionSha256()), INVALID);
+            return LocalProofVerifier.versions(observations.get(0), observations.get(1), inputs.toolchain());
+        }
+
         private synchronized void resume(WindowsProofReplay target, Path root, NativeToolEvidence current,
                                          List<Invocation> plan, List<Observation> completed) throws IOException {
             var started = replay;
@@ -60,6 +69,12 @@ final class WindowsProofReplay {
             target.journal.addAll(started.journal);
             completed.addAll(observations);
         }
+    }
+
+    static LocalProofVerifier.Versions versions(Path installation, String lock) throws IOException, InterruptedException {
+        var probe = new WindowsProofReplay(installation, new ArrayList<>());
+        var plan = NativeLeanCommands.isolatedStart();
+        return LocalProofVerifier.versions(probe.observe(plan.get(0)), probe.observe(plan.get(1)), lock);
     }
 
     static AutomaticLeanTrial.Prepared begin(Path paper, String lock, String solution)

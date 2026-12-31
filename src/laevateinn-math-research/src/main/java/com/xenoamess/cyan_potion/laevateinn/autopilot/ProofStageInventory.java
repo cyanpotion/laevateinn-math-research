@@ -59,7 +59,11 @@ final class ProofStageInventory {
     }
 
     static String key(Context c) {
-        return hash((c.id() + "\n" + c.revision()).getBytes(UTF_8));
+        return key(c.id(), c.revision());
+    }
+
+    static String key(String id, String revision) {
+        return hash((id + "\n" + revision).getBytes(UTF_8));
     }
 
     static Formalization.Inventory read(Context c, ClaimDesk.Review review, String session, boolean register)
@@ -71,29 +75,43 @@ final class ProofStageInventory {
         var headers = LocalProofVerifier.challengeHeaders(bytes);
         var claimsByTarget = new HashMap<String, Formalization.Claim>();
         var ids = new HashSet<String>();
-        var rows = new ArrayList<KnowledgeIndex.Claim>();
         for (var row : review.rows()) {
             String head = headers.get(row.target());
             if (head == null || !ids.add(row.id()) || claimsByTarget.containsKey(row.target())
                     || row.statement().isBlank() || row.evidence().isBlank() || row.premises().isBlank())
                 throw new IOException();
             claimsByTarget.put(row.target(), new Formalization.Claim(row.id(), row.target(), head, true));
-            var premises = premises(row.premises());
-            // Preserve only manuscript coordinates, never a private path typed in the proof-location field.
-            rows.add(new KnowledgeIndex.Claim(row.id(), row.target(), "", row.statement(), premises,
-                    KnowledgeIndex.Status.UNCHECKED, "", List.of(), row.lines().stream().map(n -> "L" + n).toList(),
-                    new KnowledgeIndex.Evidence("lean/Challenge.lean",
-                            ClaimDesk.automatic(review) ? "本版声明由模型提交" : "本版声明人工核对", review.challengeSha256()), List.of()));
         }
         if (headers.isEmpty() || headers.size() != claimsByTarget.size()) throw new IOException();
         // Keep the player's order in the register. The native audit must follow the declarations
         // in Challenge and Solution, including when the player reorganizes the same approved rows.
         var claims = headers.keySet().stream().map(claimsByTarget::get).toList();
         String source = hash(store.readVersion(c.id(), c.edition()).getBytes(UTF_8));
-        var manifest = new KnowledgeIndex.Manuscript(c.id(), c.edition(), source, rows);
+        var manifest = manifest(c.id(), c.edition(), source, review);
         String registration = registration(c, manifest, review, register);
         return new Formalization.Inventory(c.revision(), session, registration, Map.of("main.tex", source),
                 true, List.of(), claims);
+    }
+
+    private static KnowledgeIndex.Manuscript manifest(String id, int edition, String source, ClaimDesk.Review review) {
+        var rows = new ArrayList<KnowledgeIndex.Claim>();
+        for (var row : review.rows()) {
+            // Preserve only manuscript coordinates, never a private path typed in the proof-location field.
+            rows.add(new KnowledgeIndex.Claim(row.id(), row.target(), "", row.statement(), premises(row.premises()),
+                    KnowledgeIndex.Status.UNCHECKED, "", List.of(), row.lines().stream().map(n -> "L" + n).toList(),
+                    new KnowledgeIndex.Evidence("lean/Challenge.lean",
+                            ClaimDesk.automatic(review) ? "本版声明由模型提交" : "本版声明人工核对", review.challengeSha256()), List.of()));
+        }
+        return new KnowledgeIndex.Manuscript(id, edition, source, rows);
+    }
+
+    // The review digest omits dependency edges. Reconstruct the entire generated register,
+    // including every pin and use site, before comparing it with a frozen inventory.
+    static boolean generated(String id, int edition, String source, ClaimDesk.Review review,
+                             Formalization.Inventory inventory) throws IOException {
+        return inventory.manuscriptSha256().equals(Map.of("main.tex", source))
+                && inventory.claimsSha256().equals(hash(JSON.writeValueAsBytes(
+                        link(manifest(id, edition, source, review), review))));
     }
 
     // Build pins before resolving references. Players can list a corollary before its lemma.

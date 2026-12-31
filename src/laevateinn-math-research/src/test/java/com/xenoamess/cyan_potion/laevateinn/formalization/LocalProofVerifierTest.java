@@ -87,6 +87,76 @@ class LocalProofVerifierTest {
         return java.util.Objects.requireNonNull(OUTPUTS.get(String.join(" ", command)));
     }
 
+    private LocalProofVerifier.Outcome original() throws Exception {
+        var original = LocalProofVerifier.verify(root, inventory, (args, _) -> ok(answer(args)));
+        assertTrue(original.result().passed(), original.result()::report);
+        for (byte[] record : List.of(original.inventoryBytes(), original.replayBytes())) {
+            Files.write(Files.createDirectories(root.resolve("research/proofs"))
+                    .resolve(sha256(record) + ".json"), record);
+        }
+        return original;
+    }
+
+    private Inventory revised() throws IOException {
+        var source = put("manuscript/main.tex", "A revised title\nEvery natural number equals itself.");
+        var registration = put("research/claims.json", """
+                {"claims":[{"id":"V2C1","target":"Result.self"}]}
+                """);
+        var old = inventory.claims().getFirst();
+        return new Inventory("edition-2", "second-session", registration, Map.of("main.tex", source), true, List.of(),
+                List.of(new Claim("V2C1", old.target(), old.statementSha256(), true)));
+    }
+
+    @Test void newReceiptLinksTheOriginalAndOnlyRunsVersionProbes() throws Exception {
+        var first = original();
+        var second = revised();
+        var calls = new ArrayList<String>();
+        var result = ProofReuse.check(null, root, second, null, first.inventoryBytes(), first.replayBytes(),
+                (args, _) -> {
+                    calls.add(String.join(" ", args));
+                    return ok(answer(args));
+                }).orElseThrow();
+        assertEquals(List.of("lean --version", "lake --version"), calls);
+        assertTrue(result.result().reused());
+        assertTrue(result.result().summary().contains("沿用"));
+        assertEquals(java.util.Set.of("V2C1"), result.result().both());
+        assertTrue(result.result().receipts().stream().allMatch(receipt -> second.session().equals(receipt.source())
+                && second.revision().equals(receipt.revision())));
+        var execution = JSON.readTree(ProofExecution.evidence(result.inventoryBytes(), result.replayBytes()));
+        assertEquals(sha256(first.replayBytes()), execution.path("reusedFrom").textValue());
+        assertEquals(JSON.readTree(first.replayBytes()).at("/runs/0/output"), execution.at("/runs/0/output"));
+
+        var tampered = JSON.readTree(result.replayBytes());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) tampered.at("/runs/0")).put("isolated", false);
+        assertFalse(Formalization.verify(root, second.revision(), second.session(), result.inventoryBytes(),
+                JSON.writeValueAsBytes(tampered)).passed());
+        Files.delete(root.resolve("research/proofs/" + sha256(first.inventoryBytes()) + ".json"));
+        assertFalse(Formalization.verify(root, second.revision(), second.session(), result.inventoryBytes(),
+                result.replayBytes()).passed());
+    }
+
+    @Test void changedVersionManifestConfigOrSolutionNeverBorrowsAnOldRun() throws Exception {
+        var first = original();
+        var second = revised();
+        assertTrue(ProofReuse.check(null, root, second, null, first.inventoryBytes(), first.replayBytes(),
+                (args, _) -> ok(answer(args).replace("5.0.0-src+abc", "5.0.0-src+def"))).isEmpty());
+        assertTrue(ProofReuse.check(null, root, second, null, first.inventoryBytes(), first.replayBytes(),
+                (args, _) -> ok(answer(args).replace("Release", "Other build"))).isEmpty());
+        for (String name : List.of("Solution.lean", "Challenge.lean", "lake-manifest.json", "comparator.json")) {
+            String path = "lean/" + name;
+            String source = Files.readString(root.resolve(path));
+            put(path, source + "\n");
+            assertTrue(ProofReuse.check(null, root, second, null, first.inventoryBytes(), first.replayBytes(),
+                    (_, _) -> fail("changed file must invalidate reuse before version probes")).isEmpty(), name);
+            put(path, source);
+        }
+        assertTrue(ProofReuse.check(null, root, second, null, first.inventoryBytes(), first.replayBytes(),
+                (args, _) -> {
+                    if (args.getFirst().equals("lake")) put("lean/Solution.lean", HEADER + " := by sorry");
+                    return ok(answer(args));
+                }).isEmpty());
+    }
+
     @Test void fullInventoryCanFreezeAndReadBothSyntheticReportsBeyondTwentyThousandClaims() throws Exception {
         var rows = JSON.createObjectNode();
         var registered = rows.putArray("claims");

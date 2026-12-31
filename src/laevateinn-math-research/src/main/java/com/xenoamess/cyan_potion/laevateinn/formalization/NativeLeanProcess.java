@@ -221,6 +221,24 @@ final class NativeLeanProcess {
         }
     }
 
+    static LocalProofVerifier.Versions versions(Path tools, NativeProofInputs inputs, String lock)
+            throws IOException, InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+        var plan = NativeLeanCommands.plan(tools, inputs.targets(), inputs.axioms());
+        Path temp = Path.of(System.getProperty("java.io.tmpdir"));
+        if (temp.toString().indexOf(File.pathSeparatorChar) >= 0 || !RecoveryFiles.attributes(temp).isDirectory())
+            throw new IOException();
+        Path work = Files.createTempDirectory(temp, "laevateinn-versions-");
+        try {
+            var env = environment(tools, work);
+            var probes = new ArrayList<Step>();
+            return LocalProofVerifier.versions(runStep(plan.get(0), work, env, NO_DEADLINE, probes),
+                    runStep(plan.get(1), work, env, NO_DEADLINE, probes), lock);
+        } finally {
+            clean(work);
+        }
+    }
+
     /** Run only the fixed version probes and Lean's type checker, never a paper project or a build script. */
     static Observation trial(Path tools, ProofDraft draft, String lock) throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();

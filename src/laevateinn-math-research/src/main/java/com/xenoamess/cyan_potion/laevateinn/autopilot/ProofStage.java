@@ -569,7 +569,7 @@ public final class ProofStage implements Stage {
                 return new Evidence(c.revision(), prior.get().receipts(), List.of());
             }
         }
-        return replay(c, prepared);
+        return replay(c, prepared, true);
     }
 
     private Evidence apply(Context c, Answer coordinator, Answer independent,
@@ -908,7 +908,7 @@ public final class ProofStage implements Stage {
 
     /** Later authorized stages can request a fresh check without seeking a model decision. */
     public static Evidence recheck(Context c) throws IOException, InterruptedException {
-        return new ProofStage().replay(c, null);
+        return new ProofStage().replay(c, null, false);
     }
 
     private static Optional<ClaimDesk.Review> manual(Context c) throws IOException {
@@ -930,7 +930,8 @@ public final class ProofStage implements Stage {
         return RuleLoader.selected(c.home(), c.profile()).snapshot(4, RuleLoader.Role.COORDINATOR).digest();
     }
 
-    private Evidence replay(Context c, AutomaticLeanTrial.Prepared prepared) throws IOException, InterruptedException {
+    private Evidence replay(Context c, AutomaticLeanTrial.Prepared prepared, boolean submission)
+            throws IOException, InterruptedException {
         guard(c);
         if (c.edition() < 1) return Evidence.awaiting(c, "请先保存一版可核验的英文稿。");
         if (!c.run().pending().revision().equals(c.revision()))
@@ -963,7 +964,10 @@ public final class ProofStage implements Stage {
         }
         guard(c);
         if (!policy.equals(rules(c))) return Evidence.awaiting(c, RULES_CHANGED);
-        var outcome = verifier.verify(c.profile(), root, inventory, prepared);
+        var previous = submission ? ProofRevision.reuse(c, root, policy, approved.get(), inventory, prepared)
+                : Optional.<LocalProofVerifier.Outcome>empty();
+        guard(c);
+        var outcome = previous.isPresent() ? previous.get() : verifier.verify(c.profile(), root, inventory, prepared);
         guard(c);
         if (!approved.equals(review(c)) || !policy.equals(rules(c))
                 || !inventory.equals(JSON.readValue(outcome.inventoryBytes(), Formalization.Inventory.class)))
@@ -1082,7 +1086,7 @@ public final class ProofStage implements Stage {
         }
     }
 
-    private record Pin(String session, String policy, String review, String inventory, String replay) {}
+    record Pin(String session, String policy, String review, String inventory, String replay) {}
 
 
     private static String path(String digest) throws IOException {
@@ -1106,7 +1110,7 @@ public final class ProofStage implements Stage {
         return load(c, digest, false);
     }
 
-    private static byte[] load(Context c, String digest, boolean committed) throws IOException {
+    static byte[] load(Context c, String digest, boolean committed) throws IOException {
         var store = c.notebook().store();
         var file = (committed ? store.readCommittedEvidence(c.id(), path(digest))
                 : store.readEvidence(c.id(), path(digest))).orElseThrow(IOException::new);
@@ -1139,6 +1143,7 @@ public final class ProofStage implements Stage {
                     遇 [next offset=N] 用 N 接着读。claims.json 是目标与正文行、论证起点的映射。
                     Challenge.lean 为独立题面，Solution.lean 为解答。execution.json 包含逐项依据、
                     工具链和输入摘要、Lean 及 Comparator 的运行结果和公理核对记录。
+                    如有 reusedFrom，日志来自所指摘要的原始本机执行。本版已逐项核对映射，仍须独立复核全文。
                     mode=native 时，runs[1] 的 outputRef 和 targetsRef 指向同一文件中 runs[0] 的完整日志和
                     逐项目标数组。按命令和文件名区分题面占位警告与解答错误，分别核对两个工具的结果。
                     评审形式化质量时核对实际材料，区分本机验证与官方核验。仅依据已查阅的内容报告核对范围。

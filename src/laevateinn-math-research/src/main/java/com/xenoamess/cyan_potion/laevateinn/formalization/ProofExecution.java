@@ -78,6 +78,11 @@ public final class ProofExecution {
             var result = JSON.createObjectNode();
             boolean nativeRun = document.has("nativeAudit");
             result.put("mode", nativeRun ? "native" : "sandbox");
+            if (document.has("reusedFrom")) {
+                String original = document.path("reusedFrom").textValue();
+                require(digest(original));
+                result.put("reusedFrom", original);
+            }
             result.set("claims", JSON.valueToTree(inv.claims()));
             result.set("runs", JSON.valueToTree(receipt.runs()));
             if (nativeRun) {

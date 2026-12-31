@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.formalization;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
@@ -83,7 +84,9 @@ public final class Formalization {
     /** Runs are bound to the exact independent inventory bytes. Multiple distinct shards are allowed. */
     // The optional native command journal is diagnostic evidence only. It never supplies a proof
     // or replaces the checked per-target runs. Historical replays do not have this field.
-    @JsonIgnoreProperties("nativeAudit")
+    // A reused receipt retains the original process observations. Only the local edition IDs
+    // change. The reference is validated against the archived bytes before accepting any run.
+    @JsonIgnoreProperties({"nativeAudit", "reusedFrom"})
     public record Replay(String revision, String session, String inventorySha256, List<Run> runs) {}
 
     /** Execution provenance is retained independently of either mathematical check. */
@@ -102,7 +105,13 @@ public final class Formalization {
 
     /** Known IDs and valid results for this revision. An unknown denominator never earns a full receipt. */
     public record Result(boolean inventoryVerified, Set<String> known, Set<String> lean, Set<String> comparator,
-                         Set<String> both, List<String> gaps, List<StepReport.Receipt> receipts, Isolation isolation) {
+                         Set<String> both, List<String> gaps, List<StepReport.Receipt> receipts, Isolation isolation,
+                         boolean reused) {
+        public Result(boolean inventoryVerified, Set<String> known, Set<String> lean, Set<String> comparator,
+                      Set<String> both, List<String> gaps, List<StepReport.Receipt> receipts, Isolation isolation) {
+            this(inventoryVerified, known, lean, comparator, both, gaps, receipts, isolation, false);
+        }
+
         public Result(boolean inventoryVerified, Set<String> known, Set<String> lean, Set<String> comparator,
                       Set<String> both, List<String> gaps, List<StepReport.Receipt> receipts) {
             this(inventoryVerified, known, lean, comparator, both, gaps, receipts, Isolation.UNKNOWN);
@@ -128,6 +137,7 @@ public final class Formalization {
             return (inventoryVerified ? "全部 " + total + " 项" : "全文清单未核定，已知 " + known.size() + " 项")
                     + "，Lean " + lean.size() + "/" + total + "，本机 Comparator " + comparator.size() + "/" + total
                     + "，两项同时通过 " + both.size() + "/" + total
+                    + (reused ? "，已核对并沿用原版的本机执行记录" : "")
                     + (gaps.isEmpty() ? "" : "，待核事项 " + gaps.size() + " 项") + isolation.label + "，官方核验未执行";
         }
 
@@ -153,6 +163,7 @@ public final class Formalization {
         var lean = new Column();
         var comparator = new Column();
         var isolation = Isolation.UNKNOWN;
+        boolean reused = false;
         var files = new ProofInputs(paperRoot);
         try {
             require(paperRoot != null && revision != null && !revision.isBlank()
@@ -186,7 +197,9 @@ public final class Formalization {
             if (gaps.isEmpty()) {
                 receipts.add(receipt(StepReport.Check.INVENTORY, revision, verifierSession, trustedInventory));
             }
-            var replay = read(trustedReplay, Replay.class, "本机重放");
+            var document = read(trustedReplay, JsonNode.class, "本机重放");
+            var replay = readReplay(files, inventory, document);
+            reused = document.has("reusedFrom");
             require(revision.equals(replay.revision) && verifierSession.equals(replay.session)
                     && sha256(trustedInventory).equals(replay.inventorySha256), "重放版本、核验会话或清单摘要不符。请用本次会话的清单重新运行两项本机检查。");
             String lock = files.toolchainLock();
@@ -227,11 +240,12 @@ public final class Formalization {
                 }
             }
         }
-        if (verified && gaps.isEmpty() && both.equals(claims.keySet())) {
+        boolean passed = verified && gaps.isEmpty() && both.equals(claims.keySet());
+        if (passed) {
             receipts.add(receipt(StepReport.Check.LOCAL_PROOFS, revision, verifierSession, trustedReplay));
         }
         return new Result(verified, claims.keySet(), lean.valid.keySet(), comparator.valid.keySet(),
-                both, List.copyOf(gaps), receipts, isolation);
+                both, List.copyOf(gaps), receipts, isolation, reused && passed);
     }
 
     private static String label(Tool tool) {
@@ -240,6 +254,17 @@ public final class Formalization {
 
     private static StepReport.Receipt receipt(StepReport.Check check, String revision, String session, byte[] bytes) {
         return new StepReport.Receipt(check, revision, session, "sha256:" + sha256(bytes));
+    }
+
+    private static Replay readReplay(ProofInputs files, Inventory inventory, JsonNode document) throws IOException {
+        try {
+            if (document.has("reusedFrom")) ProofReuse.checkOrigin(files, inventory, document);
+            var replay = JSON.treeToValue(document, Replay.class);
+            require(replay != null, "空回执");
+            return replay;
+        } catch (IOException | IllegalArgumentException invalid) {
+            throw new IOException("本机重放回执格式不符。请按本版独立清单重跑 Lean 与本机 Comparator，保存命令、版本、输出和逐项结果。", invalid);
+        }
     }
 
     private static <T> T read(byte[] bytes, Class<T> type, String name) throws IOException {
