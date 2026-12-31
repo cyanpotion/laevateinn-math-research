@@ -12,7 +12,9 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.StageReply.Invalid;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 
 import java.io.IOException;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -35,6 +37,10 @@ final class ProofVerdict {
     static final String FAILED = "模型复核未通过。";
     static final String UNCERTAIN = "模型复核依据不足。";
 
+    // A label followed by an escaped quote or newline looks like a drive path in JSON.
+    // Include the colon forms that become ASCII under the outbound check's NFKC normalization.
+    private static final Pattern LABEL_ESCAPE = Pattern.compile("[:\uFE13\uFE55\uFF1A](?=\\\\[\"bfnrt])");
+
     private ProofVerdict() {}
 
     record Verdict(boolean passed, String summary) {
@@ -44,6 +50,7 @@ final class ProofVerdict {
     /** Attach only the live workspace's explicit experiments. Never accept a model-provided log as a host run. */
     static String withExperiments(String execution, List<ProofExperiment> runs) throws IOException {
         if (runs.isEmpty()) return execution;
+        checkMaterial(execution);
         if (!(JSON.readTree(execution) instanceof ObjectNode record) || record.has("experiments"))
             throw new IOException("本轮核验材料格式有误。");
         var experiments = record.putArray("experiments");
@@ -55,7 +62,9 @@ final class ProofVerdict {
             experiments.addObject().put("command", run.command()).put("sourcePath", run.sourcePath())
                     .put("source", run.source()).put("result", run.result());
         }
-        return JSON.writeValueAsString(record);
+        // Keep decoded fields byte-for-byte intact. The verdict binds the transmitted JSON.
+        return LABEL_ESCAPE.matcher(JSON.writeValueAsString(record)).replaceAll(match ->
+                Matcher.quoteReplacement("\\u" + HexFormat.of().toHexDigits(match.group().charAt(0))));
     }
 
     static String prompt(String context, String originalReply, String execution) throws IOException {
