@@ -59,7 +59,8 @@ final class StudioChatAttachments {
     private boolean panel, shelf, busy;
     private String notice = "";
     private Reading reading;
-    private int page, request;
+    private int page;
+    private volatile int request;
     private Notebook library;
     Consumer<ChatFilePicker.Reply> chooser = ChatFilePicker::choose;
 
@@ -133,6 +134,11 @@ final class StudioChatAttachments {
                 .map(book -> prefix(catalog, book) + title(book, book.versions().size())).toList();
         return labels(page * ROWS, ROWS);
     }
+    ChatDocument documentAt(int row) {
+        if (shelf || row < 0 || row >= ROWS) return null;
+        return selected.values().stream().skip((long) page * ROWS + row)
+                .map(Selection::document).findFirst().orElse(null);
+    }
     boolean checked(int row) {
         if (!shelf) return true;
         Paper book = choices.get(page * ROWS + row);
@@ -143,6 +149,17 @@ final class StudioChatAttachments {
         page = 0;
         catalog = choices = List.of();
     }
+
+    void clear() {
+        request++;
+        selected.clear();
+        reading = null;
+        busy = false;
+        notice = "";
+        page = 0;
+    }
+
+    void show() { panel = true; }
 
     void add(ChatDocument document) {
         if (selected.values().stream().anyMatch(other -> other.document().digest().equals(document.digest()))) return;
@@ -164,8 +181,8 @@ final class StudioChatAttachments {
     }
 
     private void finish(ResearchSession s, int serial, Notebook notebook, Runnable apply) {
-        s.postChatUpdate(() -> {
-            if (request != serial) return;
+        s.accountUpdate(() -> {
+            if (request != serial || !busy) return;
             busy = false;
             notice = "";
             if (s.notebook == notebook) apply.run();
@@ -300,22 +317,24 @@ final class StudioChatAttachments {
         };
     }
 
-    private void files(ResearchSession s) {
+    void files(ResearchSession s, Consumer<ChatFilePicker.Reply> picker) {
         var previous = notice;
         int job = start("正在选择文件…");
         var notebook = s.notebook;
         ChatFilePicker.Reply reply = (paths, warning) -> Thread.startVirtualThread(() -> {
+            if (request != job) return;
             if (paths.isEmpty()) {
                 String message = "".equals(warning) ? previous : pickerNotice(warning);
                 finish(s, job, notebook, () -> notice = message);
                 return;
             }
-            s.postChatUpdate(() -> {
+            s.accountUpdate(() -> {
                 if (request == job && busy) notice = "正在读取所选文件…";
             });
             var result = new ArrayList<ChatDocument>();
             var failures = new EnumMap<Failure, Integer>(Failure.class);
             for (var path : paths) {
+                if (request != job) return;
                 try {
                     result.add(ChatDocument.file(path));
                 } catch (IOException | RuntimeException badFile) {
@@ -332,38 +351,57 @@ final class StudioChatAttachments {
             });
         });
         try {
-            chooser.accept(reply);
+            picker.accept(reply);
         } catch (RuntimeException unavailable) {
             finish(s, job, notebook, () -> notice = "文件选择失败，请重试。");
         }
     }
 
+    void screenshot(ResearchSession s, java.awt.Image image) {
+        var notebook = s.notebook;
+        int job = start("正在读取截图…");
+        Thread.startVirtualThread(() -> {
+            try {
+                var snapshot = ChatDocument.screenshot(image);
+                finish(s, job, notebook, () -> {
+                    add(snapshot);
+                    page = pages() - 1;
+                });
+            } catch (IOException unavailable) {
+                finish(s, job, notebook, () -> notice = "无法读取截图，请重新复制。");
+            }
+        });
+    }
+
+    void toggle(ResearchSession s, int row) {
+        if (busy || row < 0 || row >= rows().size()) return;
+        int index = page * ROWS + row;
+        Key key;
+        if (shelf) {
+            if (library != s.notebook) { pickShelf(s); return; }
+            Paper book = choices.get(index);
+            int version = book.versions().size();
+            if (!checked(row)) { load(s, book, version, 1, false); return; }
+            key = key(book, version);
+        } else key = List.copyOf(selected.keySet()).get(index);
+        if (reading != null && key.equals(reading.key())) reading = null;
+        selected.remove(key);
+        page = Math.min(page, pages() - 1);
+    }
+
     void press(ResearchSession s, String id) {
         if (id.equals("chat_attach_done")) { close(); return; }
-        if (id.equals("chat_attachments")) { panel = true; return; }
+        if (id.equals("chat_attachments")) { show(); return; }
         if (!panel || busy) return;
         switch (id) {
-            case "chat_files" -> files(s);
+            case "chat_files" -> files(s, chooser);
             case "chat_shelf" -> pickShelf(s);
             case "chat_selected" -> { shelf = false; page = 0; }
             case "chat_attach_next" -> scroll(-1);
             case "chat_attach_prev" -> scroll(1);
             default -> {
                 if (!id.matches("chat_attach_[0-5]")) return;
-                int row = id.charAt(id.length() - 1) - '0';
-                if (row >= rows().size()) return;
-                int index = page * ROWS + row;
-                Key key;
-                if (shelf) {
-                    if (library != s.notebook) { pickShelf(s); return; }
-                    Paper book = choices.get(index);
-                    int version = book.versions().size();
-                    if (!checked(row)) { load(s, book, version, 1, false); return; }
-                    key = key(book, version);
-                } else key = List.copyOf(selected.keySet()).get(index);
-                if (reading != null && key.equals(reading.key())) reading = null;
-                selected.remove(key);
-                page = Math.min(page, pages() - 1);
+                toggle(s, id.charAt(id.length() - 1) - '0');
             }
         }
     }
