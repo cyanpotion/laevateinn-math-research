@@ -69,15 +69,15 @@ final class StudioChatTranscriptTest {
         // Reproduce the three-digit page number's line break even with a different CJK font.
         int width = (int) Math.ceil(measure.nextLayout(Float.MAX_VALUE, question.indexOf("机。"), false).getAdvance());
         measure.setPosition(0);
-        var first = StudioChatTranscript.questionLine(question, measure, width);
+        var first = StudioMessageView.questionLine(question, measure, width);
         assertEquals(head.length(), first.getCharacterCount());
         assertEquals(head.length(), measure.getPosition());
-        var second = StudioChatTranscript.questionLine(question, measure, width);
+        var second = StudioMessageView.questionLine(question, measure, width);
         assertEquals(question.length() - head.length(), second.getCharacterCount());
         assertEquals(question.length(), measure.getPosition());
         assertTrue(first.getAdvance() <= width && second.getAdvance() <= width);
         measure.setPosition(0);
-        assertEquals(question.length(), StudioChatTranscript.questionLine(question, measure, 1000).getCharacterCount());
+        assertEquals(question.length(), StudioMessageView.questionLine(question, measure, 1000).getCharacterCount());
     }
 
     @Test void narrowQuestionLinesAdvanceByWholeCharactersEvenAroundPunctuation() {
@@ -85,7 +85,7 @@ final class StudioChatTranscriptTest {
         for (int width : List.of(1, 42, 120, 504)) {
             var measure = measureQuestion(question);
             for (int start = 0; start < question.length();) {
-                var row = StudioChatTranscript.questionLine(question, measure, width);
+                var row = StudioMessageView.questionLine(question, measure, width);
                 int end = measure.getPosition();
                 assertTrue(end > start);
                 assertEquals(end - start, row.getCharacterCount());
