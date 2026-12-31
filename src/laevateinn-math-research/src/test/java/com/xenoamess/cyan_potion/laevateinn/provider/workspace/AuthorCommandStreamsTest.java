@@ -150,6 +150,26 @@ class AuthorCommandStreamsTest {
         }
     }
 
+    @Test void closingArchivesCompletedUnreadCommandsButNeverStartsWaitingWriters() throws Exception {
+        String body = "saved even without a final poll\n" + "𝕏".repeat(50001);
+        try (var ignored = open()) {
+            Files.writeString(paper.resolve("sample.txt"), body);
+            Files.writeString(paper.resolve("wait.cmd"), "@echo off\r\n:spin\r\n"
+                    + "if not exist release goto spin\r\ntype sample.txt\r\n");
+            String session = start(WINDOWS ? "wait.cmd" : "while [ ! -f release ]; do sleep 0.02; done; cat sample.txt");
+            start(WAIT, "marker");
+            start("echo unexpected>marker", "marker");
+            Files.createFile(paper.resolve("release"));
+            long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (!call("list_commands", args()).contains(session + " finished")) {
+                if (System.nanoTime() >= until) fail("Command did not finish");
+                Thread.sleep(20);
+            }
+        }
+        assertFalse(Files.exists(paper.resolve("marker")));
+        assertEquals(List.of("exit=0\n" + body), history());
+    }
+
     @Test void longCommandsUseTemporaryScriptsAndKeepTheOriginalExitStatus() throws Exception {
         try (var ignored = open()) {
             String source = (WINDOWS ? "rem buffer\r\n" : "# buffer\n").repeat(17000)

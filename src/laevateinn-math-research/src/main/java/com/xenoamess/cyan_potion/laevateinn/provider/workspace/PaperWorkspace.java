@@ -1094,10 +1094,11 @@ public final class PaperWorkspace implements AutoCloseable {
 
     @Override public synchronized void close() throws IOException {
         if (!closed) {
-            closed = true;
             experiments.clear();
             try (Cleanup ignored = cleanup) {
                 if (commands != null) commands.close();
+            } finally {
+                closed = true;
             }
         }
     }

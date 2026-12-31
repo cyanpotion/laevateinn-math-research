@@ -191,11 +191,21 @@ final class WorkspaceCommands implements AutoCloseable {
         watcher = null;
         notifyAll();
         IOException failure = null;
-        for (var job : List.copyOf(jobs.values())) {
-            try { remove(job); }
-            catch (IOException problem) {
-                if (failure == null) failure = problem;
-                else failure.addSuppressed(problem);
+        // Stop remaining writers first. A finished command may still have unread output when
+        // the author submits the draft. Preserve it without starting queued jobs or sending input.
+        for (boolean collect : new boolean[]{false, true}) {
+            for (var job : List.copyOf(jobs.values())) {
+                if (!collect && archive != null && job.child != null && job.child.done()) continue;
+                if (collect && failure == null && !job.finished && !Thread.currentThread().isInterrupted()) {
+                    try { job.read(0); }
+                    catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); }
+                    catch (IOException unavailable) { /* No valid completion to publish. */ }
+                }
+                try { remove(job); }
+                catch (IOException problem) {
+                    if (failure == null) failure = problem;
+                    else failure.addSuppressed(problem);
+                }
             }
         }
         if (failure != null) throw failure;
