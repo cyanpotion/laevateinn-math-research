@@ -30,22 +30,24 @@ import static com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
- * Bounded local policy and checkpoint. Only identifiers and counters have fields here.
+ * Local policy and checkpoint. Only identifiers and counters have fields here.
  * In-flight entries are saved as UNKNOWN before dispatch. A restart never acquires their permits.
  */
 public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, List<Receipt> receipts) {
     private static final int MAGIC = 0x52425101;
     private static final int LINKED_MAGIC = 0x52425102;
+    private static final int INDEXED_MAGIC = 0x52425103;
     private static final int RECONNECT = 0x80;
-    private static final String CATEGORY = "research-budget", FILE = "requests.bin";
+    static final String CATEGORY = "research-budget";
+    private static final String FILE = "requests.bin";
     private static final String RESPONSES = "research-session-receipts";
     private static final int RESPONSE_LIMIT = 320;
     private static final String BAD_RESPONSE = "无法核对本轮直连回执。";
     private static final Pattern SECRET = Pattern.compile("(?i)[_-](?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)");
-    private static final int SIZE = 16 * 1024 * 1024;
+    static final int FILE_SIZE = 16 * 1024 * 1024;
     private static final Pattern PAPER = Pattern.compile("[a-zA-Z0-9_-]{1,96}");
     private static final Pattern MODEL = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}");
-    private static final String ERROR = "本机研究预算记录无法核对。";
+    static final String ERROR = "本机研究预算记录无法核对。";
     private static final UUID INITIAL = new UUID(0, 0);
     public static final Limits UNLIMITED = new Limits(Integer.MAX_VALUE, Integer.MAX_VALUE,
             Duration.ofMinutes(Integer.MAX_VALUE));
@@ -79,38 +81,42 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
     }
 
     public static BudgetLog load(Path profile) throws IOException {
-        var data = ProfileFiles.read(profile, CATEGORY, FILE, SIZE);
-        if (data.isEmpty()) return new BudgetLog(INITIAL, UNLIMITED, Map.of(), List.of());
+        var data = ProfileFiles.read(profile, CATEGORY, FILE, FILE_SIZE);
+        if (data.isEmpty()) {
+            BudgetVolumes.requireNoArchives(profile);
+            return new BudgetLog(INITIAL, UNLIMITED, Map.of(), List.of());
+        }
         byte[] bytes = data.get();
         int end = bytes.length - Integer.BYTES;
         if (end < 4 || ByteBuffer.wrap(bytes).getInt(end) != checksum(bytes, end)) throw new IOException(ERROR);
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes, 0, end))) {
             int format = in.readInt();
-            if (format != MAGIC && format != LINKED_MAGIC) throw new IOException(ERROR);
+            boolean indexed = format == INDEXED_MAGIC;
+            if (format != MAGIC && format != LINKED_MAGIC && !indexed) throw new IOException(ERROR);
             UUID revision = uuid(in);
             var room = limits(in);
-            int count = count(in);
             var papers = new TreeMap<String, Limits>();
-            for (int i = 0; i < count; i++) {
-                if (papers.put(paperId(in.readUTF()), limits(in)) != null) throw new IOException(ERROR);
-            }
-            int records = count(in);
+            BudgetVolumes.read(profile, in, indexed, row -> {
+                if (papers.put(paperId(row.readUTF()), limits(row)) != null) throw new IOException(ERROR);
+            });
             var receipts = new ArrayList<Receipt>();
             var seen = new HashSet<UUID>();
-            for (int i = 0; i < records; i++) {
-                UUID id = uuid(in);
-                var request = request(uuid(in), in.readUTF(), in.readUnsignedByte(), in.readBoolean(), in.readUTF(), id);
-                var start = instant(in);
-                var stop = instant(in);
-                int code = in.readUnsignedByte();
-                boolean linked = format == LINKED_MAGIC && (code & RECONNECT) != 0;
+            BudgetVolumes.read(profile, in, indexed, row -> {
+                UUID id = uuid(row);
+                var request = request(uuid(row), row.readUTF(), row.readUnsignedByte(), row.readBoolean(), row.readUTF(), id);
+                var start = instant(row);
+                var stop = instant(row);
+                int code = row.readUnsignedByte();
+                boolean linked = format != MAGIC && (code & RECONNECT) != 0;
                 var outcome = Outcome.values()[linked ? code ^ RECONNECT : code];
                 if (!seen.add(id)) throw new IOException(ERROR);
-                var usage = new Usage(outcome, in.readLong(), in.readLong());
-                receipts.add(new Receipt(request, start, stop, usage, linked ? uuid(in) : null));
-            }
+                var usage = new Usage(outcome, row.readLong(), row.readLong());
+                receipts.add(new Receipt(request, start, stop, usage, linked ? uuid(row) : null));
+            });
             if (in.available() != 0 || format == LINKED_MAGIC && !hasLinks(receipts)) throw new IOException(ERROR);
-            return new BudgetLog(revision, room, papers, receipts);
+            var log = new BudgetLog(revision, room, papers, receipts);
+            if (indexed && !log.needsVolumes()) throw new IOException(ERROR);
+            return log;
         } catch (RuntimeException | IOException invalid) {
             throw new IOException(ERROR);
         }
@@ -207,12 +213,30 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
 
     /** A changed or deleted record cannot silently discard limits or already charged requests. */
     public void replace(Path profile, BudgetLog previous) throws IOException {
-        byte[] expected = previous.empty() ? null : previous.encode();
-        byte[] next = encode();
+        var seen = new HashSet<UUID>();
+        for (var receipt : receipts) {
+            if (!seen.add(UUID.fromString(receipt.request().requestId()))) throw new IOException(ERROR);
+        }
+        var volumes = new BudgetVolumes(profile);
+        // An older, still single-file save may already contain several volumes of history.
+        boolean check = previous.empty() || previous.needsVolumes() || needsVolumes();
+        byte[] head = check ? ProfileFiles.read(profile, CATEGORY, FILE, FILE_SIZE).orElse(null) : null;
+        if (check && head == null) {
+            if (!previous.empty()) throw new IOException(ERROR);
+            BudgetVolumes.requireNoArchives(profile);
+        }
+        boolean indexed = head != null && head.length >= Integer.BYTES && ByteBuffer.wrap(head).getInt() == INDEXED_MAGIC;
+        byte[] expected = previous.empty() ? null : previous.encode(volumes, indexed, false);
+        if (check && !Arrays.equals(expected, head)) throw new IOException(ERROR);
+        byte[] next = encode(volumes, needsVolumes(), true);
         ProfileFiles.update(profile, CATEGORY, FILE, current -> {
             if (!Arrays.equals(expected, current.orElse(null))) throw new IOException(ERROR);
             return next;
         });
+    }
+
+    private boolean needsVolumes() {
+        return papers.size() > BudgetVolumes.ROWS || receipts.size() > BudgetVolumes.ROWS;
     }
 
     public boolean empty() {
@@ -223,12 +247,6 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
         var crc = new CRC32C();
         crc.update(bytes, 0, length);
         return (int) crc.getValue();
-    }
-
-    private static int count(DataInputStream in) throws IOException {
-        int n = in.readInt();
-        if (n < 0 || n > in.available() / 12) throw new IOException(ERROR);
-        return n;
     }
 
     private static UUID uuid(DataInputStream in) throws IOException {
@@ -259,37 +277,35 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
         out.writeInt(value.getNano());
     }
 
-    private byte[] encode() throws IOException {
+    private byte[] encode(BudgetVolumes volumes, boolean indexed, boolean stage) throws IOException {
         var bytes = new ByteArrayOutputStream();
         try (var out = new DataOutputStream(bytes)) {
             // Keep unlinked checkpoints byte-identical for compare-and-replace of old saves.
             // In v2 only a marked outcome byte adds a UUID at the end of that receipt.
-            out.writeInt(hasLinks(receipts) ? LINKED_MAGIC : MAGIC);
+            out.writeInt(indexed ? INDEXED_MAGIC : hasLinks(receipts) ? LINKED_MAGIC : MAGIC);
             uuid(out, revision);
             limits(out, room);
-            out.writeInt(papers.size());
-            for (var entry : new TreeMap<>(papers).entrySet()) {
-                out.writeUTF(paperId(entry.getKey()));
-                limits(out, entry.getValue());
-            }
-            out.writeInt(receipts.size());
-            for (var receipt : receipts) {
+            volumes.write(out, indexed, stage, new TreeMap<>(papers).entrySet(), (row, entry) -> {
+                row.writeUTF(paperId(entry.getKey()));
+                limits(row, entry.getValue());
+            });
+            volumes.write(out, indexed, stage, receipts, (row, receipt) -> {
                 var req = receipt.request();
-                uuid(out, UUID.fromString(req.requestId()));
-                uuid(out, req.owner().registration());
-                out.writeUTF(paperId(req.paper()));
-                out.writeByte(req.step());
-                out.writeBoolean("independent".equals(req.role()));
-                out.writeUTF(modelId(req.model()));
-                instant(out, receipt.started());
-                instant(out, receipt.ended());
-                out.writeByte(receipt.usage().outcome().ordinal() | (receipt.reconnectOf() == null ? 0 : RECONNECT));
-                out.writeLong(receipt.usage().inputTokens());
-                out.writeLong(receipt.usage().outputTokens());
-                if (receipt.reconnectOf() != null) uuid(out, receipt.reconnectOf());
-            }
+                uuid(row, UUID.fromString(req.requestId()));
+                uuid(row, req.owner().registration());
+                row.writeUTF(paperId(req.paper()));
+                row.writeByte(req.step());
+                row.writeBoolean("independent".equals(req.role()));
+                row.writeUTF(modelId(req.model()));
+                instant(row, receipt.started());
+                instant(row, receipt.ended());
+                row.writeByte(receipt.usage().outcome().ordinal() | (receipt.reconnectOf() == null ? 0 : RECONNECT));
+                row.writeLong(receipt.usage().inputTokens());
+                row.writeLong(receipt.usage().outputTokens());
+                if (receipt.reconnectOf() != null) uuid(row, receipt.reconnectOf());
+            });
             var data = bytes.toByteArray();
-            if (data.length > SIZE - 4) throw new IOException(ERROR);
+            if (data.length > FILE_SIZE - 4) throw new IOException(ERROR);
             out.writeInt(checksum(data, data.length));
             return bytes.toByteArray();
         }
