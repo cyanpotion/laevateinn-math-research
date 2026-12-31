@@ -401,6 +401,11 @@ public final class ResearchPilot implements AutoCloseable {
                 throws IOException, InterruptedException {
             return sendObserved(request, message, true, true, 6);
         }
+        /** One independent, sourced decision on outstanding publication fields in this blind audit. */
+        default Response publicationDecision(UUID request, Message message, String revision, UUID blindRequest)
+                throws IOException, InterruptedException {
+            return null;
+        }
         /** Only a scoring review can receive a frozen proof. */
         default Response reviewObserved(UUID request, Message message, int step, ReviewMaterials review)
                 throws IOException, InterruptedException {
@@ -1210,6 +1215,8 @@ public final class ResearchPilot implements AutoCloseable {
                                     if (scorecard) ReviewStage.checkBlindDelivery(received.answer(), frozenBody,
                                             editionCode, policies.supplementary() ? policies.review() : null);
                                     else if (stage instanceof ReferenceStage) {
+                                        if (received.answer().data().has("publicationDecision"))
+                                            throw new IOException("不得代填独立出版裁决。");
                                         ReferenceStage.checkOmissionDelivery(ctx, null, received.answer());
                                         return received.located(ReferenceStage.checkBlindSpacing(ctx, received.answer()));
                                     }
@@ -1218,6 +1225,37 @@ public final class ResearchPilot implements AutoCloseable {
                                 corrector(ctx, round, grant, policies, true));
                         independentReply = fixed.text();
                         second = fixed.value();
+                        if (stage instanceof ReferenceStage && !scorecard && !raw.searchSources().isEmpty()
+                                && second.answer().meaning() == StepReport.Meaning.INCOMPLETE) {
+                            var question = ReferenceAdjudication.question(ctx, second.answer(), second.parsed(), blind.input());
+                            if (question.isPresent()) {
+                                check(ctx, round, grant, policies);
+                                update(ctx, "独立裁决 · 比对出版记录和引用版本");
+                                var decisionId = UUID.randomUUID();
+                                sending = true;
+                                Response decision;
+                                try {
+                                    decision = grant.channel.publicationDecision(decisionId, question.get(),
+                                            ctx.revision(), request);
+                                } catch (Unavailable failure) {
+                                    if (!missingSource(failure)) throw failure;
+                                    decision = null;
+                                }
+                                sending = false;
+                                check(ctx, round, grant, policies);
+                                var resolved = ReferenceAdjudication.resolve(second.parsed(), decisionId, decision);
+                                if (resolved.isPresent()) {
+                                    var sources = new java.util.LinkedHashSet<>(raw.searchSources());
+                                    sources.addAll(decision.searchSources());
+                                    var supplement = new Response(resolved.get(), List.copyOf(sources));
+                                    var amended = receive(stage, supplement, request, started, true, true, round,
+                                            policies, optionalScores);
+                                    ReferenceStage.checkOmissionDelivery(ctx, null, amended.answer());
+                                    second = amended.located(ReferenceStage.checkBlindSpacing(ctx, amended.answer()));
+                                    independentReply = supplement.text();
+                                }
+                            }
+                        }
                     } catch (FormatRepair.Exhausted failure) {
                         // Failed independent sheets must not enter the coordinator's private history.
                         return retry(ctx, failure.getMessage());
