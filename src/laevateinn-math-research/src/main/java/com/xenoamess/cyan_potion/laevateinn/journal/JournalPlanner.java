@@ -76,10 +76,14 @@ public final class JournalPlanner {
             };
         }
 
-        /** Without a published end date the check covers only the day it was performed. */
+        /** A missing deadline does not invalidate a survey at midnight. */
         public boolean current(LocalDate today) {
-            return validThrough == null ? checked.equals(today)
-                    : !checked.isAfter(today) && !validThrough.isBefore(today);
+            return !checked.isAfter(today) && (validThrough == null || !validThrough.isBefore(today));
+        }
+
+        /** Submission preparation still requires fresh terms when no deadline was published. */
+        public boolean checkedForSubmission(LocalDate today) {
+            return current(today) && (validThrough != null || checked.equals(today));
         }
     }
 
@@ -143,8 +147,17 @@ public final class JournalPlanner {
                 throw new IllegalArgumentException("名额和冷却期不能为负");
             requireText(trigger);
             Objects.requireNonNull(applies);
-            Objects.requireNonNull(waitingSource);
-            Objects.requireNonNull(cooldownSource);
+            if (waiting != null) Objects.requireNonNull(waitingSource);
+            if (cooldownDays != null || applies != Applicability.UNKNOWN || event != null)
+                Objects.requireNonNull(cooldownSource);
+        }
+
+        public boolean waitingCurrent(LocalDate day) {
+            return waitingSource != null && waitingSource.current(day);
+        }
+
+        public boolean cooldownCurrent(LocalDate day) {
+            return cooldownSource != null && cooldownSource.current(day);
         }
     }
 
@@ -202,6 +215,15 @@ public final class JournalPlanner {
             Objects.requireNonNull(limits);
             Objects.requireNonNull(price);
         }
+
+        /** Apply to a live, feasible plan only. A writing target alone grants no submission clearance. */
+        public boolean termsCheckedForSubmission(LocalDate day) {
+            return policies.size() == Use.values().length
+                    && policies.values().stream().allMatch(policy -> policy.source().checkedForSubmission(day))
+                    && price.source().checkedForSubmission(day)
+                    && limits.waitingSource() != null && limits.waitingSource().checkedForSubmission(day)
+                    && limits.cooldownSource() != null && limits.cooldownSource().checkedForSubmission(day);
+        }
     }
 
     /** Re-evaluate all inputs upon any substantial change. Only research and writing can be requested. */
@@ -236,7 +258,13 @@ public final class JournalPlanner {
     /** The candidate, local occupancy excluding this paper, risks and hard conflicts. */
     public record Assessment(Candidate candidate, List<Slot> occupied, List<String> conflicts,
                              List<String> risks, Optional<Forecast> estimate, Optional<LocalDate> eligibleFrom,
-                             boolean occupancyUncertain) {
+                             boolean occupancyUncertain, boolean writingTarget) {
+        public Assessment(Candidate candidate, List<Slot> occupied, List<String> conflicts,
+                          List<String> risks, Optional<Forecast> estimate, Optional<LocalDate> eligibleFrom,
+                          boolean occupancyUncertain) {
+            this(candidate, occupied, conflicts, risks, estimate, eligibleFrom, occupancyUncertain, conflicts.isEmpty());
+        }
+
         /** Earlier assessments only tracked identified registrations. */
         public Assessment(Candidate candidate, List<Slot> occupied, List<String> conflicts,
                           List<String> risks, Optional<Forecast> estimate, Optional<LocalDate> eligibleFrom) {
@@ -445,10 +473,11 @@ public final class JournalPlanner {
         }
         if (!candidate.ranking().source().current(evidenceDay) || !candidate.comparableWork().current(evidenceDay))
             gaps.add("分区或近期工作来源需复核");
+        var deferred = new ArrayList<String>();
         for (Use use : Use.values()) {
             Clause policy = candidate.policies().get(use);
             if (policy == null || !policy.source().current(evidenceDay)) {
-                gaps.add("政策缺失或需复核 · " + use.label);
+                (request.actualAssistance().contains(use) ? gaps : deferred).add("政策缺失或需复核 · " + use.label);
             } else if (request.actualAssistance().contains(use) && policy.rule() == Rule.PROHIBITED) {
                 gaps.add("实际 AI 辅助方式受限 · " + use.label);
             } else if (policy.rule() == Rule.REQUIRED && (use == Use.AUTHORSHIP || use == Use.AUTOMATIC_SUBMISSION)) {
@@ -463,14 +492,17 @@ public final class JournalPlanner {
             }
         }
 
+        // Submission constraints do not prevent drafting. Keep every conflict for the reservation check.
+        boolean writingTarget = gaps.isEmpty();
+        gaps.addAll(deferred);
         Limits policy = candidate.limits();
-        if (!policy.waitingSource().current(evidenceDay) || !policy.cooldownSource().current(evidenceDay))
+        if (!policy.waitingCurrent(evidenceDay) || !policy.cooldownCurrent(evidenceDay))
             gaps.add("名额或冷却期来源需复核");
         if (occupied.size() >= limit) gaps.add("项目同刊名额已满");
         if (policy.waiting() == null) risks.add("期刊同时等待上限未查明");
-        else if (policy.waitingSource().current(evidenceDay) && occupied.size() >= policy.waiting()) gaps.add("期刊等待名额已满");
+        else if (policy.waitingCurrent(evidenceDay) && occupied.size() >= policy.waiting()) gaps.add("期刊等待名额已满");
         if (unidentified > 0) {
-            int ceiling = policy.waiting() == null || !policy.waitingSource().current(evidenceDay)
+            int ceiling = policy.waiting() == null || !policy.waitingCurrent(evidenceDay)
                     ? limit : Math.min(limit, policy.waiting());
             if (occupied.size() + unidentified >= ceiling)
                 gaps.add("在投或计划记录中有无法识别的刊名，无法确认剩余名额，请核对投稿档案");
@@ -480,7 +512,7 @@ public final class JournalPlanner {
         if (policy.cooldownDays() == null || policy.applies() == Applicability.UNKNOWN) {
             risks.add("期刊冷却期或适用情形未查明");
         }
-        if (policy.cooldownSource().current(evidenceDay) && policy.applies() == Applicability.APPLIES) {
+        if (policy.cooldownCurrent(evidenceDay) && policy.applies() == Applicability.APPLIES) {
             var event = limitingTrigger(policy, keys, attempts, now, gaps, risks);
             if (event != null) {
                 if (policy.event() == null)
@@ -513,7 +545,8 @@ public final class JournalPlanner {
                 && prediction.basis().current(evidenceDay);
         if (!supported) risks.add("本稿录用概率无法估计");
         return new Assessment(candidate, occupied, List.copyOf(gaps), List.copyOf(risks),
-                supported ? Optional.of(prediction) : Optional.empty(), Optional.ofNullable(next), unidentified > 0);
+                supported ? Optional.of(prediction) : Optional.empty(), Optional.ofNullable(next), unidentified > 0,
+                writingTarget);
     }
 
     // One route can link an abbreviation to a second route known only by its ISSN.

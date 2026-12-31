@@ -9,13 +9,13 @@ import java.util.List;
 record CoordinatorDecision(String key, String requirement) {
     static List<CoordinatorDecision> forStage(Stage stage) {
         if (stage instanceof OpeningStage) return List.of(
-                new CoordinatorDecision("novelty", "已据前作原文核对条件和差异，核心问题没有被覆盖"),
+                new CoordinatorDecision("novelty", "已实际检索，逐项核对找到的前作原文，检索范围内未发现核心问题被覆盖"),
                 new CoordinatorDecision("argument", "初稿确实解答本题，主要结论论证完整，没有把占位或猜想当成证明"),
                 new CoordinatorDecision("citations", "书目与引用相符且足以支持本版相关主张"));
         if (stage instanceof JournalStage) return List.of(
-                new CoordinatorDecision("policy", "已核查候选刊投稿和 AI 政策，区分已核查的规则与作者将来的义务"),
-                new CoordinatorDecision("cost", "费用和可行路线有据，未将未知费用当作免费"),
-                new CoordinatorDecision("fit", "本版首投建议、估计依据及不确定性与候选刊的实际要求相符"));
+                new CoordinatorDecision("policy", "已核查稿型和实际 AI 用途的政策，注明政策缺项及投稿前须核对的义务"),
+                new CoordinatorDecision("cost", "费用结论有据或明确标为未知，未将费用未明的路线用于预留"),
+                new CoordinatorDecision("fit", "至少一条写作建议有适配依据，已区分写作参考与可预留路线，无依据时不估算录用率"));
         if (stage instanceof OptimizeStage) return List.of(
                 new CoordinatorDecision("argument", "正文完整，论证与结论成立，本版可以采纳"),
                 new CoordinatorDecision("impact", "改动效果或同版复核有据，已按本版和同刊同路线的个案证据核实估计的采用、沿用或撤回及风险"),

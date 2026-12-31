@@ -19,11 +19,11 @@ final class JournalSearchReport {
     /** Labels have already passed the venue desk's public-label check. Findings are deliberately omitted. */
     static String render(int edition, LocalDate date, String archiveHash, List<Map<String, String>> routes,
                          int selected, List<String> searchSources) {
-        return render(edition, date, archiveHash, routes, selected, searchSources, List.of());
+        return render(edition, date, archiveHash, routes, selected, searchSources, List.of(), false);
     }
 
     static String render(int edition, LocalDate date, String archiveHash, List<Map<String, String>> routes,
-                         int selected, List<String> searchSources, List<List<Integer>> journals) {
+                         int selected, List<String> searchSources, List<List<Integer>> journals, boolean writingOnly) {
         var pages = new HashSet<String>();
         for (String address : searchSources) ResponsesClient.publicPage(address).ifPresent(pages::add);
         int matched = 0;
@@ -43,16 +43,22 @@ final class JournalSearchReport {
         for (int i = 0; i < routes.size(); i++) {
             var fields = routes.get(i);
             String label = "第 " + (i + 1) + " 条 · " + fields.get("期刊") + " · " + fields.get("路线");
-            details.append("\n## ").append(label).append(i == selected ? "（本轮首投）" : "")
+            String purpose = writingOnly ? "（写作参考，未预留）" : "（本轮首投）";
+            details.append("\n## ").append(label).append(i == selected ? purpose : "")
                     .append("\n\n| 核查项 | 选刊表登记页 | 本轮检索元数据 |\n| --- | --- | --- |\n");
             var missing = new ArrayList<String>();
             var invalid = new ArrayList<String>();
+            var deferred = JournalStage.DEFERRED.stream().filter(key -> !fields.containsKey(key)).toList();
+            if (!deferred.isEmpty()) followUp.append("- ").append(label).append("，待补项目有")
+                    .append(String.join("、", deferred)).append("。投稿前请核对适用条件和来源。\n");
             for (String field : JournalStage.SOURCES) {
                 String source = fields.getOrDefault(field, "");
                 String address = source.split("\\|", 2)[0].strip();
                 var page = ResponsesClient.publicPage(address);
                 String state;
-                if (page.isEmpty()) {
+                if (source.isBlank()) {
+                    state = "待补来源";
+                } else if (page.isEmpty()) {
                     invalid.add(field);
                     state = "登记网址不可比对";
                 } else if (pages.contains(page.get())) {

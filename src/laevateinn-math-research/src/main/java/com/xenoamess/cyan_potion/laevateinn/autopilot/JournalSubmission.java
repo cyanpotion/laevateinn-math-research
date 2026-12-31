@@ -26,9 +26,7 @@ final class JournalSubmission {
         if (data == null || !data.isObject() || data.size() != 1 || !data.path("routes").isArray())
             throw new IOException("选刊 data 只含 routes 数组，每条路线写成一个 JSON 对象。");
         var routes = data.path("routes");
-        if (routes.size() < 3)
-            throw new IOException("data.routes 至少需要 3 条路线，分别列出冲刺、主投和备选。");
-        var missing = new HashSet<>(TIERS);
+        if (routes.isEmpty()) throw new IOException("data.routes 至少需要 1 条有检索依据的路线。");
         for (int i = 0; i < routes.size(); i++) {
             JsonNode row = routes.get(i);
             String path = "data.routes[" + i + "]";
@@ -40,18 +38,15 @@ final class JournalSubmission {
             for (var entry : row.properties()) {
                 String key = entry.getKey();
                 if (!JournalStage.ROUTE_KEYS.contains(key))
-                    throw new IOException(path + " 含模板外字段。除必填项外，只能另填别名和 ISSN。");
+                    throw new IOException(path + " 含模板外字段。请对照路线模板填写。");
                 if (key.equals("别名") || key.equals("ISSN")) field(row, key, path);
             }
-            missing.remove(row.path("级别").textValue().strip());
-        }
-        for (String tier : TIERS) {
-            if (missing.contains(tier)) throw new IOException("data.routes 缺少级别为「" + tier + "」的路线。");
         }
     }
 
     private static void field(JsonNode row, String key, String path) throws IOException {
         var node = row.path(key);
+        if (node.isMissingNode() && JournalStage.DEFERRED.contains(key)) return;
         String prefix = path + "." + key + " ";
         if (!node.isTextual())
             throw new IOException(prefix + "须填单行字符串，数字也要加双引号。");
@@ -60,6 +55,7 @@ final class JournalSubmission {
         if (issue.isPresent())
             throw new IOException(prefix + "含" + issue.get().label() + "，请仅保留公开的单行文字。");
         String value = raw.strip();
+        if (value.isEmpty() && JournalStage.DEFERRED.contains(key)) return;
         if (JournalStage.SOURCES.contains(key)) {
             source(prefix, value);
         } else if (key.equals("期刊") || key.equals("路线") || key.equals("分区")) {

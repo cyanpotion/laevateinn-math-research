@@ -67,7 +67,7 @@ class VenueReportTest {
         var limits = new Limits(2, UNDATED, 14, "拒稿日", Applicability.APPLIES, DATE.minusDays(14), UNDATED);
         var req = request("article", candidate(FIRST, limits, UNDATED));
         String text = VenueReport.render(req, planner(DATE).compare(req));
-        for (String part : List.of("首投建议  Alpha", "核对日  2026-03-01", "所有依据均未注明截止日，仅在各自核对当天适用",
+        for (String part : List.of("首投建议  Alpha", "核对日  2026-03-01", "所有依据均未注明截止日，条款变更时及投稿前须复核",
                 "研究允许", "按较严上限", "期满 2026-03-01", "20%–31%")) assertTrue(text.contains(part), text);
         for (String absent : List.of("null", "最早到期", "有效至", "已过期", "待复核", "隐藏资料"))
             assertFalse(text.contains(absent), text);
@@ -77,18 +77,18 @@ class VenueReportTest {
         assertFalse(excerpt.contains("2026-03-01"));
     }
 
-    @Test void undatedCapacityCooldownAndForecastRequireFreshChecksTomorrow() throws Exception {
+    @Test void undatedTermsStillShowActiveCooldownAndForecastTomorrow() throws Exception {
         var limits = new Limits(2, UNDATED, 14, "拒稿日", Applicability.APPLIES, DATE, UNDATED);
         var req = request("article", candidate(FIRST, limits, UNDATED));
         var tomorrow = DATE.plusDays(1);
         String text = VenueReport.render(req, planner(tomorrow).compare(req));
-        for (String part : List.of("暂无首投建议", "研究待复核（未注明截止日", "名额依据待复核，暂不计算余量",
-                "冷却依据待复核，核对日 2026-03-01，未注明截止日", "请核实期刊收费标准"))
+        for (String part : List.of("暂无首投建议", "研究允许", "按较严上限", "期满 2026-03-15",
+                "核对日  2026-03-01", "未注明截止日，条款变更时及投稿前须复核", "20%–31%"))
             assertTrue(text.contains(part), text);
-        for (String absent : List.of("null", "最早到期", "有效至", "已过期", "按较严上限", "期满", "20%–31%"))
+        for (String absent : List.of("null", "最早到期", "有效至", "已过期", "待复核"))
             assertFalse(text.contains(absent), text);
         var excerpt = VenueReport.excerpt(req, 1, tomorrow);
-        for (String part : List.of("分区或同类成果来源待复核", "研究待复核", "冷却依据待复核"))
+        for (String part : List.of("研究允许", "冷却期 14 天"))
             assertTrue(excerpt.contains(part), excerpt);
         assertFalse(excerpt.contains("2026-03-01"));
     }
@@ -105,7 +105,7 @@ class VenueReportTest {
         for (String absent : List.of("null", "按较严上限", "期满", "所有依据均")) assertFalse(text.contains(absent), text);
     }
 
-    @Test void undatedAiProhibitionIsAttributedOnlyOnTheDayChecked() throws Exception {
+    @Test void undatedAiProhibitionStillAppliesTomorrow() throws Exception {
         var limits = new Limits(1, SOURCE, 0, "决定日", Applicability.DOES_NOT_APPLY, null, SOURCE);
         var item = candidate(FIRST, limits);
         var policies = new EnumMap<>(item.policies());
@@ -116,6 +116,7 @@ class VenueReportTest {
         assertTrue(today.contains("AI研究禁用依据  核对日 2026-03-01，未注明截止日"));
         assertTrue(VenueReport.excerpt(req, 1, DATE).contains("与已用 AI 辅助方式冲突"));
         assertFalse(today.contains("null"));
+        assertTrue(VenueReport.excerpt(req, 1, DATE.plusDays(1)).contains("与已用 AI 辅助方式冲突"));
         var before = DATE.minusDays(1);
         var future = VenueReport.render(req, planner(before).compare(req));
         assertTrue(future.contains("研究待复核（核对日在未来）"));

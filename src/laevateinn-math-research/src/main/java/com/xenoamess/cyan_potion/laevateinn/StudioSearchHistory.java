@@ -277,7 +277,9 @@ final class StudioSearchHistory {
                 .append(date).append('\n')
                 .append(hasPages ? pages.group() : "无可用回传");
         var routes = archive.path("data").path("routes");
-        require(routes.isArray() && routes.size() >= 3);
+        require(routes.isArray() && !routes.isEmpty());
+        boolean writingOnly = JournalStage.WRITING_ONLY.equals(archive.path("slot").asText());
+        String purpose = writingOnly ? "写作参考" : "当时首投";
         int matched = 0;
         int selected = 0;
         int uncomparable = 0;
@@ -297,24 +299,28 @@ final class StudioSearchHistory {
             boolean chosen = journal.equals(archive.at("/selected/journal").textValue())
                     && name.equals(archive.at("/selected/route").textValue());
             if (chosen) selected++;
-            require(heading.equals("## " + label + (chosen ? "（本轮首投）" : "")));
+            String suffix = writingOnly ? "（写作参考，未预留）" : "（本轮首投）";
+            require(heading.equals("## " + label + (chosen ? suffix : "")));
             // Both names can contain parentheses. Keep the decision outside quoted, untrusted labels.
             String tier = route.path("级别").asText().strip();
             require(List.of("主投", "冲刺", "备选").contains(tier));
-            rows.append("\n\n第 ").append(i + 1).append(" 条").append(chosen ? "【当时首投】" : comparisonLabel(route))
+            rows.append("\n\n第 ").append(i + 1).append(" 条").append(chosen ? "【" + purpose + "】" : comparisonLabel(route))
                     .append(tier).append(" · 期刊「").append(text(journal)).append("」 · 路线「").append(text(name)).append("」");
             for (String code : route.path("ISSN").asText().split("\\|")) {
                 if (code.strip().matches("[0-9]{4}-?[0-9]{3}[0-9Xx]")) rows.append(" · ISSN ").append(code.strip());
             }
+            var missing = JournalStage.missingFields(route);
+            if (!missing.isEmpty()) rows.append("\n待补项目  ").append(String.join("、", missing));
             require(lines.next().equals("| 核查项 | 选刊表登记页 | 本轮检索元数据 |"));
             require(lines.next().equals("| --- | --- | --- |"));
             for (String field : SOURCES) {
-                String source = route.path(field).textValue().split("\\|", 2)[0].strip();
+                require(route.path(field).isTextual() || route.path(field).isMissingNode() && missing.contains(field));
+                String source = route.path(field).asText().split("\\|", 2)[0].strip();
                 var page = ResponsesClient.publicPage(source);
                 String link = page.map(url -> "`" + url + "`").orElse("未显示");
                 String state = value(lines, "| " + field + " | " + link + " | ");
                 if (page.isEmpty()) {
-                    require(state.equals("登记网址不可比对 |"));
+                    require(state.equals(missing.contains(field) ? "待补来源 |" : "登记网址不可比对 |"));
                     uncomparable++;
                 } else {
                     // All routes were compared against one set of pages. Swapped rows can preserve the totals.
@@ -338,9 +344,10 @@ final class StudioSearchHistory {
         // Rebuild the historical summary only from verified states and fixed field names.
         out.append('\n').append(counts)
                 .append('\n').append(coverage("全表", pageStates.keySet(), listed, hasPages))
-                .append('\n').append(coverage("当时首投", choicePages, listed, hasPages));
+                .append('\n').append(coverage(purpose, choicePages, listed, hasPages));
+        if (writingOnly) out.append("\n本次仅作写作参考，未预留名额。投稿前请核对条款、费用、预算、名额及冷却期。");
         if (uncomparable > 0) out.append("\n另有 ").append(uncomparable).append(" 栏网址不可比对，未计入页数。");
-        if (pending.length() > 0) out.append("\n投稿前请核对当时首投的").append(pending).append("，确认原文和适用范围。");
+        if (pending.length() > 0) out.append("\n投稿前请核对").append(purpose).append("的").append(pending).append("，确认原文和适用范围。");
         return out.append("\n同一网址只计一页。页数不能说明搜索次数，未匹配也不能断定未检索。").append(rows).toString();
     }
 

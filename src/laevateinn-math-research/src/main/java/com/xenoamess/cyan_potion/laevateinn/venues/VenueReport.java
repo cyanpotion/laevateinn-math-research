@@ -44,7 +44,7 @@ final class VenueReport {
             line.append("。").append(policies(today, candidate, false));
             if (prohibited(request, candidate, today)) line.append("。与已用 AI 辅助方式冲突");
             var limits = candidate.limits();
-            if (!limits.cooldownSource().current(today)) line.append("。冷却依据待复核");
+            if (!limits.cooldownCurrent(today)) line.append("。冷却依据待复核");
             else if (limits.cooldownDays() == null || limits.applies() == Applicability.UNKNOWN)
                 line.append("。冷却期或适用情形未查明");
             else if (limits.applies() == Applicability.APPLIES && limits.cooldownDays() > 0)
@@ -169,7 +169,8 @@ final class VenueReport {
                                  int projectLimit) {
         var candidate = assessment.candidate();
         out.append(tier(candidate)).append("  ·  ").append(name(candidate.target()))
-                .append(assessment.feasible() ? "  ·  可考虑" : "  ·  有冲突");
+                .append(assessment.feasible() ? "  ·  可考虑" : assessment.writingTarget()
+                        ? "  ·  有冲突，仅作写作参考，不预留名额" : "  ·  有冲突");
         var ranking = candidate.ranking();
         out.append("\n分区  ").append(label(ranking.system())).append("  ").append(label(ranking.edition()))
                 .append("  ").append(label(ranking.subject())).append("  ").append(label(ranking.division()));
@@ -195,7 +196,7 @@ final class VenueReport {
                 .append("  在投 ").append(submitted).append(" 篇，计划 ")
                 .append(assessment.occupied().size() - submitted).append(" 篇。期刊等待上限")
                 .append(limits.waiting() == null ? "未查明" : " " + limits.waiting() + " 篇");
-        if (!limits.waitingSource().current(today)) {
+        if (!limits.waitingCurrent(today)) {
             out.append("（名额依据待复核，暂不计算余量，").append(sourceDates(limits.waitingSource())).append("）");
         } else if (assessment.occupancyUncertain()) {
             out.append("（部分记录的刊名无法识别，暂不显示确切余量）");
@@ -211,7 +212,7 @@ final class VenueReport {
                     case UNKNOWN -> "适用情形未查明";
                     case APPLIES -> limits.event() == null ? "本稿适用" : "起算日 " + limits.event();
                 });
-        if (!limits.cooldownSource().current(today)) out.append("（冷却依据待复核，")
+        if (!limits.cooldownCurrent(today)) out.append("（冷却依据待复核，")
                 .append(sourceDates(limits.cooldownSource())).append("）");
         else assessment.eligibleFrom().ifPresent(day -> out.append("  ·  期满 ").append(day));
         var price = candidate.price();
@@ -224,8 +225,8 @@ final class VenueReport {
         var sources = new ArrayList<Source>();
         sources.add(ranking.source());
         sources.add(candidate.comparableWork());
-        sources.add(limits.waitingSource());
-        sources.add(limits.cooldownSource());
+        if (limits.waitingSource() != null) sources.add(limits.waitingSource());
+        if (limits.cooldownSource() != null) sources.add(limits.cooldownSource());
         sources.add(price.source());
         candidate.policies().values().forEach(policy -> sources.add(policy.source()));
         estimate.ifPresent(forecast -> sources.add(forecast.basis()));
@@ -235,6 +236,7 @@ final class VenueReport {
     }
 
     private static String sourceDates(Source source) {
+        if (source == null) return "缺少来源";
         return "核对日 " + source.checked() + (source.validThrough() == null
                 ? "，未注明截止日" : "，有效至 " + source.validThrough());
     }
@@ -251,7 +253,7 @@ final class VenueReport {
         }
         if (deadlines.size() < sources.size()) {
             out.append(deadlines.isEmpty() ? "  ·  所有依据均" : "  ·  部分依据")
-                    .append("未注明截止日，仅在各自核对当天适用");
+                    .append("未注明截止日，条款变更时及投稿前须复核");
         }
         if (dates.getLast().isAfter(today)) out.append("（含未来核查日期）");
     }
@@ -283,8 +285,7 @@ final class VenueReport {
         if (!source.current(today)) {
             if (!includeDates) return "待复核";
             if (source.checked().isAfter(today)) return "待复核（核对日在未来）";
-            return source.validThrough() == null ? "待复核（未注明截止日，须当天核对）"
-                    : "待复核（已于 " + source.validThrough() + " 到期）";
+            return "待复核（已于 " + source.validThrough() + " 到期）";
         }
         return switch (clause.rule()) {
             case PERMITTED -> "允许";

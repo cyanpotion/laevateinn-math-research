@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 final class JournalDraftFields {
     private static final String REJECTED = "选刊草案含异常字段或非公开资料，未采用。";
     private static final String TIERS = "请至少提交三条路线，分别列出冲刺、主投和备选。";
+    private static final String EMPTY = "请至少提交一条有检索依据的路线。";
     private static final String FINDINGS = "请逐项核查各来源的条款并分别记录判断，不能整行照抄同一条结论。";
     private static final String STRING = "请填单行字符串，数字也要加双引号。";
     private static final String VISIBLE = "请删除不可见字符，重新输入单行文字。";
@@ -58,7 +59,7 @@ final class JournalDraftFields {
 
     static boolean isDiagnostic(String detail) {
         if (detail == null) return false;
-        if (JournalStage.isFieldWarning(detail) || TIERS.equals(detail) || FINDINGS.equals(detail)) return true;
+        if (JournalStage.isFieldWarning(detail) || TIERS.equals(detail) || EMPTY.equals(detail) || FINDINGS.equals(detail)) return true;
         var match = FIELD.matcher(detail);
         if (!match.lookingAt() || !known(match.group(1))) return false;
         String key = match.group(1);
@@ -104,8 +105,7 @@ final class JournalDraftFields {
     private static String structuralDiagnostic(JsonNode data) {
         if (data == null || !data.isObject() || data.size() != 1) return REJECTED;
         var rows = data.path("routes");
-        if (!rows.isArray() || rows.size() < 3) return TIERS;
-        var tiers = new HashSet<String>();
+        if (!rows.isArray() || rows.isEmpty()) return EMPTY;
         for (int i = 0; i < rows.size(); i++) {
             var row = rows.get(i);
             if (!row.isObject()) return REJECTED;
@@ -116,10 +116,11 @@ final class JournalDraftFields {
                 }
             }
             for (var key : JournalStage.FIELDS) {
-                if (row.path(key).asText().isBlank()) return diagnostic(i, key, row.path(key));
+                if (!JournalStage.DEFERRED.contains(key) && row.path(key).asText().isBlank()) return diagnostic(i, key, row.path(key));
             }
             var findings = new HashSet<String>();
             for (var key : JournalStage.SOURCES) {
+                if (JournalStage.DEFERRED.contains(key) && row.path(key).asText().isBlank()) continue;
                 var parts = row.path(key).asText().split("\\|", -1);
                 if (parts.length != 4) return diagnostic(i, key, row.path(key));
                 if (parts[1].isBlank()) return diagnostic(i, key, row.path(key), FINDING);
@@ -136,9 +137,8 @@ final class JournalDraftFields {
             if (!List.of("主投", "冲刺", "备选").contains(row.path("级别").asText().strip())) {
                 return diagnostic(i, "级别", row.path("级别"));
             }
-            tiers.add(row.path("级别").asText().strip());
         }
-        return tiers.size() < 3 ? TIERS : REJECTED;
+        return REJECTED;
     }
 
     static ObjectNode clean(JsonNode data) throws IOException {

@@ -19,6 +19,61 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class JournalChoiceConflictTest {
+    private static ResearchRun surveyReady(Notebook book, String id, String revision) throws Exception {
+        var opening = book.run(id).orElseThrow().dispatch(revision, "opening");
+        var receipts = StepReport.required(1).stream()
+                .map(check -> new StepReport.Receipt(check, revision, "fixture", "synthetic")).toList();
+        return book.saveRun(id, opening.finish(opening.pending().id(), new StepReport(revision, "初稿完成",
+                StepReport.Meaning.COMPLETE, "初稿完成", List.of(), receipts)));
+    }
+
+    @Test void oneResearchedWritingReferenceReachesOptimizationWithoutAReservation(@TempDir Path profile) throws Exception {
+        Path home = Path.of(".");
+        var book = new Notebook(home, profile, profile.resolve("collection"));
+        String id = book.start(book.topics().add("Finite trees", "Is a path unique?").id(), "stable").id();
+        book.saveDraft(id, "Trees", "A tree has a unique path between any two vertices.");
+        String revision = Stage.revisionOf(book, id);
+        var ready = surveyReady(book, id, revision);
+        var data = JournalStageTest.sample();
+        data.withArray("routes").remove(2);
+        data.withArray("routes").remove(1);
+        var row = (ObjectNode) data.at("/routes/0");
+        row.remove(List.of("名额", "名额来源", "AI披露", "AI披露来源"));
+        row.put("可预留", "否");
+        data.putObject("selfCheck").put("policy", true).put("cost", true).put("fit", true);
+        var channel = new ResearchPilot.Channel() {
+            int surveys;
+            int optimizations;
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertFalse(independent);
+                assertTrue(search);
+                if (step == 2) {
+                    assertEquals(1, ++surveys);
+                    return """
+                            {"status":"COMPLETE","summary":"选刊完成。Example 1 可作写作参考，投稿前仍需核对名额与披露要求。",
+                             "quote":"选刊完成。","gaps":[],"data":%s}
+                            """.formatted(data);
+                }
+                assertEquals(3, step);
+                assertEquals(1, ++optimizations);
+                assertTrue(message.input().contains("Example 1"));
+                return """
+                        {"status":"BLOCKED","summary":"测试在优化阶段停止。","quote":"测试在优化阶段停止。","gaps":["合成样本"],"data":{}}
+                        """;
+            }
+        };
+        try (var pilot = new ResearchPilot(book, home, profile, 1,
+                Map.of(2, new JournalStage(), 3, new OptimizeStage()), ignored -> {})) {
+            var result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(1, channel.surveys);
+            assertEquals(1, channel.optimizations);
+            assertEquals(3, result.step());
+            assertTrue(result.history().stream().anyMatch(e -> e.step() == 2 && e.action() == ResearchRun.Action.PASS));
+            assertTrue(new VenueAutomation(book, id, 1, home, profile).registered().isEmpty());
+        }
+    }
+
     @Test void retryMissingEvidenceButWaitForThePlayerWhenTheirRouteIsFull(@TempDir Path profile) throws Exception {
         Path home = Path.of(".");
         var book = new Notebook(home, profile, profile.resolve("collection"));
@@ -26,12 +81,7 @@ class JournalChoiceConflictTest {
         String id = book.start(card.id(), "stable", 3).id();
         book.saveDraft(id, "Trees", "A tree has a unique path between any two vertices.");
         String revision = Stage.revisionOf(book, id);
-        var opening = book.run(id).orElseThrow().dispatch(revision, "opening");
-        var receipts = StepReport.required(1).stream()
-                .map(check -> new StepReport.Receipt(check, revision, "fixture", "synthetic")).toList();
-        var ready = opening.finish(opening.pending().id(), new StepReport(revision, "初稿完成", StepReport.Meaning.COMPLETE,
-                "初稿完成", List.of(), receipts));
-        book.saveRun(id, ready);
+        var ready = surveyReady(book, id, revision);
 
         var form = new StringBuilder(VenueDesk.template(book, id, 1, home, profile).lines().findFirst().orElseThrow())
                 .append("\n首投=Example 2 | regular\n实际AI辅助=研究和写作\n费用偏好=优先免费\n要求开放获取=否\n已付=0\n[期刊]\n");

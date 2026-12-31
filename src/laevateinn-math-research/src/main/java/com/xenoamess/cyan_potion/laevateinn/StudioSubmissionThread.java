@@ -206,7 +206,7 @@ final class StudioSubmissionThread {
             if (snapshot.edition() == edition && snapshot.run().isPresent()) {
                 var context = new Stage.Context(book, home, profile, snapshot.run().get(), edition,
                         StudioGoal.target(profile, id), snapshot.revision());
-                var choice = JournalStage.firstChoice(context);
+                var choice = JournalStage.submissionChoice(context);
                 OutboundMaterial.check(choice.journal(), true);
                 OutboundMaterial.check(choice.route(), true);
                 return "预选期刊  " + choice.journal() + "\n预选栏目或路线  " + choice.route();
@@ -229,7 +229,8 @@ final class StudioSubmissionThread {
     private Target target() throws IOException {
         var journal = journal();
         var selected = selection();
-        String summary = journal.summary() + "\n投稿前请对照现行投稿须知，核对匿名、摘要和拟交稿实际版式及篇幅。";
+        String summary = journal.summary() + "\n投稿前请对照现行投稿须知，核对匿名、摘要和拟交稿实际版式及篇幅。"
+                + "请复查稿型、AI 政策、名额、冷却期、费用与个人预算。";
         if (selected != null) {
             try {
                 Path file = SubmissionHistory.selectedFile(log, selected);

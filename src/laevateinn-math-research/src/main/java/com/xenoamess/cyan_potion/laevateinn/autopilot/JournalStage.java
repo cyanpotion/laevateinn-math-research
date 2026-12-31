@@ -7,10 +7,10 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
-import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Source;
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Assessment;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.SelectionChanged;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Slot;
-import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Tier;
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Source;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueFieldIssue;
@@ -26,12 +26,12 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -43,6 +43,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Step two. Search is attested by the transport. The local planner alone chooses and reserves a route. */
 public final class JournalStage implements Stage {
     static final String FILE = "research/journal/first-choice.json";
+    public static final String WRITING_ONLY = "writing-only";
     private static final String SOURCES_MARKER = "#sources=";
     private static final String REPORTED_BLOCK = "莱雯婷报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
     private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
@@ -58,6 +59,8 @@ public final class JournalStage implements Stage {
     static final List<String> REVIEW_FIELDS = List.of("条款支持", "费用有据", "可预留");
     static final List<String> SOURCES = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源",
             "AI披露来源", "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "费用来源", "录用估计来源");
+    static final List<String> DEFERRED = List.of("AI披露", "AI署名", "AI代投", "名额", "冷却天数", "冷却适用",
+            "触发条件", "本稿录用区间", "不确定性", "AI披露来源", "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "录用估计来源");
     static final Set<String> ROUTE_KEYS = java.util.stream.Stream.of(FIELDS, REVIEW_FIELDS, SOURCES, List.of("别名", "ISSN"))
             .flatMap(List::stream).collect(Collectors.toUnmodifiableSet());
     static final String ROW_PREFIX = "第 [1-9][0-9]{0,8} 条的";
@@ -101,11 +104,12 @@ public final class JournalStage implements Stage {
         return """
                 实际联网检索并打开各刊当前作者指南、AI 政策、收费页、分区依据及同类工作。仅查公开资料，
                 不发送稿件，不投稿，不付费。优先核对玩家指定路线。按玩家偏好、学术适配度和核查证据排列 routes。
-                冲刺、主投、备选三档各选一本不同期刊。同刊的别名、不同发表路线只算一本。
-                三档都优先寻找仍接收此类新稿、适合实际 AI 用法且费用可核实的期刊。遇到停收或条款不支持的期刊时，
-                保留排除依据，继续从全表和公开检索中寻找可投的替代刊。不要用停收刊凑足三档就结束调查。
-                查证后确实缺少可行替代时，在 summary 说明查过哪些选择、哪一档暂无推荐。仅作比较的路线不得预留。
-                data 的业务字段为 routes 数组，至少 3 个期刊路线对象。每条路线的字段值均为单行字符串，数字也要加引号。每条必填字段如下。
+                有一条适合本稿的写作路线即可继续。可补充其他候选，无须凑齐三档。同刊的别名、不同发表路线只算一本。
+                优先寻找仍接收此类新稿、适合实际 AI 用法且费用可核实的期刊。遇到停收或条款不支持的期刊时，
+                保留排除依据，继续从全表和公开检索中寻找可投的替代刊。仅作比较的路线不得预留。
+                data 的业务字段为 routes 数组，至少 1 个期刊路线对象。每条路线的字段值均为单行字符串，数字也要加引号。每条必填字段如下。
+                %s
+                以下字段及对应来源按适用性补充，缺项可省略，在 summary 中列明，投稿前复查。不为补齐非关键项目延误写稿。
                 %s
                 级别填冲刺、主投或备选，匹配与开放获取填是或否。理由须结合本稿贡献和近期同类成果，列入一区时注明例外理由。
                 期刊只填正式刊名，路线只填路线名（如普通讲解文章），分区只填一区、二区、三区、四区等分区标签。
@@ -122,24 +126,33 @@ public final class JournalStage implements Stage {
                 仅有滚动限额时，「名额」填「未知」，在「名额来源」写明适用对象、滚动周期和投稿次数上限。
                 若期刊规定拒稿后不得重投，在「冷却来源」写明禁令及适用条件，不得折算为冷却天数。
                 费用填新增必付费用上限或未知，金额只填非负数，整数部分至多 12 位，小数至多 4 位。免费填 0。
-                币种用三位字母。费用和币种都未查明时，两项都填「未知」，该路线仅作比较。不能替玩家填写起算日期、预算或更改首投。
+                币种用三位字母。费用和币种都未查明时，两项都填「未知」，该路线不预留。不能替玩家填写起算日期、预算或更改首投。
                 每条路线另必填「条款支持」「费用有据」「可预留」，各填是或否。逐条对照本稿、原文、费用来源和 summary 作判断。
-                当该刊该路线的稿型、投稿及 AI 条款支持本稿按实际用法规划首投时，条款支持填是。区分未来作者义务与本轮障碍。
+                当该刊该路线的稿型及实际 AI 研究和写作用法有条款支持时，条款支持填是。区分未来作者义务与本轮障碍。
                 当本条费用来源足以支持该路线的新增必付上限或免费结论时，费用有据填是。普通路线明确免费时，可选开放获取另收费不影响本条。
                 免 APC 仍须核对其他必付费。证据不足或上限未查明时，费用填未知，费用有据和可预留均填否。无需查齐其他可选路线的报价。
                 前两项均为是且确认可为本稿登记该路线的计划名额，可预留才填是。不得把另一条路线的证据用于本条。
-                不适用或存疑的路线可以保留作比较。首选费用缺证或请勿预留时，明确填否并在 gaps 说明缺口，改报 INCOMPLETE。
+                仅因名额、冷却、预算、费用待核或非关键政策缺项无法预留时，可推荐为写作参考，明确可预留填否。
+                在 summary 写明风险和缺项。有合适的写作目标即可报告 COMPLETE，投稿准备时再核对条件。
                 本稿录用区间填整数百分比区间如 20-35。无依据时本稿录用区间填「无法估计」。说明不确定性，不得由期刊总体录用率或评分换算。
                 将「未查明」写在来源的核查结果中。未查明的 AI 政策、名额、冷却天数、冷却适用、触发条件和费用填「未知」。
-                另逐项必填以下来源，不得以单个笼统来源替代。
+                以下来源逐项必填，不得以单个笼统来源替代。
                 %s
                 每项格式为 公开网址 | 条款定位与核查结果 | 核查日 | 有效至。日期用 YYYY-MM-DD，核查日按本机时区填写本轮实际查证的日期。
                 来源未公布截止日时，第四栏填「未注明」。无需向玩家索取日期，禁止猜测或把核查日当作截止日。
-                跨过午夜时，保留各条实际核查日。若条款已过期或未注明截止日且核查日已过，请重新核实，不要只改日期。
+                跨过午夜时，保留各条实际核查日。若条款已过期或发生变更，请重新核实，不要只改日期。
                 使用公开文章或政策页的原始网址。条款只用单行纯文字概括，不复制网页格式、隐形字符或联系资料。
                 描述作者义务时只写角色与责任，不列个人标识、联系字段、登录信息、投稿编号或本地路径。
                 查无明文时保留检索范围和风险。录用估计来源要解释本稿相对同类论文的依据或无法估计的原因。
-                """.formatted(String.join("、", FIELDS), String.join("、", SOURCES));
+                """.formatted(required(FIELDS), String.join("、", DEFERRED), required(SOURCES));
+    }
+
+    private static String required(List<String> keys) {
+        return keys.stream().filter(key -> !DEFERRED.contains(key)).collect(Collectors.joining("、"));
+    }
+
+    public static List<String> missingFields(JsonNode row) {
+        return DEFERRED.stream().filter(key -> row.path(key).asText().isBlank()).toList();
     }
 
     @Override public String format(Context context, boolean independent) {
@@ -202,6 +215,8 @@ public final class JournalStage implements Stage {
         var desk = desk(context, context.edition());
         Survey proposal;
         List<Map<String, String>> routes;
+        Assessment assessment;
+        boolean writingOnly;
         try {
             if (coordinator.started() == null || coordinator.submitted() == null
                     || coordinator.submitted().isBefore(coordinator.started()))
@@ -218,7 +233,16 @@ public final class JournalStage implements Stage {
                 return JournalDraft.keep(context, coordinator, Evidence.awaiting(context,
                         "指定的首投路线有冲突，请在「期刊选择」核对政策、费用和名额后再继续。"));
             }
-            requireReviewed(proposal.plan(), routes);
+            writingOnly = decision.recommendation().isEmpty() || decision.playerChoice().isEmpty()
+                    && deferredReservation(proposal.plan(), routes);
+            if (!writingOnly) {
+                requireReviewed(proposal.plan(), routes);
+                assessment = proposal.plan().selected();
+            } else {
+                if (desk.manualTarget() || desk.registered().isPresent())
+                    throw new IOException("请先核对本篇已登记的首投路线。");
+                assessment = writingReference(proposal.plan(), routes);
+            }
         } catch (IOException | IllegalArgumentException incomplete) {
             return JournalDraft.keep(context, coordinator, Evidence.missing(context, incomplete instanceof IOException
                     ? incomplete.getMessage() : "选刊结果的政策或数字字段不完整。"));
@@ -227,24 +251,34 @@ public final class JournalStage implements Stage {
         if (!proposal.plan().decision().rulesDigest().equals(run.pending().rulesVersion()))
             return Evidence.missing(context, "公共选刊规范在本轮发生变化，请重新检索。");
         boolean generated = !desk.hasRecord() || prior.isPresent() && generatedByStage(prior.get(), desk);
-        VenueAutomation.Reservation reservation;
+        var chosen = proposal.plan();
+        String generation;
+        String slot;
         try {
-            reservation = desk.reserve(proposal.plan(), run.pending().rulesVersion(), generated);
+            if (writingOnly) {
+                generation = desk.recordComparison(chosen, generated);
+                slot = WRITING_ONLY;
+            } else {
+                var reservation = desk.reserve(chosen, run.pending().rulesVersion(), generated);
+                chosen = reservation.plan();
+                assessment = chosen.selected();
+                generation = reservation.generation();
+                slot = digest(chosen.checkedSlot().evidence().getBytes(UTF_8));
+            }
         } catch (SelectionChanged changed) {
             return JournalDraft.keep(context, coordinator, Evidence.missing(context, CHANGED));
         }
-        var chosen = reservation.plan();
-        var assessment = chosen.selected();
-        var choice = choice(chosen, context.revision(), coordinator.data());
+        var choice = choice(chosen, assessment, context.revision(), coordinator.data());
+        var risks = new ArrayList<>(assessment.conflicts());
+        risks.addAll(assessment.risks());
         var archive = new Archive(context.edition(), context.revision(), run.pending().id(),
-                chosen.decision().rulesDigest(), digest(chosen.checkedSlot().evidence().getBytes(UTF_8)),
-                digest(reservation.generation().getBytes(UTF_8)), generated, coordinator.data(), choice,
-                chosen.decision().projectLimit(), assessment.occupied().size(), assessment.risks());
+                chosen.decision().rulesDigest(), slot, digest(generation.getBytes(UTF_8)), generated, coordinator.data(), choice,
+                chosen.decision().projectLimit(), assessment.occupied().size(), risks);
         byte[] bytes = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(archive);
         String hash = digest(bytes);
         byte[] report = JournalSearchReport.render(context.edition(), chosen.decision().date(), hash,
                 routes, chosen.request().options().indexOf(assessment.candidate()), coordinator.searchSources(),
-                proposal.journals())
+                proposal.journals(), writingOnly)
                 .getBytes(UTF_8);
         context.ensureCurrent();
         store.saveEvidenceIf(context.id(), FILE, prior, bytes, () -> {
@@ -279,9 +313,8 @@ public final class JournalStage implements Stage {
     private static List<Map<String, String>> routes(JsonNode data, LocalDate first, LocalDate last,
                                                      LocalDate checked) throws IOException {
         if (data == null || !data.isObject() || data.size() != 1 || !data.path("routes").isArray()
-                || data.path("routes").size() < 3)
-            throw new IOException("请按 routes 数组提交三档选刊记录。");
-        var tiers = new HashSet<String>();
+                || data.path("routes").isEmpty())
+            throw new IOException("请按 routes 数组提交至少一条选刊记录。");
         var result = new ArrayList<Map<String, String>>();
         for (var route : data.path("routes")) {
             if (!route.isObject()) throw new IOException("每条路线应为独立记录。");
@@ -292,15 +325,24 @@ public final class JournalStage implements Stage {
                     throw new IOException("请仅填写模板规定的单行期刊字段。");
                 String raw = entry.getValue().textValue();
                 // New replies must pass before strip() hides trailing controls. Read old records as submitted.
-                if (checked != null) {
+                if (checked != null || DEFERRED.contains(key) && raw.isBlank()) {
                     var issue = VenueFieldIssue.detect(raw);
                     if (issue.isPresent())
                         throw new IOException("第 " + (result.size() + 1) + " 条的" + key + "含" + issue.get().label() + "。");
                 }
+                if (DEFERRED.contains(key)) {
+                    if (raw.isBlank()) continue;
+                    // A partial answer may be omitted from the desk. Validate the supplied value first.
+                    if (checked != null && !SOURCES.contains(key)) {
+                        String correction = JournalSubmission.correction(key, raw.strip(), "");
+                        if (correction != null) throw new IOException("第 " + (result.size() + 1) + " 条的" + key + correction);
+                    }
+                }
                 fields.put(key, raw.strip());
             }
             for (String key : FIELDS) {
-                if (fields.getOrDefault(key, "").isBlank()) throw new IOException("每条路线都需回答" + key + "。");
+                if (!DEFERRED.contains(key) && fields.getOrDefault(key, "").isBlank())
+                    throw new IOException("每条路线都需回答" + key + "。");
             }
             if (checked != null) {
                 for (String key : REVIEW_FIELDS)
@@ -309,6 +351,7 @@ public final class JournalStage implements Stage {
             }
             var findings = new HashSet<String>();
             for (String key : SOURCES) {
+                if (!fields.containsKey(key) && DEFERRED.contains(key)) continue;
                 String[] parts = fields.getOrDefault(key, "").split("\\|", -1);
                 String label = "第 " + (result.size() + 1) + " 条的" + key;
                 if (parts.length != 4 || parts[1].isBlank())
@@ -323,8 +366,6 @@ public final class JournalStage implements Stage {
                         if (date.isBefore(first) || date.isAfter(last))
                             throw new IOException(label + "的核查日不在本轮检索期间，请重新核实。");
                         var expiry = Source.parseValidThrough(parts[3]);
-                        if (expiry == null && date.isBefore(checked))
-                            throw new IOException(label + "未公布截止日，已跨日，请重新核查并保留「未注明」。");
                         if (expiry != null && (expiry.isBefore(checked) || expiry.isBefore(date)))
                             throw new IOException(label + "已过期，请重新核查。");
                     } catch (DateTimeParseException invalid) {
@@ -340,14 +381,33 @@ public final class JournalStage implements Stage {
                     throw new IOException("第 " + (result.size() + 1) + " 条的" + key + "标签需先在本机核对。");
                 }
             }
-            tiers.add(fields.get("级别"));
+            if (!List.of("主投", "冲刺", "备选").contains(fields.get("级别")))
+                throw new IOException("第 " + (result.size() + 1) + " 条的级别请填冲刺、主投或备选。");
             result.add(fields);
         }
-        if (!tiers.equals(Set.of("主投", "冲刺", "备选"))) throw new IOException("请分列冲刺、主投和备选的核查结果。");
         return result;
     }
 
     private record Survey(VenueAutomation.Plan plan, List<List<Integer>> journals) {}
+
+    // An explicit "no" about an unresolved policy must never become a local reservation, even if
+    // the desk normally accepts a documented but unknown quota or cooldown as a planning risk.
+    private static boolean deferredReservation(VenueAutomation.Plan plan, List<Map<String, String>> rows) throws IOException {
+        var row = rows.get(plan.request().options().indexOf(plan.selected().candidate()));
+        return "否".equals(row.get("可预留")) && "是".equals(row.get("条款支持"))
+                && DEFERRED.stream().anyMatch(key -> !row.containsKey(key) || "未知".equals(row.get(key)));
+    }
+
+    // Only the writing stage may use this fallback. Never treat a negative fee or reservation review as approval.
+    private static Assessment writingReference(VenueAutomation.Plan plan, List<Map<String, String>> rows) throws IOException {
+        var options = plan.decision().comparison();
+        for (int i = 0; i < options.size(); i++) {
+            var row = rows.get(i);
+            if (options.get(i).writingTarget() && "是".equals(row.get("条款支持"))
+                    && !"要求".equals(row.get("AI署名")) && !"要求".equals(row.get("AI代投"))) return options.get(i);
+        }
+        throw new IOException("没有可核对的写作路线，请复核稿型、实际 AI 用途及适用条款。");
+    }
 
     // Survey and desk render in submission order. A match by journal alone could credit a
     // different route with the fee evidence of an optional or inapplicable alternative.
@@ -363,17 +423,24 @@ public final class JournalStage implements Stage {
         return routes.stream().<Map<String, String>>map(row -> {
             var form = new LinkedHashMap<>(row);
             REVIEW_FIELDS.forEach(form::remove);
+            // Archive partial answers verbatim. The editable plan must not imply a sourced value or estimate.
+            for (String key : List.of("AI披露", "AI署名", "AI代投", "名额")) {
+                if (!form.containsKey(key + "来源")) form.remove(key);
+            }
+            if (!form.containsKey("冷却来源")) form.keySet().removeAll(List.of("冷却适用", "冷却天数", "触发条件"));
+            var estimate = List.of("本稿录用区间", "不确定性", "录用估计来源");
+            if (!form.keySet().containsAll(estimate)) form.keySet().removeAll(estimate);
             return form;
         }).toList();
     }
 
-    /** Use the same journal identities for the three tiers and for cross-checking the search report. */
+    /** Identify aliases in the search report even when several routes share a single journal. */
     private static Survey survey(VenueAutomation desk, List<Map<String, String>> routes) throws IOException {
         return survey(desk.survey(deskRows(routes)));
     }
 
-    private static Survey survey(VenueAutomation.Plan plan) throws IOException {
-        record Group(Set<String> keys, EnumSet<Tier> tiers, List<Integer> rows) {}
+    private static Survey survey(VenueAutomation.Plan plan) {
+        record Group(Set<String> keys, List<Integer> rows) {}
         var groups = new ArrayList<Group>();
         var options = plan.request().options();
         for (int i = 0; i < options.size(); i++) {
@@ -385,33 +452,21 @@ public final class JournalStage implements Stage {
             keys.add("name/" + journalKey(journal.name()));
             journal.aliases().forEach(alias -> keys.add("name/" + journalKey(alias)));
             journal.issns().forEach(issn -> keys.add("issn/" + journalKey(issn)));
-            var tiers = EnumSet.of(option.tier());
             // Existing groups are disjoint. A later record may connect two via an alias and an ISSN.
             for (var it = groups.iterator(); it.hasNext();) {
                 var group = it.next();
                 if (Collections.disjoint(keys, group.keys())) continue;
                 keys.addAll(group.keys());
-                tiers.addAll(group.tiers());
                 rows.addAll(group.rows());
                 it.remove();
             }
-            groups.add(new Group(keys, tiers, rows));
+            groups.add(new Group(keys, rows));
         }
-        // Three groups alone are insufficient if two tiers share a sole candidate.
-        for (var main : groups) {
-            if (!main.tiers().contains(Tier.MAIN)) continue;
-            for (var stretch : groups) {
-                if (stretch == main || !stretch.tiers().contains(Tier.STRETCH)) continue;
-                for (var backup : groups)
-                    if (backup != main && backup != stretch && backup.tiers().contains(Tier.BACKUP))
-                        return new Survey(plan, groups.stream().map(Group::rows).toList());
-            }
-        }
-        throw new IOException("请为冲刺、主投、备选各列一本不同期刊。同刊的别名、不同发表路线或共用 ISSN 的记录只算一本。");
+        return new Survey(plan, groups.stream().map(Group::rows).toList());
     }
 
-    private static FirstChoice choice(VenueAutomation.Plan plan, String revision, JsonNode data) throws IOException {
-        var selected = plan.selected();
+    private static FirstChoice choice(VenueAutomation.Plan plan, Assessment selected, String revision, JsonNode data)
+            throws IOException {
         var candidate = selected.candidate();
         String label = VenueAutomation.publicLabel(candidate.target().journal().name());
         String route = VenueAutomation.publicLabel(candidate.target().routeId());
@@ -425,8 +480,11 @@ public final class JournalStage implements Stage {
         if (data != null && candidate.forecast() == null) {
             var row = data.path("routes").get(plan.request().options().indexOf(candidate));
             var reason = row.path("录用估计来源").asText().split("\\|", -1);
-            return new FirstChoice(label, route, division, -1, -1, reason[1].strip(),
-                    row.path("不确定性").asText(), revision);
+            if ("无法估计".equals(row.path("本稿录用区间").asText().strip()) && reason.length == 4
+                    && !row.path("不确定性").asText().isBlank()) {
+                return new FirstChoice(label, route, division, -1, -1, reason[1].strip(),
+                        row.path("不确定性").asText(), revision);
+            }
         }
         return FirstChoice.unverified(label, route, division, revision);
     }
@@ -436,16 +494,24 @@ public final class JournalStage implements Stage {
         return context.run().skipped().contains(2) && !desk(context, context.edition()).manualTarget();
     }
 
+    private enum Purpose { SURVEY, WRITING, SUBMISSION }
+
     /** Revalidate the original survey across optimization drafts. Later manual switches take priority. */
     public static FirstChoice firstChoice(Context context) throws IOException {
-        return firstChoice(context, false);
+        return firstChoice(context, Purpose.SURVEY);
+    }
+
+    /** A writing reference is never a submission suggestion. Recheck policy dates and the live reservation. */
+    public static FirstChoice submissionChoice(Context context) throws IOException {
+        return firstChoice(context, Purpose.SUBMISSION);
     }
 
     static FirstChoice writingTarget(Context context) throws IOException {
-        return firstChoice(context, context.run().step() == 3);
+        return firstChoice(context, context.run().step() == 3 ? Purpose.WRITING : Purpose.SURVEY);
     }
 
-    private static FirstChoice firstChoice(Context context, boolean writing) throws IOException {
+    private static FirstChoice firstChoice(Context context, Purpose purpose) throws IOException {
+        boolean submission = purpose == Purpose.SUBMISSION;
         if (context.run().skipped().contains(2)) {
             // A skip grants no evidence. Optimization can still target an explicit, locally
             // feasible route selected in the desk on the current research goal.
@@ -458,7 +524,7 @@ public final class JournalStage implements Stage {
                     String attempted = event.attempt().revision();
                     if (!attempted.matches("v[1-9][0-9]{0,8}-[0-9a-f]{64}")) break;
                     int minimum = Integer.parseInt(attempted.substring(1, attempted.indexOf('-')));
-                    return manualChoice(context, registered, minimum, current.hasRecord(), true);
+                    return manualChoice(context, registered, minimum, current.hasRecord(), true, submission);
                 }
             }
             throw new IOException("缺少对应本轮研究目标的选刊请求记录。");
@@ -477,49 +543,66 @@ public final class JournalStage implements Stage {
             throw new IOException("选刊记录与原稿不一致。");
         verifyAttempt(context.run(), archive, digest(bytes));
         var current = desk(context, context.edition());
-        var slot = current.registered().orElseThrow(() -> new IOException("首投计划已取消，请重新选择。"));
         var original = context.edition() == archive.edition() ? current : desk(context, archive.edition());
         boolean changedGeneration = !archive.generation().equals(generation(original));
         boolean newForm = context.edition() > archive.edition() && current.hasRecord();
+        if (WRITING_ONLY.equals(archive.slot()) && current.registered().isEmpty()) {
+            if (submission || newForm || current.manualTarget() || original.manualTarget())
+                throw new IOException("本次选刊仅供写作参考，未登记可投稿的计划。");
+            var rows = routes(archive.data(), null);
+            if (changedGeneration && (!archive.generated() || !original.matchesAutomaticForm(deskRows(rows))))
+                throw new IOException("写作参考已变更，请重新核对选刊表。");
+            var plan = revisit(original, rows, purpose);
+            var reference = choice(plan, writingReference(plan, rows), archive.revision(), archive.data());
+            if (!reference.equals(archive.selected()) || !plan.decision().rulesDigest().equals(archive.rules()))
+                throw new IOException("写作参考或选刊规范有变化。");
+            return reference;
+        }
+        var slot = current.registered().orElseThrow(() -> new IOException("首投计划已取消，请重新选择。"));
         if (newForm || !archive.slot().equals(digest(slot.evidence().getBytes(UTF_8)))) {
-            return manualChoice(context, slot, archive.edition(), newForm, false);
+            return manualChoice(context, slot, archive.edition(), newForm, false, submission);
         }
         // A directory move invalidates the path-bound editor token. Recover the original
         // explanation only for the exact automatic form, never for an override or a new budget.
         // The separate write check in generatedByStage still requires the current token.
         if (changedGeneration && !archive.generated())
-            return manualChoice(context, slot, archive.edition(), false, false);
+            return manualChoice(context, slot, archive.edition(), false, false, submission);
         var rows = routes(archive.data(), null);
         if (changedGeneration && !original.matchesAutomaticForm(deskRows(rows)))
-            return manualChoice(context, slot, archive.edition(), false, false);
-        // The archived choice is a writing target, not permission to submit. Recheck the
-        // recorded survey with its actual dates while retaining today's live slot and rules.
-        VenueAutomation.Plan plan;
-        if (writing) {
-            LocalDate checked;
-            try {
-                checked = rows.stream().flatMap(row -> SOURCES.stream().map(row::get))
-                        .map(value -> LocalDate.parse(value.split("\\|", -1)[2].strip()))
-                        .max(LocalDate::compareTo).orElseThrow();
-            } catch (DateTimeParseException invalid) {
-                throw new IOException("选刊记录缺少真实核查日期。");
-            }
-            plan = survey(original.writingContext(deskRows(rows), checked)).plan();
-        } else {
-            plan = survey(original, rows).plan();
-        }
+            return manualChoice(context, slot, archive.edition(), false, false, submission);
+        var plan = revisit(original, rows, purpose);
         if (!plan.checkedSlot().equals(slot) || !plan.decision().rulesDigest().equals(archive.rules()))
             throw new IOException("首投建议或第 2 步规范有变化。");
         // Historical surveys lacked these fields. Reopening them never creates a new reservation.
         if (rows.stream().anyMatch(row -> REVIEW_FIELDS.stream().anyMatch(row::containsKey)))
             requireReviewed(plan, rows);
-        var result = choice(plan, archive.revision(), archive.data());
+        if (submission) requireSubmissionTerms(plan);
+        var result = choice(plan, plan.selected(), archive.revision(), archive.data());
         if (!result.equals(archive.selected())) throw new IOException("原首投估计有变动或已失效。");
         return result;
     }
 
+    // Only the writing stage may revisit the survey on its actual check dates. Slots and rules remain live.
+    private static VenueAutomation.Plan revisit(VenueAutomation desk, List<Map<String, String>> rows, Purpose purpose)
+            throws IOException {
+        if (purpose != Purpose.WRITING) return desk.survey(deskRows(rows));
+        try {
+            var checked = rows.stream().flatMap(row -> SOURCES.stream().map(row::get)).filter(Objects::nonNull)
+                    .map(value -> LocalDate.parse(value.split("\\|", -1)[2].strip()))
+                    .max(LocalDate::compareTo).orElseThrow();
+            return desk.writingContext(deskRows(rows), checked);
+        } catch (DateTimeParseException invalid) {
+            throw new IOException("选刊记录缺少真实核查日期。");
+        }
+    }
+
+    private static void requireSubmissionTerms(VenueAutomation.Plan plan) throws IOException {
+        if (!plan.selected().candidate().termsCheckedForSubmission(plan.decision().date()))
+            throw new IOException("投稿前请重新核对 AI 政策、费用、名额与冷却期。");
+    }
+
     private static FirstChoice manualChoice(Context context, Slot slot, int minimumEdition, boolean newForm,
-                                             boolean explicit) throws IOException {
+                                             boolean explicit, boolean submission) throws IOException {
         if (!slot.revision().matches("v[1-9][0-9]{0,8}-[0-9a-f]{64}")) throw new IOException("请核对在投记录。");
         int edition = Integer.parseInt(slot.revision().substring(1, slot.revision().indexOf('-')));
         if (edition < minimumEdition || edition > context.edition()) throw new IOException("首投版本不符。");
@@ -527,8 +610,9 @@ public final class JournalStage implements Stage {
         var manual = desk(context, edition).deskPlan();
         if (!manual.checkedSlot().equals(slot) || explicit && manual.decision().playerChoice().isEmpty())
             throw new IOException("请在研究助手的选刊表明确指定可行首投。");
+        if (submission) requireSubmissionTerms(manual);
         var revision = LessonBook.archivedRevision(context.notebook().store(), context.id(), edition);
-        return choice(manual, revision, null);
+        return choice(manual, manual.selected(), revision, null);
     }
 
     /** Validate the survey identity and return the optional comparison digest. Only old receipts lack it. */

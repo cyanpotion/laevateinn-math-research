@@ -39,15 +39,16 @@ final class JournalDraftFieldsTest {
 
     @Test void aMissingOrMalformedColumnCanBeLocatedButAnUnknownKeyCannotBeEchoed() {
         var data = JournalStageTest.sample();
-        last(data).remove("名额来源");
-        assertTrue(help(data, 3, "名额来源").contains("公开网址 | 条款定位与核查结果 | 核查日 | 有效至"));
+        last(data).remove("AI研究来源");
+        assertTrue(help(data, 3, "AI研究来源").contains("公开网址 | 条款定位与核查结果 | 核查日 | 有效至"));
+        data = JournalStageTest.sample();
         last(data).put("名额来源", "https://synthetic.invalid/sensitive | incomplete");
         assertTrue(help(data, 3, "名额来源").contains("三个半角竖线"));
         last(data).put("费用", 42);
         assertTrue(help(data, 3, "费用").contains("数字也要加双引号"));
         data = JournalStageTest.sample();
-        last(data).remove("不确定性");
-        assertTrue(help(data, 3, "不确定性").contains("非空单行文字"));
+        last(data).remove("理由");
+        assertTrue(help(data, 3, "理由").contains("非空单行文字"));
         data = JournalStageTest.sample();
         last(data).put("https://synthetic.invalid/sensitive", "sensitive");
         assertFalse(JournalDraftFields.isDiagnostic(rejected(data)));
@@ -181,7 +182,7 @@ final class JournalDraftFieldsTest {
         rejected(withGuideFinding(finding));
     }
 
-    @Test void theSameTemplateAndThreeTiersAreRequiredWithoutAdditionalFields() {
+    @Test void theTemplateAcceptsRepeatedTiersAndRejectsUnexpectedFields() throws IOException {
         rejected(null);
         rejected(JournalStageTest.sample().put("receipts", "sensitive"));
         var missing = JournalStageTest.sample();
@@ -189,7 +190,9 @@ final class JournalDraftFieldsTest {
         rejected(missing);
         var wrongTier = JournalStageTest.sample();
         last(wrongTier).put("级别", "冲刺");
-        assertTrue(rejected(wrongTier).contains("分别列出冲刺、主投和备选"));
+        assertEquals(wrongTier, JournalDraftFields.clean(wrongTier));
+        wrongTier.withArray("routes").removeAll();
+        assertTrue(rejected(wrongTier).contains("至少提交一条"));
         var extra = JournalStageTest.sample();
         last(extra).put("起算日期", "2024-02-01");
         rejected(extra);

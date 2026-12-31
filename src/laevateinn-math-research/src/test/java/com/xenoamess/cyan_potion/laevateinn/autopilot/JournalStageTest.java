@@ -109,7 +109,8 @@ class JournalStageTest {
         var source = desk.deskPlan().selected().candidate().ranking().source();
         assertNull(source.validThrough());
         assertTrue(source.current(LocalDate.now()));
-        assertFalse(source.current(LocalDate.now().plusDays(1)));
+        assertTrue(source.current(LocalDate.now().plusDays(1)));
+        assertFalse(source.checkedForSubmission(LocalDate.now().plusDays(1)));
     }
 
     @Test void midnightSurveyRetainsTheActualCheckDayAndCanReserve() throws IOException {
@@ -117,8 +118,9 @@ class JournalStageTest {
         var today = LocalDate.now();
         var yesterday = today.minusDays(1);
         var midnight = today.atStartOfDay(ZoneId.systemDefault()).toInstant();
-        String source = "https://synthetic.invalid/division | 跨日核查分区 | " + yesterday + " | " + today;
+        String source = "https://synthetic.invalid/division | 跨日核查分区 | " + yesterday + " | 未注明";
         first(data).put("分区来源", source);
+        first(data).put("费用来源", "https://synthetic.invalid/fee | 跨日核查费用 | " + yesterday + " | 未注明");
         JournalSubmission.validate(data);
         var evidence = stage.apply(context, new Stage.Answer(data, "midnight", true,
                 midnight.minusSeconds(1), midnight, false, StepReport.Meaning.COMPLETE), null);
@@ -127,6 +129,13 @@ class JournalStageTest {
         assertTrue(desk.registered().isPresent());
         assertEquals(yesterday, desk.deskPlan().selected().candidate().ranking().source().checked());
         assertEquals(today, desk.deskPlan().selected().candidate().comparableWork().checked());
+        assertEquals("Example 1", JournalStage.firstChoice(context).journal());
+        assertThrows(IOException.class, () -> JournalStage.submissionChoice(context));
+        first(data).put("费用来源", "https://synthetic.invalid/fee | 复查收费条款 | " + today + " | 未注明");
+        var rechecked = stage.apply(context, new Stage.Answer(data, "rechecked", true,
+                midnight.minusSeconds(1), midnight.plusSeconds(1), false, StepReport.Meaning.COMPLETE), null);
+        assertTrue(rechecked.gaps().isEmpty(), rechecked.gaps()::toString);
+        assertEquals("Example 1", JournalStage.submissionChoice(context).journal());
     }
 
     @Test void crossingMidnightCannotBackdateOrExtendACitation() throws IOException {
@@ -134,7 +143,7 @@ class JournalStageTest {
         var midnight = today.atStartOfDay(ZoneId.systemDefault()).toInstant();
         var data = sample();
         for (String dates : List.of(today.minusDays(2) + " | " + today, today.plusDays(1) + " | " + today.plusDays(2),
-                today.minusDays(1) + " | " + today.minusDays(1), today.minusDays(1) + " | 未注明",
+                today.minusDays(1) + " | " + today.minusDays(1),
                 "2026-02-29 | " + today)) {
             first(data).put("费用来源", "https://synthetic.invalid/fee | 核查费用 | " + dates);
             var evidence = stage.apply(context, new Stage.Answer(data, "old", true,
@@ -258,57 +267,131 @@ class JournalStageTest {
             assertFalse(report.contains(hidden), hidden);
     }
 
-    @Test void threeRoutesOfOneJournalCannotEarnAnyReceiptOrReserveASlot() throws IOException {
+    @Test void aSingleCheckedJournalCanContinueWithoutOtherTiers() throws IOException {
+        var data = single();
+        first(data).put("级别", "备选");
+        JournalSubmission.validate(data);
+        assertEquals(data, JournalDraftFields.clean(data));
+        var evidence = apply(data);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps()::toString);
+        assertEquals("Example 1", JournalStage.submissionChoice(context).journal());
+        assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isPresent());
+        assertFalse(template().contains("Example 2"));
+        assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
+    }
+
+    private static ObjectNode single() {
+        var data = sample();
+        data.withArray("routes").remove(2);
+        data.withArray("routes").remove(1);
+        return data;
+    }
+
+    @Test void missingNonessentialPoliciesLeaveAnEditableWritingReferenceAndNoFakeSources() throws IOException {
+        var data = single();
+        first(data).remove(JournalStage.DEFERRED);
+        first(data).put("可预留", "否").put("AI披露", "要求").put("名额", "2").put("本稿录用区间", "80-95");
+        JournalSubmission.validate(data);
+        assertEquals(data, JournalDraftFields.clean(data));
+        var evidence = apply(data);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps()::toString);
+        var choice = JournalStage.firstChoice(context);
+        assertEquals("Example 1", choice.journal());
+        assertEquals(-1, choice.low());
+        assertThrows(IOException.class, () -> JournalStage.submissionChoice(context));
+        var desk = new VenueAutomation(book, id, 1, HOME, profile);
+        assertTrue(desk.registered().isEmpty());
+        assertTrue(desk.deskPlan().decision().recommendation().isEmpty());
+        assertFalse(template().contains("名额=2"));
+        assertFalse(template().contains("80-95"));
+        assertFalse(template().contains("AI披露=要求"));
+        assertTrue(VenueDesk.report(book, id, 1, HOME, profile).contains("仅作写作参考"));
+        var report = Files.readString(book.store().open(id).directory().resolve(JournalSearchReport.FILE));
+        assertTrue(report.contains("写作参考，未预留"));
+        assertTrue(report.contains("待补项目有AI署名"));
+        assertTrue(report.contains("| AI披露来源 | 未显示 | 待补来源 |"));
+        var finished = context.run().finish(context.run().pending().id(), new StepReport(context.revision(),
+                "选刊完成", StepReport.Meaning.COMPLETE, "选刊完成", List.of(), evidence.receipts()));
+        assertEquals(3, finished.step());
+        book.saveRun(id, finished);
+        var next = new Stage.Context(book, HOME, profile, finished, 1, 70, context.revision());
+        assertTrue(new OptimizeStage().context(next).contains("\"journal\":\"Example 1\""));
+        assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
+    }
+
+    @Test void feeAndCapacityConflictsStayVisibleWithoutClaimingAnAvailableSlot() throws IOException {
+        var data = single();
+        var row = first(data);
+        row.put("名额", "未知").put("可预留", "否");
+        var deferred = apply(data);
+        assertTrue(deferred.gaps().isEmpty(), deferred.gaps()::toString);
+        assertEquals("Example 1", JournalStage.firstChoice(context).journal());
+        assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
+        assertThrows(IOException.class, () -> JournalStage.submissionChoice(context));
+        row.put("费用", "未知").put("币种", "未知").put("费用有据", "否").put("可预留", "否");
+        assertTrue(apply(data).gaps().isEmpty());
+        assertEquals("Example 1", JournalStage.firstChoice(context).journal());
+        assertThrows(IOException.class, () -> JournalStage.submissionChoice(context));
+        assertTrue(VenueDesk.report(book, id, 1, HOME, profile).contains("必付费用未查明"));
+        row.put("费用", "0").put("币种", "USD").put("费用有据", "是").put("名额", "0");
+        assertTrue(apply(data).gaps().isEmpty());
+        assertTrue(VenueDesk.report(book, id, 1, HOME, profile).contains("期刊等待名额已满"));
+        assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
+        assertThrows(IOException.class, () -> JournalStage.submissionChoice(context));
+        row.put("名额", "1").put("可预留", "是");
+        assertTrue(apply(data).gaps().isEmpty());
+        assertEquals("Example 1", JournalStage.submissionChoice(context).journal());
+    }
+
+    @Test void multipleRoutesOfOneJournalStillReserveOnlyOneSlot() throws IOException {
         var data = sample();
         ((ObjectNode) data.at("/routes/1")).put("期刊", "Example 1").put("路线", "open");
         ((ObjectNode) data.at("/routes/2")).put("期刊", "Example 1").put("路线", "hybrid");
-        assertInsufficientJournals(data);
-        assertTrue(book.store().readEvidence(id, JournalStage.FILE).isEmpty());
-        assertTrue(book.store().readEvidence(id, JournalSearchReport.FILE).isEmpty());
-        assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
-        assertFalse(template().contains("Example 1"));
+        assertTrue(apply(data).gaps().isEmpty());
+        var desk = new VenueAutomation(book, id, 1, HOME, profile);
+        assertEquals("regular", desk.registered().orElseThrow().target().routeId());
+        assertEquals(3, desk.deskPlan().decision().comparison().size());
     }
 
     @Test void spellingAliasesAndCrossReferencedIssnsIdentifyOneJournal() throws IOException {
         var spelling = sample();
         ((ObjectNode) spelling.at("/routes/1")).put("期刊", "ＥＸＡＭＰＬＥ-１").put("路线", "open");
-        assertInsufficientJournals(spelling);
+        assertSameJournal(spelling);
 
         var aliases = sample();
         first(aliases).put("别名", "Tree Review | Former Name");
         ((ObjectNode) aliases.at("/routes/1")).put("别名", "former.name").put("路线", "open");
-        assertInsufficientJournals(aliases);
+        assertSameJournal(aliases);
 
         var issns = sample();
         first(issns).put("ISSN", "1234-5679 | 2434-561X");
         ((ObjectNode) issns.at("/routes/1")).put("ISSN", "2434561x").put("路线", "open");
-        assertInsufficientJournals(issns);
+        assertSameJournal(issns);
 
         var linked = sample();
         first(linked).put("ISSN", "1234-5679");
         ((ArrayNode) linked.path("routes")).add(first(linked).deepCopy().put("期刊", "Former Name")
                 .put("别名", "EXAMPLE-2").put("路线", "open"));
-        assertInsufficientJournals(linked);
+        assertSameJournal(linked);
     }
 
-    @Test void eachTierNeedsADistinctRepresentativeButExtraRoutesAreAllowed() throws IOException {
+    @Test void oneJournalCanRepresentTwoTiers() throws IOException {
         var data = sample();
         var routes = (ArrayNode) data.path("routes");
         ((ObjectNode) routes.get(1)).put("期刊", "Example 1").put("路线", "open");
         var other = first(data).deepCopy().put("级别", "备选").put("期刊", "Example 4");
         routes.add(other);
-        // Three journals, but the main and stretch tiers can only select Example 1.
-        assertInsufficientJournals(data);
-        other.put("级别", "主投");
         assertTrue(apply(data).gaps().isEmpty());
         assertTrue(template().contains("路线=open"));
         assertEquals("Example 1", JournalStage.firstChoice(context).journal());
     }
 
-    private void assertInsufficientJournals(ObjectNode data) throws IOException {
+    private void assertSameJournal(ObjectNode data) throws IOException {
+        ((ObjectNode) data.at("/routes/1")).put("分区", "二区");
         var evidence = apply(data);
-        assertTrue(evidence.receipts().isEmpty(), evidence.receipts().toString());
-        assertTrue(evidence.gaps().stream().anyMatch(gap -> gap.contains("不同期刊")), evidence.gaps().toString());
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps()::toString);
+        var report = new String(book.store().readEvidence(id, JournalSearchReport.FILE).orElseThrow(), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(report.contains("第 1 条与第 2 条的同刊分区记录不一致"));
     }
 
     @Test void reportedBlockIsDistinctFromMissingSearchOrIncompleteSurveyAndCannotReserve() throws IOException {
@@ -515,7 +598,7 @@ class JournalStageTest {
     @Test void requireAnActualSearchPerClauseSourcesAndCurrentReservation() throws IOException {
         assertFalse(stage.apply(context, new Stage.Answer(sample(), "no-search", false), null).gaps().isEmpty());
         var missing = sample();
-        first(missing).remove("AI披露来源");
+        first(missing).remove("AI研究来源");
         assertFalse(apply(missing).gaps().isEmpty());
         var copied = sample();
         first(copied).properties().stream().filter(field -> field.getKey().endsWith("来源")).forEach(field ->
@@ -602,10 +685,10 @@ class JournalStageTest {
 
     @Test void routeInstructionsDistinguishLanguageEditingFromResearchAndWriting() throws IOException {
         String prompt = StageReply.instruction(stage.format(context, false));
-        assertTrue(prompt.contains("冲刺、主投、备选三档各选一本不同期刊"));
-        assertTrue(prompt.contains("至少 3 个期刊路线对象"));
+        assertTrue(prompt.contains("有一条适合本稿的写作路线即可继续"));
+        assertTrue(prompt.contains("至少 1 个期刊路线对象"));
         assertTrue(prompt.contains("继续从全表和公开检索中寻找可投的替代刊"));
-        assertTrue(prompt.contains("哪一档暂无推荐"));
+        assertTrue(prompt.contains("缺项可省略"));
         assertTrue(prompt.contains("仅作比较的路线不得预留"));
         assertTrue(prompt.contains("列入一区时注明例外理由"));
         assertTrue(prompt.contains("核对期刊及适用的出版商政策原文"));
@@ -615,7 +698,7 @@ class JournalStageTest {
         assertTrue(prompt.contains("如何披露、署名限制及人类作者对核实内容和引用承担的责任"));
         assertTrue(prompt.contains("本轮选刊结论与将来投稿时的作者义务"));
         assertTrue(prompt.contains("如实报告选刊本身的障碍和缺口"));
-        assertTrue(prompt.contains("逐项必填以下来源，不得以单个笼统来源替代"));
+        assertTrue(prompt.contains("以下来源逐项必填，不得以单个笼统来源替代"));
         assertTrue(prompt.contains("每条路线另必填「条款支持」「费用有据」「可预留」"));
         assertTrue(prompt.contains("可选开放获取另收费不影响本条"));
         assertTrue(prompt.contains("不得把另一条路线的证据用于本条"));

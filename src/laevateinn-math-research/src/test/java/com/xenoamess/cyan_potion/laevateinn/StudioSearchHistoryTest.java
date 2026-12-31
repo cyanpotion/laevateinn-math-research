@@ -237,6 +237,22 @@ class StudioSearchHistoryTest {
         return journal(pages, sample());
     }
 
+    @Test void singleWritingReferenceShowsMissingFieldsAndLinksWithoutSuggestingSubmission() throws Exception {
+        var data = sample();
+        data.withArray("routes").remove(2);
+        data.withArray("routes").remove(1);
+        var row = (ObjectNode) data.at("/routes/0");
+        row.remove(List.of("AI署名", "AI署名来源", "名额来源"));
+        row.put("可预留", "否");
+        var run = journal(List.of("https://synthetic.invalid/evidence"), data);
+        String view = StudioSearchHistory.report(book, run);
+        for (String text : List.of("【写作参考】主投", "待补项目  AI署名、AI署名来源、名额来源", "未预留名额",
+                "名额来源 · 待补来源", "费用来源 · 未列出此页", "https://synthetic.invalid/cost", "共 11 栏"))
+            assertTrue(view.contains(text), view);
+        assertFalse(view.contains("【当时首投】"));
+        assertEquals("", StudioSubmissionExport.suggestedJournal(book, HOME, profile, run, id, 1));
+    }
+
     private ResearchRun journal(List<String> pages, ObjectNode data) throws IOException {
         return journal(pages, data, false);
     }

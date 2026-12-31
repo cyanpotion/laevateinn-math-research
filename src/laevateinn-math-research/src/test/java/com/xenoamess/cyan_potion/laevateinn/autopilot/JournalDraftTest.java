@@ -173,7 +173,7 @@ public class JournalDraftTest {
     @Test void missingSearchAndMalformedRoutesCannotCreateDrafts() throws Exception {
         var context = reserve();
         var invalid = sample();
-        ((ObjectNode) invalid.at("/routes/0")).remove("名额来源");
+        ((ObjectNode) invalid.at("/routes/0")).remove("AI研究来源");
         for (var rejected : List.of(answer(sample(), Meaning.BLOCKED, false),
                 answer(invalid, Meaning.INCOMPLETE, true))) {
             var evidence = stage.apply(context, rejected, null);

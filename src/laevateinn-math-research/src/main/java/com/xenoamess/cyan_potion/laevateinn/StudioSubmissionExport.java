@@ -24,7 +24,7 @@ final class StudioSubmissionExport {
             try {
                 var context = new Stage.Context(book, home, profile, run, edition,
                         StudioGoal.target(profile, id), Stage.revisionOf(book, id));
-                return JournalStage.firstChoice(context).journal();
+                return JournalStage.submissionChoice(context).journal();
             } catch (IOException | IllegalArgumentException unavailable) {
                 // A stale selection must not prevent preparing a different journal.
             }

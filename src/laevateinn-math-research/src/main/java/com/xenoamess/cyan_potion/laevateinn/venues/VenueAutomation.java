@@ -229,6 +229,21 @@ public final class VenueAutomation {
             throw new IOException("稿件已更新，请在最新版重新核对首投计划。");
     }
 
+    /** Keep an editable comparison without touching the slot ledger or a player's own form. */
+    public String recordComparison(Plan proposal, boolean refreshGenerated) throws IOException {
+        if (manualTarget() || registered().isPresent() || !proposal.decision().rulesDigest().equals(local.rulesDigest())
+                || saved != null && (saved.release() || !proposal.request().budget().equals(budget())))
+            throw new SelectionChanged();
+        if (saved != null && !refreshGenerated) return generation();
+        return store.save(snapshot.token(), proposal.survey(), () -> {
+            requireCurrentRevision();
+            rules.recheck();
+            var current = compare(proposal.survey());
+            if (!current.request().equals(proposal.request()) || current.decision().registered().isPresent()
+                    || current.decision().playerChoice().isPresent()) throw new SelectionChanged();
+        }, () -> store.read().token());
+    }
+
     /** Never overwrite a manually edited policy table or issue an override from an agent response. */
     public Reservation reserve(Plan proposal, String rulesDigest, boolean refreshGenerated) throws IOException {
         if (!id.equals(proposal.request().paperId()) || !revision.equals(proposal.request().revision()))

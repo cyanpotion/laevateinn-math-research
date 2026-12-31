@@ -103,8 +103,12 @@ final class VenueCandidate {
             default -> throw new IllegalArgumentException("冷却适用请填是、否或未知");
         };
         String trigger = fields.getOrDefault("触发条件", "");
-        var limits = new Limits(count(fields, "名额"), sources.get("名额"), count(fields, "冷却天数"),
-                trigger.isBlank() ? "未查明" : trigger, applies, date(fields.get("起算日期")), sources.get("冷却"));
+        var waiting = count(fields, "名额");
+        var days = count(fields, "冷却天数");
+        var event = date(fields.get("起算日期"));
+        var limits = new Limits(waiting, waiting == null ? sources.find("名额") : sources.get("名额"), days,
+                trigger.isBlank() ? "未查明" : trigger, applies, event,
+                days == null && applies == Applicability.UNKNOWN && event == null ? sources.find("冷却") : sources.get("冷却"));
         return new Candidate(target, tier, ranking, sources.get("同类成果"), fields.get("理由"),
                 yes(fields, "匹配"), policies, limits, price(fields, sources),
                 forecast(fields, target, sources, paperId, revision));

@@ -53,7 +53,7 @@ class JournalSubmissionTest {
         assertThrows(IOException.class, () -> JournalStage.routes(data, null));
     }
 
-    @Test void incompleteShapeHasActionableFeedbackWithoutCopyingUntrustedNames() {
+    @Test void incompleteShapeHasActionableFeedbackWithoutCopyingUntrustedNames() throws IOException {
         var data = JournalStageTest.sample();
         second(data).put("PRIVATE", "PRIVATE");
         assertTrue(correction(data).contains("模板外字段"));
@@ -61,11 +61,13 @@ class JournalSubmissionTest {
         second(data).put("费用", 0);
         assertTrue(correction(data).contains("data.routes[1].费用"));
         second(data).put("费用", "0").put("级别", "主投");
-        assertTrue(correction(data).contains("冲刺"));
+        JournalSubmission.validate(data);
         second(data).remove("AI研究来源");
         assertTrue(correction(data).contains("data.routes[1].AI研究来源"));
         data.withArray("routes").remove(1);
-        assertTrue(correction(data).contains("至少需要 3 条路线"));
+        JournalSubmission.validate(data);
+        data.withArray("routes").removeAll();
+        assertTrue(correction(data).contains("至少需要 1 条"));
         assertTrue(correction(data.put("PRIVATE", "PRIVATE")).contains("routes"));
     }
 

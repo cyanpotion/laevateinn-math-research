@@ -24,7 +24,7 @@ final class VenueSources {
     static String template() {
         var text = new StringBuilder("""
                 # 每行填写公开网址 | 条款定位与核对结果 | 核对日 | 有效至，日期用年-月-日（如 2026-01-31）。
-                # 来源未公布截止日时，最后一栏填「未注明」或留空。仅核对日当天有效，之后须重新核对。
+                # 来源未公布截止日时，最后一栏填「未注明」或留空。保留实际核对日，条款变更时和投稿前复核。
                 # 同一页确实覆盖多项时可共用「来源」，其余请逐项填写。查无明确规定时写明检索范围。
                 # 不填写私密链接、身份或凭据。录用估计另需本稿的独立依据。
                 来源=
@@ -51,10 +51,15 @@ final class VenueSources {
     }
 
     Source get(String item) {
+        var source = find(item);
+        if (source == null) throw new IllegalArgumentException("请补充" + item + "来源");
+        return source;
+    }
+
+    Source find(String item) {
         if (!ITEMS.contains(item)) throw new IllegalArgumentException("选刊核验项无效");
         Source source = entries.get(item + DEFAULT);
         if (source == null && !item.equals("录用估计")) source = entries.get(DEFAULT);
-        if (source == null) throw new IllegalArgumentException("请补充" + item + "来源");
         return source;
     }
 

@@ -65,10 +65,11 @@ class JournalExpiryContinuityTest {
             var reopened = new Notebook(home, profile, profile.resolve("collection"));
             var desk = new VenueAutomation(reopened, id, 1, home, profile);
             assertTrue(desk.registered().isPresent());
-            assertTrue(desk.deskPlan().decision().recommendation().isEmpty());
+            assertTrue(desk.deskPlan().decision().recommendation().isPresent());
             var next = new Stage.Context(reopened, home, profile, reopened.run(id).orElseThrow(), 1, 70, revision);
             assertEquals(ready, next.run());
-            assertThrows(IOException.class, () -> JournalStage.firstChoice(next));
+            assertEquals(choice, JournalStage.firstChoice(next));
+            assertThrows(IOException.class, () -> JournalStage.submissionChoice(next));
             var input = optimize.context(next);
             assertTrue(input.contains("\"journal\":\"" + choice.journal() + "\""));
             assertTrue(input.contains("\"route\":\"" + choice.route() + "\""));

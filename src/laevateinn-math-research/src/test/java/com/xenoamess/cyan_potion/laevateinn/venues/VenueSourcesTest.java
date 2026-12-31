@@ -65,7 +65,9 @@ class VenueSourcesTest {
             assertNull(fee.validThrough());
             assertFalse(fee.current(day.minusDays(1)));
             assertTrue(fee.current(day));
-            assertFalse(fee.current(day.plusDays(1)));
+            assertTrue(fee.current(day.plusDays(1)));
+            assertTrue(fee.checkedForSubmission(day));
+            assertFalse(fee.checkedForSubmission(day.plusDays(1)));
             assertTrue(sources.get("分区").current(LocalDate.of(2025, 6, 30)));
         }
     }
