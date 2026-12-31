@@ -419,24 +419,34 @@ final class LessonDeskTest {
         String preview = report(1);
         assertTrue(preview.contains("第 7 步私人规范"));
         assertFalse(preview.contains("公共检查提示") || preview.contains("检查表已变更"));
+        // An unselected edit keeps excerpt approval but invalidates the open form's source version.
         Files.writeString(checks, "修改保留原文\n- 核准检查提示");
-        String invalid = save(1, approved);
+        String stale = save(1, approved);
+        assertTrue(stale.contains("未保存") && stale.contains("第 7 步规范有变化"), stale);
+        assertFalse(stale.contains("摘录核准"));
+        String reopened = fill(template(1), "核对假设");
+        assertTrue(reopened.contains("第 7 步私人规范"));
+        Files.writeString(checks, "修改保留原文\n- 新版检查提示");
+        String invalid = save(1, reopened);
         assertTrue(invalid.contains("未保存") && invalid.contains("摘录核准"), invalid);
+        assertTrue(template(1).contains("摘录核准"));
         choice.approve(choice.preview(checklist, "2"));
-        assertTrue(save(1, approved).contains("规范有变化"));
+        assertTrue(save(1, reopened).contains("规范有变化"));
         String prior = fill(template(1), "先查端点");
         choice.revoke(checklist);
         choice.approve(choice.preview(checklist, "2"));
         assertTrue(save(1, prior).contains("规范有变化"));
         assertFalse(Files.exists(library));
         String latest = fill(template(1), "核对证据");
+        choice.approve(choice.preview(checklist, "2"));
         String saved = save(1, latest);
         assertTrue(saved.contains("已回读"), saved);
         String summary = excerpt(1);
         assertFalse(summary.contains("私人规范"));
-        String output = preview + approved + invalid + latest + saved + summary + Files.readString(library.resolve("alpha.md"));
+        String output = preview + approved + stale + reopened + invalid + latest + saved + summary
+                + Files.readString(library.resolve("alpha.md"));
         assertNoPrivateData(output);
-        for (String hidden : List.of("保留原文", "核准检查提示", checklist, notebook.rules().selectionRevision()))
+        for (String hidden : List.of("保留原文", "核准检查提示", "新版检查提示", checklist, notebook.rules().selectionRevision()))
             assertFalse(output.contains(hidden));
         choice.useBundled();
         assertTrue(save(1, latest).contains("规范有变化"));
