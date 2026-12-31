@@ -26,7 +26,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Local chat in the game thread. Only completed non-temporary pairs can enter the local chat archive. */
+/** The in-game history is independent of Codex's own persistent session records. */
 final class StudioDialogue {
     private static final Pattern RESTRICTED = Pattern.compile(
             "(?i)<<<(?:END_)?DRAFT>>>"
@@ -140,6 +140,7 @@ final class StudioDialogue {
         final StudioChatAttachments attachments = new StudioChatAttachments();
         final int id;
         Instant startedAt = Instant.now();
+        // Skip the game's archive only. This conversation remains selectable until the game exits.
         boolean temporary;
         StudioChatArchive.Entry saved;
         Instant updatedAt = startedAt;
@@ -297,11 +298,11 @@ final class StudioDialogue {
         String note = store == null ? "" : store.notice();
         if (!note.isEmpty()) return note;
         if (!current.gaps.isEmpty() && !current.temporary) {
-            return "私密问答已隔离，前文仅含最近缺口后的 " + current.context.size() + " 轮";
+            return "游戏历史已隔离私密问答，前文仅含最近缺口后的 " + current.context.size() + " 轮";
         }
         if (current.restoredWithoutChoice) return "已恢复问答，原模型设置未保存，请核对当前模型和推理强度";
         return current.saved != null && current.saved.choice() == null && current.choice != null
-                ? "本段模型设置仅本次可用，问答仍会保存" : "";
+                ? "本段模型设置仅本次可用，问答仍存入游戏历史" : "";
     }
 
     boolean restored() { return current.lastLogin == null && !current.turns.isEmpty(); }

@@ -56,7 +56,7 @@ final class StudioDiscussionPreviewTest {
             }
             assertEquals(2, titles.size(), () -> room.message);
             String advice = titles.getFirst(), discussion = titles.getLast();
-            assertTrue(advice.contains("问莱雯婷") && advice.contains("Codex 临时会话")
+            assertTrue(advice.contains("问莱雯婷") && advice.contains("Codex 保留本机会话")
                     && advice.contains("不可插话"), advice);
             assertTrue(advice.contains(step == 1 ? "必须联网检索" : "不联网检索"), advice);
             assertTrue(discussion.contains("论文讨论") && discussion.contains("Codex 只读讨论")

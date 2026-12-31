@@ -19,6 +19,8 @@ final class StudioChatPage {
             MUTE = new Color(0x546c61), GOLD = new Color(0xe4c183), RULE = new Color(0xd8c299),
             WARM = new Color(0x94602a), MINT = new Color(0xdce9df);
     private static final int HEADER_BUTTON_Y = 45;
+    private static final String CODEX_STORAGE = "Codex 原生会话均保存在本机。";
+    static final String HISTORY_SCOPE = "仅管理游戏历史。" + CODEX_STORAGE + "登录密钥不写入会话目录。";
     static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
             .withZone(ZoneId.systemDefault());
     private final StudioCanvas c;
@@ -36,10 +38,10 @@ final class StudioChatPage {
     static void paint(StudioCanvas c, ResearchSession s, StudioChat chat, String hover) {
         var page = new StudioChatPage(c, chat, hover);
         page.sheet();
-        if (chat.attachments().open()) page.attachments();
+        if (chat.attachments().open()) page.attachments(chat.viaCodex(s));
         else if (chat.history) page.history();
         else {
-            if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty()) page.welcome();
+            if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty()) page.welcome(chat.viaCodex(s));
             else chat.transcript.paint(c, chat.dialogue.turns(), chat.question, chat.partial.toString(),
                     chat.busy(), hover, new StudioChatTranscript.Details(chat.dialogue::sources, chat.dialogue::searched,
                             chat.dialogue::times, i -> !chat.activitySummary(i).isBlank(), chat.readingProgress()));
@@ -81,7 +83,7 @@ final class StudioChatPage {
             return;
         }
         if (!chat.history) {
-            String mode = chat.dialogue.temporary() ? "临时对话" : "本机保存";
+            String mode = historyMode(chat.dialogue.temporary());
             if (!chat.busy() && chat.dialogue.turns().isEmpty()) {
                 chip("chat_temporary", mode, 256, HEADER_BUTTON_Y, 106, 44, true, true);
             } else c.text(mode, 309 - c.width(mode, 20) / 2, 74, 20, GOLD);
@@ -123,7 +125,17 @@ final class StudioChatPage {
         star(359, y + 16, 6);
     }
 
-    private void welcome() {
+    private static String historyMode(boolean temporary) {
+        return temporary ? "历史关闭" : "历史开启";
+    }
+
+    static String historyHint(boolean temporary, boolean codex) {
+        String scope = temporary ? "重开游戏后，历史列表不再显示本段对话。"
+                : "游戏历史保留已完成的问答和公开活动。";
+        return codex ? scope + CODEX_STORAGE : scope;
+    }
+
+    private void welcome(boolean codex) {
         var examples = chat.examples();
         boolean reading = examples.size() > 2;
         emblem(reading ? 214 : 252);
@@ -159,13 +171,11 @@ final class StudioChatPage {
             } else StudioPool.excerpt(g, examples.get(i), 202, y + 36, 480, 20, 1, INK, true);
             c.text("↗", 693, y + 35, 23, MUTE);
         }
-        String storage = chat.dialogue.temporary()
-                ? "临时对话和草稿只保留到退出游戏。点「临时对话」可改为本机保存。"
-                : "本机保存已完成的问答和公开活动，退出时清除草稿。点「本机保存」可改为临时对话。";
+        String storage = historyHint(chat.dialogue.temporary(), codex);
         c.text(storage, 444 - c.width(storage, 17) / 2, 624, 17, WARM);
     }
 
-    private void attachments() {
+    private void attachments(boolean codex) {
         var files = chat.attachments();
         boolean shelf = files.shelf(), busy = files.busy();
         attachmentTab("chat_selected", "已选附件", 75, !shelf, busy);
@@ -195,7 +205,7 @@ final class StudioChatPage {
         StudioPool.excerpt(g, files.notice(), 80, 731, 732, 16, 2, WARM, false);
         g.setColor(RULE);
         g.drawLine(77, 766, 811, 766);
-        c.text("本机仅在本次运行期间保留附件，退出游戏后需重新选择。", 80, 802, 18, INK);
+        c.text("重开游戏后需重选附件。" + (codex ? "已发送的内容可能留在 Codex 记录中。" : ""), 80, 802, 18, INK);
         c.text("发送后，模型可以读取所选附件的内容和页面。", 80, 836, 18, MUTE);
         // A second click on Done must miss both the send button and the attachment entry.
         c.button("chat_attach_done", "完成", 697, 790, 114, 52, false, true);
@@ -241,9 +251,10 @@ final class StudioChatPage {
     }
 
     private void history() {
+        c.text(HISTORY_SCOPE, 826 - c.width(HISTORY_SCOPE, 16), 113, 16, GOLD);
         c.title("历史对话", 80, 194, 29, INK);
         String notice = chat.storageNotice();
-        c.text(notice.isEmpty() ? "本机保存已完成的问答和公开活动。临时对话和草稿只保留到退出游戏。" : notice,
+        c.text(notice.isEmpty() ? "重开游戏后，列表不再显示草稿和已关闭历史的对话。" : notice,
                 80, 842, 18, WARM);
         var rows = chat.dialogue.threads();
         if (rows.isEmpty()) {
@@ -302,7 +313,7 @@ final class StudioChatPage {
             c.text("开始   " + CLOCK.format(item.startedAt()), x, y + 45, 15, MUTE);
             c.text("最近   " + CLOCK.format(item.updatedAt()), x + 244, y + 45, 15, MUTE);
             if (selected) c.text("当前", 756, y + 23, 17, INK);
-            String mode = item.temporary() ? "临时对话" : item.draftOnly() ? "草稿仅本次" : "本机保存";
+            String mode = item.draftOnly() && !item.temporary() ? "草稿仅本次" : historyMode(item.temporary());
             c.text(mode, 790 - c.width(mode, 15), y + 45, 15, WARM);
         }
         if (chat.dialogue.running(rows.get(focus).id())) {
@@ -312,10 +323,10 @@ final class StudioChatPage {
         } else if (chat.confirm) {
             // Keep confirmation clear of both the initial click and the send button that reappears.
             chip("chat_delete", "确认删除", 80, 727, 193, 46, false, true);
-            c.text("将删除第 " + (focus + 1) + " 段对话和其中的草稿。", 301, 757, 19, MUTE);
+            c.text("删除第 " + (focus + 1) + " 段及草稿，保留 Codex 原生记录。", 301, 757, 18, MUTE);
         } else {
             c.text("选择一段对话，接着上次的内容聊。", 80, 757, 19, MUTE);
-            chip("chat_delete", "删除当前对话", 613, 727, 193, 46, false, true);
+            chip("chat_delete", "从历史中删除", 613, 727, 193, 46, false, true);
         }
         c.text("↑ ↓ 选择    滚轮或 PgUp / PgDn 翻页    Home / End 首尾    Enter 打开    Esc 返回", 80, 807, 18, MUTE);
     }
@@ -353,7 +364,7 @@ final class StudioChatPage {
         Color color = note.isEmpty() ? MUTE : WARM;
         if (note.isEmpty()) {
             if (chat.transcript.hasSelection()) note = "按 Ctrl+C 复制所选回复";
-            else if (hover.equals("chat_temporary")) note = "首轮问答完成后，这段对话的保存方式将固定";
+            else if (hover.equals("chat_temporary")) note = "仅影响游戏历史，首轮问答完成后无法更改";
             else if (!chat.busy() && hover.equals("chat_search")) {
                 note = autoSearch ? "关闭搜索，仅影响本段对话" : "开启后按需搜索公开资料";
             } else if (files.count() > 0) {
@@ -406,7 +417,7 @@ final class StudioChatPage {
         else chip("chat_settings", "研究设置", 372, HEADER_BUTTON_Y, 106, 44, true, true);
         boolean viaPlan = block.isEmpty() || chat.busy();
         String route = !viaPlan ? "本机预览  ·  可编辑草稿，暂不能发送"
-                : "ChatGPT 方案  ·  " + (chat.viaCodex(s) ? "原版 Codex" : "调试  ·  Responses 直连")
+                : "ChatGPT 方案  ·  " + (chat.viaCodex(s) ? "原版 Codex  ·  会话保存在本机" : "调试  ·  Responses 直连")
                 + "  ·  " + (autoSearch ? "按需搜索公开资料" : "已关闭搜索");
         c.text(route, 564 - c.width(route, 16) / 2, 113, 16, GOLD);
         if (viaPlan) {

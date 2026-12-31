@@ -42,6 +42,25 @@ final class StudioChatSavePageTest {
         room.chat.sync(room);
     }
 
+    @Test void bothHistorySettingsExplainCodexRetentionWithinTheAvailableSpace() {
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            for (boolean temporary : List.of(false, true)) {
+                String hint = StudioChatPage.historyHint(temporary, true);
+                assertTrue(hint.contains(temporary ? "重开游戏后，历史列表不再显示" : "游戏历史保留"), hint);
+                assertTrue(hint.contains("Codex 原生会话均保存在本机"), hint);
+                assertTrue(canvas.width(hint, 17) <= 720, hint);
+                assertFalse(StudioChatPage.historyHint(temporary, false).contains("Codex"));
+            }
+            String scope = StudioChatPage.HISTORY_SCOPE;
+            assertTrue(scope.contains("仅管理游戏历史") && scope.contains("Codex 原生会话均保存在本机")
+                    && scope.contains("登录密钥不写入会话目录"), scope);
+            assertTrue(canvas.width(scope, 16) <= 826 - 240, scope);
+        } finally {
+            canvas.g.dispose();
+        }
+    }
+
     @Test void onlyDesktopClicksChangeTheModeAndTheDraftStaysInPlace() {
         var chat = room.chat;
         assertFalse(chat.dialogue.temporary());
@@ -136,7 +155,7 @@ final class StudioChatSavePageTest {
         open();
         room.chat.hint = "请先核对模型后再发送。";
         canvas.paint(room);
-        assertFalse(room.chat.storageNotice().isBlank());
+        assertTrue(room.chat.storageNotice().contains("游戏历史读取失败"));
         assertFalse(Arrays.equals(normal, pixels(shortcuts)));
         assertArrayEquals(sendHint, pixels(hint));
         room.chat.press(room, "chat_history");

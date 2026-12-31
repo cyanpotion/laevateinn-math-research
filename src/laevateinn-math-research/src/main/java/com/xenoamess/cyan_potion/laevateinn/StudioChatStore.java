@@ -27,13 +27,13 @@ final class StudioChatStore implements AutoCloseable {
             var recovery = StudioChatArchive.recover(existing.get());
             if (recovery.isolated() != 0) {
                 readOnly = true;
-                notice = "已隔离异常记录，原件只读保留。新对话仅本次可见";
+                notice = "已隔离异常记录，原件只读保留。游戏历史暂停保存";
             } else {
                 expected = fingerprint(existing.get());
             }
             return recovery.entries();
         } catch (IOException | RuntimeException | OutOfMemoryError invalid) {
-            notice = "历史读取失败，未覆盖本机记录";
+            notice = "游戏历史读取失败，未覆盖原记录";
             readOnly = true;
             return List.of();
         }
@@ -46,11 +46,11 @@ final class StudioChatStore implements AutoCloseable {
         pending = entries;
         if (writing) return;
         writing = true;
-        notice = "正在保存本机对话";
+        notice = "正在保存游戏历史";
         try {
             Thread.ofVirtual().name("chat-archive").start(this::flush);
         } catch (RuntimeException | OutOfMemoryError unavailable) {
-            stopWriter("无法启动对话保存，请检查系统资源");
+            stopWriter("无法保存游戏历史，请检查系统资源");
         }
     }
 
@@ -65,10 +65,10 @@ final class StudioChatStore implements AutoCloseable {
         try {
             writeSnapshots();
         } catch (OutOfMemoryError exhausted) {
-            stopWriter("内存不足，本机对话未保存");
+            stopWriter("内存不足，游戏历史未保存");
         } catch (Error fatal) {
             // close() must still be able to finish if the background writer dies.
-            stopWriter("本机对话保存中断");
+            stopWriter("游戏历史保存中断");
             throw fatal;
         }
     }
@@ -95,9 +95,9 @@ final class StudioChatStore implements AutoCloseable {
                 expected = stamp;
             } catch (StaleArchive conflict) {
                 changed = true;
-                result = "本机记录已变化，未保存，请重开核对";
+                result = "游戏历史已变化，未保存，请重开核对";
             } catch (IOException | RuntimeException failure) {
-                result = "本机对话保存失败，请检查档案";
+                result = "游戏历史保存失败，请检查档案";
             }
             synchronized (this) {
                 if (!changed && pending != null) continue;

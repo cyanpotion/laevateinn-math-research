@@ -49,7 +49,7 @@ final class StudioDesk {
             return codex ? "论文讨论 · Codex 只读讨论 · 不联网检索，可插话，保留本机会话"
                     : "论文讨论 · Responses 直连 · 只读，不联网检索，不可插话，保留本机请求登记";
         }
-        return "问莱雯婷 · " + (codex ? "Codex 临时会话" : "Responses 直连")
+        return "问莱雯婷 · " + (codex ? "Codex 保留本机会话" : "Responses 直连")
                 + (ResearchPrompt.requiresAdviceSearch(step) ? " · 本轮必须联网检索" : " · 本轮不联网检索") + "，不可插话";
     }
 
