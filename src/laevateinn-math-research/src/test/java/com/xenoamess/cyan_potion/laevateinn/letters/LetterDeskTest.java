@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.letters;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -12,12 +13,51 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class LetterDeskTest {
     private static final Path GAME = Path.of(".");
     @TempDir Path root;
+
+    @Test void aCurrentLocalPlanPrefillsANewLetterWithoutSavingOrReplacingPrivateText() throws IOException {
+        Path profile = root.resolve("profile");
+        var book = new Notebook(root, profile);
+        String id = book.start(book.topics().add("Trees", "How many edges?").id(), "stable").id();
+        book.saveDraft(id, "Counting leaves", "A finite tree.");
+        var ledger = new SubmissionLedger(profile);
+        var plan = new SubmissionLedger.Registration(UUID.randomUUID(), id, "Tree Letters", "Short Note");
+        ledger.open(plan, new SubmissionLedger.Event(UUID.randomUUID(), SubmissionLedger.Type.PLANNED, null,
+                new SubmissionLedger.Delivery(1, "Private-number", ""), null, null, null));
+        var before = ledger.timelines();
+        String form = LetterDesk.template(book, id, 1, GAME, profile);
+        assertTrue(form.contains("Dear Editors of Tree Letters,"));
+        assertTrue(form.contains("“Counting leaves” for publication as Short Note."));
+        assertTrue(form.contains("[Author to sign personally]"));
+        assertFalse(form.contains("Private-number"));
+        assertFalse(LetterDesk.report(book, id, 1, GAME, profile).contains("Tree Letters"));
+        assertTrue(LetterDesk.saved(book, id, 1, GAME, profile).isEmpty());
+        assertFalse(Files.exists(profile.resolve("letters")));
+        assertEquals(before, ledger.timelines());
+
+        ledger.record(plan.id(), SubmissionLedger.Event.decision(UUID.randomUUID(), SubmissionLedger.Type.CANCELLED,
+                null, null));
+        assertThrows(IOException.class, () -> LetterDesk.save(book, id, 1, GAME, profile, form));
+        String replacement = LetterDesk.template(book, id, 1, GAME, profile);
+        assertTrue(replacement.contains("[Target journal]") && replacement.contains("[Article type]"));
+        LetterDesk.save(book, id, 1, GAME, profile, replacement.replace("[Target journal]", "Author's choice"));
+        var changed = new SubmissionLedger.Registration(UUID.randomUUID(), id, "New Review", "Article");
+        ledger.open(changed, new SubmissionLedger.Event(UUID.randomUUID(), SubmissionLedger.Type.PLANNED, null,
+                new SubmissionLedger.Delivery(1, "", ""), null, null, null));
+        var reopened = new Notebook(root, profile);
+        String saved = LetterDesk.template(reopened, id, 1, GAME, profile);
+        assertTrue(saved.contains("Author's choice") && !saved.contains("New Review"));
+        reopened.saveDraft(id, "Revised result", "A finite graph.");
+        String fresh = LetterDesk.template(reopened, id, 2, GAME, profile);
+        assertTrue(fresh.contains("Revised result") && fresh.contains("[Target journal]"));
+        assertFalse(fresh.contains("Author's choice") || fresh.contains("New Review"));
+    }
 
     @Test void openingDoesNotCreateLettersAndNoDraftIsNotAnEdition() throws IOException {
         Path profile = root.resolve("profile");

@@ -1,13 +1,19 @@
 package com.xenoamess.cyan_potion.laevateinn.letters;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.Optional;
@@ -30,9 +36,9 @@ public final class LetterDesk {
             + "|conflicts?\\s+of\\s+interest|competing\\s+interests?|no\\s+(?:external\\s+)?funding"
             + "|not\\s+under\\s+consideration)\\b");
     private static final String LETTER = """
-            Dear Editors of [Target journal],
+            Dear Editors of %s,
 
-            Please consider the manuscript “%s” for publication as [Article type].
+            Please consider the manuscript “%s” for publication as %s.
 
             [Explain the contribution and the assumptions of the main result.]
 
@@ -104,7 +110,7 @@ public final class LetterDesk {
         if (draft.rules.blocked()) throw new IOException(draft.rules.notice);
         String[] parts = form.split("\\R", 2);
         if (parts.length != 2 || !parts[0].equals(draft.header())) {
-            throw new IOException("请保留附信首行。若稿件、草稿或投稿规范已变，请重新打开核对。");
+            throw new IOException("请保留附信首行。若稿件、草稿、投稿目标或投稿规范已变，请重新打开核对。");
         }
         String body = parts[1].strip();
         if (!validBody(body)) throw new IOException("请填写有效的英文附信。");
@@ -163,9 +169,44 @@ public final class LetterDesk {
         }
     }
 
+    private record Target(String journal, String articleType) {
+        static final Target UNKNOWN = new Target("[Target journal]", "[Article type]");
+        @Override public String toString() { return "Private letter target"; }
+    }
+
+    // Derive only the editable address and article type. Never infer a declaration or a signature.
+    private static Target target(Notebook notebook, String id, int edition, Path home, Path profile) {
+        try {
+            var history = new SubmissionLedger(profile).timelines().stream()
+                    .filter(t -> t.registration().paperId().equals(id)).toList();
+            if (!history.isEmpty()) {
+                var latest = SubmissionLedger.asOf(history, Instant.now()).getLast().current();
+                // A superseded plan cannot silently revive an earlier survey or another edition's addressee.
+                if (!latest.occupiesSlot() || latest.withdrawalRequested()
+                        || latest.delivery().edition() != edition) return Target.UNKNOWN;
+                var registered = latest.registration();
+                return new Target(VenueAutomation.publicLabel(registered.journal()),
+                        VenueAutomation.publicLabel(registered.articleType()));
+            }
+            var snapshot = notebook.researchSnapshot(id);
+            if (snapshot.edition() == edition && snapshot.run().isPresent()) {
+                // Submission eligibility is independent of the optimization percentage.
+                var context = new Stage.Context(notebook, home, profile, snapshot.run().get(), edition,
+                        70, snapshot.revision());
+                var choice = JournalStage.submissionChoice(context);
+                // A route (for example, open access) is not an article type.
+                return new Target(choice.journal(), Target.UNKNOWN.articleType());
+            }
+        } catch (IOException | IllegalArgumentException unavailable) {
+            // Unverified or incomplete records leave the local template editable.
+        }
+        return Target.UNKNOWN;
+    }
+
     private static Draft load(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        if (edition < 1 || edition > notebook.store().open(paperId).versions().size()) throw new IOException(EDITION);
+        int latest = notebook.store().open(paperId).versions().size();
+        if (edition < 1 || edition > latest) throw new IOException(EDITION);
         var draft = notebook.draft(paperId, edition);
         String manuscript = draft.map(Notebook.Draft::body).orElse(null);
         String title = draft.map(Notebook.Draft::title)
@@ -186,8 +227,11 @@ public final class LetterDesk {
         String file = "v" + edition + "-" + key + ".txt";
         var stored = ProfileFiles.readCoverLetter(profile, file);
         if (stored.isEmpty()) {
-            return new Draft(profile, file, edition, title, rules, false,
-                    LETTER.formatted(title == null ? "[Full manuscript title]" : title).strip(), manuscript);
+            var target = edition == latest && !rules.blocked()
+                    ? target(notebook, paperId, edition, gameHome, profile) : Target.UNKNOWN;
+            String text = LETTER.formatted(target.journal(), title == null ? "[Full manuscript title]" : title,
+                    target.articleType()).strip();
+            return new Draft(profile, file, edition, title, rules, false, text, manuscript);
         }
         String text;
         try {
