@@ -86,7 +86,7 @@ final class StudioLiteratureWatchTest {
                 new Delivery(1, "PRIVATE number", ""), null, evidence, null));
         ledger.record(registration.id(), Event.decision(UUID.randomUUID(), Type.ACCEPTED, null, evidence));
         ledger.record(registration.id(), new Event(UUID.randomUUID(), Type.PUBLISHED, null, null, null,
-                evidence, new Article("https://journal.example/private", "10.1234/Original", null)));
+                evidence, new Article("https://journal.example/articles/42", "10.1234/Original", null)));
     }
 
     @Test void onlyDirectDesktopMayGrantOrQueryEvenWithAStoredSubscription() throws Exception {
