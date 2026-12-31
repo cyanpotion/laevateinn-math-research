@@ -754,6 +754,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (another) {
             deskTimes = java.util.Map.of();
             if (state != null && selectedKind != Notebook.Kind.IMPORTED) {
+                if (!automating() && state.pending() == null) {
+                    try {
+                        PaperProject.adopt(notebook, home, profile, book.id());
+                    } catch (IOException unavailable) {
+                        conversation.current(this).notice = "旧工作资料暂未全部迁入，原件仍在。请检查目录后重开本篇。";
+                    }
+                }
                 try {
                     deskTimes = StudioDeskTimes.read(profile, collection, book.id());
                 } catch (IOException unavailable) {
@@ -887,7 +894,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         tour.reset();
         screen = next;
         message = switch (screen) {
-            case PAPER_TOOLS, REPORT -> "本地检查只提示能发现的问题。还要复核数学内容。";
+            case PAPER_TOOLS -> "论文工程包含本篇的全部版本，分享前请核对私人资料。原稿快照只保存所选版本。";
+            case REPORT -> "本地检查只提示能发现的问题。还要复核数学内容。";
             case RESEARCH -> "在这里回顾研究进展、核对证据和处理待决定的事项。";
             case ASSISTANTS -> StudioResearch.hasRecord(this)
                     ? "左右翻页查看研究助手，按 Esc 回到研究记录。"
@@ -906,7 +914,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case POOL -> discards ? "待核题可以继续核查前作。捞回 F 废牌前，请先读一读落选原因。" : trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
             case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请保留原件并核对论文目录。"
                     : papers.isEmpty() ? "先导入一份 PDF，或从思维池选择题目开始研究。"
-                    : "点书打开论文。要导出论文包，选好版本后点「工具 → 导出原稿快照」。";
+                    : "点书后在工具页选「导出论文工程」。只存一版，选「工具 → 导出原稿快照」。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
             case DESK -> "每篇论文单独保存。博士的建议需要复核。";
             case RULE_LIBRARY -> "内置规范可以直接使用。私人规范只会把你核准的段落用于研究请求。";
@@ -2557,6 +2565,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "room_options" -> changeRoomOptions();
             case "calendar_edit" -> StudioCalendarPage.open(this, true);
             case "excerpt" -> prepareExcerpt();
+            case "project_zip" -> StudioProjectExport.request(this, home, profile);
             case "export_zip" -> StudioExport.request(this);
             case "rebuild_zip" -> StudioExport.rebuild(this, home);
             case "verify_zip" -> StudioExport.verify(this, home);

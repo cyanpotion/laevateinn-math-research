@@ -38,6 +38,13 @@ final class StudioDeskChannelLayoutTest {
             try {
                 assertTrue(StudioConversationDesk.active(s));
                 s.conversation.paint(actual, s);
+                var project = actual.find("project_zip");
+                assertNotNull(project);
+                assertTrue(project.nativeOnly());
+                assertTrue(project.x() + project.w() < 740, "Keep the conversation tab clear");
+                assertEquals("project_zip", actual.hit(project.x() + project.w() / 2, project.y() + project.h() / 2));
+                expected.button("project_zip", "导出论文工程", project.x(), project.y(), project.w(), project.h(), false, true);
+                assertRegion(expected, actual, project.x(), project.y(), project.w(), project.h());
                 var reader = actual.find("reader");
                 assertNotNull(reader);
                 expected.button("reader", "论文 PDF", reader.x(), reader.y(), reader.w(), reader.h(), false, false);

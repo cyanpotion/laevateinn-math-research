@@ -66,6 +66,7 @@ final class StudioPaperTools {
         entry(c, "tools_scan", "查找研究工具", "在本机查找工具，不运行或安装程序。", 503, true);
 
         section(c, "资料导出", 592);
+        if (s.paper != null) projectButton(c, 222, 563);
         if (s.progress.isEmpty()) {
             if (saved && !imported)
                 c.button("rebuild_zip", "重建脱敏包", 434, 563, 189, 44, false, true);
@@ -73,7 +74,7 @@ final class StudioPaperTools {
         }
         String archive = saved ? String.format(java.util.Locale.ROOT, "editions/v%03d/", s.edition) : "";
         if (missingImport) {
-            c.text("未找到导入的 PDF，暂时无法导出。请点「检查论文库」核对存档。", 85, 652, 19, MUTED);
+            c.text("未找到导入的 PDF，无法导出原稿快照。请点「检查论文库」核对存档。", 85, 652, 19, MUTED);
             if (saved) c.text("请核对缺失的文件   " + archive + "main.pdf", 84, 710, 17, MUTED);
         } else if (saved) {
             if (s.legacyText && !pdf) {
@@ -86,8 +87,12 @@ final class StudioPaperTools {
                 c.text("打开目录后查看本版存档   " + archive + (imported ? "main.pdf" : "main.tex"), 84, 710, 17, MUTED);
             }
         } else {
-            c.text("生成稿件后即可导出，也可以从书架选择已有版本。", 85, 652, 19, MUTED);
+            c.text(s.paper == null ? "请先在书架打开论文。" : "现在可以导出论文工程。保存第一版稿件后还可单独导出原稿快照。", 85, 652, 19, MUTED);
         }
+    }
+
+    static void projectButton(StudioCanvas c, int x, int y) {
+        c.button("project_zip", "导出论文工程", x, y, 184, 44, false, true);
     }
 
     private static void section(StudioCanvas c, String title, int y) {

@@ -86,6 +86,10 @@ public final class ProjectFiles {
             sha256 = HexFormat.of().formatHex(digest.digest());
         }
 
+        public void verifyStable() throws IOException {
+            file.verifyPath();
+        }
+
         public String sha256() {
             return sha256;
         }

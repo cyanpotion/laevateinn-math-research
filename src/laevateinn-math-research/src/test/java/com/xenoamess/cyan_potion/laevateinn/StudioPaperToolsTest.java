@@ -19,6 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE;
 
 final class StudioPaperToolsTest {
     @TempDir Path home;
@@ -30,13 +31,53 @@ final class StudioPaperToolsTest {
             s.paper = new Paper("a", "New manuscript", home, List.of());
             s.kind = Notebook.Kind.NOTES;
             s.run = ResearchRun.start("a", 1);
-            var expected = Set.of("check_library", "tools_scan", "verify_zip", "folder",
+            var expected = Set.of("check_library", "tools_scan", "project_zip", "verify_zip", "folder",
                     "manuscript", "research_record", "timeline");
             assertEquals(expected, paint(canvas, s));
             s.edition = 1;
             assertEquals(expected, paint(canvas, s));
             s.run = ResearchRun.start("another", 1);
-            assertEquals(Set.of("check_library", "tools_scan", "verify_zip", "folder"), paint(canvas, s));
+            assertEquals(Set.of("check_library", "tools_scan", "project_zip", "verify_zip", "folder"), paint(canvas, s));
+        }
+    }
+
+    @Test void projectSaveBeforeTheFirstEditionKeepsTheConversationDraftPrivate() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.nativeEditor();
+            s.notebook.start(s.notebook.topics().add("Trees", "How many edges?").id(), "stable");
+            press(s, "library");
+            assertTrue(s.message.contains("导出论文工程"));
+            press(s, "book_0");
+            assertTrue(StudioConversationDesk.active(s));
+            click(s, "desk_input");
+            s.chatText("待发送的插话");
+            var composer = s.conversation.current(s).composer;
+            int deskScope = s.textScope();
+            for (var screen : List.of(ResearchSession.Screen.DESK, ResearchSession.Screen.PAPER_TOOLS)) {
+                if (screen == ResearchSession.Screen.PAPER_TOOLS) click(s, "paper_tools");
+                assertEquals(screen, s.screen);
+                var button = s.state().required("controls").valueStream()
+                        .filter(c -> c.path("id").asText().equals("project_zip")).findFirst().orElseThrow();
+                assertTrue(button.required("nativeOnly").asBoolean());
+                assertThrows(IllegalArgumentException.class, () -> press(s, "project_zip"));
+                assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", JsonNodeFactory.instance.objectNode()
+                        .put("x", button.required("x").asInt()).put("y", button.required("y").asInt())));
+                assertFalse(s.formOpen());
+                click(s, "project_zip");
+                assertTrue(s.formOpen(), s.message);
+                assertNotEquals(deskScope, s.textScope());
+                assertTrue(s.state().required("controls").valueStream()
+                        .anyMatch(c -> c.path("id").asText().equals("form_choose_file")));
+                s.chatText(home.resolve("私密工程.zip").toString());
+                assertFalse(s.state().toString().contains("私密工程"));
+                s.chatKey(GLFW_KEY_ESCAPE, 0);
+                assertTrue(s.formOpen(), "The path has an unconfirmed edit");
+                click(s, "form_cancel");
+                assertFalse(s.formOpen());
+                assertEquals("待发送的插话", composer.input.text());
+                assertTrue(s.run.instructions().isEmpty());
+                assertTrue(s.paper.versions().isEmpty());
+            }
         }
     }
 
@@ -83,22 +124,22 @@ final class StudioPaperToolsTest {
             s.paper = new Paper("a", "P".repeat(250), home, List.of(first, second));
             s.kind = Notebook.Kind.NOTES;
             s.edition = 2;
-            var readOnly = Set.of("check_library", "tools_scan", "export_zip", "folder",
+            var readOnly = Set.of("check_library", "tools_scan", "project_zip", "export_zip", "folder",
                     "verify_zip", "rebuild_zip", "diff");
             assertEquals(readOnly, paint(canvas, s));
             s.run = ResearchRun.start("a", 1);
             assertEquals(Set.of("preflight", "citations", "check_library", "tools_scan",
-                    "export_zip", "folder", "verify_zip", "rebuild_zip", "diff", "manuscript", "research_record", "timeline"),
+                    "project_zip", "export_zip", "folder", "verify_zip", "rebuild_zip", "diff", "manuscript", "research_record", "timeline"),
                     paint(canvas, s));
             s.edition = 1;
-            assertEquals(Set.of("check_library", "tools_scan", "export_zip", "folder",
+            assertEquals(Set.of("check_library", "tools_scan", "project_zip", "export_zip", "folder",
                     "newer", "verify_zip", "rebuild_zip", "manuscript", "research_record", "timeline"), paint(canvas, s));
             s.edition = 2;
             s.kind = Notebook.Kind.IMPORTED;
-            assertEquals(Set.of("assistants", "check_library", "tools_scan", "export_zip", "folder", "verify_zip"),
+            assertEquals(Set.of("assistants", "check_library", "tools_scan", "project_zip", "export_zip", "folder", "verify_zip"),
                     paint(canvas, s));
             s.kind = Notebook.Kind.COMPLETED;
-            assertEquals(Set.of("check_library", "tools_scan", "export_zip", "folder",
+            assertEquals(Set.of("check_library", "tools_scan", "project_zip", "export_zip", "folder",
                     "verify_zip", "rebuild_zip", "diff", "manuscript", "research_record", "timeline"), paint(canvas, s));
         }
     }
@@ -110,7 +151,7 @@ final class StudioPaperToolsTest {
             s.paper = new Paper("a", "Imported paper", home, List.of(missing));
             s.kind = Notebook.Kind.IMPORTED;
             s.edition = 1;
-            assertEquals(Set.of("assistants", "check_library", "tools_scan", "folder", "verify_zip"),
+            assertEquals(Set.of("assistants", "check_library", "tools_scan", "project_zip", "folder", "verify_zip"),
                     paint(canvas, s));
         }
     }
@@ -127,7 +168,7 @@ final class StudioPaperToolsTest {
             assertNull(s.pdf);
             assertNull(s.run);
             assertEquals(Set.of("newer", "check_library", "tools_scan", "folder",
-                    "export_zip", "verify_zip", "rebuild_zip"), paint(new StudioCanvas(), s));
+                    "project_zip", "export_zip", "verify_zip", "rebuild_zip"), paint(new StudioCanvas(), s));
             var original = s.paper;
             assertThrows(IllegalArgumentException.class, () -> press(s, "literature_watch"));
             assertEquals(ResearchSession.Screen.PAPER_TOOLS, s.screen);
@@ -149,6 +190,15 @@ final class StudioPaperToolsTest {
         session.execute("press", JsonNodeFactory.instance.objectNode().put("id", control));
     }
 
+    private static void click(ResearchSession session, String id) {
+        var button = session.state().required("controls").valueStream()
+                .filter(c -> id.equals(c.path("id").asText())).findFirst().orElseThrow();
+        int x = button.required("x").asInt(), y = button.required("y").asInt();
+        assertTrue(session.input("ui_click", JsonNodeFactory.instance.objectNode().put("x", x).put("y", y))
+                .path("ok").asBoolean(), id);
+        session.nativeRelease(x, y);
+    }
+
     private static Set<String> paint(StudioCanvas canvas, ResearchSession s) {
         canvas.controls.clear();
         canvas.g = canvas.frame.createGraphics();
@@ -162,7 +212,8 @@ final class StudioPaperToolsTest {
         for (var button : canvas.controls) {
             assertTrue(controls.add(button.id()));
             assertNotEquals("literature_watch", button.id());
-            assertEquals(Set.of("tools_scan", "export_zip", "folder", "rebuild_zip", "verify_zip").contains(button.id()), button.nativeOnly());
+            assertEquals(Set.of("tools_scan", "project_zip", "export_zip", "folder", "rebuild_zip", "verify_zip")
+                    .contains(button.id()), button.nativeOnly());
             var rect = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(new Rectangle(58, 115, 807, 598).contains(rect));
             assertTrue(areas.stream().noneMatch(rect::intersects));

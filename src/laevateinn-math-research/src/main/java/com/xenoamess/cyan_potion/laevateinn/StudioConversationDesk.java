@@ -121,11 +121,12 @@ final class StudioConversationDesk implements AutoCloseable {
         var v = current(s);
         var clip = c.g.getClip();
         try {
-            c.g.clipRect(64, 106, 660, 51);
-            c.lines(StudioPool.preview(s.paper.title()), 67, 142, 655, 25, 1, INK);
+            c.g.clipRect(64, 106, 460, 51);
+            c.lines(StudioPool.preview(s.paper.title()), 67, 142, 455, 25, 1, INK);
         } finally {
             c.g.setClip(clip);
         }
+        StudioPaperTools.projectButton(c, 540, 110);
         StudioDeskPdf.currentTab(c, "研究对话", 740);
         c.button("reader", "论文 PDF", 895, 110, 145, 45, false, false);
         c.button("paper_tools", "版本与工具", 1055, 110, 143, 45, false, false);

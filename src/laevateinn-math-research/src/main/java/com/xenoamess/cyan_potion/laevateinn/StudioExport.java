@@ -237,13 +237,13 @@ final class StudioExport {
         }
     }
 
-    private static Object directoryKey(Path target) throws IOException {
+    static Object directoryKey(Path target) throws IOException {
         Path parent = target.getParent();
         // RecoveryFiles checks components below a volume root.
         return parent.equals(parent.getRoot()) ? Files.getFileStore(parent) : RecoveryFiles.fileKey(parent);
     }
 
-    private static Path destination(String input, Path collection) {
+    static Path destination(String input, Path collection) {
         String value = input.strip();
         if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
             value = value.substring(1, value.length() - 1);
