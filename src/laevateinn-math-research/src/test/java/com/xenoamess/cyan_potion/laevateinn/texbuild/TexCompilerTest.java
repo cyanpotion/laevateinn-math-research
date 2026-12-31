@@ -21,10 +21,12 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -298,6 +300,27 @@ class TexCompilerTest {
         assertEquals(idle - 1, progress.remaining(now + 1));
         long stalled = now + idle;
         assertThrows(IOException.class, () -> progress.remaining(stalled));
+    }
+
+    @Test void reusedParentPidExcludesOnlyProcessesKnownToPredateTheCompiler() {
+        var compiler = Optional.of(Instant.ofEpochMilli(100));
+        var earlier = Optional.of(Instant.ofEpochMilli(99));
+        assertFalse(TexCompiler.possibleDescendant(compiler, earlier));
+        assertTrue(TexCompiler.possibleDescendant(compiler, compiler));
+        assertTrue(TexCompiler.possibleDescendant(earlier, compiler));
+        assertTrue(TexCompiler.possibleDescendant(compiler, Optional.empty()));
+        assertTrue(TexCompiler.possibleDescendant(Optional.empty(), earlier));
+        assertTrue(TexCompiler.possibleDescendant(Optional.empty(), Optional.empty()));
+    }
+
+    @Test void liveNonConsoleProcessIsRejectedUnlessItPredatesTheCompiler() {
+        var child = ProcessHandle.current();
+        var started = child.info().startInstant();
+        assertTrue(TexCompiler.unexpectedChild(Optional.empty(), child));
+        assumeTrue(started.isPresent(), "Process start times unavailable on this platform");
+        assertTrue(TexCompiler.unexpectedChild(started, child));
+        assertTrue(TexCompiler.unexpectedChild(Optional.of(started.get().minusMillis(1)), child));
+        assertFalse(TexCompiler.unexpectedChild(Optional.of(started.get().plusMillis(1)), child));
     }
 
     private static Process exited(Path work, boolean success) throws IOException, InterruptedException {

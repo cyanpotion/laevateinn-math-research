@@ -925,7 +925,7 @@ class ReferenceStageTest {
             done = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(180, TimeUnit.SECONDS);
         }
         assertEquals(List.of("6.1.main", "6.2.blind", "6.2.main", "6.3.main", "6.4.blind", "6.4.main",
-                "opinion", "7.1.main"), calls);
+                "opinion", "7.1.main"), calls, () -> "step " + done.step() + " " + done.status() + " " + done.gaps());
         assertEquals(ResearchRun.Status.SHELVED, done.status());
         var reopened = new Notebook(root, c.profile());
         assertEquals(done, reopened.run(id).orElseThrow());

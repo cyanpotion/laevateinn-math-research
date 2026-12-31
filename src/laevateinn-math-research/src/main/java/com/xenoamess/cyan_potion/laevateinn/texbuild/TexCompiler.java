@@ -14,8 +14,10 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.StringJoiner;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -320,6 +322,7 @@ public final class TexCompiler {
     }
 
     static void awaitCompletion(Process process, Path work, long deadline) throws IOException, InterruptedException {
+        var started = process.info().startInstant();
         try {
             process.getOutputStream().close();
             var progress = new Progress(deadline);
@@ -331,7 +334,7 @@ public final class TexCompiler {
                 long now = System.nanoTime();
                 progress.remaining(now);
                 if (exited) break;
-                if (process.descendants().anyMatch(child -> !consoleHost(child) && child.isAlive())) {
+                if (process.descendants().anyMatch(child -> unexpectedChild(started, child))) {
                     throw new AttemptFailure("检测到意外子进程", false, 0);
                 }
                 progress.observe(work, now);
@@ -340,7 +343,8 @@ public final class TexCompiler {
             if (code != 0) throw exitFailure(work.resolve("main.log"), code);
         } finally {
             if (process.isAlive()) {
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                process.descendants().filter(child -> possibleDescendant(started, child.info().startInstant()))
+                        .forEach(ProcessHandle::destroyForcibly);
                 if (!process.destroyForcibly().waitFor(5, TimeUnit.SECONDS)) throw new IOException(FAILED);
             }
         }
@@ -363,11 +367,20 @@ public final class TexCompiler {
         return new AttemptFailure(status, false, line);
     }
 
-    // Windows can attach its own console host even with all streams redirected.
-    private static boolean consoleHost(ProcessHandle child) {
+    // A compiler can exit between waitFor and the OS process snapshot. Without the parent in
+    // that snapshot, descendants() may include orphans of an earlier owner of the same PID.
+    static boolean possibleDescendant(Optional<Instant> started, Optional<Instant> childStarted) {
+        return started.isEmpty() || childStarted.isEmpty() || !childStarted.get().isBefore(started.get());
+    }
+
+    static boolean unexpectedChild(Optional<Instant> started, ProcessHandle child) {
+        var info = child.info();
+        if (!possibleDescendant(started, info.startInstant())) return false;
+        // Windows can attach its own console host even with all streams redirected.
         String windows = System.getenv("SystemRoot");
-        return java.io.File.separatorChar == '\\' && windows != null && child.info().command()
+        boolean consoleHost = java.io.File.separatorChar == '\\' && windows != null && info.command()
                 .map(Path::of).filter(Path.of(windows, "System32", "conhost.exe")::equals).isPresent();
+        return !consoleHost && child.isAlive();
     }
 
     private static long size(Path file, long limit) throws IOException {
