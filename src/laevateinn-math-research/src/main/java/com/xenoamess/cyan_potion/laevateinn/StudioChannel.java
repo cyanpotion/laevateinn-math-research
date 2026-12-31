@@ -93,6 +93,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile ProjectConversation.Location conversation;
     private record Live(UUID request, ResearchRoutes.Opened opened, boolean writer) { }
     private volatile Live active;
+    private volatile PaperWorkspace authorWorkspace;
     private CompletableFuture<Void> instructions;
 
     StudioChannel(ResearchSession room, String id, Path profile, int target, int firstStep) throws IOException {
@@ -735,7 +736,12 @@ final class StudioChannel implements ResearchPilot.Channel {
                                 citation ? PublicationTask.CITATION : PublicationTask.REVIEW, search);
                     }
                     sending = true;
-                    response = sendObserved(request, instructions, search, false, step, tools, updates);
+                    authorWorkspace = work;
+                    try {
+                        response = sendObserved(request, instructions, search, false, step, tools, updates);
+                    } finally {
+                        authorWorkspace = null;
+                    }
                     // A metadata-only lookup cannot become a web receipt when a registered source later changes.
                     if (updates != null && (!citation || !response.searchSources().isEmpty()))
                         response = new ResearchPilot.Response(response.text(),
@@ -1085,7 +1091,11 @@ final class StudioChannel implements ResearchPilot.Channel {
                 String message = current.writer() ? StudioInstructionMaterials.steer(text) : text;
                 if (!current.opened().session().steerConfirmed(message)) return;
                 synchronized (this) {
-                    if (!closed && current == active) acknowledged.run();
+                    if (!closed && current == active) {
+                        var workspace = authorWorkspace;
+                        if (current.writer() && workspace != null) workspace.playerMessage();
+                        acknowledged.run();
+                    }
                 }
             } catch (IOException | IllegalStateException ended) {
                 // Keep the instruction, but never infer delivery from an unconfirmed send.
