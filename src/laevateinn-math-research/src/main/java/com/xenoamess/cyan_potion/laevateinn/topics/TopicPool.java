@@ -4,14 +4,21 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.MissingNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.type.LogicalType;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
@@ -37,6 +44,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -567,7 +575,7 @@ public final class TopicPool {
         }
         return TopicScouting.workflow() + """
                 在中科院数学大类二区至四区做真实选题检索，目标 %d 张，按本轮第 0 步规范登记和审核全部候选。
-                count 是本次希望获得的可研究选题数。一次完成检索，返回一份完整的候选清单，不分批。
+                count 是本次希望获得的可研究选题数。返回一份完整清单，检索失败的候选也保留原题以便逐题补查。
                 先找有具体缺口的方向，在本次检索内用原题、别名和等价表述核对后续工作，再逐题判定重合。
                 优先查清有希望的题目。打开最相关的原文，记录可定位的定理或页码，对照假设和结论，
                 说明本题新增了什么、能否由前作直接推出。尚未核对的范围要写清，不能把待做的查重当作证据。
@@ -579,13 +587,15 @@ public final class TopicPool {
                 旧题未开写时可复评，须注明 previousId、previousBatchId（原卡的 batchId，手录初评为空串）和 change。
                 资料不足时按实际情况登记，不得虚构检索、来源或复核。本轮是初评，每题只交一行，独立复核另行核对。
                 只返回 JSON 对象，cutoff 为实际检索截止日 YYYY-MM-DD，candidates 为数组，每项字段如下。
-                title 题名，question 精确问题，field 主领域，source 前作原文 URL，evidence 实读位置、差异、证据、风险与未查范围。
+                title 题名，question 精确问题，field 主领域，source 只填本次实际打开的前作原文 URL，
+                evidence 实读位置、差异、证据、风险与未查范围。
                 按每题实际主学科在 evidence 开头标一个 arXiv 数学分类号，例如 "[math.CO] "。跨学科选主类，无法判断则略过。
                 分类号只用于题卡展示，不得修改 field、审核结论或评分。
                 完成本题检索后，overlap 只记录本次查重结论。查到主问已解决填 duplicate，未发现已有解填 clear。
                 检索失败只登记 search_failed，不打分。证明难度与可行性另记入证据和评分。
                 points 为问题动机、新增内容、数学后果、适用范围、文献排查、先导证据、
-                证明路线、形式化可行性八项 0–5 整数的数组，缺项用 null。confidence 取高、中、低，freeze 填冻结理由或空串。
+                证明路线、形式化可行性八项 0–5 整数的数组，也可用这八个名称作键的对象。缺项用 null。
+                confidence 取高、中、低，freeze 填冻结理由或空串。
                 每个候选都填布尔字段 "localDecision":true，省略 decision。两者同时出现会被拒收。
                 本机按八项原分计算总分、档位和保守复算，并填写审核表处置。不要在 JSON 中输出计算结果或为凑档抬分。
                 审核表中优先审议仅限 A，条件预研仅限 A 或 B。本机对来源可定位且 overlap 为 clear 的 A、B 档分别采用这两项。
@@ -608,10 +618,45 @@ public final class TopicPool {
         return acceptPart(count, focus, paperTitles, weightSnapshot, allocate(count, weightSnapshot), json, null);
     }
 
-    Batch acceptPart(int count, String focus, Collection<String> paperTitles, Map<String, Integer> weightSnapshot,
-                     Map<String, Integer> targets, String json, TopicDraw.Reservation reservation) throws IOException {
-        var paperSnapshot = new ArrayList<>(paperTitles);
-        JsonNode result = JSON.readTree(json);
+    // Keep strict envelope and archive parsing. A duplicate field within one well-delimited
+    // candidate makes that row ambiguous, without changing the positions of its neighbors.
+    private static JsonNode response(String json) throws IOException {
+        var reader = JSON.readerFor(JsonNode.class).with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        try {
+            return reader.readTree(json);
+        } catch (JsonMappingException malformed) {
+            try (var parser = JSON.createParser(json)) {
+                if (parser.nextToken() != JsonToken.START_OBJECT) throw malformed;
+                while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                    String name = parser.currentName();
+                    if (parser.nextToken() != JsonToken.START_ARRAY || !"candidates".equals(name)) {
+                        parser.skipChildren();
+                        continue;
+                    }
+                    int start = Math.toIntExact(parser.currentTokenLocation().getCharOffset());
+                    var rows = JSON.createArrayNode();
+                    while (parser.nextToken() != JsonToken.END_ARRAY) {
+                        int from = Math.toIntExact(parser.currentTokenLocation().getCharOffset());
+                        parser.skipChildren();
+                        parser.finishToken();
+                        try {
+                            int to = Math.toIntExact(parser.currentLocation().getCharOffset());
+                            rows.add(reader.readTree(json.substring(from, to)));
+                        } catch (JsonMappingException ambiguous) {
+                            rows.add(MissingNode.getInstance());
+                        }
+                    }
+                    int end = Math.toIntExact(parser.currentLocation().getCharOffset());
+                    var envelope = (ObjectNode) reader.readTree(json.substring(0, start) + "[]" + json.substring(end));
+                    envelope.set("candidates", rows);
+                    return envelope;
+                }
+                throw malformed;
+            }
+        }
+    }
+
+    private static String cutoff(JsonNode result) {
         String cutoff = TopicReview.text(result, "cutoff");
         try {
             if (LocalDate.parse(cutoff).isAfter(LocalDate.now().plusDays(1))) {
@@ -620,8 +665,15 @@ public final class TopicPool {
         } catch (DateTimeParseException e) {
             throw new IllegalArgumentException("缺少有效的检索截止日", e);
         }
-        JsonNode candidates = result.path("candidates");
-        if (!candidates.isArray()) throw new IllegalArgumentException("需要 candidates 数组");
+        return cutoff;
+    }
+
+    Batch acceptPart(int count, String focus, Collection<String> paperTitles, Map<String, Integer> weightSnapshot,
+                     Map<String, Integer> targets, String json, TopicDraw.Reservation reservation) throws IOException {
+        var paperSnapshot = new ArrayList<>(paperTitles);
+        var result = response(json);
+        String cutoff = cutoff(result);
+        if (!(result.path("candidates") instanceof ArrayNode candidates)) throw new IllegalArgumentException("需要 candidates 数组");
         String id = reservation == null ? UUID.randomUUID().toString() : reservation.reserved().id();
         checkFolder();
         Path directory = Files.createDirectory(folder.resolve(id));
@@ -636,12 +688,19 @@ public final class TopicPool {
         }
         List<String> issues = new ArrayList<>();
         List<TopicReview.Row> rows = new ArrayList<>();
+        var failed = reservation == null || reservation.supplement() == null ? Set.<Integer>of()
+                : supplement(directory, batchKey, candidates, reservation, sources);
         for (int i = 0; i < candidates.size(); i++) {
             String key = "T" + (i + 1);
+            if (candidates.get(i).isMissingNode()) {
+                issues.add(key + " 候选字段重复，未评分");
+                continue;
+            }
             String overlap = detail(candidates.get(i), "overlap", "");
             // An offline archive or a legacy follow-up may contain the old three-way verdict.
             // A live draw must finish the search before scoring. Never convert a failed query to a card.
-            if (overlap.equals("search_failed") || (reservation != null && pending == null && overlap.equals("uncertain"))) {
+            if (failed.contains(i) || overlap.equals("search_failed")
+                    || (reservation != null && pending == null && overlap.equals("uncertain"))) {
                 issues.add(key + SEARCH_FAILED);
                 continue;
             }
@@ -855,6 +914,106 @@ public final class TopicPool {
         return savedBatch;
     }
 
+    // Keep the original research.json and its sources immutable. Each additional answer has
+    // its own request ID and receipts. It can replace only its original position in the review.
+    private Set<Integer> supplement(Path directory, Object batchKey, ArrayNode candidates,
+                                    TopicDraw.Reservation reservation, TopicDraw.Sources original) throws IOException {
+        var failed = new LinkedHashSet<Integer>();
+        var checked = new HashSet<String>();
+        var visits = original == null ? Set.<String>of() : Set.copyOf(original.opened());
+        for (int i = 0; i < candidates.size(); i++) {
+            var item = candidates.get(i);
+            String overlap = detail(item, "overlap", "");
+            if (overlap.equals("search_failed") || overlap.equals("uncertain")) {
+                failed.add(i);
+                continue;
+            }
+            try {
+                var row = TopicReview.parse("T" + (i + 1), item);
+                boolean visited = visits.contains(row.source()) ? ResponsesClient.publicPage(row.source()).isPresent()
+                        : opened(row, original);
+                if (!visited || row.frozen() && !TopicRecheck.supportsExclusion(
+                        question(row.title(), row.question(), row.field(), row.source()), row, original)) {
+                    failed.add(i);
+                } else checked.add(key(row.question()));
+            } catch (IllegalArgumentException invalid) {
+                // A malformed score or a missing field is reported by the normal row parser below.
+            }
+        }
+        int used = 1;
+        var unresolved = new HashSet<>(failed);
+        for (int index : failed) {
+            if (reservation.allowance() != TopicDraw.RETRY_FAILED_TOPICS && used >= reservation.allowance()) break;
+            var item = candidates.get(index);
+            String title = detail(item, "title", "");
+            String question = detail(item, "question", "");
+            String field = detail(item, "field", "");
+            if (key(title).isEmpty() || key(question).isEmpty() || field.isEmpty()
+                    || detail(item, "overlap", "").equals("duplicate")
+                    || !detail(item, "freeze", "").isEmpty() || item.has("previousId")
+                    || item.has("previousBatchId") || item.has("change") || !checked.add(key(question))) continue;
+            var id = UUID.randomUUID();
+            String source = ResponsesClient.publicPage(detail(item, "source", "")).orElse("");
+            // No old scores, provider diagnostics, history or other candidates enter the follow-up.
+            var topic = question(title, question, field, source);
+            String prompt = TopicRecheck.prompt(id.toString(), topic);
+            try {
+                OutboundMaterial.check(prompt, true);
+            } catch (IOException unsafe) {
+                continue;
+            }
+            checkFolder();
+            if (!batchKey.equals(RecoveryFiles.fileKey(directory))) throw new IOException("选题审核目录已更换");
+            int number = index + 1;
+            Path attempt = Files.createDirectory(directory.resolve("supplement-T" + number));
+            Object attemptKey = RecoveryFiles.fileKey(attempt);
+            Files.writeString(attempt.resolve("request.txt"), prompt, StandardOpenOption.CREATE_NEW);
+            used++;
+            String answer;
+            try {
+                answer = reservation.supplement().send(number, id, prompt);
+            } catch (IOException unavailable) {
+                if (Thread.currentThread().isInterrupted() || !reservation.authorized().getAsBoolean()) throw unavailable;
+                // Delivery or remaining budget can be unknown. Do not repeat it or lose the other rows.
+                break;
+            }
+            checkFolder();
+            if (!batchKey.equals(RecoveryFiles.fileKey(directory)) || !attemptKey.equals(RecoveryFiles.fileKey(attempt)))
+                throw new IOException("选题审核目录已更换");
+            if (answer == null || !StandardCharsets.UTF_8.newEncoder().canEncode(answer)) break;
+            Files.writeString(attempt.resolve("research.json"), answer, StandardOpenOption.CREATE_NEW);
+            var sources = reservation.sources().get();
+            if (sources == null) continue;
+            Files.writeString(attempt.resolve("search-sources.json"), JSON.writeValueAsString(sources),
+                    StandardOpenOption.CREATE_NEW);
+            try {
+                var reply = response(answer);
+                cutoff(reply);
+                var proposals = reply.path("candidates");
+                if (!proposals.isArray() || proposals.size() != 1) continue;
+                var row = TopicReview.parse("T" + number, proposals.get(0));
+                TopicRecheck.requireSame(topic, List.of(row), 1);
+                if (row.overlap().equals("uncertain") || !opened(row, sources)
+                        || (row.frozen() || row.overlap().equals("duplicate"))
+                        && !TopicRecheck.supportsExclusion(topic, row, sources)) continue;
+                candidates.set(index, proposals.get(0));
+                unresolved.remove(index);
+            } catch (IllegalArgumentException | IOException invalid) {
+                // Never import another question or use an earlier visit to fill a gap.
+            }
+        }
+        return unresolved;
+    }
+
+    private static Card question(String title, String question, String field, String source) {
+        return new Card("", title, question, field, source, "待核", false, false, "", "", "", "", "");
+    }
+
+    private static boolean opened(TopicReview.Row row, TopicDraw.Sources sources) {
+        return sources != null && ResponsesClient.publicPage(row.source()).isPresent()
+                && TopicRecheck.opened(row, sources);
+    }
+
     private static final String SEARCH_FAILED = " 检索失败，未评分";
 
     private static boolean failedSearch(String issue) {
@@ -1046,9 +1205,7 @@ public final class TopicPool {
     }
 
     static void validateCount(int count) {
-        if (count != 1 && count != 10 && count != 30 && count != 100) {
-            throw new IllegalArgumentException("抽取目标须为 1、10、30 或 100");
-        }
+        if (count < 1) throw new IllegalArgumentException("抽取目标须为正整数");
     }
 
     /** A renamed card retains its old titles and questions as aliases of the current card, including in trash. */

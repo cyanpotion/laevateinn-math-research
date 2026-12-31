@@ -30,9 +30,11 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** One approved request and one review. Only legacy records can group several reviews. */
+/** One approved batch and one review, with optional searches for individual failed questions. */
 public final class TopicDraw {
     private static final int DEFAULT_LIMIT = 10;
+    /** The provider may revisit each failed question once, subject to the player's remaining budget. */
+    public static final int RETRY_FAILED_TOPICS = -1;
 
     private static void validateLimit(int limit) {
         if (limit < 1 || limit > 999) throw new IllegalArgumentException("每组检索上限须为 1 至 999 次。");
@@ -46,6 +48,12 @@ public final class TopicDraw {
     /** The desktop must verify the reserved digest against the instructions sent to the service. */
     @FunctionalInterface public interface PinnedSearch {
         String draw(String request, String rulesDigest) throws IOException, InterruptedException;
+
+        default boolean canSupplement() { return false; }
+
+        default String supplement(UUID requestId, String prompt, String rulesDigest) throws IOException, InterruptedException {
+            throw new IOException("本通道不支持逐题补查。");
+        }
     }
 
     private static PinnedSearch adapt(Search search) {
@@ -118,11 +126,16 @@ public final class TopicDraw {
         }
     }
 
+    @FunctionalInterface interface Supplement {
+        String send(int number, UUID requestId, String prompt) throws IOException;
+    }
+
     record Reservation(String key, Checkpoint reserved, Map<String, Card> approved, Set<String> taken,
-                       BooleanSupplier authorized, Shelf shelf, Card pending, Supplier<Sources> sources) {
+                       BooleanSupplier authorized, Shelf shelf, Card pending, Supplier<Sources> sources,
+                       int allowance, Supplement supplement) {
         Reservation(String key, Checkpoint reserved, Map<String, Card> approved, Set<String> taken,
                     BooleanSupplier authorized, Shelf shelf) {
-            this(key, reserved, approved, taken, authorized, shelf, null, null);
+            this(key, reserved, approved, taken, authorized, shelf, null, null, 1, null);
         }
         String rules() { return reserved.turns.getLast().rules; }
 
@@ -143,6 +156,8 @@ public final class TopicDraw {
     private final TopicPool pool;
     private final String key;
     private final PinnedSearch search;
+    private final int allowance;
+    private final boolean supplements;
     private final Shelf shelf;
     private final BooleanSupplier authorized;
     private final List<String> titles;
@@ -178,7 +193,12 @@ public final class TopicDraw {
     public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
                      Shelf shelf, BooleanSupplier authorized, PinnedSearch search, int limit,
                      Card pending, Supplier<Sources> sources) throws IOException {
-        validateLimit(limit);
+        supplements = pending == null && search.canSupplement();
+        if (supplements) {
+            if (limit != RETRY_FAILED_TOPICS && limit < 1) throw new IllegalArgumentException("检索次数必须为正数。");
+            if (sources == null) throw new IllegalArgumentException("补查需要逐次核对本轮检索记录。");
+        } else validateLimit(limit);
+        this.allowance = supplements ? limit : 1;
         this.pending = pending;
         this.sources = sources;
         if (pending != null) {
@@ -226,7 +246,7 @@ public final class TopicDraw {
         }
     }
 
-    public int allowance() { return 1; }
+    public int allowance() { return allowance; }
     public UUID requestId() { return UUID.fromString(initial.id); }
     public String preview() { return preview; }
 
@@ -246,7 +266,9 @@ public final class TopicDraw {
         String warning = unfinishedRequest().isPresent()
                 ? "上次请求可能已送达，未取得完整审核记录。确认后将发起独立的新请求。\n" : "";
         if (pending != null) return warning + TopicRecheck.prompt(batch.id(), pending);
-        return "请求编号 " + batch.id() + "\n目标 " + batch.target() + " 张，仅发起 1 次检索。"
+        String policy = allowance == 1 ? "仅发起 1 次检索。" : "先检索整批，仅补查失败的原题，每题一次，不重复抽卡。"
+                + (allowance == RETRY_FAILED_TOPICS ? "" : "含首轮最多 " + allowance + " 次请求。");
+        return "请求编号 " + batch.id() + "\n目标 " + batch.target() + " 张，" + policy
                 + "按实际合格数量收录，可能多于或少于目标，也可能为 0 张。"
                 + "\n" + warning + TopicPool.requestFor(batch.target(), batch.focus(), titles, history,
                 batch.targets(), batch.weights(), batch.id());
@@ -403,7 +425,8 @@ public final class TopicDraw {
             Map<String, Card> approved = new HashMap<>();
             history.forEach(card -> approved.put(card.id(), card));
             var reservation = new Reservation(key, initial.reserve(digest), approved, Set.of(), authorized, shelf,
-                    pending, sources);
+                    pending, sources, allowance, !supplements ? null
+                    : (number, id, prompt) -> supplement(progress, digest, number, id, prompt));
             checkGrant();
             pool.reserve(key, expected, reservation.reserved);
             checkGrant();
@@ -425,6 +448,23 @@ public final class TopicDraw {
                 return stopped(stage, DrawProblem.GRANT_CHANGED);
             }
             return stopped(stage, stage.problem(failed));
+        }
+    }
+
+    private String supplement(Consumer<String> progress, String digest, int number, UUID id, String prompt)
+            throws IOException {
+        try {
+            progress.accept("正在补查原题 T" + number + " · 请求 " + id);
+            checkGrant();
+            requireSelection();
+            if (!digest.equals(pool.prepareDraw())) throw new IOException("选题规范已变化。");
+            String reply = search.supplement(id, prompt, digest);
+            checkGrant();
+            requireSelection();
+            return reply;
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            throw new IOException("已取消补查。");
         }
     }
 
@@ -505,7 +545,7 @@ public final class TopicDraw {
     // Validate even standalone/deficit rounds before handing their immutable faces to the renderer.
     // Do not consult the live card list, today's scoring algorithm or a new field allocation.
     private static void checkRevealPart(Batch part) throws IOException {
-        if (!UUID.fromString(part.id()).toString().equals(part.id()) || part.target() < 1 || part.target() > 100
+        if (!UUID.fromString(part.id()).toString().equals(part.id()) || part.target() < 1
                 || part.registered() != (long) part.cards().size() + part.issues().size()) throw new IOException();
         LocalDate.parse(part.cutoff());
         var weights = part.weights();

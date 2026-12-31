@@ -61,6 +61,114 @@ class TopicDrawTest {
         return reply.toString();
     }
 
+    private static final class FollowUps implements TopicDraw.PinnedSearch {
+        final List<UUID> requests = new ArrayList<>();
+        final List<String> prompts = new ArrayList<>();
+        final List<ObjectNode> candidates;
+        final List<String> visits = new ArrayList<>();
+        String rules;
+        boolean unavailable;
+
+        FollowUps(ObjectNode... candidates) { this.candidates = List.of(candidates); }
+
+        TopicDraw.Sources sources() { return new TopicDraw.Sources(visits, List.of()); }
+        @Override public boolean canSupplement() { return true; }
+        @Override public String draw(String request, String digest) {
+            assertNull(rules);
+            rules = digest;
+            visits.add("https://example.org/test");
+            return response(candidates);
+        }
+        @Override public String supplement(UUID id, String prompt, String digest) throws IOException {
+            assertEquals(rules, digest);
+            assertFalse(requests.contains(id));
+            requests.add(id);
+            prompts.add(prompt);
+            if (unavailable) throw new IOException("unknown delivery");
+            String source = "https://example.org/visit-" + requests.size();
+            visits.clear();
+            visits.add(source);
+            String title = JSON.readTree(prompt.lines().toList().getLast()).path("title").textValue();
+            if ("Broken".equals(title)) return "{";
+            if ("Retargeted".equals(title)) title = "Other";
+            if ("Reused".equals(title)) source = "https://example.org/test";
+            return response(List.of(row(title, "Trees").put("source", source).put("evidence", "核实定理 2")));
+        }
+    }
+
+    private TopicDraw repairPlan(FollowUps searches, int limit) throws IOException {
+        return new TopicDraw(new TopicPool(profile, RULES), owner, profile.resolve("shelf"), 127, "graphs",
+                Map.of("Trees", 1), List::of, () -> true, searches, limit, null, searches::sources);
+    }
+
+    @Test void supplementalSearchPreservesTheBatchAndChecksEachQuestionAgainstItsOwnVisits() throws Exception {
+        var search = new FollowUps(row("Ready", "Trees"), row("Broken", "Trees").put("overlap", "search_failed"),
+                row("Retargeted", "Trees").put("overlap", "uncertain"),
+                row("Reused", "Trees").put("overlap", "search_failed"),
+                row("Missing", "Trees").put("source", "https://example.org/not-opened"),
+                row("Again", "Trees").put("overlap", "search_failed").put("reason", "private diagnostic"),
+                row("Again", "Trees").put("overlap", "search_failed"));
+        var plan = repairPlan(search, TopicDraw.RETRY_FAILED_TOPICS);
+        assertTrue(plan.preview().contains("仅补查失败的原题"));
+        assertEquals(TopicDraw.RETRY_FAILED_TOPICS, plan.allowance());
+        var batch = plan.run(plan.preview(), ignored -> {}).batch();
+        assertEquals(5, search.requests.size());
+        assertFalse(search.requests.contains(plan.requestId()));
+        assertEquals(127, batch.target());
+        assertEquals(7, batch.registered());
+        assertEquals(4, batch.failedSearchCount());
+        assertEquals(List.of("Ready", "Missing", "Again"), batch.cards().stream().map(TopicPool.Card::title).toList());
+        assertEquals("https://example.org/visit-5", batch.cards().getLast().source());
+        for (var prompt : search.prompts) {
+            assertFalse(prompt.contains("Ready") || prompt.contains("private diagnostic"));
+        }
+        var folder = Path.of(batch.report()).getParent();
+        assertEquals(response(search.candidates), Files.readString(folder.resolve("research.json")));
+        assertTrue(Files.readString(folder.resolve("supplement-T6/search-sources.json")).contains("visit-5"));
+        assertFalse(Files.readString(folder.resolve("search-sources.json")).contains("visit-5"));
+        var reopened = new TopicPool(profile, RULES);
+        assertEquals(List.of(batch), reopened.batches());
+        assertEquals(batch, reopened.latestReveal().orElseThrow());
+    }
+
+    @Test void aSingleRequestStillNeedsOpenedSourcesAndNeverCallsTheSupplementProvider() throws Exception {
+        var search = new FollowUps(row("Ready", "Trees"), row("Missing", "Trees").put("source", "https://example.org/other"));
+        var plan = repairPlan(search, 1);
+        var batch = plan.run(plan.preview(), ignored -> {}).batch();
+        assertTrue(search.requests.isEmpty());
+        assertEquals(List.of("Ready"), batch.cards().stream().map(TopicPool.Card::title).toList());
+        assertEquals(1, batch.failedSearchCount());
+    }
+
+    @Test void aVetoWithoutItsOwnVisitCannotFreezeAnExistingCard() throws Exception {
+        var pool = new TopicPool(profile, RULES);
+        var original = pool.add("Existing", "Existing question");
+        var search = new FollowUps(row("Existing", "Trees").put("overlap", "duplicate")
+                .put("source", "https://example.org/missing"), row("Ready", "Trees"));
+        var plan = repairPlan(search, TopicDraw.RETRY_FAILED_TOPICS);
+        var batch = plan.run(plan.preview(), ignored -> {}).batch();
+        assertEquals(1, batch.failedSearchCount());
+        assertEquals(List.of("Ready"), batch.cards().stream().map(TopicPool.Card::title).toList());
+        assertTrue(search.requests.isEmpty());
+        assertTrue(pool.cards().contains(original));
+    }
+
+    @Test void aLimitedOrInterruptedSupplementNeverRedrawsOrLosesTheOtherCards() throws Exception {
+        for (boolean unavailable : List.of(true, false)) {
+            var search = new FollowUps(row("Ready " + unavailable, "Trees"),
+                    row("First " + unavailable, "Trees").put("overlap", "search_failed"),
+                    row("Second " + unavailable, "Trees").put("overlap", "search_failed"));
+            search.unavailable = unavailable;
+            var plan = repairPlan(search, unavailable ? TopicDraw.RETRY_FAILED_TOPICS : 2);
+            var result = plan.run(plan.preview(), ignored -> {});
+            assertNull(result.stop());
+            assertEquals(1, search.requests.size());
+            assertEquals(unavailable ? 1 : 2, result.batch().cards().size());
+            assertEquals(unavailable ? 2 : 1, result.batch().failedSearchCount());
+            assertThrows(IOException.class, () -> plan.run(plan.preview(), ignored -> {}));
+        }
+    }
+
     private static void assertSingleRequest(TopicDraw draw, TopicDraw.Result result) {
         assertEquals(1, draw.allowance());
         String id = draw.requestId().toString();

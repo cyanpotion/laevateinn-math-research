@@ -12,6 +12,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -152,21 +153,7 @@ final class TopicReview {
                 && (hasSource(source) || hasSource(evidence))) {
             freeze = "本轮标记与前作重复，待复核";
         }
-        JsonNode points = item.path("points");
-        if (!points.isArray() || points.size() != DIMENSIONS.size()) {
-            throw new IllegalArgumentException("缺少八维原分");
-        }
-        List<String> levels = new ArrayList<>();
-        for (JsonNode point : points) {
-            if (point.isNull()) {
-                levels.add("");
-            } else if (point.isIntegralNumber() && point.canConvertToInt()
-                    && point.intValue() >= 0 && point.intValue() <= 5) {
-                levels.add(point.asText());
-            } else {
-                throw new IllegalArgumentException("原分须为 0–5 的整数或 null");
-            }
-        }
+        List<String> levels = levels(item.path("points"));
         boolean frozen = !freeze.isBlank() && !freeze.equals("—");
         if ((levels.get(1).equals("0") || levels.get(7).equals("0")) && !frozen) {
             throw new IllegalArgumentException("零分冻结须提供理由");
@@ -180,7 +167,38 @@ final class TopicReview {
         return new Row(key, title, question, field, source, evidence, reason, condition, overlap,
                 optional(item, "previousId"), item.has("previousBatchId") ? optional(item, "previousBatchId") : null,
                 optional(item, "change"), decision, mode, freeze, confidence, String.join("，", scores),
-                List.copyOf(levels), line(List.of(key, title, source)));
+                levels, line(List.of(key, title, source)));
+    }
+
+    // The table defines both the names and the order. Never infer missing levels from a proposed grade.
+    private static List<String> levels(JsonNode points) {
+        if (points.isTextual()) {
+            String[] values = TopicRatingTable.strip(points.textValue()).split("[,，、]", DIMENSIONS.size() + 1);
+            if (values.length != DIMENSIONS.size()) throw new IllegalArgumentException("缺少八维原分");
+            return Arrays.stream(values).map(TopicReview::level).toList();
+        }
+        if (points.size() != DIMENSIONS.size() || !(points.isArray()
+                || points.isObject() && DIMENSIONS.stream().allMatch(points::has))) {
+            throw new IllegalArgumentException("缺少八维原分");
+        }
+        var result = new ArrayList<String>();
+        for (int i = 0; i < DIMENSIONS.size(); i++) {
+            JsonNode point = points.isArray() ? points.get(i) : points.get(DIMENSIONS.get(i));
+            if (point.isNull()) result.add("");
+            else if (point.isTextual()) result.add(level(point.textValue()));
+            else if (point.isNumber() && point.canConvertToInt() && point.canConvertToExactIntegral()
+                    && point.intValue() >= 0 && point.intValue() <= 5) result.add(Integer.toString(point.intValue()));
+            else throw new IllegalArgumentException("原分须为 0–5 的整数或 null");
+        }
+        return List.copyOf(result);
+    }
+
+    private static String level(String raw) {
+        String value = TopicRatingTable.strip(raw);
+        if (value.equals("null")) return "";
+        int n = value.length() == 1 ? Character.digit(value.charAt(0), 10) : -1;
+        if (n < 0 || n > 5) throw new IllegalArgumentException("原分须为 0–5 的整数或 null");
+        return Integer.toString(n);
     }
 
     // Only complete A-D rows reach admission. Compare original levels and tool totals, never the
@@ -253,7 +271,7 @@ final class TopicReview {
         if (node.isMissingNode()) {
             return "";
         }
-        if (!node.isTextual() || node.textValue().contains("\0")) {
+        if (!node.isTextual() || node.textValue().contains("\0") || !UTF_8.newEncoder().canEncode(node.textValue())) {
             throw new IllegalArgumentException("字段无效 " + field);
         }
         return TopicRatingTable.strip(node.textValue());

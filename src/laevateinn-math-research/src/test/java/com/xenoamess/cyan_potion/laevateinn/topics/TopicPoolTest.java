@@ -24,6 +24,44 @@ class TopicPoolTest {
     @TempDir
     Path profile;
 
+    @Test void customPositiveTargetsAndUnambiguousRawLevelsRetainThePinnedRubric() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        assertTrue(pool.request(12, "", List.of()).contains("\"count\":12"));
+        assertEquals(Map.of("图论", 7, "分析", 5), TopicPool.allocate(12, Map.of("图论", 7, "分析", 5)));
+        var named = row("named", "");
+        named.putObject("points").put("先导证据", 2).put("数学后果", "4").put("适用范围", 3).put("形式化可行性", "４")
+                .put("证明路线", 3).put("文献排查", 3).put("新增内容", 4).put("问题动机", 4);
+        var mixed = row("mixed", "");
+        mixed.putArray("points").add("4").add(4.0).add(" 4 ").add(3).add(3).add(2).add(3).add(4);
+        var extra = named.deepCopy().put("title", "extra");
+        ((ObjectNode) extra.get("points")).put("总分", 100);
+        var response = response(named, mixed, row("csv", "").put("points", "4，4，4，3，3，2，3，4"),
+                extra, row("fraction", "").put("points", "4,4,4,3,3,2.5,3,4"),
+                row("missing", "").put("points", "4,4,4,3,3,null,3,4"),
+                row("freeze", "").put("points", "4,0,4,3,3,2,3,4"));
+        var batch = pool.accept(12, "", List.of(), response);
+        assertEquals(List.of("named", "mixed", "csv"), batch.cards().stream().map(TopicPool.Card::title).toList());
+        assertTrue(batch.cards().stream().allMatch(c -> c.grade().equals("B") && c.reason().contains("70 / 100")));
+        assertEquals(List.of("T4 缺少八维原分", "T5 原分须为 0–5 的整数或 null", "T6 八项原分待补",
+                "T7 零分冻结须提供理由"), batch.issues());
+        assertEquals(response, Files.readString(Path.of(batch.report()).resolveSibling("research.json")));
+    }
+
+    @Test void anAmbiguousRowCannotOverwriteItsScoresOrDiscardItsNeighbors() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var raw = response(row("first", "44444444"), row("bad", "55555555"),
+                row("broken", "44444444"), row("last", "44444444"))
+                .replace("\"title\":\"bad\"", "\"title\":\"bad\",\"points\":[0,0,0,0,0,0,0,0]")
+                .replace("\"title\":\"broken\"", "\"title\":\"broken\\uD800\"");
+        var batch = pool.accept(7, "", List.of(), raw);
+        assertEquals(List.of("first", "last"), batch.cards().stream().map(TopicPool.Card::title).toList());
+        assertEquals(List.of("T2 候选字段重复，未评分", "T3 字段无效 title"), batch.issues());
+        assertEquals(raw, Files.readString(Path.of(batch.report()).resolveSibling("research.json")));
+        assertThrows(IOException.class, () -> pool.accept(7, "", List.of(), raw.replace("\"cutoff\":",
+                "\"cutoff\":\"2025-01-02\",\"cutoff\":")));
+        assertEquals(List.of(batch), new TopicPool(profile, RULES).batches());
+    }
+
     @Test
     void manualCardsAndPaperLinksSurviveReopening() throws IOException {
         var first = new TopicPool(profile, RULES);
@@ -255,7 +293,7 @@ class TopicPoolTest {
         Files.createDirectories(rules.resolve("analysis"));
         Files.writeString(rules.resolve("analysis/review_topics.py"), "raise AssertionError()");
         var pool = new TopicPool(profile, rules);
-        assertThrows(IllegalArgumentException.class, () -> pool.request(12, "", List.of()));
+        assertThrows(IllegalArgumentException.class, () -> pool.request(0, "", List.of()));
         assertThrows(IllegalArgumentException.class, () -> pool.accept(10, "", List.of(), "{}"));
         assertThrows(IOException.class, () -> pool.accept(10, "", List.of(), response(row("x", "55555555"))));
         assertTrue(pool.cards().isEmpty());

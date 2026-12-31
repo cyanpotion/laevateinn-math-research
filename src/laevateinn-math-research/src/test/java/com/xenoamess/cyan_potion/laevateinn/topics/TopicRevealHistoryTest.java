@@ -230,7 +230,7 @@ class TopicRevealHistoryTest {
                 s -> card(s, 0).put("batchId", UUID.randomUUID().toString()),
                 s -> part(s, 0).put("registered", -1),
                 s -> part(s, 0).put("registered", 1.5),
-                s -> part(s, 0).put("target", 101),
+                s -> part(s, 0).put("target", 0),
                 s -> part(s, 0).put("target", "10"),
                 s -> part(s, 0).put("cutoff", "unknown")));
     }
