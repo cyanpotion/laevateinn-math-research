@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -23,6 +24,16 @@ final class ProjectStageHistory {
     private ProjectStageHistory() {}
 
     static String render(Path profile, String paperId, ResearchRun run) throws IOException {
+        return render(profile, paperId, run, Map.of()).markdown();
+    }
+
+    record Channel(int step, String mode) {}
+    record Supplement(String markdown, boolean hasHistory) {
+        @Override public String toString() { return "Project history[private]"; }
+    }
+
+    static Supplement render(Path profile, String paperId, ResearchRun run, Map<Channel, Set<UUID>> captured)
+            throws IOException {
         if (!run.id().equals(paperId)) throw new IOException("论文与研究进度不符。");
         var owners = new LinkedHashSet<UUID>();
         for (var receipt : BudgetLog.load(profile).receipts()) {
@@ -46,8 +57,9 @@ final class ProjectStageHistory {
 
                 """);
         int before = out.length();
-        if (!owners.isEmpty()) openings(out, profile, run, owners);
-        if (before == out.length()) missing(out);
+        if (!owners.isEmpty()) openings(out, profile, run, owners, captured);
+        boolean found = before != out.length();
+        if (!found) missing(out);
         for (int step = 4; step <= 6; step++) {
             out.append("## 第 ").append(step).append(" 步\n\n");
             before = out.length();
@@ -55,13 +67,15 @@ final class ProjectStageHistory {
             for (UUID owner : owners) {
                 number++;
                 for (var mode : StudioExecution.Mode.values()) {
-                    String text = StageHistory.read(profile, paperId, step, owner.toString(), mode.name());
+                    String text = StageHistory.readExcluding(profile, paperId, step, owner.toString(), mode.name(),
+                            captured.getOrDefault(new Channel(step, mode.name()), Set.of()));
                     append(out, number, mode, text);
                 }
             }
             if (before == out.length()) missing(out);
+            else found = true;
         }
-        return out.toString();
+        return new Supplement(out.toString(), found);
     }
 
     private static void missing(StringBuilder out) {
@@ -73,7 +87,8 @@ final class ProjectStageHistory {
     private record Scope(int generation, int instructions, String revision, String rules) {}
     private record Settlement(int end, Status phase, Hold hold) {}
 
-    private static void openings(StringBuilder out, Path profile, ResearchRun run, Set<UUID> owners) throws IOException {
+    private static void openings(StringBuilder out, Path profile, ResearchRun run, Set<UUID> owners,
+                                 Map<Channel, Set<UUID>> captured) throws IOException {
         var scopes = new LinkedHashMap<Scope, Settlement>();
         int generation = 0, limit = run.limit();
         Hold hold = Hold.NONE;
@@ -119,7 +134,8 @@ final class ProjectStageHistory {
                 for (var mode : StudioExecution.Mode.values()) {
                     var opening = StageHistory.opening(profile, settled, attempt.revision(), attempt.rulesVersion(),
                             owner.toString(), mode.name());
-                    append(out, number, mode, opening.preview());
+                    append(out, number, mode, opening.previewExcluding(
+                            captured.getOrDefault(new Channel(1, mode.name()), Set.of())));
                 }
             }
         }

@@ -15,6 +15,7 @@ import java.util.HexFormat;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -106,13 +107,13 @@ public final class StageHistory {
             original = run;
             this.revision = revision;
             this.rules = rules;
-            included = settled(run);
+            included = settled(run, Set.of());
             expected = fingerprint(store.bytes());
         }
 
         // A crash between saving the private answer and settling the workflow must leave an orphan,
         // never a reusable answer. An interrupted attempt does not erase older, settled rounds.
-        private Set<String> settled(ResearchRun run) throws IOException {
+        private Set<String> settled(ResearchRun run, Set<UUID> archived) throws IOException {
             var eligible = new HashSet<String>();
             int count = run.instructions().size();
             String instructions = instructions(run);
@@ -123,7 +124,8 @@ public final class StageHistory {
                 var receipt = event.instructionReceipt();
                 if (attempt != null && attempt.step() == 1 && attempt.instructionCount() == count
                         && attempt.revision().equals(revision) && attempt.rulesVersion().equals(rules)
-                        && receipt != null && receipt.answered() && event.report() != null
+                        && receipt != null && receipt.answered() && !archived.contains(receipt.coordinator())
+                        && event.report() != null
                         && event.report().revision().equals(revision)) {
                     eligible.add(requestKey(instructions, attempt, receipt.coordinator()));
                 }
@@ -150,7 +152,7 @@ public final class StageHistory {
         private Transcript read(Set<String> allowed) throws IOException {
             byte[] data = store.bytes();
             if (!expected.equals(fingerprint(data))) throw new IOException(DAMAGED);
-            var history = store.render(data, allowed);
+            var history = store.render(data, round -> allowed.contains(round.request));
             safe(history.text());
             return history;
         }
@@ -159,9 +161,14 @@ public final class StageHistory {
             return read(included).text();
         }
 
+        /** Export only the original settled answers not already archived with this paper. */
+        public synchronized String previewExcluding(Set<UUID> archived) throws IOException {
+            return read(archived.isEmpty() ? included : settled(original, archived)).text();
+        }
+
         public synchronized Transcript transcript(ResearchRun pending) throws IOException {
             check(pending);
-            var allowed = settled(pending);
+            var allowed = settled(pending, Set.of());
             allowed.removeIf(key -> !included.contains(key) && !added.contains(key));
             return read(allowed);
         }
@@ -296,12 +303,12 @@ public final class StageHistory {
     }
 
     private static final class Rendered {
-        final Set<String> allowed;
+        final Predicate<Round> allowed;
         final StringBuilder text = new StringBuilder();
         int count;
         int last;
         Round latest;
-        Rendered(Set<String> allowed) { this.allowed = allowed; }
+        Rendered(Predicate<Round> allowed) { this.allowed = allowed; }
     }
 
     /** Return all complete rounds in append order, or empty text if this binding has no history. */
@@ -311,10 +318,22 @@ public final class StageHistory {
 
     public static Transcript indexed(Path profile, String id, int step, String account, String harness) throws IOException {
         var store = new StageHistory(profile, id, step, account, harness);
-        return store.render(store.bytes(), null);
+        return store.render(store.bytes(), _ -> true);
     }
 
-    private Transcript render(byte[] data, Set<String> allowed) throws IOException {
+    /** Export recorded text by request key. Verify the entire file, even empty or already archived rounds. */
+    public static String readExcluding(Path profile, String id, int step, String account, String harness,
+                                       Set<UUID> archived) throws IOException {
+        var store = new StageHistory(profile, id, step, account, harness);
+        byte[] data = store.bytes();
+        if (data == null) return "";
+        var keys = new HashSet<String>();
+        for (UUID request : archived) keys.add(store.requestKey(request.toString()));
+        return store.render(data, round -> !keys.contains(round.request)
+                && (!round.answer.isBlank() || !round.diagnostics.isBlank())).text();
+    }
+
+    private Transcript render(byte[] data, Predicate<Round> allowed) throws IOException {
         if (data == null) return new Transcript("", 0);
         var history = new Rendered(allowed);
         verify(data, null, history);
@@ -353,7 +372,7 @@ public final class StageHistory {
             if (!REQUEST.matcher(round.request).matches() || !seen.add(round.request)) throw new IOException(DAMAGED);
             if (round.request.equals(requestKey)) found = new Match(round, previous);
             previous = round;
-            if (history != null && (history.allowed == null || history.allowed.contains(round.request))) {
+            if (history != null && history.allowed.test(round)) {
                 history.latest = round;
                 history.last = history.text.length();
                 history.text.append("第 ").append(step).append(" 步 · 第 ").append(++history.count).append(" 轮\n")
