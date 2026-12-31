@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -69,6 +70,8 @@ class StudioProviderJourneyTest {
         private final Set<Capability> capabilities;
         private final LinkedBlockingQueue<Request> calls = new LinkedBlockingQueue<>();
         private final LinkedBlockingQueue<String> instructions = new LinkedBlockingQueue<>();
+        private final LinkedBlockingQueue<Boolean> receipts = new LinkedBlockingQueue<>();
+        private boolean waitForReceipt;
         private final CountDownLatch finish = new CountDownLatch(1);
         private List<String> sources = SOURCES;
         private Delivery failure;
@@ -107,7 +110,15 @@ class StudioProviderJourneyTest {
                     return request.search() ? new Result(reply, sources, 21, 7) : new Result(reply, List.of(), 34, 8);
                 }
 
-                @Override public void steer(String text) { instructions.add(text); }
+                @Override public boolean steerConfirmed(String text) throws IOException {
+                    instructions.add(text);
+                    try {
+                        return waitForReceipt && Boolean.TRUE.equals(receipts.poll(10, TimeUnit.SECONDS));
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(stopped);
+                    }
+                }
                 @Override public void close() { closed = true; finish.countDown(); }
             };
         }
@@ -118,6 +129,38 @@ class StudioProviderJourneyTest {
             assertEquals(MODEL, request.model());
             assertEquals("high", request.effort());
             return request;
+        }
+    }
+
+    @Test void consecutiveInstructionsWaitForTheirOwnReceiptAndCannotCrossTurns() throws Exception {
+        var main = new Local("writer", LIVE_STEER);
+        main.waitForReceipt = true;
+        var receipts = new LinkedBlockingQueue<String>();
+        var request = UUID.randomUUID();
+        try (var channel = new StudioChannel(room, "trees", profile, 70, 4, new ResearchRoutes(List.of(main)))) {
+            var pending = new FutureTask<>(() -> channel.sendObserved(request,
+                    new Message("Check edges", DRAFT), false, false, 4));
+            Thread.startVirtualThread(pending);
+            assertEquals(request, main.pending().id());
+            channel.steer(request, "first", () -> receipts.add("first"));
+            assertEquals("first", main.instructions.poll(5, TimeUnit.SECONDS));
+            channel.steer(request, "second", () -> receipts.add("second"));
+            channel.steer(request, "third", () -> receipts.add("third"));
+            assertNull(main.instructions.poll(250, TimeUnit.MILLISECONDS));
+            assertTrue(receipts.isEmpty());
+            main.receipts.add(true);
+            assertEquals("first", receipts.poll(5, TimeUnit.SECONDS));
+            assertEquals("second", main.instructions.poll(5, TimeUnit.SECONDS));
+            main.receipts.add(false);
+            assertEquals("third", main.instructions.poll(5, TimeUnit.SECONDS));
+            channel.steer(request, "retired", () -> receipts.add("retired"));
+            main.finish.countDown();
+            assertNotNull(pending.get(5, TimeUnit.SECONDS));
+            main.receipts.add(true);
+            assertNull(main.instructions.poll(250, TimeUnit.MILLISECONDS));
+            assertTrue(receipts.isEmpty());
+        } finally {
+            main.receipts.offer(false);
         }
     }
 

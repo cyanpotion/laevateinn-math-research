@@ -41,6 +41,7 @@ class SinglePaperSteeringJourneyTest {
     private static final String DRAFT = "A singleton tree has no edges.";
     private static final String INITIAL = "Check all finite trees.";
     private static final String NOTE = "请先核对单顶点的情形。";
+    private static final String SECOND = "再核对双顶点的情形。";
     private static final String ANSWER = """
             {"status":"COMPLETE","summary":"已核对单个顶点的情形。","quote":"已核对单个顶点的情形。","gaps":[],
              "data":{"claims":[{"line":1,"statement":"A singleton tree has no edges.","target":"Example.singleton"}]}}
@@ -98,8 +99,9 @@ class SinglePaperSteeringJourneyTest {
             assertEquals(1, saved.used());
             assertNull(saved.pending());
             assertEquals(completed ? Status.LIMIT : Status.BLOCKED, saved.status());
-            assertEquals(List.of(Action.INSTRUCT, Action.DISPATCH, Action.INSTRUCT,
-                            completed ? Action.QUARANTINE : Action.INTERRUPT),
+            assertEquals(completed
+                            ? List.of(Action.INSTRUCT, Action.DISPATCH, Action.INSTRUCT, Action.INSTRUCT, Action.QUARANTINE)
+                            : List.of(Action.INSTRUCT, Action.DISPATCH, Action.INSTRUCT, Action.INTERRUPT),
                     saved.history().stream().map(ResearchRun.Event::action).toList());
             assertEquals(revision, Stage.revisionOf(book, id));
             assertEquals(1, book.store().open(id).versions().size());
@@ -125,8 +127,9 @@ class SinglePaperSteeringJourneyTest {
                 assertFalse(reopened.automating());
                 assertEquals(saved, reopened.run);
                 String timeline = StudioTimeline.report(reopened.run);
-                assertTrue(timeline.contains("第 2 条  ·  同轮已送达  ·  尚无采纳依据"), timeline);
-                assertFalse(timeline.contains(NOTE) || timeline.contains(INITIAL));
+                String range = completed ? "第 2 至 3 条" : "第 2 条";
+                assertTrue(timeline.contains(range + "  ·  同轮已送达  ·  尚无采纳依据"), timeline);
+                assertFalse(timeline.contains(NOTE) || timeline.contains(SECOND) || timeline.contains(INITIAL));
                 assertEquals(binding.requestId(), saved.history().getLast().instructionReceipt().coordinator());
                 assertEquals(receipts, BudgetLog.load(profile).receipts());
                 assertNull(next.requestId());
@@ -215,7 +218,29 @@ class SinglePaperSteeringJourneyTest {
                 assertEquals(amended, room.notebook.run(room.paper.id()).orElseThrow());
                 assertTrue(server.canAwait(active));
                 previous = wire.path("input");
-                stream(next, reply(completed));
+                if (completed) {
+                    stream(next, partial("partial", "FIRST_CORRECTION_ONLY"));
+                    click(room, "desk_input");
+                    room.chatText(SECOND);
+                    room.chatKey(GLFW_KEY_ENTER, 0);
+                    try (var last = requests.poll(15, TimeUnit.SECONDS)) {
+                        var twice = read(last, owner);
+                        assertTrue(server.canAwait(active));
+                        checkPaperRequest(home, twice, developer, user, NOTE, SECOND);
+                        assertFalse(twice.toString().contains("FIRST_CORRECTION_ONLY"));
+                        assertEquals(original.path("prompt_cache_key"), twice.path("prompt_cache_key"));
+                        var second = room.notebook.run(room.paper.id()).orElseThrow().instructions().getLast();
+                        assertEquals(SECOND, second.text());
+                        long untilBoth = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                        while (view.rows(room).stream().filter(entry -> entry.id().equals(instruction)
+                                || entry.id().equals(second.id())).filter(row -> row.title().contains("本轮已送达")
+                                && row.replyId().isEmpty()).count() != 2) {
+                            assertTrue(System.nanoTime() < untilBoth, "Both live receipts must precede the answer");
+                            Thread.sleep(10);
+                        }
+                        stream(last, reply(true));
+                    }
+                } else stream(next, reply(false));
             }
             if (!completed) truncateRetries(requests, owner, original, previous);
         }

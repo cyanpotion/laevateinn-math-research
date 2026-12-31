@@ -35,6 +35,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.function.BiConsumer;
@@ -92,6 +93,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile ProjectConversation.Location conversation;
     private record Live(UUID request, ResearchRoutes.Opened opened) { }
     private volatile Live active;
+    private CompletableFuture<Void> instructions;
 
     StudioChannel(ResearchSession room, String id, Path profile, int target, int firstStep) throws IOException {
         this(room, id, profile, target, firstStep, null);
@@ -986,6 +988,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         try (var opened = routes.open(request)) {
             synchronized (this) {
                 if (closed || active != null) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                instructions = CompletableFuture.completedFuture(null);
                 active = new Live(request.id(), opened);
             }
             try {
@@ -1010,7 +1013,10 @@ final class StudioChannel implements ResearchPilot.Channel {
                 }
                 return new ResearchPilot.Response(result.text(), result.searchSources());
             } finally {
-                synchronized (this) { active = null; }
+                synchronized (this) {
+                    active = null;
+                    instructions = null;
+                }
             }
         }
     }
@@ -1020,11 +1026,13 @@ final class StudioChannel implements ResearchPilot.Channel {
         if (current != null) steer(current.request(), text, () -> { });
     }
 
-    @Override public void steer(UUID request, String text, Runnable acknowledged) {
+    @Override public synchronized void steer(UUID request, String text, Runnable acknowledged) {
         var current = active;
-        if (current == null || !current.request().equals(request) || !current.opened().steerable()) return;
-        Thread.startVirtualThread(() -> {
-            if (!valid() || current != active || !continuation.getAsBoolean()) return;
+        if (closed || current == null || !current.request().equals(request) || !current.opened().steerable()) return;
+        // Codex has one outstanding turn/steer receipt. A lock on the native sender alone
+        // cannot preserve the order of independently scheduled virtual threads.
+        instructions = instructions.thenRunAsync(() -> {
+            if (current != active || !valid() || !continuation.getAsBoolean() || current != active) return;
             try {
                 if (!current.opened().session().steerConfirmed(text)) return;
                 synchronized (this) {
@@ -1033,7 +1041,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             } catch (IOException | IllegalStateException ended) {
                 // Keep the instruction, but never infer delivery from an unconfirmed send.
             }
-        });
+        }, Thread::startVirtualThread);
     }
 
     @Override public void close() {
