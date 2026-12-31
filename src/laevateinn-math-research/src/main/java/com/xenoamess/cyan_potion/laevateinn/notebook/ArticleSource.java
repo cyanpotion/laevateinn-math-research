@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.notebook;
 
+import com.xenoamess.cyan_potion.laevateinn.ProjectConversation;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Draft;
 
 import java.io.BufferedWriter;
@@ -7,6 +8,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -30,7 +32,8 @@ public final class ArticleSource {
             \\title{""";
     private enum Layout {
         LEGACY(LEGACY_START), WRAPPED(WRAPPED_START), NUMBERED(WRAPPED_START.replace("article v2", "article v3")),
-        LONG_NUMBERS(WRAPPED_START.replace("article v2", "article v4"));
+        LONG_NUMBERS(WRAPPED_START.replace("article v2", "article v4")),
+        CREDITED(WRAPPED_START.replace("article v2", "article v5"));
 
         final String prefix;
 
@@ -49,6 +52,12 @@ public final class ArticleSource {
             \\begin{document}
             \\maketitle
             """;
+    // The acknowledgment belongs to the typeset edition. Keep it out of the editable
+    // manuscript, reference list, model inputs and line numbers used by the proof inventory.
+    private static final String CREDIT = "\n\\section*{Acknowledgments}\n"
+            + "The author thanks Dr.~Lævateinn for insightful discussions and valuable assistance throughout this research.";
+    private static final String MODEL_RECORD = "\n% Codex models: ";
+    private static final String MULTIPLE_AUTHORS = CREDIT.replace("The author thanks", "The authors thank");
     private static final String END = "\n\\end{document}\n";
     // Keep the historical trailer spelling, including the first %! and the final newline.
     private static final Base64.Encoder TRAILER = Base64.getMimeEncoder(76, new byte[]{'\n', '%', '!'});
@@ -128,7 +137,7 @@ public final class ArticleSource {
         if (layout == null) return Optional.empty();
         String prefix = layout.prefix;
         int header = source.indexOf(BODY, prefix.length());
-        int end = source.lastIndexOf(END);
+        int end = bodyEnd(source);
         // Signed copies have a different header. Never guess a position in them or the encoded trailer.
         if (header < 0 || end <= header + BODY.length()) return Optional.empty();
         int title = (int) prefix.lines().count();
@@ -164,20 +173,66 @@ public final class ArticleSource {
      * @throws IOException for unsafe or ambiguous material, or insufficient memory for the full source
      */
     public static String write(String title, String body) throws IOException {
-        return write(title, body, Layout.LONG_NUMBERS);
+        return write(title, body, List.of());
+    }
+
+    /** Freeze the Codex model choices that produced replies for this paper before typesetting. */
+    public static String write(String title, String body, List<String> models) throws IOException {
+        return write(title, body, Layout.CREDITED, models.stream().distinct().toList());
+    }
+
+    private static String disclosure(List<String> models) throws IOException {
+        if (models.isEmpty()) return "";
+        for (String model : models) {
+            if (!ProjectConversation.usableModel(model)) throw new IOException("无法核对本篇使用的模型名称。");
+        }
+        String names = String.join(", ", models);
+        // Only the actual model identifiers enter the edition, never a provider's free-form description.
+        return "\n\\section*{AI Use}\nCodex was used in preparing this manuscript. "
+                + (models.size() == 1 ? "Model used: " : "Models used: ") + names.replace("_", "\\_") + "."
+                + MODEL_RECORD + names;
+    }
+
+    // The frozen identifiers must reconstruct both the printed paragraph and the record exactly.
+    private static List<String> archivedModels(String source) {
+        int end = source.lastIndexOf(END);
+        int marker = source.lastIndexOf(MODEL_RECORD, end);
+        if (marker < 0) return List.of();
+        return List.of(source.substring(marker + MODEL_RECORD.length(), end).split(", ", -1));
+    }
+
+    /** Read only the frozen AI Use record of a previously validated edition, never the current settings. */
+    public static List<String> disclosedModels(String canonicalArticle) {
+        return canonicalArticle.startsWith(Layout.CREDITED.prefix) ? archivedModels(canonicalArticle) : List.of();
+    }
+
+    /** Offset just after the author-supplied body of a canonical article, before any generated credit. */
+    public static int bodyEnd(String source) {
+        int end = source.lastIndexOf(END);
+        if (!source.startsWith(Layout.CREDITED.prefix)) return end;
+        return source.lastIndexOf(CREDIT, end);
+    }
+
+    /** Adjust only the generated credit of a validated article when making a multi-author copy. */
+    public static String forMultipleAuthors(String source) {
+        if (!source.startsWith(Layout.CREDITED.prefix)) return source;
+        int start = bodyEnd(source);
+        if (start < 0) throw new IllegalArgumentException("此版致谢不完整");
+        return source.substring(0, start) + MULTIPLE_AUTHORS + source.substring(start + CREDIT.length());
     }
 
     /** Regenerate an archived template from the manuscript, accepting only an exact match. */
     public static String regenerate(String title, String body, String archived) throws IOException {
         var layout = archived == null ? null : Layout.of(archived);
-        String source = layout == null ? null : write(title, body, layout);
+        String source = layout == null ? null : layout == Layout.CREDITED
+                ? write(title, body, archivedModels(archived)) : write(title, body, layout, List.of());
         if (source == null || !source.equals(archived)) {
             throw new IOException("仅可编译本程序生成的独立英文稿，请核对排版版本和正文。");
         }
         return source;
     }
 
-    private static String write(String title, String body, Layout layout) throws IOException {
+    private static String write(String title, String body, Layout layout, List<String> models) throws IOException {
         if (title == null || body == null || title.isBlank() || body.isBlank() || title.contains("\n") || title.contains("\r")
                 || UNSAFE.matcher(title).find() || UNSAFE.matcher(body).find()) {
             throw new IOException("请提供单行标题和非空英文正文，移除不可见字符。");
@@ -187,8 +242,13 @@ public final class ArticleSource {
         var out = new StringBuilder(LEGACY_START);
         render(out, title, false, Layout.LEGACY, capacity);
         out.append(BODY);
-        // Use the oldest applicable layout so unaffected manuscripts retain their exact bytes and receipts.
+        // Older editions selected the earliest layout capable of reproducing their line breaks.
+        // Preserve that check when reading v1–v4, including receipts formed before the credit existed.
         Layout used = render(out, body.replace("\r\n", "\n").replace('\r', '\n'), true, layout, capacity);
+        if (layout == Layout.CREDITED) {
+            used = Layout.CREDITED;
+            out.append(CREDIT).append(disclosure(models));
+        }
         out.replace(0, LEGACY_START.length(), used.prefix);
         out.append(END).append("%!");
         // Stream the original line endings into the trailer without allocating a second manuscript.
@@ -254,7 +314,7 @@ public final class ArticleSource {
                         : text.startsWith("# ", i) ? 1 : 0;
                 if (level > 0) {
                     heading = true;
-                    references = (layout == Layout.NUMBERED || layout == Layout.LONG_NUMBERS)
+                    references = (layout == Layout.NUMBERED || layout == Layout.LONG_NUMBERS || layout == Layout.CREDITED)
                             && bibliography.region(i, text.length()).lookingAt();
                     entry = false;
                     out.append(SECTIONS[level]);

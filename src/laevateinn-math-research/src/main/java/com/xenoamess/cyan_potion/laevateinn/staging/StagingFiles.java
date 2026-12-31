@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.staging;
 
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -181,9 +182,19 @@ final class StagingFiles {
     }
 
     static void checkText(String text) throws IOException {
-        if (SENSITIVE.matcher(text).find()) {
-            throw new IOException("请先核对署名、个人资料、凭据或非文本内容");
+        var sensitive = SENSITIVE.matcher(text);
+        if (!sensitive.find()) return;
+        // Only the generated heading may match, at the exact boundary of a verified v5 article.
+        // Do not remove text for the scan. TeX escaping can also hide underscores in credentials.
+        int heading = sensitive.start() - "\n\\section*{".length();
+        if (text.startsWith("% Mathematical Days article v5\n")
+                && text.startsWith("\n\\section*{Acknowledgments}\n", heading) && !sensitive.find()
+                && ArticleSource.bodyEnd(text) == heading) {
+            var draft = ArticleSource.read(text);
+            if (draft.isPresent() && !SENSITIVE.matcher(draft.get().title()).find()
+                    && !SENSITIVE.matcher(draft.get().body()).find()) return;
         }
+        throw new IOException("请先核对署名、个人资料、凭据或非文本内容");
     }
 
     // Reuse the already checked immutable input when every character matches. Only materialize

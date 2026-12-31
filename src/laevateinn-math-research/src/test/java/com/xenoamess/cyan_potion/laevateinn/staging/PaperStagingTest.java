@@ -1,9 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn.staging;
 
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PaperStagingTest {
@@ -233,6 +237,76 @@ class PaperStagingTest {
         assertThrows(IOException.class, () -> second.verifiedChanges(b));
         assertEquals("first", Files.readString(paper.resolve(PROOF)));
         assertEquals("second", Files.readString(second.directory().resolve(PROOF)));
+    }
+
+    @Test
+    void onlyTheCanonicalGeneratedAcknowledgmentsPassOnBothSides() throws IOException {
+        String body = "We use [1].\r\n# References\r\n[1] A source.";
+        String source = ArticleSource.write("Bounds", body);
+        assertFalse(source.contains("\\section*{AI Use}"));
+        checkGeneratedCredit(source, ArticleSource.write("Bounds", "A revised claim."));
+
+        var models = List.of("gpt-5.4");
+        String disclosed = ArticleSource.write("Bounds", body, models);
+        assertTrue(disclosed.indexOf("\n\\section*{AI Use}\n") > ArticleSource.bodyEnd(disclosed));
+        checkGeneratedCredit(disclosed, ArticleSource.write("Bounds", "A revised claim.", models));
+    }
+
+    private void checkGeneratedCredit(String source, String revision) throws IOException {
+        String heading = "\n\\section*{Acknowledgments}\n";
+        assertTrue(source.startsWith(heading, ArticleSource.bodyEnd(source)));
+        Files.writeString(paper.resolve(MAIN), source);
+        try (var stage = PaperStaging.prepare(paper, copies, Map.of(MAIN, source))) {
+            Path file = stage.directory().resolve(MAIN);
+            assertEquals(source, Files.readString(file));
+            assertTrue(stage.review().changes().isEmpty());
+            Files.writeString(file, revision);
+            assertEquals(revision, stage.review().changes().getFirst().proposed());
+            Files.writeString(file, revision.replace(heading, heading + "Private dedication. "));
+            assertThrows(IOException.class, stage::review);
+            assertEquals(source, Files.readString(paper.resolve(MAIN)));
+        }
+    }
+
+    @Test
+    void copiedHeadingsOtherVersionsAndSensitiveDraftsAreStillRejected() throws IOException {
+        String source = ArticleSource.write("Bounds", "A claim.");
+        var models = List.of("gpt-5.4");
+        String disclosed = ArticleSource.write("Bounds", "A claim.", models);
+        String heading = "\n\\section*{Acknowledgments}\n";
+        String disclosure = "\n\\section*{AI Use}\n";
+        String legacy = """
+                % Mathematical Days article v1
+                \\documentclass[11pt]{article}
+                \\usepackage{amsmath,amssymb}
+                \\title{Bounds}
+                \\author{}
+                \\date{}
+                \\begin{document}
+                \\maketitle
+                \\section*{Acknowledgments}
+                A claim.
+                \\end{document}
+                %!""" + Base64.getEncoder().encodeToString("Bounds\n# Acknowledgments\nA claim.".getBytes(UTF_8)) + "\n";
+        assertTrue(ArticleSource.read(legacy).isPresent());
+        for (String text : List.of(legacy, source.replace("article v5", "article v4"),
+                source.replace("A claim.", "Another claim."),
+                source.replace(heading, heading + "A different paragraph. "),
+                source.replace("\n\\end{document}", disclosure + "Unrecorded tool.\n\\end{document}"),
+                disclosed.replace(disclosure, disclosure + "Additional author statement. "),
+                ArticleSource.forMultipleAuthors(source),
+                source.replace("\\author{}", "\\author{Private Person}"),
+                source + "% Bearer fixture", ORIGINAL + source.substring(ArticleSource.bodyEnd(source)),
+                ArticleSource.write("Bounds", "# Acknowledgments\nA private note."),
+                ArticleSource.write("Bounds", "# Acknowledgments\nA private note.", models),
+                ArticleSource.write("Acknowledgements", "A claim."),
+                ArticleSource.write("Bounds", "hello@example.invalid"),
+                ArticleSource.write("Bounds", "OPENAI_API_KEY=fixture"),
+                ArticleSource.write("Bounds", "OPENAI_API_KEY=fixture", models),
+                ArticleSource.write("access_token", "A claim."))) {
+            var failure = assertThrows(IOException.class, () -> StagingFiles.checkText(text));
+            assertFalse(failure.getMessage().contains("fixture"));
+        }
     }
 
     @Test

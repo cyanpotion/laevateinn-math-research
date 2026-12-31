@@ -130,7 +130,7 @@ final class SourceScanner {
             // Rendering keeps physical body lines, but escaping and formula notation can shift columns.
             String title = "\\maketitle\n";
             int start = text.indexOf(title);
-            end = text.lastIndexOf("\n\\end{document}");
+            end = ArticleSource.bodyEnd(text);
             if (start < 0 || end <= start) return false;
             while (pos < start + title.length()) advance();
         } else {

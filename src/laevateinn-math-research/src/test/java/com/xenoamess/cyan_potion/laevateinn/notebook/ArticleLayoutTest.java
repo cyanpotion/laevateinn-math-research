@@ -26,6 +26,11 @@ final class ArticleLayoutTest {
             "(0,0,3),(0,1,2),(0,2,1),(0,3,0),(1,0,2),(1,1,1),(1,2,0),(2,0,1),(2,1,0),(3,0,0)";
     private static final String URL = "https://example.org/~a/b_c.pdf";
     private static final String BODY = "See " + URL;
+    private static final String SOFT = "\\hfil\\penalty0\\hfilneg{}";
+    private static final String WRAPPED_URL = "\\texttt{https://example." + SOFT + "org/" + SOFT
+            + "\\char126{}a/" + SOFT + "b\\char95{}" + SOFT + "c." + SOFT + "pdf}";
+    private static final String THANKS = "\\section*{Acknowledgments}\n"
+            + "The author thanks Dr.~Lævateinn for insightful discussions and valuable assistance throughout this research.\n";
     private static final String V1 = """
             % Mathematical Days article v1
             \\documentclass[11pt]{article}
@@ -39,19 +44,77 @@ final class ArticleLayoutTest {
             \\end{document}
             %!""" + Base64.getEncoder().encodeToString((TITLE + "\n" + BODY).getBytes(UTF_8)) + "\n";
 
-    @Test void layoutCommandsAreGeneratedOnlyAndNeitherTemplateCanBeSpliced() throws Exception {
-        var draft = new Notebook.Draft(TITLE, BODY);
-        String current = ArticleSource.write(TITLE, BODY);
-        assertNotEquals(V1, current);
-        for (String tex : List.of(V1, current)) {
-            assertEquals(draft, DraftSource.read(tex).orElseThrow());
-            assertEquals(tex, ArticleSource.regenerate(TITLE, BODY, tex));
-            assertTrue(TexPreflight.inspect(tex).issues().isEmpty());
+    // Supply the rendered lines independently. A new writer must not define what a historical receipt meant.
+    private static String checkLayout(int version, String body, String rendered) throws IOException {
+        String prefix = version == 1 ? V1.substring(0, V1.indexOf("See ")) : """
+                % Mathematical Days article v2
+                \\documentclass[11pt]{article}
+                \\usepackage{amsmath,amssymb}
+                \\pdfglyphtounicode{tfm:cmtt10/quoteright}{0027}
+                \\emergencystretch=3em
+                \\title{Examples}
+                \\author{}
+                \\date{}
+                \\begin{document}
+                \\maketitle
+                """.replace("article v2", "article v" + version);
+        var expected = new StringBuilder(prefix).append(rendered).append('\n');
+        if (version == 5) expected.append(THANKS);
+        expected.append("\\end{document}\n");
+        String raw = Base64.getEncoder().encodeToString((TITLE + "\n" + body).getBytes(UTF_8));
+        for (int i = 0; i < raw.length(); i += 76) {
+            expected.append("%!").append(raw, i, Math.min(i + 76, raw.length())).append('\n');
         }
-        for (String tex : List.of(current.replace("article v2", "article v1"),
+        String tex = expected.toString();
+        if (version == 5) assertEquals(tex, ArticleSource.write(TITLE, body));
+        else assertEquals(tex, ArticleSource.forMultipleAuthors(tex));
+        assertEquals(prefix.length() + rendered.length(), ArticleSource.bodyEnd(tex));
+        assertEquals(tex, ArticleSource.regenerate(TITLE, body, tex));
+        var draft = new Notebook.Draft(TITLE, body);
+        assertEquals(draft, ArticleSource.read(tex).orElseThrow());
+        assertEquals(draft, DraftSource.read(tex).orElseThrow());
+        assertTrue(TexPreflight.inspect(tex).issues().isEmpty());
+        int first = (int) prefix.lines().count() + 1;
+        int count = rendered.split("\n", -1).length;
+        assertEquals(1, ArticleSource.compilerError(tex, first - 1).orElseThrow().editorLine());
+        assertTrue(ArticleSource.compilerError(tex, first - 2).isEmpty());
+        for (int i = 0; i < count; i++) {
+            assertEquals(i + 2, ArticleSource.compilerError(tex, first + i).orElseThrow().editorLine());
+        }
+        assertTrue(ArticleSource.compilerError(tex, first + count).isEmpty());
+        return tex;
+    }
+
+    @Test void multiAuthorCreditChangesOnlyTheGeneratedThanks() throws IOException {
+        String body = "The author thanks a colleague for the proof.";
+        String single = checkLayout(5, body, body);
+        String plural = ArticleSource.forMultipleAuthors(single);
+        String shared = "\\section*{Acknowledgments}\n"
+                + "The authors thank Dr.~Lævateinn for insightful discussions and valuable assistance throughout this research.\n";
+        assertEquals(single.replace(THANKS, shared), plural);
+        assertTrue(plural.contains(body + "\n" + shared + "\\end{document}"));
+        assertFalse(plural.contains("\\section*{AI Use}"));
+        assertTrue(ArticleSource.read(plural).isEmpty());
+        String missing = single.replace(THANKS, "");
+        assertEquals(-1, ArticleSource.bodyEnd(missing));
+        assertTrue(ArticleSource.compilerError(missing, single.lines().toList().indexOf(body) + 1).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> ArticleSource.forMultipleAuthors(missing));
+    }
+
+    @Test void layoutCommandsAreGeneratedOnlyAndTemplatesCannotBeSpliced() throws Exception {
+        assertEquals(V1, checkLayout(1, BODY, "See https://example.org/\\textasciitilde{}a/b\\_c.pdf"));
+        String v2 = checkLayout(2, BODY, "See " + WRAPPED_URL);
+        String current = checkLayout(5, BODY, "See " + WRAPPED_URL);
+        for (String tex : List.of(v2.replace("article v2", "article v1"),
                 V1.replace("article v1", "article v2"), V1.replace("See", "\\input{other}"),
+                v2.replace("article v2", "article v5"), current.replace("article v5", "article v2"),
+                current.replace(THANKS, ""), current.replace(THANKS, THANKS.repeat(2)),
+                current.replace(THANKS, THANKS + "\\section*{AI Use}\nUnverified.\n"),
+                current.replace("Dr.~Lævateinn", "Dr.~Other"), current.replace("Acknowledgments", "Appendix"),
+                current.replace(THANKS, "").replace("\\maketitle\n", "\\maketitle\n" + THANKS),
                 current.replace("\\char95", "\\char97"), current + "% added")) {
             assertTrue(ArticleSource.read(tex).isEmpty());
+            assertThrows(IOException.class, () -> ArticleSource.regenerate(TITLE, BODY, tex));
             assertThrows(IOException.class, () -> TexCompiler.compile(TITLE, BODY, tex));
         }
         for (String command : List.of("\\char95", "\\hfil", "\\penalty0", "\\allowbreak",
@@ -68,40 +131,37 @@ final class ArticleLayoutTest {
     @Test void numberedReferencesPreserveEditorLinesAndReplayArchivedLayouts() throws Exception {
         for (String suffix : List.of("", " " + URL)) {
             String body = "# References\r\n[1] First." + suffix + "\r\n[2] Second.";
-            String source = ArticleSource.write(TITLE, body);
-            assertTrue(source.startsWith("% Mathematical Days article v3\n"));
-            assertTrue(source.contains("\\par\\noindent\n[2] Second."));
-            assertEquals(body, ArticleSource.read(source).orElseThrow().body());
-            int line = source.lines().toList().indexOf("[2] Second.") + 1;
-            assertEquals(4, ArticleSource.compilerError(source, line).orElseThrow().editorLine());
-            assertTrue(TexPreflight.inspect(source).issues().isEmpty());
-
-            String spliced = source.replace("\\par\\noindent", "");
-            assertTrue(ArticleSource.read(spliced).isEmpty());
-            String previous = suffix.isEmpty()
-                    ? V1.substring(0, V1.indexOf("See ")) + spliced.substring(spliced.indexOf("\\section*"))
-                    : spliced.replace("article v3", "article v2");
-            assertEquals(body, ArticleSource.read(previous).orElseThrow().body());
-            assertEquals(previous, ArticleSource.regenerate(TITLE, body, previous));
+            String first = "\\section*{References}\n[1] First." + (suffix.isEmpty() ? "" : " " + WRAPPED_URL);
+            checkLayout(suffix.isEmpty() ? 1 : 2, body, first + "\n[2] Second.");
+            for (int version : List.of(3, 5)) {
+                String source = checkLayout(version, body, first + "\\par\\noindent\n[2] Second.");
+                String spliced = source.replace("\\par\\noindent", "");
+                assertTrue(ArticleSource.read(spliced).isEmpty());
+                assertThrows(IOException.class, () -> ArticleSource.regenerate(TITLE, body, spliced));
+            }
         }
     }
 
-    @Test void fiveDigitReferencesKeepOldArchivesAndSelectV4OnlyWhenBreaksChange() throws Exception {
+    @Test void fiveDigitReferencesKeepOldArchivesAndUseTheLongNumberLayoutInV5() throws Exception {
         String body = "# References\n[9998] First.\n[9999] Second.\n[10000] Third.\n[10001] Fourth.\n[1] Last.";
-        var current = ArticleSource.write(TITLE, body);
-        assertTrue(current.startsWith("% Mathematical Days article v4\n"));
+        String first = "\\section*{References}\n[9998] First.\\par\\noindent\n[9999] Second.";
+        String shortBreaks = first + "\n[10000] Third.\n[10001] Fourth.\n[1] Last.";
+        String longBreaks = first + "\\par\\noindent\n[10000] Third.\\par\\noindent\n[10001] Fourth."
+                + "\\par\\noindent\n[1] Last.";
+        String v3 = checkLayout(3, body, shortBreaks);
+        String v4 = checkLayout(4, body, longBreaks);
+        String current = checkLayout(5, body, longBreaks);
         assertEquals(4, current.lines().filter(line -> line.endsWith("\\par\\noindent")).count());
-        assertEquals(body, ArticleSource.read(current).orElseThrow().body());
-        assertEquals(current, ArticleSource.regenerate(TITLE, body, current));
-        var relabeled = current.replace("article v4", "article v3");
-        assertTrue(ArticleSource.read(relabeled).isEmpty());
-        var old = relabeled.replace("\\par\\noindent\n[10000]", "\n[10000]")
-                .replace("\\par\\noindent\n[10001]", "\n[10001]")
-                .replace("\\par\\noindent\n[1]", "\n[1]");
-        assertEquals(body, ArticleSource.read(old).orElseThrow().body());
-        assertEquals(old, ArticleSource.regenerate(TITLE, body, old));
-        var isolated = ArticleSource.write(TITLE, "# References\n[1] First.\n[2] Second.\n\n[10000] Third.");
-        assertTrue(isolated.startsWith("% Mathematical Days article v3\n"));
+        for (var invalid : List.of(v4.replace("article v4", "article v3"), v3.replace("article v3", "article v4"),
+                v4.replace("article v4", "article v5"), current.replace(longBreaks, shortBreaks))) {
+            assertTrue(ArticleSource.read(invalid).isEmpty());
+            assertThrows(IOException.class, () -> ArticleSource.regenerate(TITLE, body, invalid));
+        }
+        String isolated = "# References\n[1] First.\n[2] Second.\n\n[10000] Third.";
+        String separate = "\\section*{References}\n[1] First.\\par\\noindent\n[2] Second.\n\n[10000] Third.";
+        String old = checkLayout(3, isolated, separate);
+        assertTrue(ArticleSource.read(old.replace("article v3", "article v4")).isEmpty());
+        checkLayout(5, isolated, separate);
     }
 
     @Test void ordinaryBreaksBlankLinesAndMathStayOutsideTheReferenceLayout() throws Exception {
@@ -120,8 +180,23 @@ final class ArticleLayoutTest {
                 [1] A
                 [2] B
                 """;
-        String source = ArticleSource.write(TITLE, body);
-        assertTrue(source.startsWith("% Mathematical Days article v1\n"));
+        String rendered = """
+                [1] A line in the introduction
+                [2] and its continuation.
+                \\section*{References}
+                [1] Already separate.
+
+                [2] Another entry.
+                \\[
+                [1] x
+                [2] y
+                \\]
+                \\section*{Appendix}
+                [1] A
+                [2] B
+                """;
+        checkLayout(1, body, rendered);
+        String source = checkLayout(5, body, rendered);
         assertFalse(source.contains("\\par"));
         assertThrows(IOException.class, () -> ArticleSource.write(TITLE, "[1] A\\par\\noindent\n[2] B"));
     }
@@ -139,6 +214,12 @@ final class ArticleLayoutTest {
                 var rows = new PDFTextStripper().getText(document).lines().toList();
                 assertTrue(rows.contains(claim));
                 assertEquals(List.of(first, last), rows.stream().filter(row -> row.startsWith("[")).toList());
+                int section = rows.indexOf("Acknowledgments");
+                assertTrue(section > rows.indexOf(last));
+                assertEquals(section, rows.lastIndexOf("Acknowledgments"));
+                assertFalse(rows.contains("AI Use"));
+                String thanks = String.join("", rows.subList(section + 1, rows.size())).replaceAll("\\s+", "");
+                assertTrue(thanks.startsWith("TheauthorthanksDr.Lævateinnfor"));
             }
         }
     }

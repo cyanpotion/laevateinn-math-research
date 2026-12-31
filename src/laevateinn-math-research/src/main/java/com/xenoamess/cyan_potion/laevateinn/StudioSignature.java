@@ -76,9 +76,14 @@ final class StudioSignature {
         }
 
         private void confirm(ResearchSession s, String source, String title, Snapshot selected, String choices) {
+            var models = ArticleSource.disclosedModels(source);
+            String disclosure = models.isEmpty()
+                    ? "本版未自动列出模型。如使用过 AI，请在公开前核对并补充说明。"
+                    : "本版 AI 使用说明列出 Codex 和 " + String.join("、", models) + "。请核对是否有遗漏。";
             String preview = "第 " + edition + " 版 · " + title + "\n"
                     + (choices == null ? "使用本版已确认的署名，不读取新版身份卡。" : "仅本版固定以下字段。修改署名请另存新版。")
                     + "\n\n" + selected.preview() + "\n\n"
+                    + disclosure + "\n"
                     + "在玩家档案中保存 main.tex、main.pdf 和校验清单，并打开本机目录。"
                     + "\n匿名原稿和论文 Git 保持不变。不上传或投稿。请另行核对分页、引用和 PDF 属性。";
             s.edit("署名预览  ·  确认后在本机导出，取消可返回", preview, input -> {

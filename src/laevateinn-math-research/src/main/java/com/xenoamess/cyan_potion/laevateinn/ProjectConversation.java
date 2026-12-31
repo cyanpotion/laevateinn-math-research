@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.PublicationUpdates;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
@@ -29,6 +30,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -39,7 +41,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.WRITE;
 
 /** A local copy of one exchange at the game/provider boundary, independent of workflow state. */
-final class ProjectConversation {
+public final class ProjectConversation {
     private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
@@ -176,6 +178,31 @@ final class ProjectConversation {
                     && (linked ? owned.attributes().fileKey().equals(RecoveryFiles.attributes(staged).fileKey())
                     : owned.key().equals(RecoveryFiles.fileKey(staged)))) Files.delete(staged);
         }
+    }
+
+    /** Only public model slugs, never free text, credentials or selection placeholders. */
+    public static boolean usableModel(String model) {
+        return switch (BudgetLog.modelId(model).toLowerCase(Locale.ROOT)) {
+            case "unknown", "default", "auto", "none", "null", "unset", "undefined",
+                    "unspecified", "unreported", "unavailable" -> false;
+            default -> StudioDialogue.safe(model);
+        };
+    }
+
+    /** Answered coordinator and independent requests, in order of first use on this paper. */
+    public static List<String> codexModels(Paper paper) throws IOException {
+        var models = new LinkedHashSet<String>();
+        try {
+            // File names sort by the UTC start time. read verifies that time, the request and the paper.
+            for (var file : files(paper)) {
+                var turn = read(paper, file);
+                if (turn.mode().equals("CODEX") && turn.status().equals("ANSWERED") && usableModel(turn.model()))
+                    models.add(turn.model());
+            }
+        } catch (IOException | RuntimeException invalid) {
+            throw new IOException("无法核对本篇对话中的模型记录。");
+        }
+        return List.copyOf(models);
     }
 
     static List<Path> files(Paper paper) throws IOException {

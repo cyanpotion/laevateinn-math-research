@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.M
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -24,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 final class ProjectConversationTest {
     private static final String SOURCE = "https://example.org/paths";
@@ -38,6 +40,115 @@ final class ProjectConversationTest {
         var request = new ResearchProvider.Request(UUID.randomUUID(), new Message("只查本轮", "材料\n"),
                 "fixture", "high", false, false);
         return new ProjectConversation(paper, request, StudioExecution.Mode.CODEX, 4);
+    }
+
+    private static ProjectConversation answered(Paper paper, long order, String model, boolean independent,
+                                                StudioExecution.Mode mode) throws IOException {
+        // Monotone ids resolve a tie if two requests start on the same clock tick.
+        var request = new ResearchProvider.Request(new UUID(0, order), new Message("PrivateInstruction", "PrivateInput"),
+                model, "high", false, independent);
+        var exchange = new ProjectConversation(paper, request, mode, 5);
+        exchange.received(new ResearchProvider.Result(ANSWER, List.of(SOURCE), 3, 1), false);
+        return exchange;
+    }
+
+    @Test void listsOnlyAnsweredCodexModelsForThisPaperByFirstRequestStart() throws Exception {
+        var paper = paper();
+        assertEquals(List.of(), ProjectConversation.codexModels(paper));
+        assertFalse(Files.exists(paper.directory().resolve("private")));
+        var other = new Paper("other", "Other", Files.createDirectory(home.resolve("other")), List.of());
+        var codex = StudioExecution.Mode.CODEX;
+        var writer = answered(paper, 1, "Zeta_5.1", false, codex);
+        var reviewer = answered(paper, 2, "alpha-2", true, codex);
+        reviewer.save(null);
+        writer.save(null);
+        answered(paper, 3, "Zeta_5.1", true, codex).save(null);
+        answered(paper, 4, "direct-model", false, StudioExecution.Mode.DIRECT).save(null);
+        answered(paper, 5, "DefAult", false, codex).save(null);
+        answered(paper, 6, "private/model", true, codex).save(null);
+        answered(other, 1, "elsewhere", true, codex).save(null);
+        var missing = exchange(paper);
+        missing.received(new ResearchProvider.Result(ANSWER, List.of(), 3, 1), true);
+        missing.save(null);
+
+        var models = ProjectConversation.codexModels(paper);
+        assertEquals(List.of("Zeta_5.1", "alpha-2"), models);
+        assertThrows(UnsupportedOperationException.class, () -> models.add("unsaved"));
+        assertEquals(List.of("elsewhere"), ProjectConversation.codexModels(other));
+    }
+
+    @Test void onlyPublicModelSlugsAreUsableForDisclosure() {
+        assertTrue(ProjectConversation.usableModel("7"));
+        assertTrue(ProjectConversation.usableModel("gpt-5.4_Example"));
+        assertTrue(ProjectConversation.usableModel("A" + "x".repeat(95)));
+        assertFalse(ProjectConversation.usableModel(null));
+        for (var invalid : List.of("", " ", "UNKNOWN", "dEfAuLt", "Auto", "none", "NULL", "unset", "undefined",
+                "unspecified", "unreported", "unavailable", "x".repeat(97), ".leading", "_x", "-x", "slug ",
+                "a/b", "two words", "model\nextra", "中文", "SK-fixture", "github_pat_fixture", "xoxb-fixture"))
+            assertFalse(ProjectConversation.usableModel(invalid), invalid);
+    }
+
+    @Test void typesetEditionsFreezeOnlyTheirPapersAnsweredModelsAtSaveTime() throws Exception {
+        assumeTrue(TexCompiler.available(), "Local pdfLaTeX installation required");
+        var original = new Notebook.Draft("Paths", "# Proof\r\nA path with two vertices has one edge.\r\n");
+        var revised = new Notebook.Draft("Paths", original.body() + "A path with three vertices has two edges.\n");
+        var codex = StudioExecution.Mode.CODEX;
+        String id, first;
+        byte[] firstPdf;
+        Path collection;
+        try (var room = room()) {
+            assertEquals("fixture", room.advisor.model());
+            var book = room.notebook;
+            collection = book.collection();
+            var paper = book.start(book.topics().add("Paths", "How many edges are in a path?").id(), "");
+            id = paper.id();
+            var other = book.start(book.topics().add("Cycles", "How many edges are in a cycle?").id(), "");
+            answered(other, 1, "other-paper", false, codex).save(null);
+            var writer = answered(paper, 2, "z-writer", false, codex);
+            answered(paper, 3, "a-reviewer", true, codex).save(null);
+            writer.save(null);
+            book.saveArticle(id, 0, original.title(), original.body());
+            first = book.store().readVersion(id, 1);
+            firstPdf = book.store().readPdf(id, 1);
+            assertDisclosure(first, "z-writer, a-reviewer");
+        }
+
+        // Reopen without an advisor. The new answer came after the first edition was archived.
+        var reopened = new Notebook(home, home.resolve("profile"), collection);
+        answered(reopened.store().open(id), 4, "m-revision", false, codex).save(null);
+        assertEquals(original, reopened.draft(id, 1).orElseThrow());
+        reopened.saveArticle(id, 1, revised.title(), revised.body());
+        assertDisclosure(reopened.store().readVersion(id, 2), "z-writer, a-reviewer, m-revision");
+        assertEquals(revised, reopened.draft(id, 2).orElseThrow());
+        assertEquals(first, reopened.store().readVersion(id, 1));
+        assertArrayEquals(firstPdf, reopened.store().readPdf(id, 1));
+        assertTrue(reopened.articleBuildVerified(id, 1));
+        assertTrue(reopened.articleBuildVerified(id, 2));
+    }
+
+    private static void assertDisclosure(String source, String models) {
+        String credit = "\n\\section*{Acknowledgments}\nThe author thanks Dr.~Lævateinn for insightful discussions "
+                + "and valuable assistance throughout this research.";
+        assertTrue(source.contains(credit + "\n\\section*{AI Use}\nCodex was used in preparing this manuscript. "
+                + "Models used: " + models + ".\n% Codex models: " + models + "\n\\end{document}"));
+        for (String excluded : List.of("fixture", "other-paper", "PrivateInput", "PrivateInstruction", ANSWER, SOURCE))
+            assertFalse(source.contains(excluded), excluded);
+    }
+
+    @Test void damagedOrForeignModelEvidenceFailsWithoutLeakingPrivateDetails() throws Exception {
+        var paper = paper();
+        answered(paper, 1, "valid", false, StudioExecution.Mode.CODEX).save(null);
+        var other = new Paper("other", "Other", Files.createDirectory(home.resolve("other")), List.of());
+        var foreign = answered(other, 2, "foreign", true, StudioExecution.Mode.CODEX).save(null);
+        var file = Files.copy(foreign, paper.directory().resolve("private/conversation").resolve(foreign.getFileName()));
+        var mismatch = assertThrows(IOException.class, () -> ProjectConversation.codexModels(paper));
+        Files.writeString(file, "{\"PrivateInput\": \"PrivateAnswer\", damaged}");
+        var damaged = assertThrows(IOException.class, () -> ProjectConversation.codexModels(paper));
+        for (var failure : List.of(mismatch, damaged)) {
+            assertEquals("无法核对本篇对话中的模型记录。", failure.getMessage());
+            assertNull(failure.getCause());
+            assertEquals(0, failure.getSuppressed().length);
+        }
     }
 
     @Test void publishesExactlyOnceAndReadsOnlyTheBoundPaperAndFilename() throws Exception {
@@ -104,6 +215,7 @@ final class ProjectConversationTest {
         assertEquals("INTERRUPTED", saved.status());
         assertNull(saved.answer());
         assertEquals("UNKNOWN", ProjectConversation.read(paper, exchange(paper).save(null)).status());
+        assertEquals(List.of(), ProjectConversation.codexModels(paper));
     }
 
     private static final class Fixture implements ResearchProvider {

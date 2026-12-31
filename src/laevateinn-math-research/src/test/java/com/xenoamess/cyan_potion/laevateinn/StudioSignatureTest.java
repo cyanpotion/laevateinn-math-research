@@ -56,6 +56,7 @@ final class StudioSignatureTest {
         assertEquals(1, dialogs.size(), s.message);
         var preview = dialogs.remove();
         assertTrue(preview.text().contains("Ada Example") && preview.text().contains("Atlas College"));
+        assertTrue(preview.text().contains("本版未自动列出模型"));
         assertFalse(preview.text().contains("secret@example.test"));
         return preview;
     }

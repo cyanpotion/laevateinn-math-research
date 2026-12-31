@@ -60,7 +60,8 @@ class TexCompilerTest {
         String source = ArticleSource.write(TITLE, BODY);
         var selected = selection(profile);
         String signed = TexCompiler.signedSource(source, selected);
-        assertEquals(source.replace("\\author{}", "\\makeatletter\\let\\@fnsymbol\\@arabic\\makeatother\n"
+        assertEquals(source.replace("The author thanks Dr.", "The authors thank Dr.")
+                .replace("\\author{}", "\\makeatletter\\let\\@fnsymbol\\@arabic\\makeatother\n"
                 + "\\DeclareTextSymbol{\\textdollar}{OT1}{36}\n" + selected.latex()), signed);
         var plain = new IdentityBook(profile).preview("作者=甲");
         assertEquals(source.replace("\\author{}", plain.latex()), TexCompiler.signedSource(source, plain));
@@ -104,11 +105,33 @@ class TexCompilerTest {
         assertFalse(new TexCompiler.Result(new byte[0], "Private diagnostics").toString().contains("Private"));
     }
 
+    @Test void creditAndCodexModelsAreIndependentOfThePrivateByline(@TempDir Path profile) throws Exception {
+        var models = List.of("gpt-5.4", "gpt-5.4", "gpt-test_2");
+        String source = ArticleSource.write(TITLE, BODY, models);
+        String credit = "The author thanks Dr.~Lævateinn for insightful discussions and valuable assistance throughout this research.";
+        assertTrue(source.contains(credit + "\n\\section*{AI Use}\n"));
+        assertEquals(List.of("gpt-5.4", "gpt-test_2"), ArticleSource.disclosedModels(source));
+        assertTrue(source.contains("Codex was used in preparing this manuscript. Models used: gpt-5.4, gpt-test\\_2."));
+        assertFalse(source.substring(source.indexOf("\\section*{AI Use}")).contains("Lævateinn"));
+        assertEquals(source, ArticleSource.regenerate(TITLE, BODY, source));
+        assertEquals(BODY, ArticleSource.read(source).orElseThrow().body());
+        assertTrue(ArticleSource.read(source.replace("Models used: gpt-5.4", "Models used: other")).isEmpty());
+        assertTrue(ArticleSource.read(source.replace("% Codex models: gpt-5.4", "% Codex models: other")).isEmpty());
+        assertTrue(ArticleSource.read(source.replace("Codex was", "Another tool was")).isEmpty());
+        for (String model : List.of("unknown", "sk-synthetic", "X\n\\input{other}", "p%1")) {
+            assertThrows(IOException.class, () -> ArticleSource.write(TITLE, BODY, List.of(model)));
+        }
+        String signed = TexCompiler.signedSource(source, selection(profile));
+        assertTrue(signed.contains("The authors thank Dr.~Lævateinn"));
+        assertTrue(signed.contains("Language review."));
+        assertTrue(signed.endsWith(source.substring(source.indexOf("\\section*{AI Use}"))));
+    }
+
     @Test void compilesSignedCopyWithAccentsEscapedSymbolsAndASeparateReceipt(@TempDir Path profile)
             throws Exception {
         assumeTrue(TexCompiler.available(), "Requires locally provisioned pdfLaTeX");
         var selected = selection(profile);
-        String source = ArticleSource.write(TITLE, BODY);
+        String source = ArticleSource.write(TITLE, BODY, List.of("gpt-5.4"));
         String signed = TexCompiler.signedSource(source, selected);
         var result = TexCompiler.compileSigned(source, selected);
         var digest = MessageDigest.getInstance("SHA-256");
@@ -129,6 +152,9 @@ class TexCompilerTest {
             assertTrue(text.contains("Fictional"));
             assertTrue(text.contains("&"));
             assertTrue(text.contains("Acknowledgments"));
+            String compact = text.replaceAll("\\s+", "");
+            assertTrue(compact.contains("TheauthorsthankDr.Lævateinn"));
+            assertTrue(compact.contains("AIUseCodexwasusedinpreparingthismanuscript.Modelused:gpt-5.4."));
             assertTrue(text.contains("50%"));
             assertTrue(text.contains("$5"));
             assertTrue(text.contains("Language review."));
@@ -181,9 +207,27 @@ class TexCompilerTest {
     @Test void literalCurrencyUsesTheUnmodifiedArticleAndKeepsMathDelimitersDistinct() throws Exception {
         String title = "A \\$12 example";
         String body = "# Estimate for \\$15\nFor $x=1$, the total is \\$20.";
+        // Captured from the v1 writer. Rebuilding an archive must never silently upgrade it.
+        String legacy = """
+                % Mathematical Days article v1
+                \\documentclass[11pt]{article}
+                \\usepackage{amsmath,amssymb}
+                \\title{A \\$12 example}
+                \\author{}
+                \\date{}
+                \\begin{document}
+                \\maketitle
+                \\section*{Estimate for \\$15}
+                For \\(x=1\\), the total is \\$20.
+                \\end{document}
+                %!QSBcJDEyIGV4YW1wbGUKIyBFc3RpbWF0ZSBmb3IgXCQxNQpGb3IgJHg9MSQsIHRoZSB0b3RhbCBp
+                %!cyBcJDIwLg==
+                """;
+        assertEquals("911bda519217ca283d12eeeffdffc97f13a2848f0c1d86e4ae83b6ab86068b80",
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
+                        ArticleSource.regenerate(title, body, legacy).getBytes(UTF_8))));
         var source = ArticleSource.write(title, body);
-        // Pin the v1 bytes used by existing build records and deterministic reproduction archives.
-        String hash = "911bda519217ca283d12eeeffdffc97f13a2848f0c1d86e4ae83b6ab86068b80";
+        String hash = "d2dd563a33a1d7c7d5f4847d3e2bfcd2affb3c23ce6e3af78cb44c213bc66c8a";
         assertEquals(hash, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source.getBytes(UTF_8))));
         assertEquals(body, ArticleSource.read(source).orElseThrow().body());
         assertThrows(IOException.class, () -> TexCompiler.compile(title, body,

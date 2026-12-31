@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.ProjectConversation;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
@@ -989,7 +990,8 @@ public final class Notebook {
             throws IOException, InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         var before = base(id, expectedEdition);
-        String source = ArticleSource.write(title, body);
+        var usedModels = ProjectConversation.codexModels(store.open(id));
+        String source = ArticleSource.write(title, body, usedModels);
         // Keep the desk responsive while TeX runs. A new instruction or edition invalidates the result.
         var result = TexCompiler.compile(title, body, source);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();

@@ -33,20 +33,44 @@ class ArticleSourceTest {
         assertFalse(embedded.toString().contains("privateMacro"));
     }
 
-    @Test void compilerLinesSkipTheTemplateInBothFormatsAndIgnoreTheTrailer() throws IOException {
+    @Test void compilerLinesSkipTheTemplateAcknowledgmentsAndEncodedTrailer() throws IOException {
         for (String middle : List.of("", "See https://example.org/long_path.")) {
             String source = ArticleSource.write("Title", "# Proof\r\n" + middle + "\rLast line.");
             var lines = source.lines().toList();
             int last = lines.indexOf("Last line.") + 1;
             assertTrue(last > 0);
+            assertEquals("\\section*{Acknowledgments}", lines.get(last));
+            assertTrue(lines.get(last + 1).startsWith("The author thanks Dr.~Lævateinn for "));
+            assertEquals("\\end{document}", lines.get(last + 2));
+            assertFalse(lines.contains("\\section*{AI Use}"));
+            assertEquals(2, ArticleSource.compilerError(source, last - 2).orElseThrow().editorLine());
+            assertEquals(3, ArticleSource.compilerError(source, last - 1).orElseThrow().editorLine());
             assertEquals(4, ArticleSource.compilerError(source, last).orElseThrow().editorLine());
             assertEquals(1, ArticleSource.compilerError(source, lines.indexOf("\\maketitle") + 1)
                     .orElseThrow().editorLine());
-            for (int outside : List.of(0, 2, last + 1, last + 2, Integer.MAX_VALUE)) {
+            for (int outside = last + 1; outside <= lines.size() + 1; outside++) {
+                assertTrue(ArticleSource.compilerError(source, outside).isEmpty(), "TeX " + outside);
+            }
+            for (int outside : List.of(0, 2, Integer.MAX_VALUE)) {
                 assertTrue(ArticleSource.compilerError(source, outside).isEmpty());
             }
             assertTrue(ArticleSource.compilerError(source.replace("\\author{}", "\\author{Test}"), last).isEmpty());
         }
+    }
+
+    @Test void anAuthorsOwnAcknowledgmentsRemainPartOfTheDraftAndLineMap() throws IOException {
+        String body = "# Acknowledgments\r\nThanks to my colleagues.";
+        String tex = ArticleSource.write("Title", body);
+        var lines = tex.lines().toList();
+        String section = "\\section*{Acknowledgments}";
+        int own = lines.indexOf(section) + 1;
+        int fixed = lines.lastIndexOf(section) + 1;
+        assertEquals(2, lines.stream().filter(section::equals).count());
+        assertEquals(own + 2, fixed);
+        assertEquals(2, ArticleSource.compilerError(tex, own).orElseThrow().editorLine());
+        assertEquals(3, ArticleSource.compilerError(tex, own + 1).orElseThrow().editorLine());
+        assertTrue(ArticleSource.compilerError(tex, fixed).isEmpty());
+        assertEquals(body, DraftSource.read(tex).orElseThrow().body());
     }
 
     @Test void noteRoundTripsWithHeadingsUnicodeAndBothMathStyles() throws IOException {
@@ -105,8 +129,12 @@ class ArticleSourceTest {
             for (int i = 0; i < raw.length(); i += 76) {
                 archived.append("%!").append(raw, i, Math.min(i + 76, raw.length())).append('\n');
             }
-            assertEquals(archived.toString(), ArticleSource.write("Title", body));
+            assertEquals(archived.toString(), ArticleSource.regenerate("Title", body, archived.toString()));
             assertEquals(new Notebook.Draft("Title", body), ArticleSource.read(archived.toString()).orElseThrow());
+            String current = ArticleSource.write("Title", body);
+            assertTrue(current.startsWith("% Mathematical Days article v5\n"));
+            assertEquals(archived.substring(archived.indexOf("%!")), current.substring(current.indexOf("%!")));
+            assertEquals(new Notebook.Draft("Title", body), ArticleSource.read(current).orElseThrow());
         }
     }
 

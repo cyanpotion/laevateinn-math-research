@@ -132,8 +132,10 @@ public final class TexCompiler {
             String numbering = selected.declarations().isEmpty() ? "" : NUMBERED_NOTES;
             String byline = selected.latex();
             String dollar = byline.indexOf('$') < 0 ? "" : ROMAN_DOLLAR;
-            String signed = canonicalArticle.substring(0, slot) + numbering + dollar + byline
-                    + canonicalArticle.substring(slot + BYLINE.length());
+            String article = selected.authors().size() > 1
+                    ? ArticleSource.forMultipleAuthors(canonicalArticle) : canonicalArticle;
+            String signed = article.substring(0, slot) + numbering + dollar + byline
+                    + article.substring(slot + BYLINE.length());
             if (signed.contains("^^") || !TexPreflight.inspect(signed).issues().isEmpty()) {
                 throw new IOException(INVALID_SIGNED);
             }
