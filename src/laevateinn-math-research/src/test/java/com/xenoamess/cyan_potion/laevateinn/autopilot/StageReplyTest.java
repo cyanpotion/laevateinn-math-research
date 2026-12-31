@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 
@@ -159,6 +160,47 @@ final class StageReplyTest {
         reject(relaxed.replace("\"extra\":0", "\"extra\":\"Bearer private-example\""));
         problem(relaxed.replace("\"extra\":0", "\"Status\":\"BLOCKED\""), "status 有重复写法");
     }
+
+    @Test void recoversOnlyEnvelopeLabelsAndPreservesLiteralNewlinesAndStageKeys() throws IOException {
+        String original = VALID.replace("\"body\"", "\" Body \"");
+        String relaxed = original.replace("\"status\"", "STATUS").replace("\"summary\"", "\" Ｓｕｍｍａｒｙ \"")
+                .replace("\"quote\"", "\"Quote\"").replace("\"gaps\"", "gaps").replace("\"data\"", "DATA")
+                .replace("\\nUse", "\nUse");
+        for (boolean blind : List.of(false, true)) {
+            assertEquals(StageReply.parse(original), StageReply.parse(relaxed, 5, blind));
+        }
+        assertThrows(StageReply.Invalid.class, () -> StageReply.checkedDocument(relaxed));
+        reject(relaxed.replace("STATUS:", "Status:\"COMPLETE\",STATUS:"));
+        reject(relaxed.replace("\"Quote\":", "\" ＱＵＯＴＥ \":\"证明已写完。\",\"Quote\":"));
+        reject(relaxed.replace("\nUse", "\u0001Use"));
+        reject(relaxed.replace("DATA:", "receipt:true,DATA:"));
+        reject(relaxed + " {}");
+    }
+
+    @Test void serializedObjectsAreDecodedOnlyAtObjectBoundariesAndCheckedAgain() throws IOException {
+        var expected = StageReply.parse(VALID);
+        var data = expected.data().toString();
+        for (String text : List.of(encoded(VALID), withData(encoded(data)), encoded(withData(encoded(data))))) {
+            assertEquals(expected, StageReply.parse(text));
+            StageReply.checkForRepair(text);
+        }
+        assertEquals(List.of("[]"), StageReply.parse(VALID.replace("[]", "\"[]\"")).gaps());
+        reject(encoded(VALID + VALID));
+        reject(encoded(encoded(VALID)));
+        for (String invalid : List.of(data + " {}", "{\"body\":1,\"body\":2}", "{\"receipt\":{}}",
+                "{\"note\":\"Bearer private-example\"}", "{\"note\":\"\\u0073k-private-example\"}")) {
+            reject(withData(encoded(invalid)));
+        }
+        for (String hidden : List.of("{\"note\":\"first\\nAuthor: Private Example\"}",
+                "{\"note\":\"first\\n/tmp/private-example\"}", "{broken \"note\":\"Bearer\\tprivate-example\"}")) {
+            assertThrows(StageReply.Invalid.class, () -> StageReply.checkForRepair(withData(encoded(hidden))));
+            assertThrows(StageReply.Invalid.class, () -> StageReply.checkForRepair(encoded(withData(hidden))));
+            String unicode = encoded(hidden).replace("\\\"", "\\u0022").replace("\\\\", "\\u005c");
+            assertThrows(StageReply.Invalid.class, () -> StageReply.checkForRepair(withData(unicode)));
+        }
+    }
+
+    private static String encoded(String text) { return TextNode.valueOf(text).toString(); }
 
     @Test void invalidExplainsTheFieldOrPositionWithoutEchoingTheReport() {
         problem(VALID.replace("\"data\":", "\"private-example\":"), "缺少 data");

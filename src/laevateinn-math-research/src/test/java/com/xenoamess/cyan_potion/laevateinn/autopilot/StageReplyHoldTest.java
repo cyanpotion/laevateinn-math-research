@@ -12,6 +12,9 @@ final class StageReplyHoldTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "{\"status\":\"BLOCKED\"}",
+            "{Status:\"blocked\"}",
+            "{\" ＳＴＡＴＵＳ \":\"COLLISION\"}",
+            "\"{\\\"status\\\":\\\"BLOCKED\\\"}\"",
             "{\"summary\":\"前作待核。\",\"status\":\"  cOlLiSiOn\\t\"}",
             "\ufeff  ```JSON\r\n{\"status\":\"blocked\"}\r\n```  ",
             "```\n{\"status\":\"COLLISION\",\"data\":{}}\n```",
@@ -44,6 +47,7 @@ final class StageReplyHoldTest {
             "{\"status\":\"BLOCKED\",\"status\":\"COMPLETE\"}",
             "{\"status\":\"COMPLETE\",\"sta\\u0074us\":\"COLLISION\"}",
             "{\"status\":\"BLOCKED\",\"Status\":\"COMPLETE\"}",
+            "{Status:\"BLOCKED\", \" ＳＴＡＴＵＳ \":\"BLOCKED\"}",
             "{\"status\":\"COLLISION\",\" status \":\"INCOMPLETE\"}",
             "{\"status\":\"COLLISION\",\"data\":{\"x\":0,\"x\":1}}",
             "{\"status\":\"BLOCKED\"", "{\"status\":\"BLOCKED\"} {}",

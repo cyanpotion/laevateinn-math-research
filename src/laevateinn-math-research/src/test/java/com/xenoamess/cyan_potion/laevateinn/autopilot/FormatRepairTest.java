@@ -128,6 +128,69 @@ class FormatRepairTest {
         return reply.toString();
     }
 
+    @Test void localNormalizationKeepsTheExactResponseForHistoryAndEvidence() throws Exception {
+        String first = DONE.replace("\"status\"", "Status").replace("\"data\"", "\" ＤＡＴＡ \"");
+        var result = FormatRepair.readAuthor(ORIGINAL, first, 1, null, StageReply::parse,
+                (id, message, attempt) -> fail("No remote correction required"));
+        assertEquals(0, result.corrections());
+        assertEquals(first, result.text());
+        assertEquals(StageReply.parse(DONE), result.value());
+    }
+
+    @Test void authorSuppliesOnlyMissingFieldsAndTheWholeResultIsRevalidated() throws Exception {
+        var draft = missingQuote("The result is still provisional.").replace("\"gaps\":[\"补查前作。\"],", "");
+        var fixed = FormatRepair.readAuthor(ORIGINAL, draft, 1, null, StageReply::parse, (id, message, attempt) -> {
+            assertTrue(message.input().contains(draft));
+            assertFalse(message.instructions().contains("重新提交完整答复"));
+            if (attempt == 1) {
+                assertTrue(message.instructions().contains("只补交顶层字段 quote、gaps"));
+                return "{Quote:\"初稿待核。\"}";
+            }
+            assertEquals(2, attempt);
+            assertTrue(message.instructions().contains("只补交顶层字段 gaps"));
+            return "{\"gaps\":[\"补查前作。\"]}";
+        });
+        assertEquals(2, fixed.corrections());
+        assertEquals(fixed.value(), StageReply.parse(fixed.text()));
+        assertEquals("The result is still provisional.", fixed.value().data().get("body").textValue());
+        assertEquals(List.of("补查前作。"), fixed.value().gaps());
+    }
+
+    @Test void rejectedSupplementsNeverReplaceAnExistingJudgmentOrBlindEvidence() throws Exception {
+        String first = missingQuote("Prior work.").replace("INCOMPLETE", "BLOCKED");
+        var request = UUID.randomUUID();
+        var response = new ResearchPilot.Response(first, List.of("https://example.org/original"));
+        var attempts = List.of("{quote:\"初稿待核。\",Status:\"COMPLETE\"}",
+                "{quote:\"初稿待核。\",extra:true}", "{quote:\"初稿待核。\",receipt:true}",
+                "{quote:\"初稿待核。\",Quote:\"初稿待核。\"}", "{quote:\"初稿待核。\"} {}",
+                "{quote:\"Bearer private-example\"}", "{quote:\"初稿待核。\"}");
+        var fixed = FormatRepair.readBlind(ORIGINAL, request, response, StageReply::parse, (id, message, attempt) -> {
+            assertNotEquals(id, request);
+            assertTrue(message.instructions().contains(request.toString()));
+            assertTrue(message.instructions().contains("只补交顶层字段 quote"));
+            assertTrue(message.input().contains("Prior work."));
+            assertTrue(message.input().contains("https://example.org/original"));
+            assertFalse((message.instructions() + message.input()).contains("private-example"));
+            return attempts.get(attempt - 1);
+        });
+        assertEquals(attempts.size(), fixed.corrections());
+        assertEquals(StageReply.parse(first.replace("\"gaps\"", "\"quote\":\"初稿待核。\",\"gaps\"")), fixed.value());
+        assertTrue(StageReply.requestedHold(fixed.text()));
+    }
+
+    @Test void incompleteOrPrivateInputsCannotSupplyFieldsAcrossRolesOrSchemas() throws Exception {
+        String hidden = missingQuote("Author: Private Person");
+        FormatRepair.readAuthor(ORIGINAL, hidden, 1, null, StageReply::parse, (id, message, attempt) -> {
+            assertFalse(message.instructions().contains("只补交"));
+            assertFalse(message.input().contains("Private Person"));
+            return DONE;
+        });
+        FormatRepair.readVerdict(ORIGINAL, missingQuote("Draft."), StageReply::parse, (id, message, attempt) -> {
+            assertFalse(message.instructions().contains("只补交"));
+            return DONE;
+        });
+    }
+
     private static void expectOriginal(String answer) throws Exception {
         var fixed = FormatRepair.read(ORIGINAL, answer, StageReply::parse, (id, message, attempt) -> {
             assertTrue(message.input().startsWith(ORIGINAL.input()));

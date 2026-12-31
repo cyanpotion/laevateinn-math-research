@@ -9,7 +9,9 @@ import com.fasterxml.jackson.core.io.JsonEOFException;
 import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
@@ -32,6 +34,9 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
             .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .build();
+    // Relax only the model envelope. The decoded strings still pass the control-character checks.
+    private static final ObjectReader PROPOSAL = JSON.reader().withFeatures(
+            JsonReadFeature.ALLOW_UNQUOTED_FIELD_NAMES, JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS);
     private static final List<String> FIELDS = List.of("status", "summary", "quote", "gaps", "data");
     private static final Set<String> DATA_FIELDS = Set.of("body", "title", "replacement", "claims",
             "declarations", "statement", "proof", "proofDraft", "proofBatch", "items", "issues", "data");
@@ -40,7 +45,14 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
     public static final class Invalid extends IOException {
         @java.io.Serial private static final long serialVersionUID = 1L;
 
-        Invalid(String correction) { super(correction); }
+        final List<String> missing;
+
+        Invalid(String correction) { this(correction, List.of()); }
+
+        private Invalid(String correction, List<String> missing) {
+            super(correction);
+            this.missing = missing;
+        }
     }
 
     private static final String CREDENTIAL = "(?:(?:access|refresh|id|auth|session|bearer)[ _-]?)?token"
@@ -81,20 +93,12 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
 
     /** Parse one complete answer without recovering fragments or combining different replies. */
     public static StageReply parse(String reply) throws Invalid {
-        if (reply == null || reply.isBlank()) throw new Invalid("回复为空，请提交一个完整的 JSON 对象。");
-        JsonNode root = checkedDocument(unfence(reply));
-        if (root == null || !root.isObject()) {
-            throw new Invalid("JSON 顶层必须是一个对象，包含 status、summary、quote、gaps 和 data。");
-        }
+        var root = envelope(reply);
         var missing = FIELDS.stream().filter(field -> !root.has(field)).toList();
-        if (!missing.isEmpty()) throw new Invalid("顶层缺少 " + String.join("、", missing) + "，请补齐后重交。");
-        if (root.size() > FIELDS.size()) {
-            for (var field : root.properties()) {
-                String key = Normalizer.normalize(field.getKey(), Normalizer.Form.NFKC).strip().toLowerCase(Locale.ROOT);
-                if (FIELDS.contains(key) && !key.equals(field.getKey())) {
-                    throw new Invalid("顶层 " + key + " 有重复写法，请只保留一份明确的值。");
-                }
-            }
+        if (!missing.isEmpty()) {
+            // A data fragment alone contains no reported judgment to preserve.
+            throw new Invalid("顶层缺少 " + String.join("、", missing) + "，请补齐后重交。",
+                    root.has("summary") || root.has("status") ? missing : List.of());
         }
         StepReport.Meaning meaning;
         try {
@@ -126,29 +130,67 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
         return new StageReply(meaning, summary, quote, gaps, root.get("data"));
     }
 
+    private static String label(String name) {
+        String canonical = Normalizer.normalize(name, Normalizer.Form.NFKC).strip().toLowerCase(Locale.ROOT);
+        return FIELDS.contains(canonical) ? canonical : name;
+    }
+
+    private static boolean encodedObject(JsonNode node) {
+        return node.isTextual() && node.textValue().stripLeading().startsWith("{");
+    }
+
+    // Only the five known top-level labels have aliases. Never normalize manuscript text or stage data.
+    private static ObjectNode envelope(String reply) throws Invalid {
+        if (reply == null || reply.isBlank()) throw new Invalid("回复为空，请提交一个完整的 JSON 对象。");
+        var root = checkedDocument(unfence(reply), PROPOSAL);
+        if (encodedObject(root)) root = checkedDocument(root.textValue(), PROPOSAL);
+        if (!root.isObject()) {
+            throw new Invalid("JSON 顶层必须是一个对象，包含 status、summary、quote、gaps 和 data。");
+        }
+        var result = JSON.createObjectNode();
+        for (var field : root.properties()) {
+            String key = label(field.getKey());
+            if (result.has(key)) throw new Invalid("顶层 " + key + " 有重复写法，请只保留一份明确的值。");
+            var value = field.getValue();
+            if (key.equals("data") && encodedObject(value)) value = checkedDocument(value.textValue(), PROPOSAL);
+            result.set(key, value);
+        }
+        return result;
+    }
+
+    // Called only for a correction from the same role and request. A complete resubmission stands alone.
+    static String supplement(String previous, String correction) throws Invalid {
+        var additions = envelope(correction);
+        if (FIELDS.stream().allMatch(additions::has)) return correction;
+        if (additions.isEmpty()) throw new Invalid("未补交任何缺少的字段。");
+        var original = envelope(previous);
+        for (var field : additions.properties()) {
+            if (!FIELDS.contains(field.getKey()) || original.has(field.getKey())) {
+                throw new Invalid("补交内容包含已有或未要求的字段。");
+            }
+        }
+        return original.setAll(additions).toString();
+    }
+
     // Honor an explicit stop even when some other field required repair.
     static boolean requestedHold(String reply) {
-        if (reply == null || reply.isBlank()) return false;
         try {
-            var root = checkedDocument(unfence(reply));
-            var status = root.path("status").textValue();
+            var status = envelope(reply).path("status").textValue();
             if (status == null) return false;
-            for (var field : root.properties()) {
-                String name = field.getKey();
-                if (!name.equals("status") && Normalizer.normalize(name, Normalizer.Form.NFKC)
-                        .strip().equalsIgnoreCase("status")) return false;
-            }
             return "BLOCKED".equalsIgnoreCase(status.strip()) || "COLLISION".equalsIgnoreCase(status.strip());
         } catch (Invalid malformed) {
             return false;
         }
     }
 
-    // Use identical JSON rules for inline proposals and inventories delivered through the workspace.
     static JsonNode checkedDocument(String body) throws Invalid {
+        return checkedDocument(body, JSON.reader());
+    }
+
+    private static JsonNode checkedDocument(String body, ObjectReader reader) throws Invalid {
         JsonNode root;
         try {
-            root = JSON.readTree(body);
+            root = reader.readTree(body);
         } catch (JsonProcessingException malformed) {
             throw syntax(malformed);
         } catch (RuntimeException invalid) {
@@ -244,6 +286,29 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
 
     /** A broken envelope may still contain escaped credentials. Inspect a decoded copy for replay only. */
     static void checkForRepair(String previous) throws Invalid {
+        inspectForRepair(previous);
+        // A serialized envelope or data object has its own string escapes. Inspect these even if the
+        // inner JSON is malformed. Do not unescape ordinary manuscript strings a second time.
+        if (!previous.contains("\\\\") && !previous.contains("\\\"") && !previous.contains("\\u")) return;
+        try {
+            var root = PROPOSAL.readTree(unfence(previous));
+            if (encodedObject(root)) {
+                inspectForRepair(root.textValue());
+                root = PROPOSAL.readTree(root.textValue());
+            }
+            for (var field : root.properties()) {
+                if (label(field.getKey()).equals("data") && encodedObject(field.getValue())) {
+                    inspectForRepair(field.getValue().textValue());
+                }
+            }
+        } catch (JsonProcessingException malformed) {
+            // The raw scan above also covers replies which cannot be parsed.
+        } catch (RuntimeException unsafe) {
+            throw new Invalid("无法安全核对上轮内容。");
+        }
+    }
+
+    private static void inspectForRepair(String previous) throws Invalid {
         String raw = checkedText(previous);
         // Inspect escapes even after a syntax error. A JSON parser would stop at the first broken field.
         // A plain TeX answer can itself be the format error. Outside a JSON string,
