@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofExperiment;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleParts;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
@@ -930,6 +931,18 @@ public final class PaperWorkspace implements AutoCloseable {
         } catch (NoSuchFileException absent) {
             check();
             return Optional.empty();
+        }
+        // An unfinished project must not block another step or an answer using inline text.
+        // Only a complete, stable snapshot can replace the raw draft for delivery.
+        try {
+            body = ArticleParts.assemble(body, name -> {
+                String part = read("manuscript/" + name);
+                checkManuscript(part);
+                return part;
+            });
+        } catch (IOException unfinished) {
+            if (Thread.currentThread().isInterrupted()) throw unfinished;
+            // Keep the original input directives. They cannot pass formal submission.
         }
         checkManuscript(body);
         check();

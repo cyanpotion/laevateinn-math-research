@@ -99,7 +99,7 @@ public final class ArticleSource {
     private ArticleSource() { }
 
     // Allow for a growing UTF-16 builder, the final string, and decoding or normalization buffers.
-    private static int sourceCapacity() {
+    static int sourceCapacity() {
         Runtime vm = Runtime.getRuntime();
         long available = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
         return (int) Math.min((Integer.MAX_VALUE - 8L) / Character.BYTES, available / 8);
