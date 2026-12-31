@@ -164,16 +164,22 @@ final class CodexResearchProvider implements ResearchProvider {
                         + "|\\{\\s*+\"[^\"]*+\"\\s*+:");
 
         @Override public boolean stageReply() { return true; }
-        @Override public void activity(Phase phase) { }
+        @Override public void activity(Phase phase) {
+            if (phase == Phase.RETRYING) display.accept("原版 Codex 正在同轮接续。");
+        }
         @Override public void accept(String delta) { }
 
         @Override public void chatActivity(String action, String detail) {
-            if (STRUCTURED.matcher(detail).find()) return;
+            if (STRUCTURED.matcher(detail).find()) {
+                display.accept(action + " · 已隐藏稿件或结构化数据。");
+                return;
+            }
             try {
                 OutboundMaterial.check(detail, true);
                 display.accept(action + " · " + detail);
             } catch (IOException privateMaterial) {
                 // A public notification may still quote signed manuscript metadata.
+                display.accept(action + " · 已隐藏可能含有私人信息的内容。");
             }
         }
     }

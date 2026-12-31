@@ -124,10 +124,11 @@ final class CodexResearchTools {
 
     enum Reply { HANDLED, INVALID, PAUSED }
 
-    // Only fixed workspace names and the local command header may contribute details.
-    // A returned tool result is not proof that an edit, command or verification succeeded.
-    private static String toolSummary(JsonNode params, String output) {
+    // Even relative paths and command arguments can identify the author. Show only fixed
+    // workspace names, operation types and sizes. Never echo arbitrary inputs or tool output.
+    private static String toolAction(JsonNode params) {
         String tool = params.path("tool").textValue();
+        var args = params.path("arguments");
         String action = switch (tool) {
             case "read_file" -> "读取文件";
             case "read_files" -> "批量读取文件";
@@ -138,6 +139,7 @@ final class CodexResearchTools {
             case "apply_patch" -> "应用补丁";
             case "apply_patch_and_check" -> "修改并试编 Lean";
             case "run_shell", "exec_command" -> "运行命令";
+            case "list_commands" -> "查看命令状态";
             case "write_stdin" -> "与进程交互";
             case "stop_command" -> "停止命令";
             case "run_experiment" -> "运行实验";
@@ -145,27 +147,59 @@ final class CodexResearchTools {
             default -> "调用工具";
         };
         if ("read_file".equals(tool) || "write_file".equals(tool)) {
-            String path = params.path("arguments").path("path").asText("");
+            String path = args.path("path").asText("");
             switch (path) {
                 case "request.txt", "manuscript/main.tex", "lean/Challenge.lean", "lean/Solution.lean",
                         "lean/claims.json" -> action += " " + path;
+                default -> action += "（自定义路径已隐藏）";
             }
         }
-        if (output == null) return action + " · 工具不可用";
-        String status = switch (tool) {
+        if ("read_files".equals(tool) && args.path("reads").isArray())
+            action += " · " + args.path("reads").size() + " 个区间";
+        if ("exec_command".equals(tool)) {
+            var outputs = args.path("outputs");
+            action += !outputs.isArray() ? " · 独占目录" : outputs.isEmpty() ? " · 只读"
+                    : " · 声明 " + outputs.size() + " 个输出路径";
+        }
+        String input = switch (tool) {
+            case "write_file" -> "content";
+            case "apply_patch", "apply_patch_and_check" -> "patch";
+            case "run_experiment", "run_shell" -> "command";
+            case "exec_command" -> "cmd";
+            case "write_stdin" -> "chars";
+            case "search_files" -> "literal";
+            case "publication_updates" -> "doi";
+            default -> null;
+        };
+        if (input != null && args.path(input).isTextual()) {
+            String text = args.path(input).textValue();
+            action += text.isEmpty() && tool.equals("write_stdin") ? " · 轮询"
+                    : " · 输入 " + text.codePointCount(0, text.length()) + " 字符（工作内容已隐藏）";
+        }
+        return action;
+    }
+
+    // A returned result is not proof that an edit, command or verification succeeded.
+    private static String toolStatus(String tool, String output) {
+        if (output == null) return "工具不可用";
+        return switch (tool) {
             case "write_file" -> output.equals("saved") ? "已保存" : "未确认保存";
             case "apply_patch" -> output.equals("patched") ? "已应用" : "未确认修改";
             case "stop_command" -> output.equals("stopped") ? "已停止" : "未确认停止";
             case "run_shell", "exec_command", "write_stdin", "run_experiment", "apply_patch_and_check" -> {
                 int start = output.startsWith("patched\n") ? "patched\n".length() : 0;
-                if (output.startsWith("session_id=", start)) yield "进程仍在运行";
+                if (output.startsWith("session_id=", start)) {
+                    int next = output.indexOf('\n', start) + 1;
+                    if (output.startsWith("queued\n输出路径占用", next)) yield "等待输出路径空闲";
+                    if (output.startsWith("命令占用工作目录", next)) yield "工作目录忙";
+                    yield "进程仍在运行";
+                }
                 var exit = EXIT.matcher(output).region(start, output.length());
                 if (!exit.lookingAt()) yield "未确认执行结果";
                 yield (exit.group(2) == null ? "" : "超时 · ") + "退出码 " + exit.group(1);
             }
-            default -> "已返回";
+            default -> "已返回 " + output.codePointCount(0, output.length()) + " 字符";
         };
-        return action + " · " + status;
     }
 
     private static boolean mayContinue(BooleanSupplier continuation) {
@@ -206,7 +240,10 @@ final class CodexResearchTools {
         Map<String, ?> result;
         String returned = null;
         boolean checkpoint = false;
+        long started = System.nanoTime();
+        String action = !cancelled && activity != null && !chatAttachments ? toolAction(params) : null;
         try {
+            if (action != null) activity.accept("工作区", action + " · 等待结果");
             var output = job.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             if (output == null) return Reply.PAUSED;
             returned = output.text();
@@ -245,8 +282,11 @@ final class CodexResearchTools {
                 running = null;
             }
         }
-        if (!cancelled && activity != null && !chatAttachments)
-            activity.accept("工作区", toolSummary(params, returned));
+        if (!cancelled && action != null) {
+            long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            activity.accept("工作区", action + " · " + toolStatus(params.path("tool").textValue(), returned)
+                    + " · 耗时 " + millis + " 毫秒");
+        }
         // The tool may already have saved a command receipt. Either RPC result would start more work.
         if (!cancelled && !mayContinue(continuation)) return Reply.PAUSED;
         if (cancelled) rpc.requireConnected();

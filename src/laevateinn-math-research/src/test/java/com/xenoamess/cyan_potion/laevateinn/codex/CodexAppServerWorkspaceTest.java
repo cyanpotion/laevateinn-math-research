@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
 import org.junit.jupiter.api.Test;
@@ -50,6 +51,7 @@ class CodexAppServerWorkspaceTest {
         Path collection = Files.createDirectory(root.resolve("researches"));
         String id = UUID.randomUUID().toString();
         var authorPosts = new CopyOnWriteArrayList<JsonNode>();
+        var progress = new CopyOnWriteArrayList<String>();
         var reviewPosts = new CopyOnWriteArrayList<JsonNode>();
         try (var paper = PaperWorkspace.author(root, collection, id, "v1", PAPER, "", () -> true, null)) {
             var grant = paper.authorTools(false);
@@ -64,6 +66,7 @@ class CodexAppServerWorkspaceTest {
                                 "*** Begin Patch\n*** Update File: sample.txt\n@@\n-first\n+" + PAPER + "\n*** End Patch"));
                         case 4 -> call(n, "run_shell", Map.of("command",
                                 File.separatorChar == '\\' ? "type sample.txt" : "cat sample.txt"));
+                        case 5 -> call(n, "list_commands", Map.of());
                         default -> CodexWebSearchProbeTest.chatResponse("finished", PAGE, null);
                     };
                     CodexRoundProbeTest.stream(exchange, result);
@@ -72,11 +75,26 @@ class CodexAppServerWorkspaceTest {
                 server.enableResearchTools(grant);
                 server.startCoordinatorThread("gpt-5.4", 128_000, 0);
                 server.startCoordinatorTurn("Apply the current rules.", "Work locally.", "high", grant);
-                var answer = server.awaitCompletion(Duration.ofSeconds(30), _ -> {});
+                var answer = server.awaitCompletion(Duration.ofSeconds(30), new ResponseActivity() {
+                    @Override public boolean stageReply() { return true; }
+                    @Override public void accept(String delta) { }
+                    @Override public void activity(Phase phase) { }
+                    @Override public void chatActivity(String action, String detail) {
+                        progress.add(action + " · " + detail);
+                    }
+                });
                 assertEquals("finished", answer.text());
                 assertTrue(answer.searchSources().contains(PAGE));
             });
-            assertEquals(5, authorPosts.size());
+            assertEquals(6, authorPosts.size());
+            assertEquals(5, progress.stream().filter(line -> line.startsWith("工作区 · ")
+                    && line.endsWith("等待结果")).count());
+            assertEquals(5, progress.stream().filter(line -> line.startsWith("工作区 · ")
+                    && line.matches(".*耗时 [0-9]+ 毫秒")).count());
+            assertTrue(progress.stream().anyMatch(line -> line.contains("查看命令状态 · 已返回")));
+            assertTrue(progress.stream().anyMatch(line -> line.contains("退出码 0")));
+            assertTrue(progress.stream().anyMatch(line -> line.startsWith("网页工具 · 已返回")));
+            assertFalse(progress.stream().anyMatch(line -> line.contains(PAPER) || line.contains("sample.txt")));
             checkTools(authorPosts.getFirst(), grant, true);
             assertTrue(authorPosts.getFirst().at("/input/0/content/0/text").asText().contains("web_search"));
             assertEquals(PAPER, output(authorPosts.get(1)));

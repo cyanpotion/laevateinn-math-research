@@ -800,10 +800,22 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     private void observeSearch(CodexWebEvidence searches, JsonNode item, String method, long sequence,
-                               long after, Consumer<String> onDelta, DrawPreview draw, BiConsumer<String, String> chat) {
+                               long after, Consumer<String> onDelta, DrawPreview draw, BiConsumer<String, String> chat,
+                               Map<String, Long> timers) {
         searches.observe(item, method, sequence);
         if ((draw != null || chat != null) && !interruptRequested) searches.preview(item, after, draw, chat);
         var phase = searches.progress(item, sequence, after);
+        if (phase != null && timers != null) {
+            String id = item.path("id").textValue();
+            if (phase == Phase.SEARCHING) {
+                timers.put(id, System.nanoTime());
+                chat.accept("网页工具", "等待结果");
+            } else if (phase == Phase.SEARCHED) {
+                Long start = timers.remove(id);
+                if (start != null) chat.accept("网页工具", "已返回 · 耗时 "
+                        + Duration.ofNanos(System.nanoTime() - start).toMillis() + " 毫秒");
+            }
+        }
         if (phase != null) signal(onDelta, phase);
     }
 
@@ -827,6 +839,7 @@ public final class CodexAppServer implements AutoCloseable {
                         // Optional display must not invalidate the answer or its receipt.
                     }
                 } : null;
+        var searchTimers = research && chat != null && webSearch ? new HashMap<String, Long>() : null;
         var summaries = draw != null ? new CodexDrawSummaries(draw::drawSummary)
                 : chat != null ? new CodexDrawSummaries(text -> chat.accept("公开摘要", text)) : null;
         var citations = chatCitations ? new CodexChatCitations() : null;
@@ -1007,7 +1020,7 @@ public final class CodexAppServer implements AutoCloseable {
                     citations.observe(item, frame.sequence());
                     continue;
                 }
-                observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw, chat);
+                observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw, chat, searchTimers);
                 accepted = true;
             } else if ("thread/tokenUsage/updated".equals(method)) {
                 // During compaction 0.180.0 re-emits the prior receipt and an estimate with no
@@ -1025,6 +1038,7 @@ public final class CodexAppServer implements AutoCloseable {
                     if (notification != null && notification.diagnosticOnly() && notification.httpStatus() == 0
                             && notification.connectionFailure() == ConnectionFailure.NONE) notification = null;
                     if (summaries != null) summaries.retry();
+                    if (searchTimers != null) searchTimers.clear();
                     // An earlier, settled tool round stays in the native input. The interrupted
                     // POST itself cannot supply evidence, even with both web item completions.
                     if (searches != null) {
@@ -1080,7 +1094,7 @@ public final class CodexAppServer implements AutoCloseable {
                     continue;
                 }
                 if (searches != null && "webSearch".equals(item.path("type").textValue())) {
-                    observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw, chat);
+                    observeSearch(searches, item, method, frame.sequence(), progressAfter, onDelta, draw, chat, searchTimers);
                     accepted = true;
                     continue;
                 }
@@ -1117,8 +1131,11 @@ public final class CodexAppServer implements AutoCloseable {
                             && (started == null || started.phase() == null || "commentary".equals(started.phase()))
                             && !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")
                             && (!item.hasNonNull("status") || "completed".equals(item.path("status").textValue()))) {
-                        ResponsesClient.publicProgress(item.path("text").textValue()).ifPresent(
-                                draw != null ? draw::drawCommentary : text -> chat.accept("进度说明", text));
+                        String text = item.path("text").textValue();
+                        var visible = ResponsesClient.publicProgress(text);
+                        if (research && chat != null && visible.isEmpty() && text != null && !text.isBlank())
+                            chat.accept("进度说明", "已隐藏可能含有私人信息的内容。");
+                        else visible.ifPresent(draw != null ? draw::drawCommentary : value -> chat.accept("进度说明", value));
                     }
                     if (!phased && item.hasNonNull("phase")) {
                         phased = true;

@@ -147,10 +147,19 @@ class CodexResearchProviderTest {
                 assertEquals(List.of("https://example.org/page"), reply.searchSources());
                 server.events += completed("blind opinion");
                 assertEquals("blind opinion", channel.sendObserved(UUID.randomUUID(), message, true, true, 6).text());
-                assertEquals(List.of("6 进度说明 · 先查树的边数。", "6 检索 · tree edges", "6 公开摘要 · 检查边界条件",
-                        "6 打开网页 · https://example.org/page"), events);
+                assertEquals(List.of("6 进度说明 · 先查树的边数。", "6 检索 · tree edges", "6 网页工具 · 等待结果",
+                        "6 网页工具 · 已返回", "6 公开摘要 · 检查边界条件", "6 进度说明 · 已隐藏稿件或结构化数据。",
+                        "6 进度说明 · 已隐藏可能含有私人信息的内容。", "6 进度说明 · 已隐藏可能含有私人信息的内容。",
+                        "6 网页工具 · 等待结果", "6 打开网页 · https://example.org/page", "6 网页工具 · 已返回"),
+                        withoutDurations(events, 2));
             }
         }
+    }
+
+    private static List<String> withoutDurations(List<String> events, int expected) {
+        var cleaned = events.stream().map(text -> text.replaceFirst(" · 耗时 [0-9]+ 毫秒$", "")).toList();
+        assertEquals(expected, events.stream().filter(text -> text.contains(" · 耗时 ")).count());
+        return cleaned;
     }
 
     @Test void coordinatorReportsToolOutcomesInOrderWithoutArgumentsOutputOrPreviousListener() throws Exception {
@@ -189,8 +198,12 @@ class CodexResearchProviderTest {
                 assertEquals(List.of("进度说明 · 第二轮。"), separate);
             }
             assertEquals(1, bindings);
-            assertEquals(List.of("工作区 · 读取文件 manuscript/main.tex · 已返回", "进度说明 · 正在验证。",
-                    "工作区 · 运行命令 · 退出码 2", "工作区 · 读取文件 · 已返回"), events);
+            String read = "工作区 · 读取文件 manuscript/main.tex · ";
+            String run = "工作区 · 运行命令 · 输入 15 字符（工作内容已隐藏） · ";
+            String other = "工作区 · 读取文件（自定义路径已隐藏） · ";
+            assertEquals(List.of(read + "等待结果", read + "已返回 12 字符", "进度说明 · 正在验证。",
+                    run + "等待结果", run + "退出码 2", other + "等待结果", other + "已返回 12 字符"),
+                    withoutDurations(events, 3));
         }
     }
 
