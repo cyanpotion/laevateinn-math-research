@@ -80,7 +80,7 @@ public final class OptimizeStage implements Stage {
                 首投资料记录选刊时的写作目标和当时的估计，不能当作当前投稿许可。请重新核查可能变化的条件。
                 有首投目标时，请核对该栏目的现行篇幅要求，在 assessment 说明本机排版与刊方模板是否可比。
                 页数仅对应当前已编译版本。投稿前还须按正式版式复核，不能为缩短篇幅牺牲证明、假设或引用。
-                检索首投刊的现行政策和同类论文，说明本稿与样本的可比性。sources 写对象，estimate、policy、comparable
+                核实首投刊的现行政策和同类论文，补查新增、变更或过期内容，说明本稿与样本的可比性。sources 写对象，estimate、policy、comparable
                 分别列出估计依据、期刊政策、同类论文的公开网址数组。仅列本轮实际引用的页面，不含登录信息和查询参数。
                 查无明文或缺乏样本时相应数组填 []，在 assessment 中保留检索范围和风险。网址本身不能作为估计依据。
                 stop 填 continue 继续，或同刊下界已达目标时填 target。
@@ -163,8 +163,8 @@ public final class OptimizeStage implements Stage {
                 && coordinator.meaning() != StepReport.Meaning.INCOMPLETE)) {
             return Evidence.missing(context, "请核对第 3 步的研究请求、当前稿件和最新指令。");
         }
-        if (!coordinator.coordinatorApproved() || !coordinator.searched()) {
-            return Evidence.missing(context, "本版未替换。请完成本轮检索，并逐项确认正文、修订效果与本稿估计。");
+        if (!coordinator.coordinatorApproved()) {
+            return Evidence.missing(context, "本版未替换。请逐项确认正文、修订效果与本稿估计。");
         }
 
         Input input = input(context);
@@ -177,6 +177,11 @@ public final class OptimizeStage implements Stage {
         boolean initialReview;
         try {
             proposal = OptimizeStageProposal.read(coordinator.data(), input.binding(), choice, context.targetPercent());
+            var estimate = proposal.comparison().estimate();
+            if (!coordinator.searched() && (estimate != null && !estimate.equals(input.baseline())
+                    || !RegisteredEvidence.available(context, proposal.draft().body()))) {
+                return Evidence.missing(context, RegisteredEvidence.REFRESH);
+            }
             replay = proposal.draft().equals(current.get());
             initialReview = replay && input.previous() == null;
             if (initialReview) {

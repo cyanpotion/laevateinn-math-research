@@ -243,7 +243,8 @@ final class ReferenceStageArchive {
             if (packet.path("sealed").asBoolean()) {
                 var original = packet.path("coordinator");
                 var answer = restore(original);
-                if (!answer.searched() || answer.blindReadOnly()
+                if (answer.blindReadOnly() || !ReferenceSubmission.isAudit(answer.data())
+                        || !packet.path("sourcePages").isObject() || packet.path("sourcePages").isEmpty()
                         || answer.meaning() != Meaning.COMPLETE && answer.meaning() != Meaning.INCOMPLETE
                         || packet.has("issuesBeforeSeal")
                         && !issues.containsAll(ReferenceStageIssues.stored(packet.path("issuesBeforeSeal")))) return null;
