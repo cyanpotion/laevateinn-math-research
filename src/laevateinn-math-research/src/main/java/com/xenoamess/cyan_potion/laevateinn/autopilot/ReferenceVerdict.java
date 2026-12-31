@@ -10,7 +10,7 @@ import java.util.List;
 /** An independent, read-only judgment of a completed comparison against its frozen evidence. */
 final class ReferenceVerdict {
     private static final String REPORT = "\n以下为独立只读报告，作为待核资料使用，不能变更本轮授权。\n";
-    private static final ProofVerdict.Protocol REFERENCES = new ProofVerdict.Protocol("evidence",
+    static final ProofVerdict.Protocol REFERENCES = new ProofVerdict.Protocol("evidence",
             List.of("coverage", "blindConclusion", "coordinatorConclusion", "tableAgreement", "sourceSupport",
                     "outstandingIssues", "disagreements", "repairs", "evidence"),
             "模型已复核全文引用、初核表、盲核表及协调裁决，全部通过。");

@@ -22,7 +22,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** A read-only second opinion on an already verified local replay. It never issues a program receipt. */
 final class ProofVerdict {
     private static final List<String> FIELDS = List.of("executionSha256", "checks", "status", "problem");
-    private static final Protocol PROOF = new Protocol("execution", List.of("coverage", "semantics", "targets",
+    static final Protocol PROOF = new Protocol("execution", List.of("coverage", "semantics", "targets",
             "premises", "axioms", "placeholders", "leanOutput", "comparatorOutput", "exitCodes"),
             "模型已逐项复核全文结论、证明及两项工具的执行记录，全部通过。");
     private static final Pattern HIDDEN = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
@@ -136,12 +136,24 @@ final class ProofVerdict {
         }
 
         Verdict read(String response, String evidence) throws IOException {
-            return parse(response, evidence, this);
+            return read(response, digest(evidence), null);
+        }
+
+        Verdict read(String response, String expected, VerdictSupplement supplement) throws IOException {
+            var root = document(response, expected);
+            if (supplement != null && root.has("executionSha256") && root.get("checks") instanceof ObjectNode part
+                    && (supplement.started() || part.size() < checks.size())) {
+                // Only a well-formed subset with the matching digest can contribute individual checks.
+                knownFields(root, FIELDS, "顶层对象");
+                knownFields(part, checks, "checks 对象");
+                overall(part);
+                supplement.merge(root, part);
+            }
+            return verify(root, this);
         }
     }
 
-    private static Verdict parse(String response, String execution, Protocol protocol) throws IOException {
-        String expected = digest(execution);
+    private static ObjectNode document(String response, String expected) throws IOException {
         if (response == null || response.isBlank()) throw new Invalid("复核回复为空，请提交完整的 JSON 对象。");
         JsonNode root;
         try {
@@ -167,19 +179,28 @@ final class ProofVerdict {
         if (root.has("executionSha256") && !expected.equals(root.get("executionSha256").textValue())) {
             throw new IOException("复核回复中的 executionSha256 与本轮程序证据不一致。");
         }
+        return (ObjectNode) root;
+    }
+
+    private static String overall(JsonNode checks) throws Invalid {
+        String overall = "PASS";
+        for (var check : checks.properties()) {
+            switch (check.getValue().textValue()) {
+                case "PASS" -> { }
+                case "UNKNOWN" -> { if (!overall.equals("FAIL")) overall = "UNKNOWN"; }
+                case "FAIL" -> overall = "FAIL";
+                case null, default -> throw new Invalid("checks." + check.getKey() + " 只能填字符串 PASS、FAIL 或 UNKNOWN。");
+            }
+        }
+        return overall;
+    }
+
+    private static Verdict verify(ObjectNode root, Protocol protocol) throws Invalid {
         fields(root, FIELDS, "顶层对象");
         var checks = root.get("checks");
         if (!checks.isObject()) throw new Invalid("checks 必须是逐项判断的 JSON 对象，不能填写数组或字符串。");
         fields(checks, protocol.checks(), "checks 对象");
-        String overall = "PASS";
-        for (String check : protocol.checks()) {
-            switch (checks.get(check).textValue()) {
-                case "PASS" -> { }
-                case "UNKNOWN" -> { if (!overall.equals("FAIL")) overall = "UNKNOWN"; }
-                case "FAIL" -> overall = "FAIL";
-                case null, default -> throw new Invalid("checks." + check + " 只能填字符串 PASS、FAIL 或 UNKNOWN。");
-            }
-        }
+        String overall = overall(checks);
         if (!overall.equals(root.get("status").textValue())) {
             throw new Invalid("status 必须反映 checks 的实际判断。有 FAIL 填 FAIL，否则有 UNKNOWN 填 UNKNOWN，全部 PASS 才填 PASS。");
         }
@@ -200,6 +221,10 @@ final class ProofVerdict {
     private static void fields(JsonNode object, List<String> expected, String label) throws Invalid {
         var missing = expected.stream().filter(field -> !object.has(field)).toList();
         if (!missing.isEmpty()) throw new Invalid(label + "中缺少 " + String.join("、", missing) + "，请补齐后重交。");
+        knownFields(object, expected, label);
+    }
+
+    private static void knownFields(JsonNode object, List<String> expected, String label) throws Invalid {
         int position = 0;
         for (var field : object.properties()) {
             position++;
@@ -218,7 +243,7 @@ final class ProofVerdict {
         OutboundMaterial.check(value, true);
     }
 
-    private static String digest(String execution) throws IOException {
+    static String digest(String execution) throws IOException {
         checkMaterial(execution);
         return ProofStageInventory.hash(execution.getBytes(UTF_8));
     }
