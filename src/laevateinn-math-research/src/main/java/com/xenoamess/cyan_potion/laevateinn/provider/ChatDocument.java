@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -179,13 +180,18 @@ public final class ChatDocument {
         return read(() -> png(PaperPdf.previewBook(pdf, page - 1, width).image()));
     }
 
-    /** One requested group, in reading order. Fail the sheet if any page cannot be rendered. */
-    String contactSheet(List<Integer> requested, Runnable verify) throws IOException {
+    record ContactSheet(String image, List<Integer> unavailable) {
+        @Override public String toString() { return "ContactSheet[redacted]"; }
+    }
+
+    /** Keep page positions stable even when an individual scan cannot be decoded. */
+    ContactSheet contactSheet(List<Integer> requested, Runnable verify) throws IOException {
         if (kind != Kind.PDF || requested.isEmpty() || requested.size() > CONTACT_SHEET_PAGES) {
             throw new IOException("请按组指定 PDF 页码。");
         }
         var pages = List.copyOf(requested);
         for (int number : pages) checkPage(number);
+        var unavailable = new ArrayList<Integer>();
         checkCancelled();
         int columns = Math.min(COLUMNS, pages.size());
         int rows = Math.ceilDiv(pages.size(), columns);
@@ -202,13 +208,22 @@ public final class ChatDocument {
                 checkCancelled();
                 verify.run();
                 int number = pages.get(index);
-                // Retain only the current page. The book renderer checks rotation, crop and scan decoding.
-                var pixels = read(() -> PaperPdf.previewBook(pdf, number - 1, CELL_WIDTH).image());
                 int left = index % columns * CELL_WIDTH, top = index / columns * CELL_HEIGHT;
+                g.drawString("p. " + number, left + 8, top + 22);
+                // Retain only the current page. Preserve cancellation and document-wide failures.
+                BufferedImage pixels;
+                try {
+                    pixels = read(() -> PaperPdf.previewBook(pdf, number - 1, CELL_WIDTH).image());
+                } catch (PaperPdf.ImageUnavailable failed) {
+                    unavailable.add(number);
+                    g.setColor(new Color(0x932525));
+                    g.drawString("Page " + number + " unavailable", left + 18, top + CELL_HEIGHT / 2);
+                    g.setColor(Color.BLACK);
+                    continue;
+                }
                 double scale = Math.min((CELL_WIDTH - 12.0) / pixels.getWidth(), (CELL_HEIGHT - 36.0) / pixels.getHeight());
                 int width = Math.max(1, (int) Math.round(pixels.getWidth() * scale));
                 int height = Math.max(1, (int) Math.round(pixels.getHeight() * scale));
-                g.drawString("p. " + number, left + 8, top + 22);
                 g.drawImage(pixels, left + (CELL_WIDTH - width) / 2, top + 30 + (CELL_HEIGHT - 36 - height) / 2,
                         width, height, null);
             }
@@ -216,7 +231,7 @@ public final class ChatDocument {
             g.dispose();
         }
         verify.run();
-        return read(() -> png(sheet));
+        return new ContactSheet(read(() -> png(sheet)), List.copyOf(unavailable));
     }
 
     private static void checkCancelled() throws InterruptedIOException {
@@ -250,6 +265,7 @@ public final class ChatDocument {
                 throw new InterruptedIOException("已取消读取附件。");
             }
             if (failure instanceof SensitiveContent) throw new SensitiveContent();
+            if (failure instanceof PaperPdf.ImageUnavailable page) throw page;
             // Neither the exception nor its cause may expose a path, credential or parser input.
             throw new IOException("无法读取附件。请选择不含凭据的本地 UTF-8 文本、PNG、JPEG 或未加密的 PDF。");
         }

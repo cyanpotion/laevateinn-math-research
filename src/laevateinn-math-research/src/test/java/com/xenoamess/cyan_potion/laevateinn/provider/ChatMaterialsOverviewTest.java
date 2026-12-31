@@ -111,17 +111,33 @@ final class ChatMaterialsOverviewTest {
         assertEquals(new Seen(2, 7, 11, true), progress.seen.getLast());
     }
 
-    @Test void aDamagedGroupNeverClaimsProgressOrStealsAValidImageNumber() throws Exception {
+    @Test void aDamagedPageLeavesOtherThumbnailsAndTheirProgressIntact() throws Exception {
         var progress = new Progress();
         var tools = materials(progress, () -> {}, 4).tools();
         var out = tools.invoke("damaged", READ, overview(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11));
         var result = JSON.readTree(out.text());
         assertTrue(result.get(0).hasNonNull("notice"));
-        assertFalse(result.get(0).has("overview"));
-        assertEquals(1, result.at("/1/overview").intValue());
+        assertEquals(JSON.readTree("[4]"), result.at("/0/unavailablePages"));
+        assertEquals(1, result.at("/0/overview").intValue());
+        assertEquals(2, result.at("/1/overview").intValue());
+        assertEquals(2, out.images().size());
+        assertEquals(ink(5).getRGB(), image(out.images().getFirst()).getRGB(540, 730));
+        assertEquals(ink(10).getRGB(), image(out.images().getLast()).getRGB(180, 250));
+        assertEquals(List.of(1, 2, 3, 5, 6, 7, 8, 9, 10, 11), progress.seen.stream().map(Seen::page).toList());
+    }
+
+    @Test void brokenCurrentPageIsIdentifiedAndDoesNotBlockReadingAnotherPage() throws Exception {
+        var progress = new Progress();
+        var selection = materials(progress, () -> {}, 1);
+        assertTrue(selection.images().isEmpty());
+        var manifest = JSON.readTree(selection.prompt("read").lines().filter(line -> line.startsWith("[{"))
+                .findFirst().orElseThrow());
+        assertTrue(manifest.at("/1/notice").asText().contains("第 1 页"));
+        assertFalse(manifest.get(1).has("image"));
+        var out = selection.tools().invoke("mixed", READ, overview(1, 2).put("format", "auto"));
         assertEquals(1, out.images().size());
-        assertEquals(ink(10).getRGB(), image(out.images().getFirst()).getRGB(180, 250));
-        assertEquals(List.of(new Seen(2, 10, 11, true), new Seen(2, 11, 11, true)), progress.seen);
+        assertTrue(JSON.readTree(out.text()).get(0).hasNonNull("notice"));
+        assertEquals(List.of(new Seen(2, 2, 11, true)), progress.seen);
     }
 
     @Test void unapprovedOrMalformedRangesCannotExposeEvenTheFirstCompleteSheet() throws Exception {

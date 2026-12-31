@@ -76,7 +76,7 @@ final class ChatDocumentPreviewTest {
     }
 
     @Test void theSheetUsesOnlyRequestedPagesInOrderAndFitsRotatedContentBelowItsLabel() throws IOException {
-        var sheet = decode(scans().contactSheet(List.of(2, 3, 1, 2), () -> {}));
+        var sheet = decode(scans().contactSheet(List.of(2, 3, 1, 2), () -> {}).image());
         assertEquals(1080, sheet.getWidth());
         assertEquals(960, sheet.getHeight());
         // Rotated portrait, reversed landscape, original landscape, then a new row.
@@ -95,14 +95,20 @@ final class ChatDocumentPreviewTest {
         }
     }
 
-    @Test void unavailablePagesNeverBecomeBlankThumbnailsOrPartialSheets() throws IOException {
+    @Test void unavailablePagesGetExplicitMarkersWithoutChangingTheOrderOfOtherThumbnails() throws IOException {
         var book = scans();
         assertThrows(IOException.class, () -> book.autoImage(4));
-        assertThrows(IOException.class, () -> book.contactSheet(List.of(1, 4, 2), () -> {}));
+        var result = book.contactSheet(List.of(1, 4, 2), () -> {});
+        assertEquals(List.of(4), result.unavailable());
+        var sheet = decode(result.image());
+        assertEquals(Color.RED.getRGB(), sheet.getRGB(80, 250));
+        assertEquals(Color.BLUE.getRGB(), sheet.getRGB(900, 400));
+        var marker = sheet.getRGB(360, 200, 360, 80, null, 0, 360);
+        assertTrue(java.util.Arrays.stream(marker).anyMatch(pixel -> pixel != sheet.getRGB(0, 0)));
         assertThrows(IOException.class, () -> book.contactSheet(List.of(), () -> {}));
         assertThrows(IOException.class, () -> book.contactSheet(List.of(1, 5), () -> fail("Validate all pages first")));
         assertThrows(IOException.class, () -> ChatDocument.text("note", "text").contactSheet(List.of(1), () -> {}));
-        assertEquals(360, decode(book.contactSheet(List.of(1), () -> {})).getWidth());
+        assertEquals(360, decode(book.contactSheet(List.of(1), () -> {}).image()).getWidth());
     }
 
     @Test void stoppingBetweenThumbnailsPropagatesRevocationAndInterruption() throws IOException {

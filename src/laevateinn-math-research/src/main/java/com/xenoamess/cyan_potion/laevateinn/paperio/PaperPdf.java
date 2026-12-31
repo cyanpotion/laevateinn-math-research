@@ -31,6 +31,8 @@ import java.util.IdentityHashMap;
  */
 public final class PaperPdf {
     private static final int MAX_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_PREVIEW_HEIGHT = 8192;
+    static final int MAX_PREVIEW_PIXELS = 24_000_000;
     /** Page limit for the bounded exchange format. */
     public static final int MAX_PAGES = 300;
     private enum Kind {
@@ -51,12 +53,12 @@ public final class PaperPdf {
         }
     }
 
-    /** A page image could not be decoded. Do not replace the current page with a partial preview. */
+    /** One page of a validated document could not be rendered. Never return a partial image. */
     public static final class ImageUnavailable extends IOException {
         private static final long serialVersionUID = 1L;
 
-        ImageUnavailable() {
-            super("本页有图片无法解码，未能完整显示。请核对 PDF 文件或更新阅读器。");
+        ImageUnavailable(int pageIndex) {
+            super("PDF 第 " + (pageIndex + 1) + " 页未能完整显示。可继续查看其他页。");
         }
     }
 
@@ -198,8 +200,8 @@ public final class PaperPdf {
     }
 
     /**
-     * Renders the zero-based page at a displayed width of 1–4096 pixels, respecting
-     * page rotation and clipping. Oversized rasters are rejected before allocation.
+     * Renders the zero-based page at a requested width of 1–4096 pixels, respecting
+     * page rotation and clipping. Oversized pages are scaled down before allocation.
      *
      * @param file authorized PDF path
      * @param pageIndex zero-based page index
@@ -246,6 +248,7 @@ public final class PaperPdf {
     }
 
     private static Preview preview(byte[] bytes, int pageIndex, int width, Kind kind) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         if (width < 1 || width > 4096) {
             throw new IOException("PDF preview width must be between 1 and 4096 pixels.");
         }
@@ -254,25 +257,41 @@ public final class PaperPdf {
             if (pageIndex < 0 || pageIndex >= count) {
                 throw new IOException("Page outside the document.");
             }
-            PDPage page = document.getPage(pageIndex);
-            PDRectangle crop = page.getCropBox();
-            boolean sideways = page.getRotation() % 180 != 0;
-            float w = sideways ? crop.getHeight() : crop.getWidth();
-            float h = sideways ? crop.getWidth() : crop.getHeight();
-            // PDFRenderer floors scaled dimensions. Round up by one float step to keep the width.
-            float scale = Math.nextUp(width / w);
-            double height = Math.ceil(h * (double) scale);
-            if (!Float.isFinite(scale) || height > 8192 || height * width > 24_000_000) {
-                throw new IOException("PDF preview is too large. Reduce the zoom level.");
+            try {
+                float scale = previewScale(document.getPage(pageIndex), width);
+                var renderer = new PreviewRenderer(document, pageIndex);
+                var image = renderer.renderImage(pageIndex, scale);
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+                return new Preview(image, count);
+            } catch (InterruptedIOException stopped) {
+                throw stopped;
+            } catch (IOException | RuntimeException failed) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+                throw new ImageUnavailable(pageIndex);
             }
-            var renderer = new PreviewRenderer(document);
-            return new Preview(renderer.renderImage(pageIndex, scale), count);
         };
         return switch (kind) {
             case BOOK -> readBook(bytes, render);
             case DRAFT, COMPILED -> readManuscript(bytes, kind, render);
             default -> read(bytes, kind, render);
         };
+    }
+
+    private static float previewScale(PDPage page, int width) throws IOException {
+        PDRectangle crop = page.getCropBox();
+        boolean sideways = page.getRotation() % 180 != 0;
+        float w = sideways ? crop.getHeight() : crop.getWidth();
+        float h = sideways ? crop.getWidth() : crop.getHeight();
+        // PDFRenderer multiplies floats, floors each side and uses at least one pixel.
+        // Preserve the requested width when possible, even after a rounded division.
+        double byArea = Math.sqrt(MAX_PREVIEW_PIXELS / ((double) w * h));
+        float scale = (float) Math.min(Math.nextUp(width / w), Math.min(MAX_PREVIEW_HEIGHT / (double) h, byArea));
+        if (!Float.isFinite(scale) || scale <= 0) throw new IOException("Invalid PDF preview scale.");
+        while (Math.max(1, (int) (w * scale)) * (long) Math.max(1, (int) (h * scale)) > MAX_PREVIEW_PIXELS
+                || (int) (h * scale) > MAX_PREVIEW_HEIGHT) {
+            scale = Math.nextDown(scale);
+        }
+        return scale;
     }
 
     private static byte[] load(Path file) throws IOException {

@@ -5,9 +5,12 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
 import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
+import org.apache.pdfbox.pdmodel.graphics.color.PDDeviceGray;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
@@ -15,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -278,7 +282,7 @@ class PaperPdfTest {
     }
 
     @Test
-    void honorsRotationAndCropBoxAndRejectsExtremeRasterSizes() throws IOException {
+    void honorsRotationAndCropBoxAndDownsamplesBeforeAllocatingExtremeRasters() throws IOException {
         Path file = folder.resolve("rotated.pdf");
         try (PDDocument doc = new PDDocument()) {
             PDPage rotated = new PDPage();
@@ -286,15 +290,54 @@ class PaperPdfTest {
             rotated.setRotation(90);
             doc.addPage(rotated);
             doc.addPage(new PDPage(new PDRectangle(1, 10000)));
+            var tall = new PDPage(new PDRectangle(8000, 100));
+            tall.setRotation(270);
+            doc.addPage(tall);
+            try (var stream = new PDPageContentStream(doc, tall)) {
+                stream.addRect(0, 0, 8000, 50);
+                stream.fill();
+            }
+            doc.addPage(new PDPage(new PDRectangle(1000, 2000)));
             doc.save(file.toFile());
         }
         BufferedImage image = PaperPdf.render(file, 0, 640);
         assertEquals(640, image.getWidth());
         assertEquals(320, image.getHeight());
-        assertThrows(IOException.class, () -> PaperPdf.render(file, 1, 1000));
+        var extreme = PaperPdf.render(file, 1, 1000);
+        assertEquals(1, extreme.getWidth());
+        assertEquals(8192, extreme.getHeight());
         byte[] book = PaperPdf.readBook(file);
         assertEquals(320, PaperPdf.previewBook(book, 0, 640).image().getHeight());
-        assertThrows(IOException.class, () -> PaperPdf.previewBook(book, 1, 1000));
+        var tall = PaperPdf.previewBook(book, 2, 1000);
+        assertEquals(4, tall.pageCount());
+        assertEquals(102, tall.image().getWidth());
+        assertEquals(8192, tall.image().getHeight());
+        assertFalse(tall.image().getRGB(10, 2000) == tall.image().getRGB(90, 6000));
+        var large = PaperPdf.previewCompiled(book, 3, 4096).image();
+        assertTrue(large.getWidth() >= 3463 && large.getWidth() <= 3464);
+        assertTrue(large.getHeight() >= 6927 && large.getHeight() <= 6928);
+        assertTrue((long) large.getWidth() * large.getHeight() <= 24_000_000);
+    }
+
+    @Test void unsafeScanFlagsItsPageAndLeavesTheOtherPagesReadable() throws IOException {
+        try (var doc = new PDDocument()) {
+            doc.addPage(new PDPage());
+            doc.addPage(new PDPage());
+            doc.addPage(new PDPage());
+            try (var stream = new PDPageContentStream(doc, doc.getPage(1))) {
+                var invalid = new PDImageXObject(doc, new ByteArrayInputStream(new byte[]{1}),
+                        COSName.FLATE_DECODE, 65536, 65536, 8, PDDeviceGray.INSTANCE);
+                stream.drawImage(invalid, 0, 0, 20, 20);
+            }
+            var buffer = new ByteArrayOutputStream();
+            doc.save(buffer);
+            byte[] bytes = buffer.toByteArray();
+            assertEquals(3, PaperPdf.previewBook(bytes, 0, 256).pageCount());
+            var error = assertThrows(PaperPdf.ImageUnavailable.class, () -> PaperPdf.previewBook(bytes, 1, 256));
+            assertTrue(error.getMessage().contains("第 2 页"));
+            assertNull(error.getCause());
+            assertEquals(256, PaperPdf.previewBook(bytes, 2, 256).image().getWidth());
+        }
     }
 
     @Test
@@ -388,6 +431,7 @@ class PaperPdfTest {
         try {
             assertThrows(InterruptedIOException.class, () -> PaperPdf.draft("Counting", "A short note."));
             assertThrows(InterruptedIOException.class, () -> PaperPdf.previewDraft(draft, 0, 128));
+            assertThrows(InterruptedIOException.class, () -> PaperPdf.preview(draft, 0, 128));
             assertThrows(InterruptedIOException.class, () -> PaperPdf.validateCompiled(draft));
             assertThrows(InterruptedIOException.class, () -> PaperPdf.previewCompiled(draft, 0, 128));
             assertTrue(Thread.currentThread().isInterrupted());
