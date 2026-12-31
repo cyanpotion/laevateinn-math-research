@@ -130,7 +130,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             String channel = field(row, "corrections");
             require(ReferenceStageInventory.https(channel), "请记录实际核对的撤稿和勘误渠道。");
             locations.put(work.id(), source(c, origin, row, work.id()));
-            addCells(work.id(), row, locations, findings, workMetrics(!work.dois().isEmpty()));
+            addCells(work.id(), row, locations, findings, workMetrics(!work.dois().isEmpty()), work.dois());
         }
         for (var site : index.uses()) {
             var row = rows.get(site.id());
@@ -146,7 +146,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             require(location.split("#")[0].equals(locations.get("R" + site.number()).split("#")[0]),
                     "引文与书目使用的来源版本不一致。");
             locations.put(site.id(), location);
-            addCells(site.id(), row, locations, findings, citationMetrics(use));
+            addCells(site.id(), row, locations, findings, citationMetrics(use), List.of());
         }
         var faults = new EnumMap<Fault, Set<String>>(Fault.class);
         for (var fault : Fault.values()) {
@@ -176,14 +176,24 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
     }
 
     private static void addCells(String id, JsonNode row, Map<String, String> locations, Map<Cell, Finding> findings,
-                                 List<Metric> metrics) throws IOException {
+                                 List<Metric> metrics, List<String> dois) throws IOException {
         JsonNode checks = row.path("checks");
         require(checks.isObject() && checks.size() == metrics.size(), id + " 缺少核验项目或适用范围不符。");
         String locator = field(row, "locator");
         for (Metric metric : metrics) {
-            var verdict = verdict(checks.path(metric.name()));
-            findings.put(new Cell(metric, metric == Metric.DOI ? id + "#1" : id),
-                    finding(verdict, locations.get(id), locator));
+            var check = checks.path(metric.name());
+            if (metric != Metric.DOI) {
+                findings.put(new Cell(metric, id), finding(verdict(check), locations.get(id), locator));
+                continue;
+            }
+            // A legacy single-DOI decision is unambiguous. Never repeat it across several identifiers.
+            String gap = id + " 请按书目顺序逐个填写 DOI 标识及各自的核验依据和结论。";
+            require(check.isArray() ? check.size() == dois.size() : dois.size() == 1, gap);
+            for (int i = 0; i < dois.size(); i++) {
+                var item = check.isArray() ? check.get(i) : check;
+                if (check.isArray() || item.has("doi")) require(dois.get(i).equalsIgnoreCase(field(item, "doi")), gap);
+                findings.put(new Cell(metric, id + "#" + (i + 1)), finding(verdict(item), locations.get(id), locator));
+            }
         }
     }
 
@@ -226,7 +236,20 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         for (var ruling : data.path("rulings")) {
             String id = field(ruling, "id");
             Metric metric = member(Metric.class, field(ruling, "metric"));
-            var cell = new Cell(metric, metric == Metric.DOI ? id + "#1" : id);
+            String subject = id;
+            if (metric == Metric.DOI) {
+                require(locations.containsKey(id) && id.startsWith("R"), "裁定缺少可核对的依据或条目。");
+                var dois = index.works().get(Integer.parseInt(id.substring(1)) - 1).dois();
+                int position = 0;
+                if (dois.size() == 1 && !ruling.has("doi")) position = 1;
+                else {
+                    String doi = field(ruling, "doi");
+                    for (int i = 0; i < dois.size(); i++) if (dois.get(i).equalsIgnoreCase(doi)) position = i + 1;
+                }
+                require(position != 0, id + " 请在裁定中填写该条书目的争议 DOI。");
+                subject += "#" + position;
+            }
+            var cell = new Cell(metric, subject);
             require(rulings.put(cell, decide(c, index, ruling, id)) == null, "同一分歧存在重复裁定。");
         }
         for (var prior : data.path("rechecks")) {

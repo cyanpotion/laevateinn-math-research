@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 /** Shape checks only. Paths in diagnostics use locally known keys and array indices, never submitted values. */
@@ -111,7 +112,23 @@ final class ReferenceSubmission {
                 field(row, "claim", path);
                 metrics = ReferenceStageTable.citationMetrics(member(Use.class, row, "use", path));
             }
-            for (var metric : metrics) decision(checks.path(metric.name()), path + ".checks." + metric.name());
+            for (var metric : metrics) {
+                var check = checks.path(metric.name());
+                String at = path + ".checks." + metric.name();
+                if (metric == Metric.DOI && check.isArray()) {
+                    require(!check.isEmpty(), at, "请按书目顺序逐个填写 DOI 标识及各自的核验依据和结论。");
+                    var identifiers = new HashSet<String>();
+                    for (int j = 0; j < check.size(); j++) {
+                        String part = at + "[" + j + "]";
+                        require(identifiers.add(field(check.get(j), "doi", part).toLowerCase(Locale.ROOT)),
+                                part + ".doi", "同一标识只核验一次。");
+                        decision(check.get(j), part);
+                    }
+                } else {
+                    decision(check, at);
+                    if (metric == Metric.DOI && check.has("doi")) field(check, "doi", at);
+                }
+            }
             if (checks.size() != metrics.size()) {
                 throw new IOException(path + ".checks 仅填写本行适用指标 "
                         + metrics.stream().map(Metric::name).collect(Collectors.joining("、")) + "。");
@@ -136,7 +153,8 @@ final class ReferenceSubmission {
             var row = rulings.get(i);
             String id = subject(row, "id", path);
             var metric = member(Metric.class, row, "metric", path);
-            require(cells.add(id + "-" + metric.name()), path, "同一编号的同一指标只能裁定一次。");
+            String doi = metric == Metric.DOI && row.has("doi") ? field(row, "doi", path).toLowerCase(Locale.ROOT) : "";
+            require(cells.add(id + "-" + metric.name() + "-" + doi), path, "同一编号的同一核验项只能裁定一次。");
             location(row, path);
             decision(row, path);
         }

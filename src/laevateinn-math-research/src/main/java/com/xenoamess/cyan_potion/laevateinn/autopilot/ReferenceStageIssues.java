@@ -24,9 +24,10 @@ final class ReferenceStageIssues {
     private static final Pattern ROW_GAP = Pattern.compile(SUBJECT + " (?:缺原文|待核|书目与核验来源不符。|引用来源不符。"
             + "|请摘录该次引文所在句的原文主张，不能只填编号。|缺少核验项目或适用范围不符。|核验依据不足。"
             + "|核验依据与通过结论矛盾。"
+            + "|请按书目顺序逐个填写 DOI 标识及各自的核验依据和结论。|请在裁定中填写该条书目的争议 DOI。"
             + "|两表摘录的主张不重叠，请对照原句重核。若有多个主张，请拆分引用标记。)");
     private static final Pattern FIELD_GAP = Pattern.compile("核验表缺少有效字段 "
-            + "(?:mode|id|origin|corrections|quote|locator|ref|claim|use|basis|result|metric|now|title|reason)。");
+            + "(?:mode|id|origin|doi|corrections|quote|locator|ref|claim|use|basis|result|metric|now|title|reason)。");
 
     private ReferenceStageIssues() {}
 
@@ -165,7 +166,7 @@ final class ReferenceStageIssues {
                 String part = position == 0 ? "quote" : "quote 第 " + position + " 段";
                 return switch (kind) {
                     case ORIGIN -> id.startsWith("R") && position == 0
-                            ? "请在 origin 逐字照录本版书目末尾的完整网址，保留版本号或 DOI。若书目本身有误，先核实再修稿。" : "";
+                            ? "请在 origin 逐字照录索引中本条的主来源，保留版本号或 DOI。若书目本身有误，先核实再修稿。" : "";
                     case REF -> id.startsWith("C") && sites.has("R" + position)
                             ? "请按正文标记核对该行，ref 应填 R" + position + "。" : "";
                     case QUOTE -> "。" + part + (page.isInt()
@@ -276,7 +277,9 @@ final class ReferenceStageIssues {
                     String subject = row.path("id").asText("").strip();
                     if (!subjects.contains(subject)) continue;
                     for (var metric : Metric.values()) {
-                        if (negative(row.path("checks").path(metric.name()))) {
+                        var check = row.path("checks").path(metric.name());
+                        if (negative(check) || metric == Metric.DOI && check.isArray()
+                                && check.valueStream().anyMatch(ReferenceStageIssues::negative)) {
                             issues.add(id(edition, subject, metric.name()));
                         }
                     }
