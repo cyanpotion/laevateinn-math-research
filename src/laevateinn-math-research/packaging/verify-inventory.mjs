@@ -187,11 +187,24 @@ function privateName(part) {
     || /(?:^|[._+-])(?:accounts|roster|send[-_.]?accounts|auth\.json|oauth2?|chatgpt[-_.]?registration|renewal|(?:access|refresh|id)[-_.]?token|credentials?)(?:[._+-]|$)/i.test(part);
 }
 
+// The complete official Temurin images have a fixed path and hash set.
+// Keep the older minimal-runtime allowlist for upgrades and development fixtures.
+export function checkFullJdk(rows, platform) {
+  const pinned = {
+    windows: '6e981a238a962e672d4b411330a568de63116b37115649444e1bb953885dccd6',
+    linux: '183fa4a3ecdb40e90dd524ee79cfd63c348e7cfc996fce7d8ea64c56e7a7aa58'
+  };
+  const files = rows.filter(line => /^[a-f0-9]{64}  runtime\/java\//.test(line))
+    .map(line => line.slice(79) + ' ' + line.slice(0, 64) + '\n');
+  return createHash('sha256').update(files.sort().join('')).digest('hex') === pinned[platform];
+}
+
 function parseInventory(text, platform, legacy) {
   assert.ok(platform === 'windows' || platform === 'linux', 'Expected windows or linux');
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
   const hashes = new Map(), seen = new Set();
+  const fullJdk = checkFullJdk(lines, platform);
   const required = new Set(platform === 'windows' ? REQUIRED_FILES : LINUX_REQUIRED_FILES);
   for (const [index, line] of lines.entries()) {
     const row = /^([a-f0-9]{64})  ([\w.+/-]+)$/.exec(line);
@@ -204,7 +217,7 @@ function parseInventory(text, platform, legacy) {
     }
     // Only a pinned pre-AGPL upgrade source can include the old standalone GPL text.
     if (legacy && name === 'licenses/GPL-3.0.txt') required.add(name);
-    assert.ok(required.has(name) || lwjglFiles.has(name) || (optionalFile(name, platform) && !parts.some(privateName)),
+    assert.ok(required.has(name) || lwjglFiles.has(name) || (fullJdk && name.startsWith('runtime/java/')) || (optionalFile(name, platform) && !parts.some(privateName)),
       'Unexpected release path at SHA256SUMS line ' + (index + 1));
     const key = name.toLowerCase();
     assert.ok(!seen.has(key), 'Duplicate release path');

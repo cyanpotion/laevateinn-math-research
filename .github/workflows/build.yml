@@ -1,0 +1,78 @@
+name: Build and test
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Temurin 25 · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Prepare isolated workspace
+        run: |
+          $scratch = (New-Item -ItemType Directory -Path ./target/ci -Force).FullName
+          foreach ($name in 'TEMP','TMP','TMPDIR') { "$name=$scratch" >> $env:GITHUB_ENV }
+          "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$scratch" >> $env:GITHUB_ENV
+          git submodule status
+          node --version
+          python --version
+      - name: Verify public rules and scripts
+        run: |
+          $game = 'src/laevateinn-math-research'
+          python -I -B -X utf8 "$game/tools/sync_public_rules.py" --check-package
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test scripts/*.test.mjs "$game/packaging/test_*.mjs"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Packaging and tool tests
+        if: runner.os == 'Windows'
+        run: |
+          foreach ($suite in 'packaging','tools') {
+            python -I -B -X utf8 -m unittest discover -s "src/laevateinn-math-research/$suite"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Windows game regression tests
+        if: runner.os == 'Windows'
+        run: ./scripts/build-laevateinn.ps1
+      - name: Linux package
+        if: runner.os == 'Linux'
+        run: ./scripts/build-laevateinn.ps1 -SkipTests
+      - name: Headless MCP journeys
+        if: runner.os == 'Windows'
+        run: |
+          node scripts/laevateinn-smoke.mjs --headless
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/laevateinn-companion-smoke.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/laevateinn-concurrent-smoke.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Preserve JUnit results
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-tests
+          path: src/laevateinn-math-research/target/surefire-reports/TEST-*.xml
+          if-no-files-found: ignore

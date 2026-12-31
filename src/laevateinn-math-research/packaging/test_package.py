@@ -32,6 +32,15 @@ class PackageTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_full_jdk_rejects_substituted_archive_before_extraction(self):
+        source = self.root / "jdk.zip"
+        source.write_bytes(b"unexpected")
+        for platform in ("windows", "linux"):
+            target = self.root / platform
+            with self.assertRaisesRegex(ValueError, "official Eclipse Temurin"):
+                package.runtime(source, target, platform)
+            self.assertFalse(target.exists())
+
     def test_project_directories_allow_explicit_drives_and_workspace_children_only(self):
         with patch.object(package, "ROOT", Path("D:/workspace/game")):
             for name in ("Z:/cyan_potion/releases/game", "E:/CYAN_POTION/tmp/package",

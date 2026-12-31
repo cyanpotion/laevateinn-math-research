@@ -1,0 +1,13 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.xenoamess.cyan_potion</groupId>
+  <artifactId>laevateinn-build</artifactId>
+  <version>0.1.0</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>engine/cyan_potion/src/parent</module>
+    <module>engine/cyan_potion/src/base</module>
+    <module>engine/cyan_potion/src/engine-mcp</module>
+    <module>src/laevateinn-math-research</module>
+  </modules>
+</project>

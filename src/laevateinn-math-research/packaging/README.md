@@ -17,6 +17,7 @@ py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_openal.py
 
 ```powershell
 .\scripts\package-laevateinn.ps1 -Platform windows `
+    -JreDir 'Z:\cyan_potion\runtimes\OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip' `
     -CodexArchive 'Z:\cyan_potion\runtimes\codex-0.180.0\codex-package-x86_64-pc-windows-msvc.tar.gz'
 ```
 
@@ -29,7 +30,7 @@ py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_openal.py
 | `-OutputDir` | 可选。显式指定当前仓库或任一盘符根目录的 `cyan_potion` 下的新目录，如 `Z:\cyan_potion\releases\Laevateinn-test`。 |
 | `-GameJar` | 默认为本模块 `target` 下唯一的游戏 jar。指定时可使用另一份预构建成品。 |
 | `-ClassPathFile` | 默认为本模块 `target/runtime-classpath.txt`，内容为 Windows 上用分号分隔的绝对路径。保留 Maven 仓库目录结构和下文所列的同版源码包。 |
-| `-JreDir` | 指向匹配目标系统的 Temurin 25 x64 JRE 或 JDK 根目录，默认用仓库 `.jdk/temurin-25`。 |
+| `-JreDir` | 正式版传入官方 Temurin JDK 25.0.5.1+2 x64 原始压缩文件路径。开发测试可以传本地运行时目录。 |
 | `-CodexArchive` | 必填。对应 Python 参数 `--codex-archive`。脚本按[安装器](../tools/install_codex.py)记录核对目标平台的压缩包和原版程序，缺失或校验失败时停止。 |
 | `-SourceHanFont` | 可选。对应 Python 参数 `--source-han-font`。默认读取上述主目录下的 `runtimes\source-han-sans-2.000R\SourceHanSansSC-Normal.otf`。 |
 | `-OpenALSources` | 可选。对应 Python 参数 `--openal-sources`。默认从上述主目录下的 `runtimes\openal-soft-1.25.2` 读取上文所列源码归档。 |
@@ -56,7 +57,7 @@ Markdown 解析使用 CommonMark 0.24.0 及同版表格、删除线、自动链�
 
 ```powershell
 .\scripts\package-laevateinn.ps1 -Platform linux `
-    -JreDir 'Z:\cyan_potion\runtimes\temurin-25-linux-x64' `
+    -JreDir 'Z:\cyan_potion\runtimes\OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz' `
     -CodexArchive 'Z:\cyan_potion\runtimes\codex-0.180.0\codex-package-x86_64-unknown-linux-musl.tar.gz'
 ```
 

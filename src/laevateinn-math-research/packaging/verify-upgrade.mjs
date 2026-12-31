@@ -176,10 +176,10 @@ async function exercise() {
       } else {
         await act('ui_key', { key: 'F3' });
         await press('book_0');
+        await check('DESK', versions, versions);
+        await press('reader');
         for (let index = versions; index > 0; index--) {
           if (index < versions) await press('older');
-          await check('DESK', index, versions);
-          await press('reader');
           await check('READER', index, versions);
           const png = await readFile(await client.screenshot(join(run, tag + '-' + index + '.png')));
           assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
@@ -193,9 +193,12 @@ async function exercise() {
           assert.equal(digest.controls, release.controls, 'Unstable reader controls for ' + buildKey);
           screens.set(buildKey, entry.reader[index] = digest.png);
           pages.set(key, digest.page);
-          await press('reader_close');
         }
-        for (let index = 1; index < versions; index++) await press('newer');
+        for (let index = 1; index < versions; index++) {
+          await press('newer');
+          await check('READER', index + 1, versions);
+        }
+        await press('reader_close');
         await check('DESK', versions, versions);
         if (save) await draft(3);
         if (tag === 'blocked') {
@@ -273,6 +276,6 @@ async function exercise() {
   report.archived = archived;
   report.events = report.launches.reduce((sum, entry) => sum + entry.events, 0);
   report.screenshots = report.launches.reduce((sum, entry) => sum + Object.keys(entry.reader).length, 0);
-  assert.equal(report.events, 70);
+  assert.equal(report.events, 52);
   assert.equal(report.screenshots, 16);
 }

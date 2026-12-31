@@ -25,7 +25,7 @@ BASE = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.
 SOURCES = "OpenJDK25U-jdk-sources_25.0.5.1_2.tar.gz"
 SCRIPTS = f"temurin-build-{BUILD}.tar.gz"
 WINDOWS = "OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip"
-LINUX = "OpenJDK25U-jre_x64_linux_hotspot_25.0.5.1_2.tar.gz"
+LINUX = "OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
 
 # Published asset digests. The build repository is a separately pinned GitHub commit archive.
 ASSETS = {
@@ -34,14 +34,14 @@ ASSETS = {
     SOURCES + ".sha256.txt": (107, "455597cc53328701d3d9cffed26eab512f4a02d9039f563d33dbf70d1adc3cb3"),
     WINDOWS + ".json": (31651, "4a1bd86c911e882f962e83ab90a16129d5667be574b0d0ad2a602f90b9f249b4"),
     WINDOWS + ".sha256.txt": (116, "8797351a643ed26dcf478fc2690c9cb61af64ace2c7b62cb101adae5bdc89c9d"),
-    LINUX + ".json": (32342, "1420cae9841f54a1ce6e9c777ff9f5fffc5af4316273b89221302cc9ee171eec"),
-    LINUX + ".sha256.txt": (117, "df7c68683cd03f6e1cb5f2de90d4c32e96a87f84303441dc8efa40a5f41c2bff"),
+    LINUX + ".json": (32342, "d37c36bcca4ff977ebc91bd78bc95e8d34e6f2d9acb6147c26e2717d1a615bf8"),
+    LINUX + ".sha256.txt": (117, "14ec073a323c47b88dc313731522bacdebdc821b5fbdafeb47883e4bf9a13e0c"),
     SCRIPTS: (625949, "0c9489a96b3c58c463327af7b33c147f2855da79a032ccad7aca2b9f377e5eea"),
 }
 # The release markers are copied verbatim. Reject private additions as well as build mismatches.
 RUNTIMES = {
     "windows": (1651, "a993648ddcc822491fc88f2253e6ebc29f37b3047fa0bfd7ee480afed8793c94"),
-    "linux": (1615, "8d3dc3121ff813a7f3fcd53aa41b824313e7cb876b8615fea36f2fd83f6ef8ff"),
+    "linux": (1615, "ecaa39a00171ea6cad126f37360a6584bfc7ed17b5cbefe5257e111cace484db"),
 }
 
 
@@ -61,7 +61,7 @@ def check_metadata(name, data):
     for asset, system, kind, digest in (
         (SOURCES, "linux", "sources", ASSETS[SOURCES][1]),
         (WINDOWS, "windows", "jdk", "849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b"),
-        (LINUX, "linux", "jre", "2edef9e4f81ec5ee426d023336d4cfbd7b4644e99884e7a73a6a867b70b17acf"),
+        (LINUX, "linux", "jdk", "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"),
     ):
         if name == asset + ".sha256.txt":
             if data.decode("ascii").split() != [digest, asset]:
@@ -136,7 +136,7 @@ def files():
 
 def records():
     info = (
-        f"Eclipse Temurin {VERSION}, Windows x64 JDK and Linux x64 GNU libc JRE\n"
+        f"Eclipse Temurin {VERSION}, Windows x64 JDK and Linux x64 GNU libc JDK\n"
         f"OpenJDK source: https://github.com/adoptium/jdk25u/commit/{SOURCE}\n"
         f"Build scripts: https://github.com/adoptium/temurin-build/commit/{BUILD}\n"
         "The source tarball is shared. Its SHA-256 is published by Adoptium.\n"

@@ -1,0 +1,4 @@
+[submodule "engine/cyan_potion"]
+	path = engine/cyan_potion
+	url = https://github.com/cyanpotion/cyan_potion.git
+	branch = master

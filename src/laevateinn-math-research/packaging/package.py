@@ -605,7 +605,55 @@ def check_runtime_notices(destination, metadata):
             raise ValueError(f"Missing or empty Temurin notice: {name}.")
 
 
+# Official JDK archives are authenticated before any member is read. Never import
+# local extensions, settings or credentials from a developer's installed JDK.
+JDK_ARCHIVES = {
+    "windows": "849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b",
+    "linux": "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0",
+}
+
+
+def full_jdk(source, destination, platform):
+    def output(name, reader):
+        root, sep, relative = name.partition("/")
+        if (root != "jdk-25.0.5.1+2" or not sep or
+                not all(re.fullmatch(r"[\w.+-]+", part, re.ASCII) and not part.startswith(".")
+                        for part in relative.split("/"))):
+            raise ValueError("Invalid JDK path.")
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with reader, target.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+        if platform == "linux" and (relative.startswith("bin/") or relative in {"lib/jexec", "lib/jspawnhelper"}):
+            target.chmod(0o755)
+
+    with codex.checked_path(source, directory=False).open("rb") as raw:
+        if hashlib.file_digest(raw, "sha256").hexdigest() != JDK_ARCHIVES[platform]:
+            raise ValueError("Expected the official Eclipse Temurin JDK 25.0.5.1+2 archive.")
+        raw.seek(0)
+        if platform == "windows":
+            with ZipFile(raw) as archive:
+                for member in archive.infolist():
+                    if not member.is_dir():
+                        output(member.filename, archive.open(member))
+        else:
+            with tarfile.open(fileobj=raw, mode="r:gz") as archive:
+                # Materialize the distribution's in-archive legal links on Windows too.
+                for member in archive.getmembers():
+                    if member.isfile() or member.issym():
+                        output(member.name, archive.extractfile(member))
+                    elif not member.isdir():
+                        raise ValueError("Unexpected JDK file type.")
+    for tool in ("java", "javac", "jar"):
+        name = tool + (".exe" if platform == "windows" else "")
+        with (destination / "bin" / name).open("rb") as binary:
+            check_binary(binary, platform, name)
+    return "25.0.5.1+2"
+
+
 def runtime(source, destination, platform):
+    if source.is_file():
+        return full_jdk(source, destination, platform)
     # The repository's .jdk/temurin-25 is commonly a junction to a centrally installed JDK.
     source = codex.checked_path(source.resolve(strict=True))
     release = codex.checked_path(source / "release", directory=False).read_text("utf-8")

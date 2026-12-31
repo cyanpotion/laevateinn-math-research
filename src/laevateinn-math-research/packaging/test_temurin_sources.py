@@ -38,7 +38,7 @@ class SourceCompanionTest(unittest.TestCase):
         for name, system, kind, checksum in (
             (ts.SOURCES, "linux", "sources", pin(assets[ts.SOURCES])[1]),
             (ts.WINDOWS, "windows", "jdk", "849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b"),
-            (ts.LINUX, "linux", "jre", "2edef9e4f81ec5ee426d023336d4cfbd7b4644e99884e7a73a6a867b70b17acf"),
+            (ts.LINUX, "linux", "jdk", "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"),
         ):
             assets[name + ".json"] = json.dumps({
                 "vendor": "Eclipse Adoptium", "os": system, "arch": "x64", "binary_type": kind,
@@ -51,7 +51,7 @@ class SourceCompanionTest(unittest.TestCase):
         self.enterContext(patch.dict(ts.ASSETS, {key: pin(data) for key, data in assets.items()}))
         for name, data in assets.items():
             (self.cache / name).write_bytes(data)
-        markers = {"windows": b"Windows JDK", "linux": b"Linux JRE"}
+        markers = {"windows": b"Windows JDK", "linux": b"Linux JDK"}
         self.enterContext(patch.dict(ts.RUNTIMES, {key: pin(data) for key, data in markers.items()}))
         for system, data in markers.items():
             path = self.release / system / "runtime/java/release"
@@ -71,7 +71,7 @@ class SourceCompanionTest(unittest.TestCase):
         with ZipFile(self.output) as archive:
             self.assertEqual(set(ts.files()) | {"SHA256SUMS", "ORIGINS.txt"}, set(archive.namelist()))
             self.assertEqual(archive.read(ts.SOURCES), b"source bytes")
-            self.assertEqual(archive.read("linux-x64/runtime/java/release"), b"Linux JRE")
+            self.assertEqual(archive.read("linux-x64/runtime/java/release"), b"Linux JDK")
             self.assertNotIn(str(self.base), archive.read("ORIGINS.txt").decode())
             sums = archive.read("SHA256SUMS").decode().splitlines()
             self.assertEqual(sums, [f"{pin(archive.read(key))[1]}  {key}"
@@ -117,7 +117,7 @@ class SourceCompanionTest(unittest.TestCase):
     def test_missing_or_swapped_release_and_unexpected_marker_content(self):
         windows = self.release / "windows/runtime/java/release"
         original = windows.read_bytes()
-        for invalid in (b"Linux JRE", original + b'\nPRIVATE="local"'):
+        for invalid in (b"Linux JDK", original + b'\nPRIVATE="local"'):
             windows.write_bytes(invalid)
             with self.assertRaises(ValueError):
                 ts.bundle(self.cache, self.release, self.output)

@@ -1,8 +1,8 @@
 与莱雯婷博士一起的快乐数学研究时光
 Mathematical Days with Dr. Lævateinn
 
-版本 {version}  ·  {platform} x64
-本包使用 Eclipse Temurin {java}。
+版本 0.1.0  ·  {platform} x64
+本包使用 Eclipse Temurin JDK {java}，无需另装 Java。
 独立原版 Codex App Server　{codex}
 未在 Linux 测试验收。
 
@@ -287,7 +287,7 @@ laevateinn.ico。两者均取自为本游戏生成的莱雯婷金色双环发夹
 
 要核对画面、图标和声音的制作记录与 SHA-256，请解压同批 Laevateinn-game-sources.zip，
 打开 src/laevateinn-math-research/docs/asset-provenance.md。无需登录 GitHub。
-也可在仓库 https://github.com/xenoamess-s-civilization/xenoamess-s-civilization 可访问时，
+也可在仓库 https://github.com/cyanpotion/laevateinn-math-research 可访问时，
 按同批 SOURCE-MATERIALS.md 的「游戏提交」查看上述路径。
 
 游戏和第三方源码附包

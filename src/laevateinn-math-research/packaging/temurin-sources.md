@@ -20,13 +20,13 @@ py -3 -I -B -X utf8 $tool verify $zip
 
 Windows 有 Z 盘时默认缓存为 `Z:\cyan_potion\runtimes\temurin-sources\`。其他环境默认用本游戏的 `target/runtimes/temurin-sources/`。可以给 `fetch` 和 `bundle` 指定相同的 `--cache` 目录。离线机器可直接接收下面八份原件，文件名保持不变。
 
-只有显式执行 `py -3 -I -B -X utf8 $tool fetch` 才会下载缺件。已有文件按固定摘要核验后复用，损坏时停止并保留原件。八份原件合计 121,452,101 字节，不需下载 Windows JDK 和 Linux JRE 的二进制包。
+只有显式执行 `py -3 -I -B -X utf8 $tool fetch` 才会下载缺件。已有文件按固定摘要核验后复用，损坏时停止并保留原件。八份原件合计 121,452,101 字节，不需下载 Windows JDK 和 Linux JDK 的二进制包。
 
 | 输入 | 核对方法 |
 | --- | --- |
 | [OpenJDK25U-jdk-sources_25.0.5.1_2.tar.gz](https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk-sources_25.0.5.1_2.tar.gz) | 120,729,473 字节。实测 SHA-256 与[官方摘要](https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk-sources_25.0.5.1_2.tar.gz.sha256.txt)、源码元数据和[发布附件](https://github.com/adoptium/temurin25-binaries/releases/expanded_assets/jdk-25.0.5.1%2B2)一致，为 `3fb4af3a690f6c0f47462f3f813a8f09dc4a237f0c6ab462a764f15bc15313a7` |
 | [temurin-build 提交归档](https://codeload.github.com/adoptium/temurin-build/tar.gz/8d9fd6fa96e5066571a13823b07c2934e5958d8b) | 以 `temurin-build-8d9fd6fa96e5066571a13823b07c2934e5958d8b.tar.gz` 保存，核对 PAX 中的提交号。SHA-256 `0c9489a96b3c58c463327af7b33c147f2855da79a032ccad7aca2b9f377e5eea` 为本次实测固定值，Adoptium 发布附件未提供此归档的摘要 |
-| [Windows JDK](https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip.json)、[Linux JRE](https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jre_x64_linux_hotspot_25.0.5.1_2.tar.gz.json)、[JDK 源码](https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk-sources_25.0.5.1_2.tar.gz.json)各自的 `.json` 和 `.sha256.txt` | 六份文件按发布页摘要固定。分别核对供应商、平台、架构、类型、版本标签、两个仓库提交和官方 SHA-256 记录。二进制摘要对应上游完整发行文件，不能直接用来校验裁剪后的游戏运行时 |
+| [Windows JDK](https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip.json)、[Linux JDK](https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz.json)、[JDK 源码](https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk-sources_25.0.5.1_2.tar.gz.json)各自的 `.json` 和 `.sha256.txt` | 六份文件按发布页摘要固定。分别核对供应商、平台、架构、类型、版本标签、两个仓库提交和官方 SHA-256 记录。二进制摘要对应上游完整发行文件，不能直接用来校验裁剪后的游戏运行时 |
 
 当前两份运行时的 `SOURCE` 都指向 [jdk25u 的 1513e3f76ff3](https://github.com/adoptium/jdk25u/commit/1513e3f76ff3526c24d7d8610b38872fd653ab1f)，`BUILD_SOURCE` 都指向 [temurin-build 的 8d9fd6fa96e5](https://github.com/adoptium/temurin-build/commit/8d9fd6fa96e5066571a13823b07c2934e5958d8b)。附包另收录两份原始 `release`、来源表 `ORIGINS.txt` 和 `SHA256SUMS`。换用其他构建或上游重新生成归档时，须重新核对原件与来源后再更新固定值。
 

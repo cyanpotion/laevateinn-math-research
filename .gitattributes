@@ -1,0 +1,14 @@
+/mvnw text eol=lf
+/src/*/mvnw text eol=lf
+/src/*/.mvn/wrapper/maven-wrapper.properties text eol=lf
+.specify/scripts/bash/*.sh text eol=lf
+/.github/scripts/*.sh text eol=lf
+
+# Inputs copied into Maven artifacts.
+/LICENSE text eol=lf
+/src/*/pom.xml text eol=lf
+/src/*/LICENSE text eol=lf
+/src/*/src/main/** text=auto eol=lf
+/scripts/*.sh text eol=lf
+/resources/text/text.x8l text eol=lf
+/resources/shaders/* text eol=lf

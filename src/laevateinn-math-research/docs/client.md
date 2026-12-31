@@ -359,7 +359,7 @@ Codex 不可用时仍可在本机阅读和写稿。请先恢复随包程序，�
 
 在用户授权的真实账号下，用公开的演示问题完成注册、授权和一次最小推理。核对请求路径、实际授权范围、完成事件和官方用量页可见记录。只保存脱敏结果。目录可见、模拟回包、成功登录都不足以验收订阅接入。
 
-另测两篇同时运行时甲篇撞题、乙篇继续，托盘收到提醒后恢复到甲篇，切换模型、发现默认强度不可用、拒绝授权、流中限额、任务途中插话、正在写入时暂停、换账号和断网重启。按仓库[新增游戏指南](../../../docs/adding-a-game.md)让界面与游戏 MCP 共用规则，分开记录无窗口规则验证与真实引擎窗口的状态、事件和截图。分步表单仅支持本机桌面操作。测试用合成稿件，MCP 不暴露令牌或私人论文。
+另测两篇同时运行时甲篇撞题、乙篇继续，托盘收到提醒后恢复到甲篇，切换模型、发现默认强度不可用、拒绝授权、流中限额、任务途中插话、正在写入时暂停、换账号和断网重启。按仓库[引擎联调说明](../../../docs/engine-submodule.md)让界面与游戏 MCP 共用规则，分开记录无窗口规则验证与真实引擎窗口的状态、事件和截图。分步表单仅支持本机桌面操作。测试用合成稿件，MCP 不暴露令牌或私人论文。
 
 旧版双通道的内部无窗口测试覆盖[四项通道设置](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioExecutionPageTest.java)、[连接测试临时切换与缺失程序](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioCodexPlanCheckTest.java)及[批量开题固定通道与检索证据](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioExecutionRoutesTest.java)。
 

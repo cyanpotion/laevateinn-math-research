@@ -170,7 +170,7 @@ final class ZenodoApi implements AutoCloseable {
             throws IOException {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(origin + path))
                 .timeout(Duration.ofMinutes(2))
-                .header("User-Agent", "Laevateinn/1.0 (+https://github.com/xenoamess-s-civilization/xenoamess-s-civilization)");
+                .header("User-Agent", "Laevateinn/1.0 (+https://github.com/cyanpotion/laevateinn-math-research)");
         synchronized (this) {
             checkOpen();
             if (!path.startsWith("/api/records/")) {

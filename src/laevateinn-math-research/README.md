@@ -12,7 +12,7 @@
 
 [首版范围与验收](docs/release-scope.md)　Windows 和 Linux 同步支持，首版只在 Windows 测试验收。两个平台的[正式发行包](packaging/README.md)均内置原版 Codex 0.180.0，可在「研究设置 → 检查 Codex」核对。
 
-[首版开发交接](docs/handoff.md)　包含暂停稿的离线复查、研究停滞的处理、代码入口和分版本测试范围。
+[首版开发交接](docs/handoff.md)　包含开发入口和验收说明。
 
 [设计一致性审查与开工建议](docs/consistency-review.md)　记录了已复现的评分问题，以及开始多篇自动研究前要验证的恢复、订阅和本机形式化流程。
 

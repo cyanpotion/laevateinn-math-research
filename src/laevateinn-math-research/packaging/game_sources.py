@@ -153,7 +153,7 @@ def readme(commit, engine, agpl):
                 if agpl else "游戏许可见 [LICENSE](LICENSE)，")
     return f"""# Lævateinn 游戏与 Cyan Potion 源码
 
-- [游戏提交 {commit}](https://github.com/xenoamess-s-civilization/xenoamess-s-civilization/tree/{commit})
+- [游戏提交 {commit}](https://github.com/cyanpotion/laevateinn-math-research/tree/{commit})
 - [引擎提交 {engine}](https://github.com/cyanpotion/cyan_potion/tree/{engine})
 
 在 Windows x64 上解压至短路径。将 Eclipse Temurin JDK 25 设为 JAVA_HOME 并把其 bin 目录放到 PATH 首位。

@@ -1,0 +1,62 @@
+name: Verify and publish a release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing draft tag (vX.Y.Z) at this tested master commit
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+concurrency: release
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/master'
+    outputs:
+      release: ${{ steps.draft.outputs.id }}
+      assets: ${{ steps.draft.outputs.assets }}
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - id: draft
+        name: Require green CI and matching draft
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&branch=master&event=push" | jq -e '.workflow_runs[0].conclusion == "success"'
+          gh release view "$TAG" --json databaseId,isDraft,assets > "$RUNNER_TEMP/release.json"
+          jq -e '.isDraft' "$RUNNER_TEMP/release.json"
+          echo "id=$(jq -r .databaseId "$RUNNER_TEMP/release.json")" >> "$GITHUB_OUTPUT"
+          echo "assets=$(jq -c '[.assets[].id]|sort' "$RUNNER_TEMP/release.json" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/files"
+      - name: Authenticate archives and verify both platform images and source kits
+        run: python3 -I -B scripts/verify-release.py "$RUNNER_TEMP/files" "$GITHUB_SHA"
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the unchanged draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          ID: ${{ needs.verify.outputs.release }}
+          ASSETS: ${{ needs.verify.outputs.assets }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json databaseId,isDraft,assets > "$RUNNER_TEMP/release.json"
+          jq -e --arg id "$ID" '.isDraft and (.databaseId|tostring) == $id' "$RUNNER_TEMP/release.json"
+          test "$(jq -c '[.assets[].id]|sort' "$RUNNER_TEMP/release.json" | sha256sum | cut -d' ' -f1)" = "$ASSETS"
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release edit "$TAG" --draft=false --latest

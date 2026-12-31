@@ -20,7 +20,7 @@
     <properties>
         <java.version>25</java.version>
         <commonmark.version>0.24.0</commonmark.version>
-        <source.repository.url>https://github.com/xenoamess-s-civilization/xenoamess-s-civilization</source.repository.url>
+        <source.repository.url>https://github.com/cyanpotion/laevateinn-math-research</source.repository.url>
         <module.license.directory>${project.basedir}/../..</module.license.directory>
     </properties>
     <dependencies>
