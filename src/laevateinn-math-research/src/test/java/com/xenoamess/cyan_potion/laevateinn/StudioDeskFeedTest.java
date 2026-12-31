@@ -162,6 +162,65 @@ final class StudioDeskFeedTest {
     }
 
     private int[] pixels() {
-        return canvas.frame.getRGB(VIEW.x, VIEW.y, VIEW.width, VIEW.height, null, 0, VIEW.width);
+        return pixels(VIEW.x, VIEW.y, VIEW.width, VIEW.height);
+    }
+
+    private int[] pixels(int x, int y, int width, int height) {
+        return canvas.frame.getRGB(x, y, width, height, null, 0, width);
+    }
+
+    @Test void identicalTurnsUseTheSameBubbleSpeakerAndMarkdownAsStandaloneChat() {
+        String question = "三行四列 𝑛 = ？", answer = "**12 格**。";
+        canvas.g.clearRect(0, 0, 900, 640);
+        new StudioChatTranscript().paint(canvas, List.of(), question, answer, false, "");
+        int[] bubble = pixels(220, 153, 554, 54);
+        int[] speaker = pixels(66, 219, 112, 34);
+        int[] body = pixels(112, 261, 404, 28);
+        for (int[] image : List.of(bubble, speaker, body)) assertTrue(Arrays.stream(image).anyMatch(p -> p != 0));
+        canvas.g.clearRect(0, 0, 900, 640);
+        feed.paint(canvas, List.of(new Entry("question", 1, 0, "你", "", question, true),
+                new Entry("reply:1", 1, 0, "莱雯婷 · 第 1 步", "", answer, false)), 60, 145, 768, 493);
+        assertArrayEquals(bubble, pixels(220, 191, 554, 54));
+        assertArrayEquals(speaker, pixels(66, 260, 112, 34));
+        assertArrayEquals(body, pixels(112, 299, 404, 28));
+    }
+
+    @Test void shortActivitiesKeepTimesAndOnlyLabelStepChangesWithoutUsingHeaderRows() {
+        var entries = new ArrayList<Entry>();
+        for (int i = 0; i < 12; i++) {
+            entries.add(new Entry("activity:" + i, i < 6 ? 1 : 2, 0, "研究进度", "12-31 10:52:30",
+                    "检索 · 第 " + i + " 项", false));
+        }
+        paint(entries);
+        feed.scroll(100);
+        paint(entries);
+        assertNull(canvas.find("desk_latest"));
+        int[] gutter = pixels(VIEW.x, VIEW.y, 52, VIEW.height);
+        int[] clock = pixels(VIEW.x + VIEW.width - 200, VIEW.y, 145, VIEW.height);
+        var middle = entries.get(7);
+        entries.set(7, new Entry(middle.id(), 2, 0, "不应逐行显示", "12-31 10:52:48", middle.text(), false));
+        paint(entries);
+        assertArrayEquals(gutter, pixels(VIEW.x, VIEW.y, 52, VIEW.height));
+        assertFalse(Arrays.equals(clock, pixels(VIEW.x + VIEW.width - 200, VIEW.y, 145, VIEW.height)));
+        entries.set(7, new Entry(middle.id(), 3, 0, middle.title(), middle.time(), middle.text(), false));
+        paint(entries);
+        assertFalse(Arrays.equals(gutter, pixels(VIEW.x, VIEW.y, 52, VIEW.height)));
+    }
+
+    @Test void modelSummariesStayVisibleAndLongToolLogsCanBeExpanded() {
+        String text = "已经核对正文与公开来源。\n".repeat(7);
+        var tool = new Entry("activity:1", 1, 0, "研究进度", "12-31 10:52:30", "工作区 · " + text, false);
+        var summary = new Entry("activity:2", 1, 0, "研究进度", "12-31 10:52:31", "公开摘要 · " + text + "已核实。", false);
+        paint(List.of(tool, summary));
+        assertNotNull(canvas.find("desk_toggle_0"));
+        assertNull(canvas.find("desk_toggle_1"));
+        int[] original = pixels();
+        paint(List.of(tool, new Entry(summary.id(), 1, 0, summary.title(), summary.time(),
+                "公开摘要 · " + text + "待核实。", false)));
+        assertFalse(Arrays.equals(original, pixels()));
+        feed.toggle(0);
+        paint(List.of(tool, summary));
+        assertNotNull(canvas.find("desk_toggle_0"));
+        assertFalse(Arrays.equals(original, pixels()));
     }
 }

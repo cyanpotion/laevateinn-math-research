@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.StudioDeskEntries.Entry;
 import java.awt.Color;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
+import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -14,12 +15,16 @@ import java.util.Set;
 /** A paper owns its reading position and unfolded messages, independently of the PDF view. */
 final class StudioDeskFeed {
     private static final Color INK = new Color(0x143e37), MUTED = new Color(0x52665c), GOLD = new Color(0x885519);
-    private static final Color JADE = new Color(0xe1eee3), HONEY = new Color(0xffebba), EDGE = new Color(0xcbaf76);
-    private static final Color PAPER = new Color(0xfffcf0), THUMB = new Color(0x704c776b, true);
-    private static final int HEADER = 40, GAP = 16, ACTION = 30;
+    private static final Color HONEY = new Color(0xffebba), EDGE = new Color(0xcbaf76);
+    private static final int HEADER = 40, GAP = 16, ACTION = 30, ACTIVITY_GAP = 6;
 
-    private record Row(Entry entry, StudioChatMarkdown body, boolean foldable, boolean open, long top) {
-        long bottom() { return top + HEADER + body.height() + GAP; }
+    private record Row(Entry entry, StudioChatMarkdown body, StudioMessageView.Bubble bubble,
+                       StudioActivityStyle.Block activity, boolean foldable, boolean open, long top) {
+        int height() {
+            if (activity != null) return activity.height();
+            return bubble == null ? body.height() : bubble.height;
+        }
+        long bottom() { return top + height() + (activity != null ? ACTIVITY_GAP : HEADER + GAP); }
     }
 
     private final StudioMarkdownRenderer renderer = StudioMarkdownRenderer.configured().withFallback();
@@ -92,10 +97,6 @@ final class StudioDeskFeed {
         return lo;
     }
 
-    private static int inset(Entry entry, int width) {
-        return entry.player() ? width / 8 : 24;
-    }
-
     private void layout(StudioCanvas c, List<Entry> entries, int w) {
         if (!dirty && width == w && snapshot.equals(entries)) return;
         // Receipts can be inserted above an older message. Keep that message at its screen pixel.
@@ -110,12 +111,17 @@ final class StudioDeskFeed {
             Row row;
             if (old != null && old.entry.player() == entry.player() && old.entry.text().equals(entry.text())
                     && old.open == open) {
-                row = new Row(entry, old.body, old.foldable, open, top);
+                row = new Row(entry, old.body, old.bubble, old.activity, old.foldable, open, top);
+            } else if (!entry.player() && (entry.id().startsWith("activity:") || entry.id().equals("live"))) {
+                row = activity(c, entry, w, open, top);
             } else {
-                int available = w - inset(entry, w) - 28;
+                int available = entry.player() ? StudioMessageView.questionWidth(w)
+                        : Math.max(1, w - StudioMessageView.LEFT - StudioMessageView.RIGHT);
                 String preview = preview(entry.text(), c.metrics(21), available);
                 String source = preview == null || open ? entry.text() : preview;
-                row = new Row(entry, renderer.layout(c, source, available), preview != null, open, top);
+                var bubble = entry.player() ? new StudioMessageView.Bubble(source, c.g.getFontRenderContext(), w) : null;
+                var body = entry.player() ? null : renderer.layout(c, source, available);
+                row = new Row(entry, body, bubble, null, preview != null, open, top);
             }
             if (anchor != null && entry.id().equals(anchor.entry.id())) position += top - anchor.top;
             rows.add(row);
@@ -124,6 +130,27 @@ final class StudioDeskFeed {
         width = w;
         dirty = false;
         snapshot = List.copyOf(entries);
+    }
+
+    // Progress callbacks have no separate header. Keep even short, successive tool calls individually readable.
+    private static Row activity(StudioCanvas c, Entry entry, int width, boolean open, long top) {
+        int available = width - StudioMessageView.LEFT - StudioMessageView.RIGHT - timeColumn(c, entry);
+        String preview = preview(entry.text(), c.metrics(StudioActivityStyle.TOOL),
+                Math.max(1, available - StudioActivityStyle.GUTTER));
+        var block = StudioActivityStyle.layout(c, preview == null ? entry.text() : preview, Math.max(1, available));
+        // Leave the model's public explanations visible, including the last line of a long summary.
+        boolean foldable = preview != null && !block.model();
+        if (foldable) {
+            int button = c.width("展开", 17) + 30;
+            block = StudioActivityStyle.layout(c, open ? entry.text() : preview, Math.max(1, available - button));
+        } else if (preview != null) {
+            block = StudioActivityStyle.layout(c, entry.text(), Math.max(1, available));
+        }
+        return new Row(entry, null, null, block, foldable, open, top);
+    }
+
+    private static int timeColumn(StudioCanvas c, Entry entry) {
+        return entry.time().isEmpty() ? 0 : c.width("00-00 00:00:00", 15) + 12;
     }
 
     private void navigate(int height) {
@@ -159,23 +186,13 @@ final class StudioDeskFeed {
         c.g = (Graphics2D) original.create();
         try {
             c.g.clipRect(x, y, width, height);
-            boolean latest = !following && height > 42 && c.g.getClipBounds().contains(
-                    x + width - 129, y + height - 37, 110, 32);
-            if (latest) c.button("desk_latest", "回到最新", x + width - 129, y + height - 37, 110, 32, false, false);
-            int view = latest ? height - 42 : height;
-            if (maximum > 0) {
-                int thumb = (int) Math.max(26, (long) view * view / (maximum + height));
-                int at = (int) Math.round(position * (view - thumb) / maximum);
-                c.g.setColor(THUMB);
-                c.g.fillRoundRect(x + width - 7, y + at, 5, thumb, 5, 5);
-            }
-            c.g.clipRect(x, y, width, view);
             for (int i = firstVisible(); i < rows.size(); i++) {
                 Row row = rows.get(i);
                 int at = (int) (y + row.top - Math.round(position));
-                if (at >= y + view) break;
+                if (at >= y + height) break;
                 paintRow(c, row, i, x, at);
             }
+            StudioMessageView.scroll(c, new Rectangle(x, y, width, height), position, maximum, "desk_latest");
         } finally {
             c.g.dispose();
             c.g = original;
@@ -184,18 +201,35 @@ final class StudioDeskFeed {
 
     private void paintRow(StudioCanvas c, Row row, int index, int x, int y) {
         Entry entry = row.entry;
-        int left = x + inset(entry, width), right = x + width - 26;
+        int left = x + StudioMessageView.LEFT, end = x + width - StudioMessageView.RIGHT, right = end;
         boolean selected = entry.id().equals(focus);
-        if (entry.player() || selected) {
-            c.g.setColor(selected ? HONEY : JADE);
-            c.g.fillRoundRect(left - 12, y, right - left + 22, HEADER + row.body.height() + 7, 18, 18);
-        } else {
+        if (selected) {
+            c.g.setColor(HONEY);
+            int extra = row.activity == null ? HEADER + 7 : ACTIVITY_GAP;
+            c.g.fillRoundRect(x + 3, y, right - x + 2, row.height() + extra, 18, 18);
+        }
+        if (row.activity != null) {
+            if (index == 0 || rows.get(index - 1).entry.step() != entry.step()) {
+                c.text("第" + entry.step() + "步", x + 3, y + 21, 15, GOLD);
+            }
+            c.text(entry.time(), right - c.width(entry.time(), 15), y + 21, 15, MUTED);
+            if (row.foldable) action(c, "desk_toggle_" + index, row.open ? "收起" : "展开",
+                    right - timeColumn(c, entry), y);
+            row.activity.paint(c, left, y);
+            return;
+        }
+        String title = entry.title();
+        int label = left;
+        if (!entry.player() && entry.id().startsWith("reply:") && title.startsWith("莱雯婷")) {
+            StudioMessageView.assistant(c, left, y + 18);
+            label += 78;
+            title = title.substring("莱雯婷".length()).stripLeading();
+        } else if (!entry.player()) {
             c.g.setColor(EDGE);
-            c.g.fillRoundRect(left - 14, y + 9, 3, 20, 3, 3);
+            c.g.fillRoundRect(x + 22, y + 9, 3, 20, 3, 3);
         }
         if (row.foldable) {
-            String label = row.open ? "收起" : "展开";
-            right = action(c, "desk_toggle_" + index, label, right, y + 4);
+            right = action(c, "desk_toggle_" + index, row.open ? "收起" : "展开", right, y + 4);
         }
         // Several adjacent receipts may refer to one PDF. Keep its first fully visible link.
         if (entry.version() > 0 && c.find("desk_version_" + entry.version()) == null) {
@@ -206,19 +240,16 @@ final class StudioDeskFeed {
         }
         int time = right - c.width(entry.time(), 15);
         c.text(entry.time(), time, y + 25, 15, MUTED);
-        c.lines(entry.title(), left, y + 26, time - left - 20, 18, 1, selected ? GOLD : INK);
-        row.body.paint(c, left, y + HEADER);
+        if (entry.player()) label = Math.max(left, time - 20 - c.width(title, 18));
+        c.lines(title, label, y + 26, time - label - 14, 18, 1, selected ? GOLD : INK);
+        if (row.bubble != null) row.bubble.paint(c.g, end, y + HEADER);
+        else row.body.paint(c, left, y + HEADER);
     }
 
     private static int action(StudioCanvas c, String id, String label, int right, int top) {
-        int w = c.width(label, 16) + 22, left = right - w;
+        int w = c.width(label, 17) + 22, left = right - w;
         if (c.g.getClipBounds().contains(left, top, w, ACTION)) {
-            c.area(id, left, top, w, ACTION, false);
-            c.g.setColor(c.hovered(id) ? HONEY : PAPER);
-            c.g.fillRoundRect(left, top, w, ACTION, 14, 14);
-            c.g.setColor(EDGE);
-            c.g.drawRoundRect(left, top, w - 1, ACTION - 1, 14, 14);
-            c.text(label, left + 11, top + 21, 16, INK);
+            StudioMessageComposer.chip(c, id, label, left, top, w, ACTION, false, false);
         }
         return left - 8;
     }

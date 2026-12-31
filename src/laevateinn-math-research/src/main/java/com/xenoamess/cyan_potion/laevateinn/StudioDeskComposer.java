@@ -4,10 +4,11 @@ import java.awt.Color;
 
 /** One per paper. Changing the PDF reference leaves the draft and its undo history intact. */
 final class StudioDeskComposer {
-    private static final Color INK = new Color(0x143e37), MUTED = new Color(0x52665c);
-    private static final String SHORTCUTS = "Enter 发送　Shift+Enter 换行";
+    private static final Color MUTED = new Color(0x546c61), WARM = new Color(0x94602a);
+    private static final String SHORTCUTS = "Ctrl+V 粘贴　Enter 发送　Shift+Enter 换行";
 
     final StudioChatInput input = new StudioChatInput();
+    final StudioDeskAttachments attachments = new StudioDeskAttachments();
     private String citation = "", excerpt = "";
 
     void cite(int edition, int page, String excerpt) {
@@ -24,50 +25,38 @@ final class StudioDeskComposer {
     void clear() {
         input.replace("");
         clearCitation();
+        attachments.clear();
     }
 
     // A reference is context for a question, never an instruction on its own.
     boolean hasCitation() { return !citation.isEmpty(); }
 
-    boolean hasContent() { return !input.text().isBlank(); }
+    boolean hasContent() { return attachments.size() > 0 || !StudioDialogue.blankDraft(input.text()); }
 
     String text() {
         if (!hasContent()) return "";
-        if (citation.isEmpty()) return input.text();
+        String message = StudioDialogue.blankDraft(input.text()) ? "请查看所附资料。" : input.text();
+        if (citation.isEmpty()) return message;
         String quote = excerpt.isEmpty() ? "" : "原文「" + excerpt + "」\n";
-        return "【" + citation + "，如需修改请以当前工作版为准】\n" + quote + "\n" + input.text();
+        return "【" + citation + "，如需修改请以当前工作版为准】\n" + quote + "\n" + message;
     }
 
     void paint(StudioCanvas c, int x, int y, int width, int height, boolean focus, boolean enabled, String hint) {
-        var g = c.g;
-        int right = x + width;
-        int boxHeight = height - 32;
-        int referenceHeight = citation.isEmpty() ? 0 : 34;
-        int inputTop = y + referenceHeight;
-        int inputHeight = boxHeight - referenceHeight;
-        g.setColor(new Color(0xfffefa));
-        g.fillRoundRect(x, y, width, boxHeight, 24, 24);
-        g.setColor(focus || c.hovered("desk_input") ? INK : new Color(0x98ab96));
-        g.drawRoundRect(x, y, width - 1, boxHeight - 1, 24, 24);
+        var composer = new StudioMessageComposer(c, x, y, width);
+        String reference = excerpt.isEmpty() ? citation : citation + "　" + StudioPool.preview(excerpt);
+        String placeholder = attachments.size() == 0 ? "给莱雯婷发消息…" : "可直接发送附件，或补充说明…";
+        composer.editor("desk_input", input, true, focus, focus, placeholder, reference);
+        composer.attachments("desk_attach", attachments.size(), attachments.busy(), true);
+        composer.send("desk_send", enabled && !attachments.busy() && hasContent());
 
-        if (!citation.isEmpty()) {
-            String label = excerpt.isEmpty() ? citation : citation + "　" + StudioPool.preview(excerpt);
-            c.lines(label, x + 16, y + 25, width - 150, 17, 1, INK);
-            c.button("desk_uncite", "移除引用", right - 116, y + 5, 104, 28, false, true);
-        }
-        c.area("desk_input", x, inputTop, width - 128, inputHeight, true);
-        if (input.text().isEmpty()) {
-            c.text("告诉莱雯婷接下来怎么做", x + 20, inputTop + 30, 20, MUTED);
-        }
-        input.paint(c, x + 16, inputTop + 7, width - 152, inputHeight - 14, focus, focus);
-
-        int sendY = y + boxHeight - 56;
-        if (enabled && hasContent()) c.button("desk_send", "发送", right - 116, sendY, 104, 44, false, true);
-        else c.disabledButton("发送", right - 116, sendY, 104, 44);
-
-        int shortcutsX = right - 8 - c.width(SHORTCUTS, 16);
+        String notice = attachments.notice();
+        String files = notice.isBlank() ? attachments.summary() : notice;
+        // Keep the paper's delivery and save status visible even while the attachment list changes.
+        String right = files.isBlank() ? SHORTCUTS : hint;
+        int rightX = x + width - 8 - c.width(right, 16);
         int baseline = y + height - 9;
-        c.lines(hint, x + 8, baseline, shortcutsX - x - 28, 16, 1, MUTED);
-        c.text(SHORTCUTS, shortcutsX, baseline, 16, MUTED);
+        c.lines(files.isBlank() ? hint : files, x + 8, baseline, rightX - x - 28, 16, 1,
+                notice.isBlank() ? MUTED : WARM);
+        c.text(right, rightX, baseline, 16, MUTED);
     }
 }

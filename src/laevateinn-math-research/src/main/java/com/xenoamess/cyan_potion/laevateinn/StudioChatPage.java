@@ -98,16 +98,7 @@ final class StudioChatPage {
     }
 
     private void chip(String id, String label, int x, int y, int w, int h, boolean dark, boolean local) {
-        c.area(id, x, y, w, h, local);
-        boolean hot = id.equals(hover);
-        g.setColor(dark ? new Color(255, 255, 240, hot ? 50 : 13) : hot ? MINT : LIGHT);
-        g.fillRoundRect(x, y, w, h, 20, 20);
-        g.setColor(dark ? new Color(239, 221, 177, hot ? 245 : 135) : RULE);
-        g.drawRoundRect(x, y, w, h, 20, 20);
-        int size = h >= 42 ? 20 : 17;
-        while (size > 12 && c.width(label, size) > w - 12) size--;
-        c.text(label, x + (w - c.width(label, size)) / 2, y + h / 2 + size * 3 / 8,
-                size, dark ? LIGHT : INK);
+        StudioMessageComposer.chip(c, id, label, x, y, w, h, dark, local);
     }
 
     private void emblem(int y) {
@@ -396,33 +387,18 @@ final class StudioChatPage {
         if (retry) {
             chip("chat_retry", "取回问题", 711, 647, 112, 36, false, true);
         }
-        g.setColor(new Color(26, 41, 34, 22));
-        g.fillRoundRect(61, 703, 766, 118, 36, 36);
-        g.setColor(new Color(0xfffefa));
-        g.fillRoundRect(61, 698, 766, 118, 36, 36);
-        g.setColor(hover.equals("chat_input") ? INK : new Color(0x98ab96));
-        g.drawRoundRect(61, 698, 766, 118, 36, 36);
-        c.area("chat_input", 71, 706, 615, 99, false);
-        if (chat.input.text().isEmpty()) {
-            c.text(chat.busy() ? "可以先写下一个问题…" : "给莱雯婷发消息…", 91, 737, 20, MUTE);
-        }
-        chat.input.paint(c, 87, 714, 598, 91, true, chat.caret);
+        var composer = new StudioMessageComposer(c, 61, 698, 766);
+        composer.editor("chat_input", chat.input, false, true, chat.caret,
+                chat.busy() ? "可以先写下一个问题…" : "给莱雯婷发消息…", "");
         var files = chat.attachments();
-        String entry = files.count() > 0 ? "附件 · " + files.count() : files.busy() ? "读取中…" : "＋ 附件";
-        if (chat.busy()) c.text(entry, 756 - c.width(entry, 16) / 2, 724, 16, MUTE);
-        else chip("chat_attachments", entry, 704, 703, 104, 27, false, true);
+        composer.attachments("chat_attachments", files.count(), files.busy(), !chat.busy());
         String block = StudioChat.sendBlock(s);
         boolean anyBusy = chat.anyBusy();
-        if (chat.busy()) chip("chat_stop", "停止", 704, 735, 104, 46, false, true);
-        else if (s.execution.damaged() || anyBusy && !block.isEmpty()) c.disabledButton("发送 ↑", 704, 735, 104, 46);
-        else if (!block.isEmpty()) c.button("chat_login", "账号管理", 698, 735, 110, 46, true, true);
-        else {
-            boolean enabled = !files.busy() && !chat.blankDraft();
-            if (enabled) c.area("chat_send", 704, 735, 104, 46, true);
-            g.setColor(enabled ? hover.equals("chat_send") ? new Color(0x286458) : INK : MINT);
-            g.fillRoundRect(704, 735, 104, 46, 28, 28);
-            c.text("发送 ↑", 726, 765, 20, enabled ? LIGHT : MUTE);
-        }
+        int x = composer.actionX(), y = composer.actionY();
+        if (chat.busy()) chip("chat_stop", "停止", x, y, 104, 46, false, true);
+        else if (s.execution.damaged() || anyBusy && !block.isEmpty()) c.disabledButton("发送 ↑", x, y, 104, 46);
+        else if (!block.isEmpty()) c.button("chat_login", "账号管理", x - 6, y, 110, 46, true, true);
+        else composer.send("chat_send", !files.busy() && !chat.blankDraft());
         if (anyBusy) {
             String status = chat.busy() ? "本轮运行中" : "后台运行中";
             c.text(status, 425 - c.width(status, 17) / 2, 73, 17, GOLD);

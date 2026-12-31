@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
 import java.io.IOException;
 import org.junit.jupiter.api.Test;
 
@@ -28,7 +29,7 @@ final class StudioDeskComposerTest {
         assertEquals("另一篇", other.text());
     }
 
-    @Test void onlyAQuestionCanBeSentAndClearingItDiscardsTheReferenceAndUndoHistory() {
+    @Test void aCitationAloneCannotBeSentAndClearingItDiscardsTheReferenceAndUndoHistory() {
         assertThrows(IllegalArgumentException.class, () -> draft.cite(0, 1, ""));
         assertThrows(IllegalArgumentException.class, () -> draft.cite(1, 0, ""));
         String excerpt = "引理 𝛂 ≥ 0\n".repeat(1500) + "证毕";
@@ -47,6 +48,37 @@ final class StudioDeskComposerTest {
         assertFalse(draft.hasContent());
         draft.input.type("新问题");
         assertEquals("新问题", draft.text());
+    }
+
+    @Test void attachmentsCanBeSentAloneOrWithAReferenceAndStayOnOnePaper() throws IOException {
+        var c = new StudioCanvas();
+        draft.input.replace("\u00a0");
+        assertFalse(draft.hasContent());
+        draft.attachments.add(ChatDocument.text("note.txt", "一段证明。"));
+        assertTrue(draft.hasContent());
+        assertEquals("请查看所附资料。", draft.text());
+        assertFalse(new StudioDeskComposer().hasContent());
+        paint(c, true);
+        var attach = c.find("desk_attach");
+        var send = c.find("desk_send");
+        assertTrue(attach.nativeOnly() && send.nativeOnly());
+        assertTrue(attach.y() + attach.h() <= send.y());
+        draft.cite(2, 3, "一个引理");
+        paint(c, true);
+        assertEquals(attach, c.find("desk_attach"));
+        assertEquals(send, c.find("desk_send"));
+        var remove = c.find("desk_uncite");
+        assertTrue(remove.x() + remove.w() <= attach.x());
+        assertTrue(draft.text().contains("一个引理"));
+        assertTrue(draft.text().endsWith("请查看所附资料。"));
+        draft.input.replace("请交叉核对");
+        assertTrue(draft.text().endsWith("请交叉核对"));
+        draft.clear();
+        paint(c, true);
+        assertEquals(0, draft.attachments.size());
+        assertNull(c.find("desk_send"));
+        assertNull(c.find("desk_uncite"));
+        assertEquals(attach, c.find("desk_attach"));
     }
 
     @Test void theNativeActionsNeverOverlapTheEditableRows() throws IOException {
