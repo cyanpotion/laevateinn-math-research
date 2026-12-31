@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -102,9 +103,21 @@ final class StudioDeskRestartTest {
         return book.run(id).orElseThrow();
     }
 
-    private void remember(ResearchRun run) throws IOException {
-        StudioDeskResume.remember(profile, book.collection(),
-                new StudioDeskResume.Entry(run.id(), owner, DIRECT, 70, Instant.now()));
+    private StudioDeskResume.Entry remember(ResearchRun run) throws IOException {
+        var entry = new StudioDeskResume.Entry(run.id(), owner, DIRECT, 70, Instant.now());
+        StudioDeskResume.remember(profile, book.collection(), entry);
+        return entry;
+    }
+
+    private UUID firstPost(ResearchRun pending, Outcome outcome) throws IOException {
+        var receipt = new StudioDispatchReceipt(profile, book.collection(), remember(pending));
+        var request = UUID.randomUUID();
+        try (var ticket = new StudioBudget(profile).begin(owner, pending.id(), pending.step(), false, "model", request)) {
+            receipt.observe(book, request, false);
+            ticket.finish(outcome);
+        }
+        assertEquals(request, receipt.first(pending).orElseThrow());
+        return request;
     }
 
     @Test void signingInDoesNotEnrollAnOlderPaperEvenIfItsAccountIsAlreadyBound() throws Exception {
@@ -150,6 +163,93 @@ final class StudioDeskRestartTest {
     private ResearchRun reserve(ResearchRun run) throws IOException {
         String rules = book.rules().snapshot(1, RuleLoader.Role.COORDINATOR).digest();
         return book.saveRun(run.id(), run.dispatch(Stage.revisionOf(book, run.id()), rules));
+    }
+
+    @Test void provenRefusalReleasesOnlyTheResearchSlotAndWaitsForABudgetIncrease() throws Exception {
+        var sent = reserve(paper("Triangles", "Count labelled triangles in a graph."));
+        UUID refused = firstPost(sent, Outcome.REJECTED);
+        var unknown = book.saveRun(sent.id(), sent.uncertain(sent.pending().id()));
+        var budget = new StudioBudget(profile);
+        budget.save(null, budget.template(null).replace("全室累计请求=不限", "全室累计请求=1"));
+        try (var room = reopen()) {
+            login(room.advisor);
+            room.openQueued(sent.id());
+            room.tick();
+            assertEquals(ResearchRun.Status.READY, room.run.status());
+            assertEquals(unknown.used(), room.run.used());
+            assertEquals(0, room.delegatedPapers());
+            assertTrue(room.queuedProgress(sent.id()).contains("全室预算"));
+            assertTrue(posts.isEmpty());
+            assertEquals(1, BudgetLog.load(profile).receipts().size());
+            room.budget.save(null, room.budget.template(null).replace("全室累计请求=1", "全室累计请求=2"));
+            while (room.delegatedPapers() == 0) {
+                room.tick();
+                Thread.sleep(10);
+            }
+            try {
+                assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.queuedProgress(sent.id()));
+                room.tick();
+                var retry = book.run(sent.id()).orElseThrow();
+                assertEquals(sent.pending().number(), retry.pending().number());
+                assertNotEquals(sent.pending().id(), retry.pending().id());
+                var receipt = new StudioDispatchReceipt(profile, book.collection(),
+                        StudioDeskResume.read(profile, book.collection()).getFirst());
+                var current = receipt.first(retry).orElseThrow();
+                assertNotEquals(refused, current);
+                var rows = BudgetLog.load(profile).receipts();
+                assertEquals(2, rows.size());
+                assertEquals(refused.toString(), rows.getFirst().request().requestId());
+                assertEquals(Outcome.REJECTED, rows.getFirst().usage().outcome());
+                assertEquals(current.toString(), rows.getLast().request().requestId());
+                assertEquals(1, posts.size());
+                click(room, "pause");
+            } finally {
+                release.countDown();
+            }
+            while (room.delegatedPapers() > 0) {
+                room.tick();
+                Thread.sleep(5);
+            }
+        }
+    }
+
+    @Test void incompleteReceiptsParkOnlyTheirPapersAndAWithdrawnStartCannotRevive() throws Exception {
+        var paid = reserve(paper("Faces", "Count the faces of a cube."));
+        var uncertain = reserve(paper("Vertices", "Count the vertices of a cube."));
+        firstPost(paid, Outcome.COMPLETED);
+        firstPost(uncertain, Outcome.UNKNOWN);
+        var withdrawn = paper("Edges", "Count the edges of a cube.");
+        remember(withdrawn);
+        String question = "How many diagonals are in a polygon?";
+        var ready = paper("Diagonals", question);
+        remember(ready);
+        try (var room = reopen()) {
+            StudioDeskResume.forget(profile, book.collection(), withdrawn.id());
+            login(room.advisor);
+            for (int i = 0; i < 4; i++) room.tick();
+            try {
+                assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.queuedProgress(ready.id()));
+                assertEquals(1, posts.size());
+                assertTrue(posts.getFirst().contains(question));
+                assertEquals(1, room.delegatedPapers());
+                assertEquals(withdrawn, book.run(withdrawn.id()).orElseThrow());
+                for (var pending : List.of(paid, uncertain)) {
+                    assertEquals(pending, book.run(pending.id()).orElseThrow());
+                    assertTrue(room.queuedProgress(pending.id()).contains("待核对"));
+                    assertTrue(StudioDeskResume.read(profile, book.collection()).stream()
+                            .anyMatch(entry -> entry.paperId().equals(pending.id())));
+                }
+                room.openQueued(ready.id());
+                room.tick();
+                click(room, "pause");
+            } finally {
+                release.countDown();
+            }
+            while (room.delegatedPapers() > 0) {
+                room.tick();
+                Thread.sleep(5);
+            }
+        }
     }
 
     @Test void staleAccountChannelGoalAndPausedCheckpointCannotResume() throws Exception {

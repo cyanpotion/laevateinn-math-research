@@ -2100,9 +2100,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "pause", "resume" -> {
                 if (automating()) {
                     run = pilot.change(paper.id(), id.equals("pause") ? ResearchRun::pause : ResearchRun::resume);
+                    if (id.equals("pause")) forgetStart(paper.id());
                     message = "已更新本篇进度，已发出的请求仍需核对结果。";
                 } else checkpoint(id.equals("pause") ? run.pause() : run.resume());
-                if (id.equals("pause")) forgetStart(paper.id());
             }
             default -> {
                 if (id.startsWith("story_")) {
@@ -2143,6 +2143,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     void checkpoint(ResearchRun next) throws IOException {
         next = notebook.saveRun(paper.id(), next);
+        if (next.hold() != ResearchRun.Hold.NONE || run != null && run.pending() != null && next.pending() == null)
+            forgetStart(next.id());
         run = next;
         if (next.status() == ResearchRun.Status.SHELVED) {
             kind = notebook.kind(paper.id());
@@ -3069,10 +3071,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private final java.util.Map<String, StudioDeskResume.Entry> restoring = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, Long> resumeAfter = new java.util.HashMap<>();
     private final java.util.Map<String, Integer> eventSizes = new java.util.HashMap<>();
 
     private void resumeIndex() {
         restoring.clear();
+        resumeAfter.clear();
         try {
             for (var item : StudioDeskResume.read(profile, collection)) restoring.put(item.paperId(), item);
         } catch (IOException damaged) {
@@ -3082,6 +3086,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void forgetStart(String id) {
         restoring.remove(id);
+        resumeAfter.remove(id);
         try {
             StudioDeskResume.forget(profile, collection, id);
         } catch (IOException failed) {
@@ -3091,31 +3096,84 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void resumeWork() {
         if (restoring.isEmpty() || switchingCollection() || importingWorkspace() || !advisor.planEnabled()
-                || accounts.saving() || accounts.login.active()) return;
-        var profileNow = advisor.profiles().stream().filter(p -> p.selected() && p.availableForNewTask()).findFirst();
-        if (profileNow.isEmpty()) return;
+                || accounts.saving() || accounts.login.active() || modal()) return;
+        UUID owner;
+        try {
+            owner = StudioConsent.previewAccount(advisor.profiles()).id();
+        } catch (StudioConsent.Unavailable waiting) {
+            return;
+        }
+        long now = System.nanoTime();
         for (var item : List.copyOf(restoring.values())) {
-            if (!item.owner().equals(profileNow.get().id())) continue;
             String id = item.paperId();
+            if (!item.owner().equals(owner) || now - resumeAfter.getOrDefault(id, now) < 0) continue;
             restoring.remove(id);
+            resumeAfter.remove(id);
             try {
-                if (pilot != null && pilot.active(id)) continue;
-                var workflow = notebook.readWorkflow(id);
-                var saved = workflow.run().orElse(null);
-                if (workflow.kind() != Notebook.Kind.NOTES || saved == null
-                        || saved.status() != ResearchRun.Status.READY || saved.pending() != null) {
-                    if (StudioReview.awaitingReceipt(saved)) automationStatus.put(id, "原请求待核对，尚未重发。");
-                    forgetStart(id);
-                } else if (item.owner().equals(consent.binding(id)) && !execution.legacy(item.mode())
-                        && item.mode() == paperMode(id) && StudioGoal.target(profile, id) == item.goal()) {
-                    startResearch(saved, item.goal());
-                }
+                resumePaper(item);
             } catch (IOException | RuntimeException unavailable) {
                 automationStatus.put(id, "未能自动恢复，请核对本篇工作目录、账号及用量。");
             }
             revision++;
             break;
         }
+    }
+
+    private void deferResume(StudioDeskResume.Entry item, String reason) {
+        String id = item.paperId();
+        restoring.put(id, item);
+        resumeAfter.put(id, System.nanoTime() + 1_000_000_000L);
+        automationStatus.put(id, reason);
+    }
+
+    private void resumePaper(StudioDeskResume.Entry item) throws IOException {
+        String id = item.paperId();
+        if (pilot != null && pilot.active(id) || !StudioDeskResume.read(profile, collection).contains(item)) return;
+        var workflow = notebook.readWorkflow(id);
+        var saved = workflow.run().orElse(null);
+        if (workflow.kind() != Notebook.Kind.NOTES || saved == null
+                || saved.status() != ResearchRun.Status.READY && !StudioReview.awaitingReceipt(saved)) {
+            forgetStart(id);
+            return;
+        }
+        if (!item.owner().equals(consent.binding(id)) || execution.legacy(item.mode())
+                || item.mode() != paperMode(id) || StudioGoal.target(profile, id) != item.goal()) {
+            automationStatus.put(id, "本篇账号、推理通道或目标已变化，请核对后继续。");
+            return;
+        }
+        if (saved.pending() != null) {
+            var receipt = new StudioDispatchReceipt(profile, collection, item);
+            var first = receipt.first(saved);
+            if (first.isPresent()) {
+                var pending = saved;
+                var checked = new java.util.concurrent.atomic.AtomicReference<>(pending);
+                boolean locked = budget.tryConfirmRelease(log -> {
+                    if (receipt.rejected(log, pending, first.get()) && receipt.first(pending).equals(first)
+                            && StudioDeskResume.read(profile, collection).contains(item)) {
+                        var released = pending.reject(pending.pending().id(), "本机回执确认首个请求未受理").recover();
+                        checked.set(notebook.saveRun(id, released));
+                    }
+                    return true;
+                });
+                if (!locked) {
+                    deferResume(item, "等待本机预算空闲后核对原请求，尚未重发。");
+                    return;
+                }
+                saved = checked.get();
+                if (paper != null && paper.id().equals(id) && pending.equals(run)) run = saved;
+            }
+            if (saved.pending() != null) {
+                automationStatus.put(id, "原请求待核对，尚未重发。");
+                return;
+            }
+        }
+        // A temporarily occupied permit must not turn a restored paper into a failed dispatch.
+        var available = budget.queueBudget();
+        if (!available.roomAvailable() || !available.paperAvailable().test(id)) {
+            deferResume(item, available.roomAvailable() ? "等待本篇预算后继续研究。" : "等待全室预算后继续研究。");
+            return;
+        }
+        startResearch(saved, item.goal());
     }
 
     private void activity(String id, int step, String text) {
@@ -3203,11 +3261,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         channel.onDeskActivity((step, text) -> updates.add(() -> {
             if (notebook == source) activity(id, step, text);
         }));
+        var entry = new StudioDeskResume.Entry(id, channel.ownerId(), channel.mode(), goal, java.time.Instant.now());
+        var receipt = new StudioDispatchReceipt(profile, source.collection(), entry);
+        channel.onDeskDispatch((request, independent) -> receipt.observe(source, request, independent));
         var result = pilot.start(expected, goal, current, channel);
         restoring.remove(id);
+        resumeAfter.remove(id);
         try {
-            StudioDeskResume.remember(profile, collection, new StudioDeskResume.Entry(
-                    id, channel.ownerId(), channel.mode(), goal, java.time.Instant.now()));
+            StudioDeskResume.remember(profile, collection, entry);
         } catch (IOException unavailable) {
             conversation.view(this, id).notice = "研究正在进行，退出后可能需要手动继续。";
         }
