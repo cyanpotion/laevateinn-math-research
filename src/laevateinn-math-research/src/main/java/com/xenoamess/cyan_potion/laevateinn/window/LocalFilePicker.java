@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
+import com.xenoamess.cyan_potion.i18n.I18n;
+import com.xenoamess.cyan_potion.laevateinn.StudioLanguage;
+
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.nfd.NFDFilterItem;
@@ -33,7 +36,11 @@ public final class LocalFilePicker {
 
     /** Reply once asynchronously. Only cancellation returns both an empty list and an empty warning. */
     public static void choose(Kind kind, PdfFilePicker.FilesReply reply) {
-        choose(kind, reply, () -> select(kind));
+        choose(StudioLanguage.chinese(), kind, reply);
+    }
+
+    public static void choose(I18n texts, Kind kind, PdfFilePicker.FilesReply reply) {
+        choose(kind, reply, () -> select(kind, texts));
     }
 
     static void choose(Kind kind, PdfFilePicker.FilesReply reply, Supplier<File[]> dialog) {
@@ -95,7 +102,7 @@ public final class LocalFilePicker {
         return new Selection(List.copyOf(paths), "");
     }
 
-    private static File[] select(Kind kind) {
+    private static File[] select(Kind kind, I18n texts) {
         if (GraphicsEnvironment.isHeadless()) throw new java.awt.HeadlessException();
         if (NFD_Init() != NFD_OKAY) throw new IllegalStateException();
         try (var stack = MemoryStack.stackPush()) {
@@ -103,7 +110,7 @@ public final class LocalFilePicker {
             var filter = NFDFilterItem.malloc(1, stack).name(stack.UTF8("ZIP")).spec(stack.UTF8("zip"));
             var output = stack.callocPointer(1);
             int status = kind == Kind.SAVE_ZIP
-                    ? NFD_SaveDialog(output, filter, null, "论文资料.zip")
+                    ? NFD_SaveDialog(output, filter, null, texts.get("native.file.archive"))
                     : NFD_OpenDialog(output, filter, (CharSequence) null);
             if (status == NFD_CANCEL) return new File[0];
             long path = output.get(0);

@@ -163,11 +163,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
     final StudioForm form = new StudioForm();
-    Consumer<PdfFilePicker.Reply> directoryChooser = DirectoryPicker::choose;
-    BiConsumer<LocalFilePicker.Kind, PdfFilePicker.FilesReply> fileChooser = LocalFilePicker::choose;
-    Consumer<PdfFilePicker.Reply> pdfChooser = PdfFilePicker::choose;
+    Consumer<PdfFilePicker.Reply> directoryChooser = reply ->
+            DirectoryPicker.choose((path, warning) -> reply.complete(path, language.caption(warning)));
+    BiConsumer<LocalFilePicker.Kind, PdfFilePicker.FilesReply> fileChooser = (kind, reply) ->
+            LocalFilePicker.choose(language.texts(), kind, (paths, warning) -> reply.complete(paths, language.caption(warning)));
+    Consumer<PdfFilePicker.Reply> pdfChooser = reply ->
+            PdfFilePicker.choose(language.texts(), (path, warning) -> reply.complete(path, language.caption(warning)));
     Object pdfImportVisit, pathVisit;
-    Consumer<PdfFilePicker.FilesReply> pdfImportChooser = PdfFilePicker::chooseFiles;
+    Consumer<PdfFilePicker.FilesReply> pdfImportChooser = reply ->
+            PdfFilePicker.chooseFiles(language.texts(), (paths, warning) -> reply.complete(paths, language.pdfWarning(warning)));
     final StudioChoiceMenu picker = new StudioChoiceMenu();
     private int secretScope;
     final StudioApproval approval;
@@ -3056,7 +3060,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }, (image, result) -> {
                     if (!nativeMode || DesktopPaths.automated(profile)) {
                         result.accept("请在游戏窗口中导出身份卡图片。");
-                    } else StudioIdentityExport.choose(image, note -> accountUpdate(() -> result.accept(note)));
+                    } else StudioIdentityExport.choose(image, note -> accountUpdate(() -> result.accept(note)), language);
                 });
                 if (screen == Screen.PROLOGUE && inviteIdentity) form.focusNickname();
             }

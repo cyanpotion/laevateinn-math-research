@@ -396,7 +396,7 @@ final class StudioForm implements ResearchSession.Prompt {
                 case SOURCE_PDF -> "form_choose_pdf";
                 default -> "form_choose_file";
             };
-            String label = pathKind == null ? c.tr("ui.form.selectTheFile") : StudioPathPicker.label(pathKind);
+            String label = pathKind == null ? c.tr("ui.form.selectTheFile") : c.caption(StudioPathPicker.label(pathKind));
             if (pendingPick == 0) c.button(id, label, 710, top + 21, 134, 40, true, true);
             else c.disabledButton(c.tr("ui.form.selected"), 710, top + 21, 134, 40);
         } else if (declaration != null)

@@ -203,7 +203,7 @@ final class StudioChatPage {
             c.text(counter, 444 - c.width(counter, 16) / 2, 698, 16, MUTE);
             if (!busy && page + 1 < files.pages()) chip("chat_attach_next", c.tr("ui.accounts.next"), 546, 673, 91, 38, false, true);
         }
-        StudioPool.excerpt(g, files.notice(), 80, 731, 732, 16, 2, WARM, false);
+        StudioPool.excerpt(g, c.caption(files.notice()), 80, 731, 732, 16, 2, WARM, false);
         g.setColor(RULE);
         g.drawLine(77, 766, 811, 766);
         c.text(c.tr("ui.chatPage.afterResumingTheGameIt") + (codex ? c.tr("ui.chatPage.theSentContentMayBe") : ""), 80, 802, 18, INK);
@@ -354,7 +354,7 @@ final class StudioChatPage {
 
     private void composerNotice(boolean autoSearch, int width) {
         var files = chat.attachments();
-        String note = files.notice();
+        String note = c.caption(files.notice());
         if (files.busy() && note.isEmpty()) note = c.tr("ui.chatPage.readingTheAttachmentOnceIt");
         if (!note.isEmpty() && !chat.hint.isEmpty()) {
             StudioPool.excerpt(g, note, 409, 659, width, 16, 1, WARM, false);

@@ -14,7 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /** One selection per room. The native window and Java2D surface share the engine service. */
-final class StudioLanguage {
+public final class StudioLanguage {
     private I18n texts;
     private String preference = "zh-CN"; // Standalone controls have no profile.
 
@@ -34,11 +34,16 @@ final class StudioLanguage {
 
     I18n texts() {
         if (texts == null) {
-            var standalone = new I18n(Pack.CATALOG);
-            standalone.setLanguage("zh-CN");
-            bind(standalone);
+            bind(chinese());
         }
         return texts;
+    }
+
+    /** Standalone controls have no window or profile. Never share mutable language settings. */
+    public static I18n chinese() {
+        var standalone = new I18n(Pack.CATALOG);
+        standalone.setLanguage("zh-CN");
+        return standalone;
     }
 
     void useSystemLocale() {
@@ -65,6 +70,14 @@ final class StudioLanguage {
         if (original == null || original.isEmpty()) return original;
         String key = Pack.CAPTIONS.get(original);
         return key == null ? original : texts().get(key);
+    }
+
+    String pdfWarning(String warning) {
+        if (english() && warning != null) {
+            var skipped = java.util.regex.Pattern.compile("已跳过 ([0-9]+) 项，请选择有效的 PDF 文件。").matcher(warning);
+            if (skipped.matches()) return texts().format("native.file.skipped", "count", Integer.parseInt(skipped.group(1)));
+        }
+        return caption(warning);
     }
 
     private static final class Pack {

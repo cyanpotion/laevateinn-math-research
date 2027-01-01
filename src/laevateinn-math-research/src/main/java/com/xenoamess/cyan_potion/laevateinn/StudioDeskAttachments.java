@@ -14,7 +14,7 @@ import java.util.function.Consumer;
 final class StudioDeskAttachments {
     private static final Color INK = new Color(0x143e37), MUTED = new Color(0x52665c), WARM = new Color(0x794a15);
     private final StudioChatAttachments selection = new StudioChatAttachments();
-    Consumer<ChatFilePicker.Reply> chooser = ChatFilePicker::choose;
+    Consumer<ChatFilePicker.Reply> chooser;
     Clipboard clipboard;
     private Preview preview;
 
@@ -99,7 +99,7 @@ final class StudioDeskAttachments {
             c.button("desk_attach_" + row, c.tr("ui.chatPage.remove"), 743, y + 4, 87, 35, false, true);
         }
         if (!busy()) pageButtons(c, selection.page(), selection.pages(), 591);
-        c.lines(notice(), 78, 650, 750, 17, 1, WARM);
+        c.lines(c.caption(notice()), 78, 650, 750, 17, 1, WARM);
         c.text(c.tr("ui.deskAttachments.afterSendingTheMainWriter"), 78, 692, 18, MUTED);
         c.button("desk_attach_done", c.tr("caption.dialogue.done"), 705, 663, 137, 44, false, true);
     }

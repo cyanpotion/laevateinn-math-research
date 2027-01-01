@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
+import com.xenoamess.cyan_potion.i18n.I18n;
+import com.xenoamess.cyan_potion.laevateinn.StudioLanguage;
+
 import org.lwjgl.system.MemoryStack;
 
 import java.awt.AWTError;
@@ -32,7 +35,11 @@ public final class ChatFilePicker {
 
     /** Reply once asynchronously. Queue any changes to the chat on the game thread. */
     public static void choose(Reply callback) {
-        choose(callback, ChatFilePicker::select);
+        choose(StudioLanguage.chinese(), callback);
+    }
+
+    public static void choose(I18n texts, Reply callback) {
+        choose(callback, () -> select(texts));
     }
 
     static void choose(Reply callback, Supplier<File[]> dialog) {
@@ -63,10 +70,10 @@ public final class ChatFilePicker {
         }
     }
 
-    private static File[] select() {
+    private static File[] select(I18n texts) {
         if (GraphicsEnvironment.isHeadless()) throw new java.awt.HeadlessException();
         if (System.getProperty("os.name", "").startsWith("Windows")) return selectWindows();
-        var dialog = new FileDialog((Frame) null, "选择聊天附件（可多选）", FileDialog.LOAD);
+        var dialog = new FileDialog((Frame) null, texts.get("native.file.attachments"), FileDialog.LOAD);
         try {
             dialog.setMultipleMode(true);
             dialog.setVisible(true);

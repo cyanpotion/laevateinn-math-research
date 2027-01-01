@@ -32,7 +32,6 @@ import static org.lwjgl.util.nfd.NativeFileDialog.*;
 /** Exports only the visible pixels. Neither the form nor the selected path is stored in the profile. */
 final class StudioIdentityExport {
     private static final AtomicBoolean OPEN = new AtomicBoolean();
-    private static final String NAME = "身份卡.png";
     private static final String UNAVAILABLE = "无法打开另存为窗口，请重试。";
     private static final String FAILED = "身份卡保存失败，请检查文件名、目录权限和磁盘空间。";
 
@@ -40,7 +39,16 @@ final class StudioIdentityExport {
 
     /** Reply once off the game thread. The success message contains a private local path. */
     static void choose(BufferedImage card, Consumer<String> result) {
-        choose(card, result, StudioIdentityExport::select);
+        choose(card, result, new StudioLanguage());
+    }
+
+    static void choose(BufferedImage card, Consumer<String> result, StudioLanguage language) {
+        choose(card, message -> {
+            String prefix = "身份卡已保存至 ";
+            result.accept(message.startsWith(prefix)
+                    ? language.texts().format("native.file.saved", "path", message.substring(prefix.length()))
+                    : language.caption(message));
+        }, () -> select(language));
     }
 
     static void choose(BufferedImage card, Consumer<String> result, Supplier<String> dialog) {
@@ -66,12 +74,12 @@ final class StudioIdentityExport {
         }
     }
 
-    private static String select() {
+    private static String select(StudioLanguage language) {
         if (GraphicsEnvironment.isHeadless()) throw new java.awt.HeadlessException();
-        if (System.getProperty("os.name", "").startsWith("Windows")) return selectWindows();
-        var dialog = new FileDialog((Frame) null, "保存身份卡为 PNG 图片", FileDialog.SAVE);
+        if (System.getProperty("os.name", "").startsWith("Windows")) return selectWindows(language.texts().get("native.file.cardName"));
+        var dialog = new FileDialog((Frame) null, language.texts().get("native.file.cardTitle"), FileDialog.SAVE);
         try {
-            dialog.setFile(NAME);
+            dialog.setFile(language.texts().get("native.file.cardName"));
             dialog.setFilenameFilter((directory, name) -> png(name));
             dialog.setVisible(true);
             var files = dialog.getFiles();
@@ -82,12 +90,12 @@ final class StudioIdentityExport {
     }
 
     // As in PdfFilePicker, use the Windows shell for full-length Unicode paths.
-    private static String selectWindows() {
+    private static String selectWindows(String name) {
         if (NFD_Init() != NFD_OKAY) throw new IllegalStateException();
         try (var stack = MemoryStack.stackPush()) {
             var filter = NFDFilterItem.malloc(1, stack).name(stack.UTF8("PNG")).spec(stack.UTF8("png"));
             var output = stack.callocPointer(1);
-            int status = NFD_SaveDialog(output, filter, null, NAME);
+            int status = NFD_SaveDialog(output, filter, null, name);
             if (status == NFD_CANCEL) return null;
             long path = output.get(0);
             if (status != NFD_OKAY || path == 0) throw new IllegalStateException();

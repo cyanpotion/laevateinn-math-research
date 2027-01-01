@@ -368,15 +368,15 @@ final class StudioIdentityEditor {
         g.drawLine(790, 155, 790, 732);
         g.drawLine(83, 750, 1355, 750);
         for (int i = 0; i < TABS.length; i++)
-            segment(c, "form_tab_" + i, TABS[i], 84 + i * 168, 155, 160, 46, page == i);
+            segment(c, "form_tab_" + i, c.caption(TABS[i]), 84 + i * 168, 155, 160, 46, page == i);
         for (var f : FIELDS) if (f.page == page) drawField(c, f);
         String hint = page == 0 ? orcid.hint() : page == 1 && fields.independent()
                 ? c.tr("ui.identityEditor.independentResearchersDoNotNeed") : HINTS[page];
-        c.lines(hint, 86, 717, 662, 17, 1, MUTED);
+        c.lines(c.caption(hint), 86, 717, 662, 17, 1, MUTED);
         preview(c);
-        if (!note.isEmpty()) c.lines(note, 85, 790, 875, 17, 2, GOLD);
+        if (!note.isEmpty()) c.lines(c.caption(note), 85, 790, 875, 17, 2, GOLD);
         else if (page == 0 && !fields.alias().isEmpty() && !fields.alias().equals(fields.get("别名")))
-            c.text(HINTS[0], 85, 801, 18, GOLD);
+            c.text(c.caption(HINTS[0]), 85, 801, 18, GOLD);
         else c.text(c.tr("ui.identityEditor.tabToSwitchTheInput"), 85, 801, 18, MUTED);
         control(c, "form_cancel", c.tr("ui.accountInput.cancel"), 989, 770, 146, 50, false);
         control(c, "form_confirm", c.tr("ui.identityEditor.saveTheIdentityCard"), 1150, 770, 202, 50, true);
@@ -401,10 +401,10 @@ final class StudioIdentityEditor {
         int x = f.col == 1 ? 428 : 84, y = 239 + f.row * 94, w = f.col == -1 ? 664 : 320;
         if (f.key.equals("ORCID")) {
             w -= 196;
-            control(c, "form_orcid_open", orcid.label(), x + w + 14, y + 10, 182, 45, false);
+            control(c, "form_orcid_open", c.caption(orcid.label()), x + w + 14, y + 10, 182, 45, false);
         }
         if (!fields.enabled(f.key)) {
-            c.text(f.label, x, y, 20, MUTED);
+            c.text(c.caption(f.label), x, y, 20, MUTED);
             c.g.setColor(new Color(0xE5E6E1));
             c.g.fillRoundRect(x, y + 10, w, 45, 12, 12);
             c.g.setColor(new Color(0xCDD1CB));
@@ -413,12 +413,12 @@ final class StudioIdentityEditor {
             return;
         }
         boolean active = field == f && view == View.EDIT;
-        c.text(f.label, x, y, 20, active ? JADE : INK);
+        c.text(c.caption(f.label), x, y, 20, active ? JADE : INK);
         y += 10;
         if (f.choice()) {
             for (int i = 0; i < 3; i++) {
                 String option = OPTIONS.get(i);
-                segment(c, f.control() + "_" + i, i == 0 ? c.tr("ui.identityEditor.notFilledIn") : option,
+                segment(c, f.control() + "_" + i, i == 0 ? c.tr("ui.identityEditor.notFilledIn") : c.caption(option),
                         x + i * 108, y, 104, 45, option.equals(fields.get(f.key)));
             }
             return;
@@ -434,7 +434,7 @@ final class StudioIdentityEditor {
         g.setColor(active || c.hovered(f.control()) ? JADE : RULE);
         g.drawRoundRect(x, y, w, 45, 12, 12);
         c.area(f.control(), x, y, w, 45, true);
-        if (input.text().isEmpty()) c.text(f.example, x + 16, y + 29, 18, new Color(0x78867F));
+        if (input.text().isEmpty()) c.text(c.caption(f.example), x + 16, y + 29, 18, new Color(0x78867F));
         input.paint(c, x + 12, y + 7, w - 27, 30, active, true);
         if (input.rows() > 1) {
             String row = (input.firstRow() + 1) + " / " + input.rows();
@@ -444,7 +444,7 @@ final class StudioIdentityEditor {
 
     private void preview(StudioCanvas c) {
         prepareCard();
-        c.title("卡面预览", 832, 187, 27, INK);
+        c.title(c.caption("卡面预览"), 832, 187, 27, INK);
         c.text("PNG   1600 × 1000", 1174, 185, 18, GOLD);
         var g = c.g;
         g.setColor(new Color(97, 68, 26, 36));
@@ -453,16 +453,16 @@ final class StudioIdentityEditor {
         else {
             g.setColor(PAPER);
             g.fillRect(832, 222, 520, 325);
-            c.title("无法生成完整二维码", 881, 366, 26, RED);
-            c.text("请精简资料，或关闭二维码再导出。", 881, 408, 20, MUTED);
+            c.title(c.caption("无法生成完整二维码"), 881, 366, 26, RED);
+            c.text(c.caption("请精简资料，或关闭二维码再导出。"), 881, 408, 20, MUTED);
         }
-        toggle(c, "form_include_qr", "附带资料二维码", 832, qr);
-        toggle(c, "form_include_email", "卡面印上邮箱", 1118, email);
-        c.lines(qr ? "扫码可读全部资料，包括别名、邮箱、地址和莱雯婷专用称呼。"
-                : "仅导出上方卡面，隐藏别名、地址和称呼偏好。",
+        toggle(c, "form_include_qr", c.caption("附带资料二维码"), 832, qr);
+        toggle(c, "form_include_email", c.caption("卡面印上邮箱"), 1118, email);
+        c.lines(qr ? c.caption("扫码可读全部资料，包括别名、邮箱、地址和莱雯婷专用称呼。")
+                : c.caption("仅导出上方卡面，隐藏别名、地址和称呼偏好。"),
                 832, 631, 520, 18, 2, qr ? RED : MUTED);
-        if (exporting || card == null) c.disabledButton(exporting ? "正在导出…" : "导出身份卡图片", 832, 678, 520, 52);
-        else control(c, "form_export", "导出身份卡图片", 832, 678, 520, 52, false);
+        if (exporting || card == null) c.disabledButton(exporting ? c.caption("正在导出…") : c.caption("导出身份卡图片"), 832, 678, 520, 52);
+        else control(c, "form_export", c.caption("导出身份卡图片"), 832, 678, 520, 52, false);
     }
 
     private static void toggle(StudioCanvas c, String id, String text, int x, boolean on) {

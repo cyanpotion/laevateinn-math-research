@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
+import com.xenoamess.cyan_potion.i18n.I18n;
+import com.xenoamess.cyan_potion.laevateinn.StudioLanguage;
+
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.base.GamePerformanceProbe;
 import com.xenoamess.cyan_potion.base.GameWindow;
@@ -39,7 +42,7 @@ import static org.lwjgl.opengl.GL11.*;
 public final class ResearchScene extends AbstractControllableGameWindowComponent {
     private static final int WIDTH = 1440, HEIGHT = 900;
     private final ConcurrentLinkedQueue<Runnable> inputs = new ConcurrentLinkedQueue<>();
-    private final ExitWarning warning = new ExitWarning(inputs::add);
+    private final ExitWarning warning;
     private final ResearchSession session;
     private final ZoomWheel zoomWheel;
     private final FramePointer pointer = new FramePointer();
@@ -66,6 +69,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         var game = (MathematicalDays.Desktop) getGameManager();
         session = game.session;
         session.bindLanguage(game.getI18n());
+        warning = new ExitWarning(inputs::add, game.getI18n());
         window.setTitleKey("laevateinn.title");
         session.readerWindowWidth(window.getRealWindowWidth());
         reopen = game.reopen;
@@ -78,7 +82,8 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         var iconFile = new File(game.getDataCenter().getGameSettings().getIconFilePath());
         var icon = ImageIO.read(iconFile);
         if (icon == null) throw new IOException("Cannot decode the research room icon");
-        tray = new RoomTray(window, icon, inputs::add, warning::showing, warning::reveal, close::requestExit);
+        tray = new RoomTray(window, icon, inputs::add, warning::showing, warning::reveal, close::requestExit,
+                game.getI18n());
         if (game.sessionFile == null) session.nativeCollision(tray::collision);
         guardedClose = handle -> close.windowClose(game.sessionFile != null,
                 () -> glfwSetWindowShouldClose(handle, false), () -> inputs.add(tray::park));
@@ -148,14 +153,18 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
 
     /** The native warning is also available when the room is hidden in the tray. */
     static final class ExitWarning implements AutoCloseable {
-        private static final String CONTINUE = "继续运行";
-        private static final String EXIT = "退出游戏";
+        private final I18n texts;
         private final Consumer<Runnable> gameQueue;
         private boolean showing;
         private boolean closed;
         private JDialog dialog; // Swing thread only
 
-        ExitWarning(Consumer<Runnable> gameQueue) { this.gameQueue = gameQueue; }
+        ExitWarning(Consumer<Runnable> gameQueue) { this(gameQueue, StudioLanguage.chinese()); }
+
+        ExitWarning(Consumer<Runnable> gameQueue, I18n texts) {
+            this.gameQueue = gameQueue;
+            this.texts = texts;
+        }
 
         boolean showing() { return showing; }
 
@@ -177,22 +186,22 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             return true;
         }
 
-        static JOptionPane prompt() {
-            String message = "仍有任务正在运行。最小化窗口可让研究继续。\n"
-                    + "退出会中断本机任务，尚未收到的回复可能丢失。\n"
-                    + "已发出的请求可能仍在处理。重启后请先核对进度。";
-            return new JOptionPane(message, JOptionPane.WARNING_MESSAGE, JOptionPane.DEFAULT_OPTION,
-                    null, new Object[]{CONTINUE, EXIT}, CONTINUE);
+        static JOptionPane prompt() { return prompt(StudioLanguage.chinese()); }
+
+        static JOptionPane prompt(I18n texts) {
+            var keepRunning = texts.get("native.exit.continue");
+            return new JOptionPane(texts.get("native.exit.message"), JOptionPane.WARNING_MESSAGE,
+                    JOptionPane.DEFAULT_OPTION, null, new Object[]{keepRunning, texts.get("native.exit.quit")}, keepRunning);
         }
 
         private boolean confirm() {
             try {
-                var pane = prompt();
-                dialog = pane.createDialog(null, "确认退出研究室");
+                var pane = prompt(texts);
+                dialog = pane.createDialog(null, texts.get("native.exit.title"));
                 dialog.setVisible(true);
-                return EXIT.equals(pane.getValue());
+                return pane.getOptions()[1].equals(pane.getValue());
             } catch (RuntimeException failure) {
-                System.err.println("无法打开退出确认，研究室将继续运行。");
+                System.err.println(texts.get("native.exit.error"));
                 return false;
             } finally {
                 if (dialog != null) dialog.dispose();
@@ -440,7 +449,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                 input.run();
             } catch (IllegalArgumentException | IllegalStateException | UncheckedIOException failure) {
                 // The rejected action may contain manuscript text or a local path.
-                System.err.println("研究室未能执行本次操作。");
+                System.err.println(getGameManager().getI18n().get("native.actionFailed"));
             }
         }
         if (!getGameManager().isAlive()) return true;

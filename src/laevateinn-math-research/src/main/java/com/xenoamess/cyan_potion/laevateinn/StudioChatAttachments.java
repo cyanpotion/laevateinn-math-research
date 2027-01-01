@@ -68,7 +68,7 @@ final class StudioChatAttachments {
     private int page;
     private volatile int request;
     private Notebook library;
-    Consumer<ChatFilePicker.Reply> chooser = ChatFilePicker::choose;
+    Consumer<ChatFilePicker.Reply> chooser;
 
     List<ChatDocument> documents() { return selected.values().stream().map(Selection::document).toList(); }
     List<String> labels() { return labels(0, count()); }
@@ -363,7 +363,8 @@ final class StudioChatAttachments {
             });
         });
         try {
-            picker.accept(reply);
+            if (picker == null) ChatFilePicker.choose(s.language.texts(), reply);
+            else picker.accept(reply);
         } catch (RuntimeException unavailable) {
             finish(s, job, notebook, () -> notice = "文件选择失败，请重试。");
         }

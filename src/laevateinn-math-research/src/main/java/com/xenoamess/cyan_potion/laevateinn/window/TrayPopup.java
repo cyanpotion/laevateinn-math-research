@@ -34,12 +34,25 @@ final class TrayPopup extends MouseAdapter implements AutoCloseable {
     private final JPanel entries = new JPanel(new GridLayout(2, 1));
     private final Runnable open;
     private JDialog popup;
+    private String title;
 
     TrayPopup(RoomTray.MenuText style, Runnable open, Runnable quit) {
         this.open = open;
+        title = style.open();
         entries.setBorder(BorderFactory.createLineBorder(new Color(0xb08c50)));
         entries.add(item(style, style.open(), open));
         entries.add(item(style, style.quit(), quit));
+    }
+
+    void update(RoomTray.MenuText style, String title) {
+        this.title = title;
+        item(0).setText(style.open());
+        item(1).setText(style.quit());
+        for (int i = 0; i < 2; i++) item(i).setFont(style.font());
+        if (popup != null) {
+            popup.setTitle(title);
+            popup.pack();
+        }
     }
 
     JButton item(int index) { return (JButton) entries.getComponent(index); }
@@ -81,7 +94,7 @@ final class TrayPopup extends MouseAdapter implements AutoCloseable {
 
     JDialog show(Point anchor, GraphicsConfiguration screen) {
         close();
-        var dialog = new JDialog((Window) null, "研究室", Dialog.ModalityType.MODELESS, screen);
+        var dialog = new JDialog((Window) null, title, Dialog.ModalityType.MODELESS, screen);
         dialog.setUndecorated(true);
         dialog.setType(Window.Type.POPUP);
         dialog.setAlwaysOnTop(true);

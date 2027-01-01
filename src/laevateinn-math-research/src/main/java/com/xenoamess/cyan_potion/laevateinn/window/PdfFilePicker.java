@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
+import com.xenoamess.cyan_potion.i18n.I18n;
+import com.xenoamess.cyan_potion.laevateinn.StudioLanguage;
+
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.nfd.NFDFilterItem;
@@ -45,17 +48,25 @@ public final class PdfFilePicker {
     }
 
     public static void choose(Reply callback) {
-        choose(callback, () -> dialog(false));
+        choose(StudioLanguage.chinese(), callback);
+    }
+
+    public static void choose(I18n texts, Reply callback) {
+        choose(callback, () -> dialog(false, texts));
     }
 
     public static void chooseFiles(FilesReply callback) {
-        chooseFiles(callback, () -> dialog(true));
+        chooseFiles(StudioLanguage.chinese(), callback);
     }
 
-    private static Dialog dialog(boolean multiple) {
+    public static void chooseFiles(I18n texts, FilesReply callback) {
+        chooseFiles(callback, () -> dialog(true, texts));
+    }
+
+    private static Dialog dialog(boolean multiple, I18n texts) {
         if (GraphicsEnvironment.isHeadless()) throw new java.awt.HeadlessException();
         return System.getProperty("os.name", "").startsWith("Windows")
-                ? new WindowsDialog(multiple) : new NativeDialog(multiple);
+                ? new WindowsDialog(multiple) : new NativeDialog(multiple, texts);
     }
 
     interface Dialog extends AutoCloseable {
@@ -96,8 +107,8 @@ public final class PdfFilePicker {
     private static final class NativeDialog implements Dialog {
         private final FileDialog dialog;
 
-        NativeDialog(boolean multiple) {
-            dialog = new FileDialog((Frame) null, multiple ? "选择 PDF 文件（可多选）" : "选择 PDF 文件", FileDialog.LOAD);
+        NativeDialog(boolean multiple, I18n texts) {
+            dialog = new FileDialog((Frame) null, texts.get(multiple ? "native.file.pdfs" : "native.file.pdf"), FileDialog.LOAD);
             dialog.setMultipleMode(multiple);
         }
 

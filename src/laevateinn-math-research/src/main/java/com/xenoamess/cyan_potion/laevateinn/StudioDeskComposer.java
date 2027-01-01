@@ -49,7 +49,7 @@ final class StudioDeskComposer {
         composer.attachments("desk_attach", attachments.size(), attachments.busy(), true);
         composer.send("desk_send", enabled && !attachments.busy() && hasContent());
 
-        String notice = attachments.notice();
+        String notice = c.caption(attachments.notice());
         String files = notice.isBlank() ? attachments.summary() : notice;
         // Keep the paper's delivery and save status visible even while the attachment list changes.
         String right = files.isBlank() ? c.caption(SHORTCUTS) : hint;

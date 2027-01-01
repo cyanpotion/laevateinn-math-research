@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
+import com.xenoamess.cyan_potion.i18n.I18n;
+import com.xenoamess.cyan_potion.laevateinn.StudioLanguage;
+
 import com.xenoamess.cyan_potion.base.GameWindow;
 import java.awt.AWTException;
 import java.awt.EventQueue;
@@ -28,6 +31,8 @@ import static org.lwjgl.glfw.GLFW.glfwSetWindowAttrib;
 final class RoomTray implements AutoCloseable {
     private enum IconState { NEW, INSTALLING, READY, UNAVAILABLE }
     private final GameWindow window;
+    private final I18n texts;
+    private long menuRevision = -1;
     private final BufferedImage emblem;
     private final Consumer<Runnable> gameQueue;
     private final BooleanSupplier editing;
@@ -63,6 +68,12 @@ final class RoomTray implements AutoCloseable {
 
     RoomTray(GameWindow window, BufferedImage emblem, Consumer<Runnable> gameQueue, BooleanSupplier editing,
              Runnable revealEditor, Runnable requestExit) {
+        this(window, emblem, gameQueue, editing, revealEditor, requestExit, StudioLanguage.chinese());
+    }
+
+    RoomTray(GameWindow window, BufferedImage emblem, Consumer<Runnable> gameQueue, BooleanSupplier editing,
+             Runnable revealEditor, Runnable requestExit, I18n texts) {
+        this.texts = texts;
         this.window = window;
         this.emblem = emblem;
         this.gameQueue = gameQueue;
@@ -99,6 +110,16 @@ final class RoomTray implements AutoCloseable {
     }
 
     void update() {
+        // A previously installed icon remains alive while the room is visible.
+        if (state == IconState.READY && menuRevision != texts.revision()) {
+            menuRevision = texts.revision();
+            EventQueue.invokeLater(() -> {
+                if (!closed && popup != null) {
+                    popup.update(currentMenu(), texts.get("native.tray.title"));
+                    icon.setToolTip(texts.get("laevateinn.title"));
+                }
+            });
+        }
         if (parking || restoring) update(this::hide, () -> glfwIconifyWindow(window.getWindow()));
     }
 
@@ -140,7 +161,7 @@ final class RoomTray implements AutoCloseable {
         EventQueue.invokeLater(() -> {
             if (closed || state != IconState.READY || pending != reminder) return;
             try {
-                pending.display().accept("研究室 · 撞题待处理", "有研究暂停，等待你决定。打开研究室，在「研究记录」中点「处理撞题」。");
+                pending.display().accept(texts.get("native.tray.collision"), texts.get("native.tray.review"));
             } catch (RuntimeException unavailable) {
                 // Desktop notifications are optional. The decision stays in the research journal.
             }
@@ -170,7 +191,14 @@ final class RoomTray implements AutoCloseable {
 
     record MenuText(Font font, String open, String quit) {}
 
-    static MenuText menuText(String... families) {
+    private MenuText currentMenu() {
+        return menuText(texts, GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .getAvailableFontFamilyNames(Locale.ENGLISH));
+    }
+
+    static MenuText menuText(String... families) { return menuText(StudioLanguage.chinese(), families); }
+
+    static MenuText menuText(I18n texts, String... families) {
         var installed = Arrays.asList(families);
         var ordered = new LinkedHashSet<>(List.of("Microsoft YaHei UI", "Microsoft YaHei", "SimSun", "SimHei",
                 "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC"));
@@ -178,7 +206,7 @@ final class RoomTray implements AutoCloseable {
         ordered.addAll(installed);
         // Java's logical fonts can report full coverage via fallback faces the native menu cannot use.
         var logical = List.of(Font.DIALOG, Font.DIALOG_INPUT, Font.SERIF, Font.SANS_SERIF, Font.MONOSPACED);
-        String open = "打开研究室", quit = "保存并退出";
+        String open = texts.get("native.tray.open"), quit = texts.get("native.tray.quit");
         for (String family : ordered) {
             var font = new Font(family, Font.PLAIN, 14);
             if (logical.contains(font.getFamily(Locale.ENGLISH))) continue;
@@ -191,12 +219,12 @@ final class RoomTray implements AutoCloseable {
     private boolean install() {
         try {
             owner = SystemTray.getSystemTray();
-            var text = menuText(GraphicsEnvironment.getLocalGraphicsEnvironment()
-                    .getAvailableFontFamilyNames(Locale.ENGLISH));
+            var text = currentMenu();
             popup = new TrayPopup(text, () -> gameQueue.accept(this::restore), () -> gameQueue.accept(this::quit));
+            popup.update(text, texts.get("native.tray.title"));
             var size = owner.getTrayIconSize();
             var scaled = emblem.getScaledInstance(size.width, size.height, Image.SCALE_AREA_AVERAGING);
-            icon = new TrayIcon(scaled, "Mathematical Days with Dr. Lævateinn");
+            icon = new TrayIcon(scaled, texts.get("laevateinn.title"));
             icon.setImageAutoSize(true);
             icon.addMouseListener(popup);
             icon.addActionListener(event -> gameQueue.accept(this::openReminder));
@@ -206,7 +234,7 @@ final class RoomTray implements AutoCloseable {
             return true;
         } catch (AWTException | UnsupportedOperationException | SecurityException unavailable) {
             uninstall();
-            System.err.println("系统托盘不可用，已保留普通最小化窗口。");
+            System.err.println(texts.get("native.tray.unavailable"));
             return false;
         }
     }
