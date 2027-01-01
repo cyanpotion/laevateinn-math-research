@@ -97,7 +97,11 @@ async function launch(tag, visit) {
   return withEngineLog(engine, join(run, tag + '-engine.log'), 100_000, async tail => {
     const client = new EngineMcpClient(session);
     try {
-      const { state } = await waitForEngineReady(client, engine, session, { timeoutMs: 60000, retryMs: 180 });
+      // Native tests use a non-ANSI path. The launcher can copy and verify over
+      // 7,000 runtime files before the JVM starts and remove them after it exits.
+      const { state } = await waitForEngineReady(client, engine, session, {
+        timeoutMs: headless ? 60000 : 180000, retryMs: 180,
+      });
       cancellation.signal.throwIfAborted();
       assert.equal(state.runtime, headless ? 'headless' : 'native');
       assert.equal(state.screen, 'ROOM');
@@ -107,7 +111,7 @@ async function launch(tag, visit) {
     } finally {
       if (engine.exitCode === null) await client.command('quit').catch(() => {});
       client.close();
-      const exit = await Promise.race([closed, delay(15000, null, { ref: false })]);
+      const exit = await Promise.race([closed, delay(headless ? 15000 : 45000, null, { ref: false })]);
       // The synchronous cmd → PowerShell → Java launcher must have closed, including its pipes.
       if (Number.isInteger(exit?.[0]) && !exit[1]) running = false;
       if (!exit || exit[0]) console.error(tail().slice(-2000));
