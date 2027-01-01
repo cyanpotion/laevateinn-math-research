@@ -7,11 +7,13 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Deterministic Lean process for transport tests. The workspace owns the real patch and session ID. */
 public final class TrialProcess implements WorkspaceSession {
     private int reads;
+    private PaperWorkspace workspace;
     private boolean started, ended, closed;
 
     // The launcher injection in initialize() is for disposable workspaces. Keep the actual
     // persistent author grant, file handling, command archive and transport schemas.
     public void install(PaperWorkspace work) throws ReflectiveOperationException, IOException {
+        workspace = work;
         var commands = PaperWorkspace.class.getDeclaredField("commands");
         commands.setAccessible(true);
         var original = (WorkspaceCommands) commands.get(work);
@@ -52,7 +54,11 @@ public final class TrialProcess implements WorkspaceSession {
     @Override public Update read(int waitMillis) {
         assertTrue(started && ended && !closed);
         return switch (++reads) {
-            case 1, 2 -> new Update("", null, false, false);
+            case 1, 2 -> {
+                // Release each long poll deterministically without sleeping through real deadlines.
+                workspace.playerMessage();
+                yield new Update("", null, false, false);
+            }
             case 3 -> new Update("", 0, false, false);
             default -> fail("Extra trial poll");
         };

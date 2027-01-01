@@ -283,7 +283,7 @@ async function exercise(client, state, tag) {
   expect(emptyRoom);
   passed(runtime + ' desktop-only exit leaves the room open');
   const chat = { ...emptyRoom, screen: 'CHAT', chatTurns: 0, chatContext: 0, chatHistory: false,
-    chatAutoSearch: true, chatSearching: false, chatTemporary: false, chatRunning: 0, chatCurrentRunning: false };
+    chatAutoSearch: true, chatSearching: false, chatTemporary: false, chatQueued: 0, chatRunning: 0, chatCurrentRunning: false };
   const initialChat = { ...chat, chatSessions: 0 };
   assert.equal(control('chat').nativeOnly, false);
   await press('chat', initialChat);
@@ -305,7 +305,7 @@ async function exercise(client, state, tag) {
   await press('chat_new', initialChat);
   await press('chat_history', { ...initialChat, chatHistory: true });
   assert.deepEqual(Object.keys(state).filter(name => name.startsWith('chat')).sort(),
-    ['chatAutoSearch', 'chatContext', 'chatCurrentRunning', 'chatHistory', 'chatRunning', 'chatSearching', 'chatSessions', 'chatTemporary', 'chatTurns']);
+    ['chatAutoSearch', 'chatContext', 'chatCurrentRunning', 'chatHistory', 'chatQueued', 'chatRunning', 'chatSearching', 'chatSessions', 'chatTemporary', 'chatTurns']);
   await capture('01-chat-history');
   assert.equal(visible('chat_delete'), false);
   await assert.rejects(client.command('press', { id: 'chat_delete' }), /Research room action unavailable/);

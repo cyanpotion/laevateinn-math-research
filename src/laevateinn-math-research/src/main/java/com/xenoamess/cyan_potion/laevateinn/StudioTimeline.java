@@ -309,7 +309,7 @@ final class StudioTimeline {
             if (priorAudit && event.step() >= 6) continue;
             if (latest == null && (event.action() == ResearchRun.Action.QUARANTINE
                     || event.action() == ResearchRun.Action.INTERRUPT
-                    || event.action() == ResearchRun.Action.INSTRUCT)) uncertain = true;
+                    || event.action() == ResearchRun.Action.INSTRUCT && !event.conversation())) uncertain = true;
             if (event.report() == null || event.action() == ResearchRun.Action.QUARANTINE) continue;
             if (latest == null && event.step() == 7) latest = event.report().revision();
             if (event.action() == ResearchRun.Action.PASS) {

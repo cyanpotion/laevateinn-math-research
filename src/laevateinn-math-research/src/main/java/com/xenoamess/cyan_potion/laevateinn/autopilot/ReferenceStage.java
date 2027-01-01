@@ -185,7 +185,7 @@ public final class ReferenceStage implements Stage {
             }
             if (ResearchPilot.missingSourceRetry(event, c.revision())
                     && rules.equals(event.attempt().rulesVersion())
-                    && event.attempt().instructionCount() == c.run().instructions().size()) {
+                    && event.attempt().instructionCount() == c.run().requirementCount()) {
                 return "上一次检索没有取得可核对的网页来源，退回的仅是当时那份答复。"
                         + "本次请重新检索并打开原文，按本次实际取得的证据判断。\n"
                         + "旧表、检索摘要、Crossref 查询或本机命令均不能补足本轮的网页记录。\n";
@@ -291,7 +291,7 @@ public final class ReferenceStage implements Stage {
         var run = c.run();
         if (run.step() != 6 || c.edition() < 1 || run.status() != ResearchRun.Status.PENDING
                 || !run.pending().revision().equals(c.revision())
-                || run.pending().instructionCount() != run.instructions().size()) return false;
+                || run.pending().instructionCount() != run.requirementCount()) return false;
         c.ensureCurrent();
         return true;
     }
@@ -392,7 +392,7 @@ public final class ReferenceStage implements Stage {
         var run = c.run();
         if (run.step() != 6 || run.status() != ResearchRun.Status.PENDING
                 || !run.pending().revision().equals(c.revision())
-                || run.pending().instructionCount() != run.instructions().size()) {
+                || run.pending().instructionCount() != run.requirementCount()) {
             return Evidence.missing(c, "请核对第 6 步预留请求、稿件和最新指令。");
         }
         check(c);
@@ -614,7 +614,7 @@ public final class ReferenceStage implements Stage {
     static String materialForCheck(Context c, List<Receipt> receipts) throws IOException {
         var run = c.run();
         require(run.status() == ResearchRun.Status.PENDING && run.step() == 6 && run.pending() != null
-                && c.revision().equals(run.pending().revision()) && run.pending().instructionCount() == run.instructions().size()
+                && c.revision().equals(run.pending().revision()) && run.pending().instructionCount() == run.requirementCount()
                 && c.edition() > 0 && receipts != null, "本轮没有可复核的同版引用对照。");
         c.ensureCurrent();
         require(!reviewDue(c) && (run.skipped().contains(4) || ProofStage.current(c)),
@@ -847,7 +847,7 @@ public final class ReferenceStage implements Stage {
         int edition = notebook.store().open(id).versions().size();
         var index = ReferenceStageInventory.read(notebook, id, edition, revision);
         var tables = checkedTables(notebook, run, passed, revision, index.manifest(), index.pdfHash());
-        require(revision.equals(Stage.revisionOf(notebook, id)) && notebook.run(id).filter(run::equals).isPresent(),
+        require(revision.equals(Stage.revisionOf(notebook, id)) && notebook.run(id).filter(run::acceptsConversation).isPresent(),
                 "检查期间稿件或研究记录已变化。");
         return new VerifiedPublication(run, edition, revision, index, tables.seal(), tables.comparison());
     }

@@ -32,7 +32,7 @@ final class StudioInstructions {
     /** One receipt per INSTRUCT, in journal order. A delivery and an answer can occur in different rounds. */
     static List<Note> notes(ResearchRun run, IntPredicate hasReply) {
         var notes = new ArrayList<Note>();
-        int included = 0, attempted = 0, answered = 0;
+        int included = 0, attempted = 0, answered = 0, requirements = 0, reserved = 0;
         Attempt active = null;
         boolean uncertain = false, held = false;
         for (int i = 0; i < run.history().size(); i++) {
@@ -45,20 +45,22 @@ final class StudioInstructions {
                 active = null;
             } else if (event.action() == Action.INSTRUCT) {
                 // The pilot only steers a pending request while it is not on hold.
+                if (!event.conversation()) requirements++;
                 notes.add(new Note(!uncertain && !held && active != null && active.equals(attempt)
-                        && event.instruction() != null ? event.instruction().id() : null));
+                        && event.instruction() != null && (event.instruction().requirement()
+                        || event.instruction().kind() == ResearchRun.MessageKind.CHAT) ? event.instruction().id() : null));
             } else if (event.action() == Action.PAUSE || event.action() == Action.STOP) {
                 held = true;
             } else if (event.action() == Action.RESUME) {
                 held = false;
             } else if (event.action() == Action.DISPATCH) {
                 uncertain = false;
-                active = attempt != null && attempt.instructionCount() == notes.size()
+                reserved = notes.size();
+                active = attempt != null && attempt.instructionCount() == requirements
                         && attempt.step() == event.step() && attempt.group() == event.group()
                         && attempt.id().equals(run.id() + "-attempt-" + (i + 1)) ? attempt : null;
             } else if (active != null && active.equals(attempt) && (event.report() != null
                     || event.action() == Action.UNKNOWN || event.action() == Action.INTERRUPT)) {
-                int reserved = active.instructionCount();
                 var receipt = event.instructionReceipt();
                 if (receipt != null && (active.calls() == null
                         || active.calls().coordinator().equals(receipt.coordinator()))) {
@@ -85,11 +87,11 @@ final class StudioInstructions {
                     active = null;
                 }
             } else if (event.action() == Action.REJECT && active != null && active.equals(attempt)) {
-                for (int j = active.instructionCount(); j < notes.size(); j++) notes.get(j).liveId = null;
+                for (int j = reserved; j < notes.size(); j++) notes.get(j).liveId = null;
                 active = null;
             }
         }
-        markUnknown(notes, included, active == null ? attempted : active.instructionCount());
+        markUnknown(notes, included, active == null ? attempted : reserved);
         return notes;
     }
 

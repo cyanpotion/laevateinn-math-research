@@ -389,7 +389,7 @@ final class ReferenceStageArchive {
                 if (!ResearchRun.requiresRevisionProof(event)) break;
                 crossingProof = false;
             }
-            if (event.action() == ResearchRun.Action.INSTRUCT || event.action() == ResearchRun.Action.QUARANTINE) {
+            if (event.action() == ResearchRun.Action.INSTRUCT && !event.conversation() || event.action() == ResearchRun.Action.QUARANTINE) {
                 fresh = false;
             }
             if (event.report() == null || event.attempt() == null) continue;
@@ -399,7 +399,7 @@ final class ReferenceStageArchive {
                 // checking the original initial seal, including its policy, edition and PDF.
                 if (ResearchPilot.missingSourceRetry(event, c.revision())
                         && policy.equals(event.attempt().rulesVersion())
-                        && event.attempt().instructionCount() == c.run().instructions().size()) continue;
+                        && event.attempt().instructionCount() == c.run().requirementCount()) continue;
                 fresh = false;
                 continue;
             }
@@ -415,7 +415,7 @@ final class ReferenceStageArchive {
             }
             if (!packet.path("sealed").asBoolean()) {
                 if (canRetain && packet.has(RETRY)) {
-                    var seal = retained(c.notebook(), c.run(), event, c.revision(), c.run().instructions().size());
+                    var seal = retained(c.notebook(), c.run(), event, c.revision(), c.run().requirementCount());
                     if (seal != null) {
                         var frozen = seal.packet();
                         var initial = frozen.path("coordinator");

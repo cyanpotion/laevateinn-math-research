@@ -202,7 +202,7 @@ public final class Notebook {
                         advance = late && event.gaps().isEmpty();
                         late = false;
                     }
-                    case INSTRUCT -> late = false;
+                    case INSTRUCT -> { if (!event.conversation()) late = false; }
                     case REJECT, INTERRUPT, COLLISION -> blocked = true;
                     case RECOVER -> {
                         if (event.referenceChoiceRevision() != null && (!blocked || !current.hasRoom())) return false;
@@ -1237,6 +1237,12 @@ public final class Notebook {
         for (var event : tree.path("run").path("history")) {
             legacyAttempt(event.path("attempt"));
             if (event instanceof ObjectNode entry) {
+                if (entry.get("instruction") instanceof ObjectNode item) {
+                    // A pre-conversation instruction keeps the original requirement semantics.
+                    if (!item.has("kind")) item.putNull("kind");
+                    if (!item.has("reference")) item.putNull("reference");
+                    if (!item.has("proposal")) item.putNull("proposal");
+                }
                 if (!entry.has("instructionReceipt")) entry.putNull("instructionReceipt");
                 // Earlier receipts and every ordinary turn have no prior independent review.
                 if (entry.get("instructionReceipt") instanceof ObjectNode receipt && !receipt.has("resumedReview"))

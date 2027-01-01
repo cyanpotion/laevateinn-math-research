@@ -309,7 +309,7 @@ final class WorkspaceCommands implements AutoCloseable {
                     return transcript.finish(sink, tool, header, frame.toString(), false);
                 }
                 if (archive != null && child.done()) continue;
-                if (archive == null || yieldNow || System.nanoTime() >= deadline
+                if (archive == null || yieldNow || incoming.getAndSet(false) || System.nanoTime() >= deadline
                         || !single && !update.output().isEmpty())
                     return "session_id=" + id + flags + "\n" + (transcript.large() ? body : frame);
             }

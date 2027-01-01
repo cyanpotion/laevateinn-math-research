@@ -187,6 +187,26 @@ public final class ResearchTools {
                 ? updates.call(args) : handler.invoke(name, args), proofInventory, proofSubmission, seen, instructions);
     }
 
+    /** This tool belongs only to the approved writer, including when a message arrives mid-turn. */
+    public ResearchTools withPlayerReplies(Handler respond) {
+        if (chatAttachments() || readOnlyReview() || instructions == null)
+            throw new IllegalStateException("Only the coordinator may reply to the player");
+        var schema = JsonNodeFactory.instance.objectNode().put("type", "object").put("additionalProperties", false);
+        var fields = schema.putObject("properties");
+        var required = schema.putArray("required");
+        for (String field : List.of("message_id", "answer", "quote", "before", "after", "scope")) {
+            fields.putObject(field).put("type", "string");
+            required.add(field);
+        }
+        var tools = new ArrayList<>(definitions);
+        tools.add(new Definition("reply_to_player", "Answer one pending player message by message_id. "
+                + "For ordinary conversation leave quote, before, after and scope empty. Only to propose a "
+                + "lasting research change supply the exact player quote, previous condition, new condition "
+                + "and scope. Wait for explicit acceptance before adopting it.", schema));
+        return new ResearchTools(tools, (name, args) -> name.equals("reply_to_player")
+                ? respond.invoke(name, args) : handler.invoke(name, args), proofInventory, proofSubmission, seen, instructions);
+    }
+
     public ResearchTools withInstructionFiles(InstructionSource files, BooleanSupplier active) {
         if (chatAttachments() || readOnlyReview())
             throw new IllegalStateException("Only coordinator tools can be extended");

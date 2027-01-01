@@ -589,11 +589,16 @@ public final class ResearchPilot implements AutoCloseable {
     }
 
     public ResearchRun instruct(String id, String text) throws IOException {
-        var instruction = UUID.randomUUID();
-        Grant grant = grants.get(id);
-        // Register before publishing the transition so a queued paper can prepare immediately.
-        if (grant != null) grant.liveInstructions.add(instruction.toString());
-        var next = change(id, run -> run.instruct(instruction.toString(), text));
+        return post(id, new ResearchRun.Instruction(UUID.randomUUID().toString(), text));
+    }
+
+    public ResearchRun post(String id, ResearchRun.Instruction item) throws IOException {
+        var instruction = UUID.fromString(item.id());
+        var grant = grants.get(id);
+        if (grant != null) grant.liveInstructions.add(item.id());
+        var next = change(id, run -> item.kind() == null ? run.instruct(item.id(), item.text()) : run.post(item));
+        if (item.kind() != null && item.kind() != ResearchRun.MessageKind.CHAT && !item.requirement()) return next;
+        String text = item.message() ? "玩家对话 message_id=" + item.id() + "\n" + item.text() : item.text();
         var current = grant == null ? null : grant.coordinator;
         if (current != null && current.attempt.equals(next.pending()) && grant.active()
                 && next.status() == ResearchRun.Status.PENDING) {
@@ -602,6 +607,20 @@ public final class ResearchPilot implements AutoCloseable {
             });
         }
         return next;
+    }
+
+    /** Invoked only by the coordinator's scoped reply tool. No model may activate a proposal. */
+    public ResearchRun reply(String id, UUID request, ResearchRun.Instruction reply) throws IOException {
+        var grant = grants.get(id);
+        var coordinator = grant == null ? null : grant.coordinator;
+        if (reply.kind() != ResearchRun.MessageKind.ANSWER || coordinator == null
+                || !request.equals(coordinator.request) || !grant.active()) throw new IllegalStateException();
+        grant.liveInstructions.add(reply.id());
+        return change(id, run -> {
+            if (grant.coordinator != coordinator || !coordinator.attempt.equals(run.pending())
+                    || run.requirementCount() != coordinator.attempt.instructionCount()) throw new IllegalStateException();
+            return run.post(reply);
+        });
     }
 
     private ResearchScheduler.Prepared prepare(ResearchRun ready) throws IOException, InterruptedException {
@@ -810,8 +829,8 @@ public final class ResearchPilot implements AutoCloseable {
         if (run == null) return false;
         if (run.awaitingReferenceChoice()) return true;
         if (run.status() != ResearchRun.Status.BLOCKED || run.history().isEmpty()) return false;
-        var event = run.history().getLast();
-        return event.action() == ResearchRun.Action.BLOCK && event.report() != null
+        var event = run.history().reversed().stream().filter(e -> !e.conversation()).findFirst().orElse(null);
+        return event != null && event.action() == ResearchRun.Action.BLOCK && event.report() != null
                 && event.report().localGaps().contains(PLAYER_CHOICE);
     }
 
@@ -1526,7 +1545,7 @@ public final class ResearchPilot implements AutoCloseable {
             var parsed = response.parsed();
             var recovered = !held && proofFiles && retry == null
                     ? ProofStage.recoveredChecks(ctx, response.answer()) : List.<StepReport.Receipt>of();
-            var prior = retry != null && retry.instructions() == run.instructions().size()
+            var prior = retry != null && retry.instructions() == run.requirementCount()
                     ? retry.receipts() : recovered;
             AutomaticLeanTrial.Prepared prepared = null;
             // Only skip the preliminary compile. Installation still rechecks all receipts, and
@@ -1676,7 +1695,7 @@ public final class ResearchPilot implements AutoCloseable {
                         approval = opinionRequest;
                         opinionDigest = ProofStageInventory.hash(material.evidence().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     } else {
-                        if (proof) grant.proofRetry = new ProofRetry(run.instructions().size(), evidence.receipts(),
+                        if (proof) grant.proofRetry = new ProofRetry(run.requirementCount(), evidence.receipts(),
                                 ProofStage.TrialInputs.of(response.answer()));
                         // Only the archival link belongs in the rejected report, never a passing receipt.
                         var commits = proof

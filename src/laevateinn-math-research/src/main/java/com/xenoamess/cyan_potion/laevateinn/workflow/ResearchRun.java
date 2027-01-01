@@ -84,9 +84,32 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         }
     }
 
-    /** Player-authorized instruction. Chat messages are stored outside the workflow. */
-    public record Instruction(String id, String text) {
+    /** Legacy entries have no kind. They retain the original, explicit requirement semantics. */
+    public enum MessageKind { CHAT, QUEUED, ANSWER, ACCEPT, DISMISS, WITHDRAW }
+
+    public record Proposal(int basis, String quote, String before, String after, String scope) {
+        public Proposal {
+            if (basis < 0 || quote.isBlank() || before.isBlank() || after.isBlank()
+                    || before.strip().equals(after.strip()) || scope.isBlank()) throw new IllegalArgumentException();
+        }
+        @Override public String toString() { return "Proposal[private]"; }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Instruction(String id, String text, MessageKind kind, String reference, Proposal proposal) {
+        public Instruction(String id, String text) { this(id, text, null, null, null); }
+        public static Instruction chat(String text, boolean queued) {
+            return new Instruction(UUID.randomUUID().toString(), text,
+                    queued ? MessageKind.QUEUED : MessageKind.CHAT, null, null);
+        }
+        public boolean requirement() { return kind == null || kind == MessageKind.ACCEPT; }
+        public boolean message() { return kind == MessageKind.CHAT || kind == MessageKind.QUEUED; }
+        @Override public String toString() { return "Instruction[private]"; }
         public Instruction {
+            if (proposal != null && kind != MessageKind.ANSWER
+                    || (kind == MessageKind.ANSWER || kind == MessageKind.ACCEPT
+                    || kind == MessageKind.DISMISS || kind == MessageKind.WITHDRAW) != (reference != null))
+                throw new IllegalArgumentException();
             if (id.isBlank() || text.isBlank()) {
                 throw new IllegalArgumentException("缺少指令编号或原文");
             }
@@ -142,6 +165,10 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
                      StepReport report, List<String> gaps) {
             this(action, step, group, attempt, instruction, report, gaps, null);
+        }
+
+        public boolean conversation() {
+            return action == Action.INSTRUCT && instruction != null && !instruction.requirement();
         }
 
         public Event {
@@ -279,7 +306,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                             && pending.id.equals(id + "-attempt-" + (i + 1))
                             && unknown == (phase == Status.UNKNOWN)
                             && pending.instructionCount == history.subList(0, i).stream()
-                                    .filter(e -> e.action == Action.INSTRUCT).count();
+                                    .filter(e -> e.action == Action.INSTRUCT && !e.conversation()).count();
                 }
                 default -> { return pending == null; }
             }
@@ -312,7 +339,94 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         return (int) history.stream().filter(e -> e.report != null || e.action == Action.INTERRUPT).count();
     }
 
-    /** Ordered instructions, including those that arrived during a request. */
+    /** The reservation binds only explicit changes. Conversation never invalidates a proof. */
+    public int requirementCount() {
+        return (int) history.stream().filter(e -> e.action == Action.INSTRUCT && !e.conversation()).count();
+    }
+
+    /** Compare the complete checkpoint, allowing only additional conversation on this exact run. */
+    public boolean acceptsConversation(ResearchRun saved) {
+        if (equals(saved)) return true;
+        if (saved == null || !id.equals(saved.id) || limit != saved.limit || step != saved.step || group != saved.group
+                || used != saved.used || phase != saved.phase || hold != saved.hold || !Objects.equals(pending, saved.pending)
+                || !gaps.equals(saved.gaps) || saved.history.size() <= history.size()
+                || !history.equals(saved.history.subList(0, history.size()))) return false;
+        return saved.history.subList(history.size(), saved.history.size()).stream()
+                .allMatch(e -> e.conversation() && e.step == step && e.group == group
+                        && Objects.equals(e.attempt, pending) && e.gaps.equals(gaps)
+                        && e.report == null && e.instructionReceipt == null);
+    }
+
+    public List<Instruction> openMessages() {
+        var done = new HashSet<String>();
+        var messages = new ArrayList<Instruction>();
+        for (var event : history.reversed()) {
+            if (event.action == Action.DERIVE) break;
+            var item = event.instruction;
+            if (item == null) continue;
+            if (item.reference != null) done.add(item.reference);
+            if (item.message() && !done.contains(item.id)
+                    && (item.kind != MessageKind.QUEUED || pending == null || !pending.equals(event.attempt)))
+                messages.add(item);
+        }
+        return List.copyOf(messages.reversed());
+    }
+
+    public Optional<Instruction> proposal() {
+        var dismissed = new HashSet<String>();
+        for (var event : history.reversed()) {
+            if (event.action == Action.DERIVE) break;
+            var item = event.instruction;
+            if (item == null) continue;
+            if (item.requirement()) break;
+            if (item.kind == MessageKind.DISMISS) dismissed.add(item.reference);
+            if (item.proposal != null && item.proposal.basis == requirementCount() && !dismissed.contains(item.id))
+                return Optional.of(item);
+        }
+        return Optional.empty();
+    }
+
+    public Optional<Instruction> queuedMessage() {
+        var withdrawn = new HashSet<String>();
+        for (var event : history.reversed()) {
+            if (event.action == Action.DERIVE || event.action == Action.DISPATCH) break;
+            var item = event.instruction;
+            if (item == null) continue;
+            if (item.reference != null) withdrawn.add(item.reference);
+            if (item.kind == MessageKind.QUEUED && !withdrawn.contains(item.id)) return Optional.of(item);
+        }
+        return Optional.empty();
+    }
+
+    public ResearchRun post(Instruction item) {
+        requireOpen();
+        if (item.kind == null || instructions().stream().anyMatch(old -> old.id.equals(item.id)))
+            throw new IllegalArgumentException();
+        switch (item.kind) {
+            case CHAT, QUEUED -> { }
+            case WITHDRAW -> queuedMessage().filter(q -> q.id.equals(item.reference)).orElseThrow();
+            case ANSWER -> {
+                if (status() != Status.PENDING) throw new IllegalStateException();
+                var source = openMessages().stream().filter(q -> q.id.equals(item.reference)).findFirst().orElseThrow();
+                if (item.proposal != null && (item.proposal.basis != requirementCount()
+                        || !source.text.contains(item.proposal.quote))) throw new IllegalArgumentException();
+            }
+            case DISMISS, ACCEPT -> {
+                var origin = proposal().filter(p -> p.id.equals(item.reference)).orElseThrow();
+                if (item.kind == MessageKind.ACCEPT) {
+                    if (!item.text.equals(changeText(origin))) throw new IllegalArgumentException();
+                    return applyInstruction(item);
+                }
+            }
+        }
+        return record(Action.INSTRUCT, phase, hold, step, group, used, pending, gaps, null, item);
+    }
+
+    public static String changeText(Instruction message) {
+        return "适用范围　" + message.proposal.scope + "\n研究要求　" + message.proposal.after;
+    }
+
+    /** Ordered entries, including those that arrived during a request. */
     public List<Instruction> instructions() {
         return history.stream().map(Event::instruction).filter(Objects::nonNull).toList();
     }
@@ -339,7 +453,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     public ResearchRun dispatch(String revision, String rulesVersion, CallIds calls) {
         require(Status.READY);
         var request = new Attempt(id + "-attempt-" + (history.size() + 1), step, group, used + 1,
-                revision, rulesVersion, instructions().size(), calls);
+                revision, rulesVersion, requirementCount(), calls);
         return change(Action.DISPATCH, Status.PENDING, used, request, gaps, null);
     }
 
@@ -432,7 +546,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         int task = next.step;
         if (task != 5 && task != 6 || !reviewDispatch(dispatch, next)
                 || next.instructionCount != history.subList(0, dispatch).stream()
-                        .filter(event -> event.action == Action.INSTRUCT).count()) return Optional.empty();
+                        .filter(event -> event.action == Action.INSTRUCT && !event.conversation()).count()) return Optional.empty();
         UUID origin = null;
         while (dispatch > 0) {
             // Validate player controls separately. A pause can straddle the settlement or recovery,
@@ -494,6 +608,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
     private int beforePlayerHolds(int index) {
         while (--index >= 0) {
+            if (history.get(index).conversation()) continue;
             switch (history.get(index).action) {
                 case PAUSE, STOP, RESUME -> { }
                 default -> { return index; }
@@ -564,7 +679,11 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
     /** Record a changed instruction once. An older pending proposal is quarantined on return. */
     public ResearchRun instruct(String messageId, String text) {
-        var instruction = new Instruction(messageId, text);
+        return applyInstruction(new Instruction(messageId, text));
+    }
+
+    private ResearchRun applyInstruction(Instruction instruction) {
+        String messageId = instruction.id;
         for (Instruction earlier : instructions()) {
             if (earlier.id.equals(messageId)) {
                 if (!earlier.equals(instruction)) {
@@ -593,7 +712,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         }
         Objects.requireNonNull(report);
         int count = used + 1;
-        if (pending.instructionCount != instructions().size() || !report.revision().equals(currentRevision)) {
+        if (pending.instructionCount != requirementCount() || !report.revision().equals(currentRevision)) {
             return change(Action.QUARANTINE, next(count), count, null,
                     withGap("指令或版本已变更，旧提案已隔离，须重读"), report);
         }

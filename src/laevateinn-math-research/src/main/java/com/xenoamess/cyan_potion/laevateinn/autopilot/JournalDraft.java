@@ -164,7 +164,7 @@ public record JournalDraft(String report) {
         byte[] bytes = store.readCommittedEvidence(run.id(), path(index)).orElseThrow(IOException::new);
         String gap = event.report().localGaps().getFirst();
         if (!gap.equals(mark(event.attempt(), bytes, gap.substring(0, gap.lastIndexOf(LABEL))))
-                || book.run(run.id()).filter(run::equals).isEmpty()) throw new IOException();
+                || book.run(run.id()).filter(run::acceptsConversation).isEmpty()) throw new IOException();
         try {
             var record = JSON.readTree(bytes);
             JsonNode data = JournalDraftFields.clean(record.path("data"));

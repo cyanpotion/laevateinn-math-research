@@ -262,7 +262,7 @@ public final class ProofStage implements Stage {
             var attempt = event.attempt();
             if (event.report() == null || attempt == null || attempt.step() != 4 || attempt.group() != event.group()
                     || !attempt.id().startsWith(c.id() + "-attempt-")
-                    || attempt.instructionCount() != c.run().instructions().size()
+                    || attempt.instructionCount() != c.run().requirementCount()
                     || !event.report().revision().equals(c.revision()) || !attempt.revision().equals(c.revision())
                     || !attempt.rulesVersion().equals(rules(c)) || !c.revision().equals(c.currentRevision())) break;
             return event.report();
@@ -523,7 +523,7 @@ public final class ProofStage implements Stage {
                 || next.sources() == null || next.meaning() != StepReport.Meaning.COMPLETE
                 || next.blindReadOnly() || next.data() == null || !next.data().path("claims").isArray()
                 || next.data().size() != 1 || next.data().path("claims").isEmpty()
-                || pending.instructionCount() != run.instructions().size()) return List.of();
+                || pending.instructionCount() != run.requirementCount()) return List.of();
         for (var event : run.history().reversed()) {
             if (event.step() != 4) break;
             if (event.action() == ResearchRun.Action.DISPATCH && pending.equals(event.attempt())) continue;
@@ -582,7 +582,7 @@ public final class ProofStage implements Stage {
         guard(c);
         if (c.run().step() != 4 || c.edition() < 1) return Evidence.awaiting(c, "请先在第 4 步核对本版英文稿。");
         if (!c.run().pending().revision().equals(c.revision())
-                || c.run().pending().instructionCount() != c.run().instructions().size()
+                || c.run().pending().instructionCount() != c.run().requirementCount()
                 || !rules(c).equals(c.run().pending().rulesVersion()))
             return Evidence.awaiting(c, "第 4 步稿件、指令或规范已变更，请重新核对。");
         JsonNode data = coordinator == null || independent != null || coordinator.blindReadOnly() ? null : coordinator.data();

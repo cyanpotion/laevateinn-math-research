@@ -100,7 +100,7 @@ public final class LessonBook {
     public List<Receipt> save(PaperStore papers, ResearchRun run, Lesson lesson) throws IOException {
         Objects.requireNonNull(lesson);
         require(run.step() == 7 && run.status() == ResearchRun.Status.PENDING
-                && run.pending().instructionCount() == run.instructions().size(), "需要当前第 7 步的有效请求");
+                && run.pending().instructionCount() == run.requirementCount(), "需要当前第 7 步的有效请求");
         String id = run.id();
         String version = run.pending().revision();
         write(id, version, digest(run.pending().id()), Optional.of(lesson), () -> revision(papers, id));

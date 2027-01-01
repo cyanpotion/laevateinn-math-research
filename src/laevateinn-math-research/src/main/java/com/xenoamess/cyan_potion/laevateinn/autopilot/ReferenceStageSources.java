@@ -68,7 +68,7 @@ final class ReferenceStageSources {
         if (answer != null && (answer.blindReadOnly() || !ReferenceSubmission.isAudit(answer.data()))) return Map.of();
         BooleanSupplier current = () -> {
             try {
-                return active.getAsBoolean() && c.notebook().run(c.id()).filter(c.run()::equals).isPresent();
+                return active.getAsBoolean() && c.notebook().run(c.id()).filter(c.run()::acceptsConversation).isPresent();
             } catch (IOException | SecurityException changed) {
                 return false;
             }

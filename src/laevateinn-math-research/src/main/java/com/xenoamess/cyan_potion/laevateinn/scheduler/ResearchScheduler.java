@@ -378,8 +378,8 @@ public final class ResearchScheduler implements AutoCloseable {
         if (closed) throw new IllegalStateException("调度器已关闭");
         var next = checkpoints.update(paperId, action);
         if (next.status() == Status.READY && !next.history().isEmpty()
-                && next.history().getLast().action() == ResearchRun.Action.INSTRUCT) {
-            int instructions = next.instructions().size();
+                && next.history().getLast().action() == ResearchRun.Action.INSTRUCT && !next.history().getLast().conversation()) {
+            int instructions = next.requirementCount();
             synchronized (CLAIMS) {
                 var job = scheduled.get(paperId);
                 if (!closed && job != null && !job.withdrawn && job.requestedAt <= before) {
@@ -518,7 +518,7 @@ public final class ResearchScheduler implements AutoCloseable {
             if (job.key == null && !claim(id, job)) return;
             state = job.key instanceof Path key ? atBoundary(key, () -> execute(id, job)) : execute(id, job);
             delay = state.status() == Status.READY ? retrySeconds.applyAsLong(state) : 0;
-            instructions = delay > 0 ? state.instructions().size() : 0;
+            instructions = delay > 0 ? state.requirementCount() : 0;
         } catch (Exception | Error failure) {
             synchronized (CLAIMS) {
                 release(id, job);
@@ -586,9 +586,9 @@ public final class ResearchScheduler implements AutoCloseable {
         // Returning from the write can race another writer after the durable reservation.
         // Re-read under the checkpoint lock at the transport boundary. Retire only our
         // still-unsent attempt, retaining any player hold, instruction or newer receipt.
-        var current = checkpoints.update(id, run -> reservation.equals(run) ? run
+        var current = checkpoints.update(id, run -> reservation.acceptsConversation(run) ? run
                 : run.releaseUnsent(reservation, "预留后研究状态已变化，本次尚未发送，请核对后恢复"));
-        if (!reservation.equals(current)) return current;
+        if (!reservation.acceptsConversation(current)) return current;
         var result = job.withdrawn ? Result.withdrawn(reservation) : invoke(prepared, reservation);
         // A cancelled transport can leave the thread interrupted. Let the checkpoint writer
         // record the receipt before restoring the flag, or interruptible I/O can lose it.

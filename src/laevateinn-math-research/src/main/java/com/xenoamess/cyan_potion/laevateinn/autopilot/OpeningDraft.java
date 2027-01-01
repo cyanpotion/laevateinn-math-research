@@ -145,7 +145,7 @@ public record OpeningDraft(String title, String body) {
         String gap = event.report().localGaps().getFirst();
         String prefix = gap.substring(0, gap.indexOf('\n') + 1);
         if (!gap.equals(mark(event.attempt(), bytes, prefix))
-                || book.run(run.id()).filter(run::equals).isEmpty()) throw new IOException();
+                || book.run(run.id()).filter(run::acceptsConversation).isEmpty()) throw new IOException();
         String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         int end = text.indexOf('\n', HEADER.length());
         if (!text.startsWith(HEADER) || end < 0) throw new IOException();

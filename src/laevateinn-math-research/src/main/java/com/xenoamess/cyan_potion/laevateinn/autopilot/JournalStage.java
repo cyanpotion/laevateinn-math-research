@@ -196,7 +196,7 @@ public final class JournalStage implements Stage {
         var run = context.run();
         if (run.step() != 2 || run.status() != ResearchRun.Status.PENDING || context.edition() < 1
                 || !run.pending().revision().equals(context.revision())
-                || run.pending().instructionCount() != run.instructions().size())
+                || run.pending().instructionCount() != run.requirementCount())
             return Evidence.missing(context, "请先确认本版选刊请求和最新指令。");
         if (independent != null || coordinator == null || coordinator.blindReadOnly()
                 || coordinator.requestId() == null || coordinator.requestId().isBlank())

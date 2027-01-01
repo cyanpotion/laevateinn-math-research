@@ -237,7 +237,7 @@ public class CodexRoundProbeTest {
                         "apply_patch", "write_file", "run_shell", "exec_command", "write_stdin", "stop_command"));
                 if (layout == Layout.PROOF)
                     expected.addAll(List.of("run_experiment", "apply_patch_and_check", "list_commands",
-                            "read_research_attachment"));
+                            "read_research_attachment", "reply_to_player"));
                 assertEquals(expected.size(), names.size());
                 assertEquals(expected, Set.copyOf(names));
                 for (var function : tool.path("tools")) {

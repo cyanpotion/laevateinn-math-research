@@ -335,7 +335,7 @@ final class StudioReview {
             switch (event.action()) {
                 case STOP, PAUSE, RESUME -> { }
                 // A new instruction invalidates manuscript advice but cannot clear a transport block.
-                case INSTRUCT -> instructed = true;
+                case INSTRUCT -> instructed |= !event.conversation();
                 case REJECT, INTERRUPT -> { return i; }
                 default -> { return instructed ? -1 : i; }
             }
@@ -883,6 +883,7 @@ final class StudioReview {
     private static void summarizeLastRound(ResearchRun run, StringBuilder text, boolean supplement) {
         for (var event : run.history().reversed()) {
             if (event.step() != run.step() || event.action() == ResearchRun.Action.DERIVE) return;
+            if (event.conversation()) continue;
             if (event.action() == ResearchRun.Action.INSTRUCT) {
                 text.append("# 指令已更新，旧证据待复查。\n");
                 return;

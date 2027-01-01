@@ -158,7 +158,7 @@ public final class OptimizeStage implements Stage {
         var run = context.run();
         if (run.step() != 3 || run.status() != ResearchRun.Status.PENDING || context.edition() < 1
                 || !run.pending().revision().equals(context.revision())
-                || run.pending().instructionCount() != run.instructions().size()
+                || run.pending().instructionCount() != run.requirementCount()
                 || independent != null || coordinator == null || coordinator.blindReadOnly()
                 || coordinator.requestId() == null || coordinator.requestId().isBlank()
                 || (coordinator.meaning() != StepReport.Meaning.COMPLETE

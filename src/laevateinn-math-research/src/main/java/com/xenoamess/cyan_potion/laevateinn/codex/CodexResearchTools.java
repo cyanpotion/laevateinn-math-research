@@ -133,6 +133,7 @@ final class CodexResearchTools {
             case "read_file" -> "读取文件";
             case "read_files" -> "批量读取文件";
             case "read_evidence" -> "查阅核验材料";
+            case "reply_to_player" -> "回复玩家";
             case "read_research_attachment" -> "读取研究附件";
             case "list_files" -> "列出文件";
             case "search_files" -> "查找文件内容";
