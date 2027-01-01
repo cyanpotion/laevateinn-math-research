@@ -3736,7 +3736,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                                 answer.inputTokens(), answer.outputTokens());
                     } else {
                         conversation.discard();
-                        chat.failed(ticket, "未收到完整回复。");
+                        chat.failed(this, ticket, "未收到完整回复。");
                     }
                     revision++;
                 });
@@ -3753,7 +3753,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void chatFailed(Object ticket, String message) {
         updates.add(() -> {
-            chat.failed(ticket, message);
+            chat.failed(this, ticket, message);
             revision++;
         });
     }

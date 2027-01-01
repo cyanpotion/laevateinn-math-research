@@ -97,7 +97,7 @@ final class StudioDialogue {
     private final class Pending {
         final Conversation thread;
         final Ticket ticket;
-        final String question;
+        String question;
         final boolean sentHistory;
         TurnTimes times = new TurnTimes(Instant.now(), null);
         boolean searched;
@@ -547,6 +547,25 @@ final class StudioDialogue {
         if (!(ticket instanceof Ticket key)) return null;
         var pending = active.get(key.id);
         return pending != null && pending.ticket == key ? pending : null;
+    }
+
+    void appendQuestion(Object ticket, String text) {
+        var pending = request(ticket);
+        if (pending != null && safe(text)) pending.question += "\n\n" + text;
+    }
+
+    void returnToDraft(Object ticket, String text) {
+        var pending = request(ticket);
+        if (pending == null) return;
+        var thread = pending.thread;
+        thread.draft(text + (blankDraft(thread.draft) ? "" : "\n\n" + thread.draft));
+    }
+
+    void returnToDraft(int id, String text) {
+        for (var thread : threads) if (thread.id == id) {
+            thread.draft(text + (blankDraft(thread.draft) ? "" : "\n\n" + thread.draft));
+            return;
+        }
     }
 
     boolean pending(Object ticket) { return request(ticket) != null; }

@@ -185,6 +185,58 @@ final class StudioChatConcurrentTurnsTest {
         assertEquals(turn == A ? "甲预览" : "乙预览", room.chat.partial.toString());
     }
 
+    @Test void directChatQueuesFollowUpsInOrderAndCanRecallWithoutTouchingTheStream() throws Exception {
+        send(A, null);
+        room.chatText("排在第一位");
+        room.chatKey(org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER, org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL);
+        assertEquals(1, room.chat.queued(), room.chat.hint);
+        room.chatText("排在第二位");
+        click("chat_send");
+        assertEquals(2, room.chat.queued());
+        click("chat_recall");
+        assertEquals("排在第二位", room.chat.input.text());
+        assertEquals(1, room.chat.queued());
+        assertEquals(1, requests.size());
+        advanceA.countDown();
+        finishA.countDown();
+        finishB.countDown();
+        await(() -> !room.chat.busy());
+        assertEquals(2, requests.size(), room.chat.hint);
+        assertTrue(requests.getLast().toString().contains("排在第一位"));
+        assertFalse(requests.getLast().toString().contains("排在第二位"));
+        assertEquals("排在第二位", room.chat.input.text());
+        assertEquals("排在第一位", room.chat.dialogue.turns().getLast().question());
+    }
+
+    @Test void explicitInterruptAndSendNeverIncludesTheInterruptedPreview() throws Exception {
+        send(A, null);
+        room.chatText(B.question());
+        room.chatKey(org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER, org.lwjgl.glfw.GLFW.GLFW_MOD_ALT);
+        await(() -> requests.size() > 1 || !room.chat.busy());
+        assertEquals(2, requests.size(), room.chat.hint);
+        assertTrue(requests.getLast().toString().contains(B.question()));
+        assertFalse(requests.getLast().toString().contains("甲预览"));
+        finishB.countDown();
+        await(() -> !room.chat.busy());
+        assertEquals(List.of(B), room.chat.dialogue.turns());
+    }
+
+    @Test void aQueuedMessageCannotFollowAWindowSwitchOrAnInterruptedStream() throws Exception {
+        send(A, null);
+        int thread = room.chatInputScope();
+        room.chatText("只发给甲");
+        click("chat_send");
+        assertEquals(1, room.chat.queued());
+        click("chat_new");
+        advanceA.countDown();
+        finishA.countDown();
+        await(() -> !room.chat.anyBusy());
+        assertEquals(1, requests.size());
+        assertTrue(room.chat.blankDraft());
+        select(thread);
+        assertEquals("只发给甲", room.chat.input.text());
+    }
+
     private void startBoth(boolean withNotes) throws Exception {
         var chat = room.chat;
         a = room.chatInputScope();

@@ -153,6 +153,7 @@ final class StudioChat {
             question = "";
         }
         if (s.chatOpen() && !history) bindChoice(s);
+        for (var active : streams.values()) if (receipts(active)) blink = 0;
         return loginChanged;
     }
 
@@ -216,7 +217,7 @@ final class StudioChat {
     }
 
     void state(ObjectNode state) {
-        state.put("chatTurns", dialogue.turns().size()).put("chatSessions", dialogue.threadCount())
+        state.put("chatQueued", queued()).put("chatTurns", dialogue.turns().size()).put("chatSessions", dialogue.threadCount())
                 .put("chatContext", dialogue.includeHistory() ? dialogue.context().size() : 0).put("chatHistory", history)
                 .put("chatTemporary", dialogue.temporary()).put("chatRunning", streams.size()).put("chatCurrentRunning", busy())
                 .put("chatAutoSearch", dialogue.autoSearch()).put("chatSearching", searching);
@@ -373,7 +374,10 @@ final class StudioChat {
         if (scrollReply) {
             scroll(key == GLFW_KEY_PAGE_UP ? 5 : -5);
         } else if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)
-                && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER | GLFW_MOD_SHIFT)) == 0) send(s);
+                && (modifiers == 0 || modifiers == GLFW_MOD_CONTROL || modifiers == GLFW_MOD_ALT && busy())) {
+            if (busy()) followUp(s, modifiers == GLFW_MOD_CONTROL, modifiers == GLFW_MOD_ALT);
+            else send(s);
+        }
     }
 
     private void moveHistory(int key) {
@@ -405,12 +409,26 @@ final class StudioChat {
         return grant != null && (approved == grant || grants.contains(grant));
     }
 
+    private enum Delivery { QUEUED, SENDING, CONFIRMED, UNCERTAIN }
+
+    private static final class FollowUp {
+        final String text;
+        volatile Delivery delivery = Delivery.QUEUED;
+        boolean recorded;
+        FollowUp(String text) { this.text = text; }
+    }
+
     private static final class Stream {
         final int thread;
         final Object ticket;
         final StudioChatTransport.Approval grant;
         final StudioChatTransport.Conversation transport;
-        final String question;
+        String question;
+        final java.util.List<FollowUp> messages = new java.util.ArrayList<>();
+        java.util.concurrent.CompletableFuture<Void> serial = java.util.concurrent.CompletableFuture.completedFuture(null);
+        Advisor.Choice model;
+        String route;
+        boolean replacing;
         final long sentAt;
         final StringBuilder partial;
         boolean searching, stopped;
@@ -456,6 +474,7 @@ final class StudioChat {
             }
             case "chat_temporary" -> { if (!busy() && !history) dialogue.toggleTemporary(); }
             case "chat_send" -> send(s);
+            case "chat_recall" -> recall();
             case "chat_new" -> { dialogue.create(); reset(); }
             case "chat_delete" -> {
                 if (!history || thread != dialogue.current() || !historyKeys.canDelete(dialogue)) return;
@@ -523,8 +542,118 @@ final class StudioChat {
                 ? "" : "正在切换首选账号，对话和草稿已保留";
     }
 
+    String displayQuestion() {
+        var stream = streams.get(thread);
+        if (stream == null || stream.messages.isEmpty()) return question;
+        var prompt = new StringBuilder(question);
+        for (var message : stream.messages) {
+            if (message.delivery == Delivery.CONFIRMED && message.recorded) continue;
+            String state = switch (message.delivery) {
+                case QUEUED -> "排队";
+                case SENDING -> "发送中";
+                case CONFIRMED -> "已送达";
+                case UNCERTAIN -> "送达待核对";
+            };
+            prompt.append("\n\n【").append(state).append("】").append(message.text);
+        }
+        return prompt.toString();
+    }
+
+    int queued() {
+        var stream = streams.get(thread);
+        return stream == null ? 0 : (int) stream.messages.stream().filter(m -> m.delivery == Delivery.QUEUED).count();
+    }
+
+    private void recall() {
+        var stream = streams.get(thread);
+        if (stream == null || stream.stopped) return;
+        for (var message : stream.messages.reversed()) {
+            if (message.delivery != Delivery.QUEUED) continue;
+            stream.messages.remove(message);
+            input.replace(message.text + (blankDraft() ? "" : "\n\n" + input.text()));
+            edited();
+            hint = "已撤回到草稿。";
+            return;
+        }
+    }
+
+    private void followUp(ResearchSession s, boolean queue, boolean replace) {
+        var stream = streams.get(thread);
+        if (!accepts(stream) || stream.grant == null || blankDraft() || attachments().busy()) return;
+        String text = input.text();
+        if (!StudioDialogue.safe(text)) {
+            hint = "请移除私人信息、凭据或研究档案标记。";
+            return;
+        }
+        try {
+            stream.grant.verify(s, stream.grant.account().id(), stream.model);
+            if (!sameScope(s, stream)) throw new IllegalStateException();
+        } catch (IOException | RuntimeException changed) {
+            hint = "账号、模型、材料或通道已改变，请核对后再发。";
+            return;
+        }
+        var follow = new FollowUp(text);
+        if (replace) stream.messages.addFirst(follow);
+        else stream.messages.add(follow);
+        input.replace("");
+        edited();
+        if (replace) {
+            stream.replacing = true;
+            stop();
+            hint = "停止后发送新消息…";
+        } else if (queue || !stream.grant.codex()) {
+            hint = "已排到下一轮 · " + queued() + " 条";
+        } else {
+            hint = "正在送往本轮…";
+            follow.delivery = Delivery.SENDING;
+            stream.serial = stream.serial.thenRunAsync(() -> {
+                try {
+                    if (!stream.transport.steer(stream.grant, text, () -> follow.delivery = Delivery.CONFIRMED))
+                        follow.delivery = Delivery.QUEUED;
+                } catch (IOException | RuntimeException unknown) {
+                    follow.delivery = Delivery.UNCERTAIN;
+                }
+            }, Thread::startVirtualThread);
+        }
+    }
+
+    private boolean sameScope(ResearchSession s, Stream stream) throws IOException {
+        var grant = stream.grant;
+        return thread == grant.thread() && thread == dialogue.current() && !s.accounts.saving()
+                && !s.network.damaged() && s.network.setting().equals(stream.route)
+                && grant.mode() == s.execution.mode(StudioExecution.Feature.CHAT) && s.execution.current()
+                && grant.autoSearch() == dialogue.autoSearch() && sendBlock(s).isEmpty()
+                && StudioAccountActions.sameProfile(grant.account(), StudioConsent.previewAccount(s.advisor.profiles()))
+                && stream.model.equals(s.advisor.resolveChoice(dialogue.choice()))
+                && grant.documents().equals(attachments().documents())
+                && java.util.Objects.equals(grant.manuscript(), attachments().manuscript(s, grant.account().id()));
+    }
+
+    // Run only on the game thread. A terminal reply can beat the next render tick.
+    private boolean receipts(Stream stream) {
+        boolean changed = false;
+        for (var message : stream.messages) {
+            if (message.recorded || message.delivery == Delivery.SENDING) continue;
+            message.recorded = true;
+            String status = switch (message.delivery) {
+                case CONFIRMED -> {
+                    dialogue.appendQuestion(stream.ticket, message.text);
+                    stream.question += "\n\n" + message.text;
+                    if (stream.ticket == ticket) question = stream.question;
+                    yield "本轮已送达 · 等待回复";
+                }
+                case QUEUED -> "已排队 · " + queued() + " 条";
+                default -> "送达待核对，不自动重发";
+            };
+            if (ticket == stream.ticket && !stream.stopped) hint = status;
+            changed = true;
+        }
+        return changed;
+    }
+
     private void send(ResearchSession s) {
-        if (busy() || attachments().busy() || !s.progress.isEmpty() || blankDraft()) return;
+        if (busy()) { followUp(s, false, false); return; }
+        if (attachments().busy() || !s.progress.isEmpty() || blankDraft()) return;
         if (s.accounts.saving()) {
             hint = "正在保存账号设置，请稍候。";
             return;
@@ -617,6 +746,8 @@ final class StudioChat {
             partial = new StringBuilder();
             stopped = searching = false;
             var stream = new Stream(this);
+            stream.model = model;
+            stream.route = s.network.setting();
             streams.put(thread, stream);
             grants.add(approval);
             stream.worker = s.sendChat(ticket, history, text, model);
@@ -752,11 +883,13 @@ final class StudioChat {
         var visible = stream.grant != null && stream.grant.autoSearch()
                 ? pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream()).distinct().toList()
                 : List.<String>of();
+        receipts(stream);
         if (!dialogue.completed(s, expected, answer, visible, true)) {
             finish(stream, "没有收到完整回复。");
             return false;
         }
         finish(stream, null);
+        advance(s, stream);
         return true;
     }
 
@@ -767,10 +900,61 @@ final class StudioChat {
         if (stream != null) finish(stream, message);
     }
 
+    void failed(ResearchSession s, Object expected, String message) {
+        var stream = stream(expected);
+        if (stream == null) return;
+        finish(stream, message);
+        if (stream.replacing) advance(s, stream);
+    }
+
+    private static String remaining(Stream stream) {
+        return stream.messages.stream().filter(message -> message.delivery != Delivery.CONFIRMED)
+                .map(message -> message.text).collect(java.util.stream.Collectors.joining("\n\n"));
+    }
+
+    private void advance(ResearchSession s, Stream stream) {
+        String rest = remaining(stream);
+        if (rest.isEmpty()) return;
+        if (thread == stream.thread && stream.ticket != ticket && !busy() && s.chatOpen()
+                && !s.approval.showing() && s.approval.usageKnown() && !dialogue.needsConsent(s)
+                && s.progress.isEmpty() && stream.messages.stream().allMatch(message ->
+                message.delivery == Delivery.CONFIRMED || message.delivery == Delivery.QUEUED)) {
+            try {
+                if (sameScope(s, stream) && StudioAccounts.approvalBlock(s.advisor, false).isEmpty()) {
+                    var queue = stream.messages.stream().filter(m -> m.delivery == Delivery.QUEUED).toList();
+                    String draft = input.text();
+                    var old = stream.grant;
+                    var grant = new StudioChatTransport.Approval(old.account(), old.mode(), old.autoSearch(),
+                            old.thread(), old.documents(), old.manuscript());
+                    submit(s, queue.getFirst().text, grant, stream.model,
+                            dialogue.includeHistory() ? dialogue.context() : List.of());
+                    input.replace(draft);
+                    edited();
+                    if (busy()) {
+                        streams.get(thread).messages.addAll(queue.subList(1, queue.size()));
+                        hint = "已发送排队消息";
+                        return;
+                    }
+                }
+            } catch (IOException | RuntimeException changed) { /* Preserve unsubmitted text below. */ }
+        }
+        String notice = "后续消息已放回草稿，请核对送达情况。";
+        dialogue.returnToDraft(stream.thread, rest);
+        if (thread == stream.thread) {
+            input.replace(dialogue.draft());
+            hint = notice;
+        } else notices.put(stream.thread, notice);
+    }
+
     private void finish(Stream stream, String error) {
+        receipts(stream);
         if (error != null) {
             dialogue.activity(stream.ticket, stream.stopped ? "已停止" : "中断", "未收到完整回复");
-            dialogue.restoreDraft(stream.ticket, stream.question);
+            if (!stream.replacing) {
+                String unsent = remaining(stream);
+                if (!unsent.isEmpty()) dialogue.returnToDraft(stream.ticket, unsent);
+                else dialogue.restoreDraft(stream.ticket, stream.question);
+            }
             dialogue.cancel(stream.ticket);
         }
         streams.remove(stream.thread, stream);
@@ -791,7 +975,7 @@ final class StudioChat {
         } else {
             conversation.discard();
             hint = stream.stopped ? "已停止。这段回复不会带入后续提问。" : error;
-            if (blankDraft()) input.replace(dialogue.draft());
+            if (blankDraft() || !remaining(stream).isEmpty()) input.replace(dialogue.draft());
         }
     }
 

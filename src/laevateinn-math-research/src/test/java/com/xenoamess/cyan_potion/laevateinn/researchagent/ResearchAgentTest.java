@@ -484,6 +484,26 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void onlyTheActiveChatApprovalCanSteerTheCurrentTurnInOrder() throws Exception {
+        var message = new ResearchInstructions.Message("Chat.", "question");
+        session.waiting = true;
+        Runnable grant = () -> {};
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var pending = pool.submit(() -> agent.executeChatTurn(message, LIMIT, IGNORE, grant));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            assertFalse(agent.steerChat(() -> {}, "other thread", () -> fail()));
+            var confirmations = new ArrayList<String>();
+            for (String text : List.of("进展如何", "再解释第二段"))
+                assertTrue(agent.steerChat(grant, text, () -> confirmations.add(text)));
+            assertEquals(List.of("进展如何", "再解释第二段"), confirmations);
+            assertEquals(List.of("steer:进展如何", "steer:再解释第二段"),
+                    session.events.stream().filter(name -> name.startsWith("steer:")).toList());
+            agent.cancel();
+            assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertFalse(agent.steerChat(grant, "too late", () -> fail()));
+        }
+    }
+
     @Test void concurrentChatSubmissionsCannotSteerOrReplaceTheActiveQuestion() throws Exception {
         var message = new ResearchInstructions.Message("Chat.", "question");
         session.waiting = true;
