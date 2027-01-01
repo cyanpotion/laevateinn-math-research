@@ -15,6 +15,8 @@
 
 ## 制作资料
 
+[itch.io 与 Steam 上架清单](publishing-checklist.zh-CN.md)
+
 [主视觉原图](key-art.png) · [中文商店文案](store-copy.zh-CN.md) · [导演稿 PDF](trailer.zh-CN.pdf) · [分镜文字稿](trailer.zh-CN.md) · [60 秒字幕](trailer-60.zh-CN.srt) · [15 秒字幕](trailer-15.zh-CN.srt)
 
 ## 实机画廊
