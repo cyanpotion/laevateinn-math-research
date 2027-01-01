@@ -52,6 +52,13 @@ final class StudioChatSavePageTest {
                 assertTrue(canvas.width(hint, 17) <= 720, hint);
                 assertFalse(StudioChatPage.historyHint(temporary, false).contains("Codex"));
             }
+            canvas.language.texts().setLanguage("en");
+            String saved = canvas.caption(StudioChatPage.historyHint(false, false));
+            assertTrue(saved.contains("Ctrl+S") && saved.contains("draft"), saved);
+            String full = saved + canvas.tr("caption.chatPage.codexKeepsItsOwnLocal");
+            assertTrue(canvas.width(full, 17) <= 772, full);
+            assertFalse(canvas.caption(StudioChatPage.historyHint(true, false)).contains("Ctrl+S"));
+            canvas.language.texts().setLanguage("zh-CN");
             String scope = StudioChatPage.HISTORY_SCOPE;
             assertTrue(scope.contains("仅管理游戏历史") && scope.contains("Codex 原生会话均保存在本机")
                     && scope.contains("登录密钥不写入会话目录"), scope);

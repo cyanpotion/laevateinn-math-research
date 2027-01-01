@@ -131,7 +131,7 @@ final class StudioChatPage {
 
     static String historyHint(boolean temporary, boolean codex) {
         String scope = temporary ? "重开游戏后，历史列表不再显示本段对话。"
-                : "游戏历史保留已完成的问答和公开活动。";
+                : "游戏历史保留问答、活动及恢复草稿。Ctrl+S 存草稿。";
         return codex ? scope + CODEX_STORAGE : scope;
     }
 

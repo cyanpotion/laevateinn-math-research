@@ -10,9 +10,10 @@ import { EngineMcpClient, root, waitForEngineReady } from './mcp-client.mjs';
 import { runtimeClassPath, spawnRuntimeJava } from './runtime-classpath.mjs';
 import { sampleScreenshotColors } from './screenshot-pixels.mjs';
 
-const { values: { headless = false, 'artifacts-dir': output, 'execution-only': executionOnly = false } } = parseArgs({
-  options: { headless: { type: 'boolean' }, 'artifacts-dir': { type: 'string' }, 'execution-only': { type: 'boolean' } },
+const { values: { headless = false, language = 'en', 'artifacts-dir': output, 'execution-only': executionOnly = false } } = parseArgs({
+  options: { headless: { type: 'boolean' }, language: { type: 'string' }, 'artifacts-dir': { type: 'string' }, 'execution-only': { type: 'boolean' } },
 });
+assert.ok(['en', 'zh-CN'].includes(language), 'Choose --language en or --language zh-CN');
 const runtime = headless ? 'headless' : 'native';
 const target = smokeTarget('laevateinn-smoke', output);
 const moduleName = 'laevateinn-math-research';
@@ -27,7 +28,10 @@ const checks = [];
 const screenshots = [];
 const transitions = [];
 const passed = message => { checks.push(message); console.log('PASS ' + message); };
-const instruction = '先检查前四行的计数，再核对通式。';
+const sample = language === 'en'
+  ? { title: 'Seats in a triangle', question: 'Row n has n seats. How many seats are in the first n rows?' }
+  : { title: '三角形座位表', question: '第 n 排有 n 个座位，前 n 排共有多少座位？' };
+const instruction = language === 'en' ? 'Check the first four rows, then verify the formula.' : '先检查前四行的计数，再核对通式。';
 const title = 'Counting seats in triangular rows';
 const first = 'Row n has n seats. The first four rows contain 1 + 2 + 3 + 4 = 10 seats.';
 const second = [first, '', 'Two copies fit into an n by (n + 1) rectangle. The total is n(n + 1)/2.',
@@ -228,12 +232,12 @@ async function exercise(client, state, tag) {
     await click('language', { language: 'en', screen: 'SETTINGS' });
     await capture('language-en');
     await press('language', { language: 'zh-CN' });
-    await press('language', { language: 'en' });
-    await click('room', { screen: 'ROOM', language: 'en' });
+    if (language === 'en') await press('language', { language: 'en' });
+    await click('room', { screen: 'ROOM', language });
     await assert.rejects(client.command('press', { id: 'language' }), /Research room action unavailable/);
     passed(runtime + ' live language changes from Settings');
   } else if (tag === 'restart') {
-    expect({ language: 'en' });
+    expect({ language });
     passed(runtime + ' language persisted across restart');
   }
   // Narrow offline acceptance path. A handwritten topic never requests a draw or a model response.
@@ -474,7 +478,7 @@ async function exercise(client, state, tag) {
   passed(runtime + ' MCP discovery, four room interactions and rejection of desktop-only input');
 
   const handwritten = { ...single, cardSkin: 'ink' };
-  await act('add_topic', { title: '三角形座位表', question: '第 n 排有 n 个座位，前 n 排共有多少座位？' },
+  await act('add_topic', sample,
     { ...handwritten, trash: false });
   await capture('03-pool');
   await click('deck_open', { ...deck, deckCount: 1, deckFiltered: false });
@@ -486,7 +490,7 @@ async function exercise(client, state, tag) {
   await act('filter_topics', { conditions: '评级=A' },
     { screen: 'POOL', cards: 0, poolTotal: 1, poolFiltered: true });
   await capture('03b-filter-empty');
-  await act('filter_topics', { conditions: '关键词=座位\n来源=手录\n复评=否' },
+  await act('filter_topics', { conditions: '关键词=' + (language === 'en' ? 'seats' : '座位') + '\n来源=手录\n复评=否' },
     { screen: 'POOL', cards: 1, poolTotal: 1, poolFiltered: true, badge: 'X' });
   await capture('03c-filter');
   await click('clear_topic_filter', { screen: 'POOL', cards: 1, poolFiltered: false, selected: 0 });
@@ -697,6 +701,8 @@ async function checkArchive(tag) {
   passed(runtime + ' ' + tag + ' paper has the default Codex channel');
   passed(runtime + ' linked card and paper under separate Chinese, space and æ paths');
   if (executionOnly) return;
+  assert.equal(pool.cards[0].title, sample.title);
+  assert.equal(pool.cards[0].question, sample.question);
   assert.deepEqual(saved.run.history.map(event => event.action), ['INSTRUCT', 'PAUSE', 'RESUME']);
   assert.equal(saved.run.history[0].instruction.text, instruction);
   for (const [version, body] of [['v001', first], ['v002', second]]) {
@@ -713,4 +719,4 @@ await runEngine('studio');
 if (executionOnly) await checkArchive('studio');
 await runEngine('restart');
 await checkArchive('restart');
-await writeFile(resolve(artifacts, 'report.json'), JSON.stringify({ runtime, checks, screenshots, transitions }, null, 2));
+await writeFile(resolve(artifacts, 'report.json'), JSON.stringify({ runtime, language, checks, screenshots, transitions }, null, 2));

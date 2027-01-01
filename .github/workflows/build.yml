@@ -77,7 +77,9 @@ jobs:
       - name: Headless MCP journeys
         if: runner.os == 'Windows'
         run: |
-          node scripts/laevateinn-smoke.mjs --headless
+          node scripts/laevateinn-smoke.mjs --headless --language en
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/laevateinn-smoke.mjs --headless --language zh-CN
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/laevateinn-companion-smoke.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

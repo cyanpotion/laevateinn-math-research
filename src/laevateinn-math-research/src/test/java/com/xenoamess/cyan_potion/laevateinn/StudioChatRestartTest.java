@@ -40,6 +40,37 @@ final class StudioChatRestartTest {
         assertTrue(dialogue.completed(room, dialogue.begin(room, question), answer));
     }
 
+    @Test void languageSwitchAndSeparateDraftPreserveOlderHistoryByteForByte() throws Exception {
+        try (var room = open()) {
+            turn(room, "Why three?", "因为有三个顶点。");
+        }
+        byte[] old = ProfileFiles.readChats(profile()).orElseThrow();
+        assertTrue(new String(old, UTF_8).startsWith("chat-history-v6\t"));
+        try (var room = open()) {
+            room.language.switchLanguage(profile());
+            assertTrue(room.language.english());
+            var d = room.chat.dialogue;
+            d.create();
+            d.draft("新问题 Δ = 3");
+            assertTrue(d.saveDraft());
+        }
+        byte[] mixed = ProfileFiles.readChats(profile()).orElseThrow();
+        assertTrue(new String(mixed, UTF_8).startsWith("chat-history-v7\t"));
+        assertTrue(StudioChatArchive.decode(mixed).contains(StudioChatArchive.decode(old).getFirst()));
+        try (var room = open()) {
+            assertTrue(room.language.english());
+            var d = room.chat.dialogue;
+            assertEquals(2, d.threadCount());
+            assertTrue(d.select(d.threads().stream().filter(StudioDialogue.ThreadInfo::draftOnly)
+                    .findFirst().orElseThrow().id()));
+            assertEquals("新问题 Δ = 3", d.draft());
+            assertFalse(d.anyRunning());
+            room.language.switchLanguage(profile());
+            d.remove();
+        }
+        assertArrayEquals(old, ProfileFiles.readChats(profile()).orElseThrow());
+    }
+
     @Test void explicitDraftSurvivesWithoutCreatingAnAnswerAndCanBeCleared() throws Exception {
         try (var room = open()) {
             room.chatText("A question still in my notebook");

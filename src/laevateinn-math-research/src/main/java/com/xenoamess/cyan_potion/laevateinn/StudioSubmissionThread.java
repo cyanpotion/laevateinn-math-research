@@ -66,6 +66,7 @@ final class StudioSubmissionThread {
     final String id;
     final int edition;
     private final ResearchSession room;
+    private final StudioLanguage language;
     private Prompt pending, running;
     private volatile Log log;
     private volatile Plan plan;
@@ -85,6 +86,8 @@ final class StudioSubmissionThread {
     private StudioSubmissionThread(Path home, Path profile, Notebook book, String id, int edition,
                                    ResearchSession room) throws IOException {
         this.room = room;
+        language = room == null ? new StudioLanguage() : room.language;
+        if (room == null) language.read(profile);
         this.home = home;
         this.profile = profile;
         this.book = book;
@@ -366,7 +369,7 @@ final class StudioSubmissionThread {
         }
         // Leave the lock free for steering receipts. A reload that adopts a newer log ends ownership.
         try {
-            String result = model.ask(room.language.researchInstructions(INSTRUCTIONS), prompt.body(), progress);
+            String result = model.ask(language.researchInstructions(INSTRUCTIONS), prompt.body(), progress);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (!StudioSubmissionModel.safeAnswer(result, StudioSubmissionModel::safe)) throw new IOException("回复未采用。");
             JsonNode message = result.stripLeading().startsWith("{") ? JSON.readTree(result) : null;

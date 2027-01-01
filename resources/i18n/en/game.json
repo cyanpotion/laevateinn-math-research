@@ -511,7 +511,7 @@
   "caption.chatPage.codexKeepsItsOwnLocal": " Codex keeps its own local sessions.",
   "caption.chatPage.historyOff": "History off",
   "caption.chatPage.historyOn": "History on",
-  "caption.chatPage.historySavesCompletedExchangesAnd": "History saves completed exchanges and public activity.",
+  "caption.chatPage.historySavesCompletedExchangesAnd": "History keeps chats and drafts. Ctrl+S saves a draft.",
   "caption.chatPage.itOnlyManagesGameHistory": "It only manages game history.",
   "caption.chatPage.theLoginKeyIsNot": "The login key is not written to the session directory.",
   "caption.chatPage.thisChatVanishesFromHistory": "This chat vanishes from history on restart.",

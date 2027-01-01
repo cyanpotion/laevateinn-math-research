@@ -511,7 +511,7 @@
   "caption.chatPage.codexKeepsItsOwnLocal": "Codex 原生会话均保存在本机。",
   "caption.chatPage.historyOff": "历史关闭",
   "caption.chatPage.historyOn": "历史开启",
-  "caption.chatPage.historySavesCompletedExchangesAnd": "游戏历史保留已完成的问答和公开活动。",
+  "caption.chatPage.historySavesCompletedExchangesAnd": "游戏历史保留问答、活动及恢复草稿。Ctrl+S 存草稿。",
   "caption.chatPage.itOnlyManagesGameHistory": "仅管理游戏历史。",
   "caption.chatPage.theLoginKeyIsNot": "登录密钥不写入会话目录。",
   "caption.chatPage.thisChatVanishesFromHistory": "重开游戏后，历史列表不再显示本段对话。",

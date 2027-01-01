@@ -67,6 +67,7 @@ class StudioSubmissionConversationRecoveryTest {
             plan(profile, paper, "Journal B");
         }
         int edition = change == Change.MANUSCRIPT ? 2 : 1;
+        new StudioLanguage().switchLanguage(profile);
         var cold = new StudioSubmissionThread(home, profile, reopened, paper, edition);
         assertEquals(saved, cold.history());
         assertNull(cold.plan());
@@ -83,7 +84,10 @@ class StudioSubmissionConversationRecoveryTest {
         assertTrue(next.body().contains("登记期刊  " + (change == Change.JOURNAL ? "Journal B" : "Journal A")));
 
         // A new suggestion for the same button still cannot consume the old confirmation.
-        cold.answer(next, next.body(), (rules, body, progress) -> SUBMIT, ignored -> {});
+        cold.answer(next, next.body(), (rules, body, progress) -> {
+            assertTrue(rules.contains("Prefer English"));
+            return SUBMIT;
+        }, ignored -> {});
         var fresh = cold.plan();
         assertNotNull(fresh);
         assertEquals(oldClick.field(), fresh.field());
