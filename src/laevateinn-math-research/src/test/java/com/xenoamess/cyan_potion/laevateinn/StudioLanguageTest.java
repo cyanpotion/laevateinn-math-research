@@ -27,8 +27,10 @@ class StudioLanguageTest {
         assertEquals(zh.keySet(), en.keySet());
         assertEquals(List.of(), texts.audit());
         var captions = new java.util.HashSet<String>();
+        var reports = new java.util.HashSet<String>();
         zh.forEach((key, line) -> {
             if (key.startsWith("caption.")) assertTrue(captions.add(line.text()), key);
+            if (key.startsWith("report.")) assertTrue(reports.add(line.text()), key);
         });
         en.forEach((key, line) -> {
             if (!key.equals("settings.switchLanguage")) assertFalse(HAN.matcher(line.text()).find(), key);

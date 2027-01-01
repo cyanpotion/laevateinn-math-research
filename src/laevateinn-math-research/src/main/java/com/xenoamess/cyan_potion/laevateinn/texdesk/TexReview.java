@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.texdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Kind;
@@ -30,27 +32,27 @@ final class TexReview {
             left -= suffix;
             right -= suffix;
         }
-        if (first == left && first == right) return "与上一份逐行相同，仅换行方式或末尾换行不同。";
+        if (first == left && first == right) return reportText("与上一份逐行相同，仅换行方式或末尾换行不同。");
         String difference;
-        if (first == left) difference = "本份新增" + range(first, right);
-        else if (first == right) difference = "本份删除了上一份的" + range(first, left);
-        else difference = "首尾差异范围为上一份" + range(first, left) + "、本份" + range(first, right)
-                + "，范围内可能有未改行";
-        return difference + "。如改动结论、证明或引文，请复查相应证据。";
+        if (first == left) difference = reportText("本份新增") + range(first, right);
+        else if (first == right) difference = reportText("本份删除了上一份的") + range(first, left);
+        else difference = reportText("首尾差异范围为上一份") + range(first, left) + reportText("、本份") + range(first, right)
+                + reportText("，范围内可能有未改行");
+        return difference + reportText("。如改动结论、证明或引文，请复查相应证据。");
     }
 
     private static String range(long first, long end) {
-        return "第 " + (first + 1) + (first + 1 == end ? "" : " 至 " + end) + " 行";
+        return reportText("第 ") + (first + 1) + (first + 1 == end ? "" : reportText(" 至 ") + end) + reportText(" 行");
     }
 
     // Never include unsaved keys, labels, issue messages or source text in a report.
     static String compare(String saved, String working) {
         var previous = TexPreflight.inspect(saved);
         var current = TexPreflight.inspect(working);
-        String labels = "图表、公式等交叉引用预检（归档 → 工作稿）\n引用未定义标签 "
+        String labels = reportText("图表、公式等交叉引用预检（归档 → 工作稿）\n引用未定义标签 ")
                 + count(previous, Kind.UNKNOWN_LABEL) + " → " + count(current, Kind.UNKNOWN_LABEL)
-                + "  ·  重复标签 " + count(previous, Kind.DUPLICATE_LABEL) + " → " + count(current, Kind.DUPLICATE_LABEL)
-                + "。数量相同也要核对标签及其指向。";
+                + reportText("  ·  重复标签 ") + count(previous, Kind.DUPLICATE_LABEL) + " → " + count(current, Kind.DUPLICATE_LABEL)
+                + reportText("。数量相同也要核对标签及其指向。");
         try {
             var oldIndex = BibliographyIndex.scanText(saved);
             var newIndex = BibliographyIndex.scanText(working);
@@ -60,11 +62,11 @@ final class TexReview {
             boolean incomplete = oldIndex.incomplete() || newIndex.incomplete()
                     || previous.issues().stream().anyMatch(i -> partial(i.kind()))
                     || current.issues().stream().anyMatch(i -> partial(i.kind()));
-            return "正文引文键去重后，仅工作稿有 " + (newKeys.size() - shared) + " 个，仅归档有 "
-                    + (oldKeys.size() - shared) + " 个。\n" + labels
-                    + (incomplete ? "\n部分语法或依赖未核对，统计可能不完整。" : "");
+            return reportText("正文引文键去重后，仅工作稿有 ") + (newKeys.size() - shared) + reportText(" 个，仅归档有 ")
+                    + (oldKeys.size() - shared) + reportText(" 个。\n") + labels
+                    + (incomplete ? reportText("\n部分语法或依赖未核对，统计可能不完整。") : "");
         } catch (IOException unavailable) {
-            return "正文引文键未能对比，请手工核对。\n" + labels;
+            return reportText("正文引文键未能对比，请手工核对。\n") + labels;
         }
     }
 
@@ -87,17 +89,17 @@ final class TexReview {
         try {
             index = BibliographyIndex.scanText(source);
         } catch (IOException unavailable) {
-            return "手写稿引文盘点未完成，请检查编码或分段核对条目。";
+            return reportText("手写稿引文盘点未完成，请检查编码或分段核对条目。");
         }
         long requests = index.citations().stream().filter(BibliographyIndex.Citation::bibliographyOnly).count();
-        var text = new StringBuilder("手写稿引文盘点 · 正文引文键出现 ").append(index.citations().size() - requests)
-                .append(" 次，仅列入书目的请求 ").append(requests).append(" 次，文内书目 ").append(index.entries().size())
-                .append(" 条。仅比对本文件，未读取外部书目或原始文献。");
-        if (index.incomplete()) text.append("\n部分语法或依赖未解析，统计可能不完整。");
-        locations(text, "待人工检查", index.issues(), BibliographyIndex.Issue::location);
-        locations(text, "本文件内未找到定义的引文键", index.unresolved(), BibliographyIndex.Citation::keyAt);
-        locations(text, "键重复的书目条目", index.duplicates(), BibliographyIndex.Entry::location);
-        locations(text, "正文未引用的书目条目", index.uncited(), BibliographyIndex.Entry::location);
+        var text = new StringBuilder(reportText("手写稿引文盘点 · 正文引文键出现 ")).append(index.citations().size() - requests)
+                .append(reportText(" 次，仅列入书目的请求 ")).append(requests).append(reportText(" 次，文内书目 ")).append(index.entries().size())
+                .append(reportText(" 条。仅比对本文件，未读取外部书目或原始文献。"));
+        if (index.incomplete()) text.append(reportText("\n部分语法或依赖未解析，统计可能不完整。"));
+        locations(text, reportText("待人工检查"), index.issues(), BibliographyIndex.Issue::location);
+        locations(text, reportText("本文件内未找到定义的引文键"), index.unresolved(), BibliographyIndex.Citation::keyAt);
+        locations(text, reportText("键重复的书目条目"), index.duplicates(), BibliographyIndex.Entry::location);
+        locations(text, reportText("正文未引用的书目条目"), index.uncited(), BibliographyIndex.Entry::location);
         return text.toString();
     }
 

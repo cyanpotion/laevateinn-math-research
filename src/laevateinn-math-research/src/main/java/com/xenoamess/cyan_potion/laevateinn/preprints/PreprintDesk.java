@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.preprints;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -177,10 +179,10 @@ public final class PreprintDesk {
             throws IOException {
         try {
             var draft = Draft.load(notebook, paperId, edition, profile);
-            if (draft.needsReview()) return HEADING + REVIEW;
+            if (draft.needsReview()) return reportText(HEADING) + reportText(REVIEW);
             return inspect(notebook, paperId, edition, gameHome, profile, draft, draft.entry());
         } catch (IOException | IllegalArgumentException | SecurityException failure) {
-            return HEADING + BLOCKED;
+            return reportText(HEADING) + reportText(BLOCKED);
         }
     }
 
@@ -291,49 +293,49 @@ public final class PreprintDesk {
         var pdf = inspectPdf(notebook, id, edition, draft, fields);
         var source = notebook.draft(id, edition);
         String note = source.isEmpty() ? "" : (notebook.articleBuildVerified(id, edition)
-                ? "本版主稿与 PDF 已有匹配的本机构建记录。\n" : PREVIEW)
+                ? reportText("本版主稿与 PDF 已有匹配的本机构建记录。\n") : reportText(PREVIEW))
                 + DraftComparison.report(source.orElseThrow(), fields);
-        return HEADING + "第 " + edition + " 版 · 仅主稿 main.pdf · " + pdf.size()
-                + " 字节\nSHA-256 " + pdf.sha256() + "\n" + pdf.summary() + "\n" + note
+        return reportText(HEADING) + reportText("第 ") + edition + reportText(" 版 · 仅主稿 main.pdf · ") + pdf.size()
+                + reportText(" 字节\nSHA-256 ") + pdf.sha256() + "\n" + pdf.summary() + "\n" + note
                 + fields.summary() + "\n"
                 + ReleaseHistory.report(profile, id, edition, draft.hash, entry.account, entry.site) + "\n"
                 + research(notebook, id) + "\n" + rules(home, profile)
-                + "\n公开前还需核对正文与图像、作者贡献及依据、全体作者授权、材料权利和目标期刊政策。"
-                + "\n本页不验证账号、许可适用性或发表资格。预印本不计入期刊录用。";
+                + reportText("\n公开前还需核对正文与图像、作者贡献及依据、全体作者授权、材料权利和目标期刊政策。")
+                + reportText("\n本页不验证账号、许可适用性或发表资格。预印本不计入期刊录用。");
     }
 
     private static String research(Notebook notebook, String paperId) throws IOException {
         if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) {
-            return "只读导入件。未核对著作权、研究贡献和本版引用。";
+            return reportText("只读导入件。未核对著作权、研究贡献和本版引用。");
         }
         var task = notebook.run(paperId);
-        if (task.isEmpty()) return "缺少研究记录。本机形式化和本版引用均未核实。";
+        if (task.isEmpty()) return reportText("缺少研究记录。本机形式化和本版引用均未核实。");
         var run = task.get();
-        String skipped = run.skipped().isEmpty() ? "" : " · 已跳过步骤 " + run.skipped().stream().sorted().toList();
-        return "本篇研究记录 · 当前第 " + run.step() + " 步" + skipped
-                + "\n本机形式化" + evidence(run, 4) + "。参考文献" + evidence(run, 6)
-                + "。\n历史记录未与本版 PDF 逐项比对。公开前请复核本版的全量引用回执。";
+        String skipped = run.skipped().isEmpty() ? "" : reportText(" · 已跳过步骤 ") + run.skipped().stream().sorted().toList();
+        return reportText("本篇研究记录 · 当前第 ") + run.step() + reportText(" 步") + skipped
+                + reportText("\n本机形式化") + evidence(run, 4) + reportText("。参考文献") + evidence(run, 6)
+                + reportText("。\n历史记录未与本版 PDF 逐项比对。公开前请复核本版的全量引用回执。");
     }
 
     private static String evidence(ResearchRun run, int step) {
         for (var event : run.history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) break;
             if (event.step() != step) continue;
-            if (event.action() == ResearchRun.Action.SKIP) return "已跳过";
+            if (event.action() == ResearchRun.Action.SKIP) return reportText("已跳过");
             if (event.action() == ResearchRun.Action.PASS && event.report() != null
-                    && event.report().gaps(step).isEmpty()) return "有历史通过回执";
+                    && event.report().gaps(step).isEmpty()) return reportText("有历史通过回执");
             if (event.report() != null) break;
         }
-        return "待核实";
+        return reportText("待核实");
     }
 
     private static String rules(Path home, Path profile) {
         try {
             var snapshot = RuleLoader.selected(home, profile).snapshot("zenodo_preprint", RuleLoader.Role.COORDINATOR);
-            if (snapshot.privateSource()) return "本机预印本规范 · 已核准私人摘录";
-            return "本机预印本规范 · 版本 " + snapshot.digest().substring(0, 12);
+            if (snapshot.privateSource()) return reportText("本机预印本规范 · 已核准私人摘录");
+            return reportText("本机预印本规范 · 版本 ") + snapshot.digest().substring(0, 12);
         } catch (IOException | SecurityException failure) {
-            return "预印本规范未就绪。请检查当前规范库的发布清单、引用规则与私人摘录核准。";
+            return reportText("预印本规范未就绪。请检查当前规范库的发布清单、引用规则与私人摘录核准。");
         }
     }
 

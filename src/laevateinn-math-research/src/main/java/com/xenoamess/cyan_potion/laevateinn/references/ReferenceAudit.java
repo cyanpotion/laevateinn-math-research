@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.references;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
 
@@ -154,15 +156,15 @@ public final class ReferenceAudit {
             if (!denominatorKnown) {
                 // A partial inventory can already identify broken links. Never quote manuscript keys.
                 if (failed.isEmpty() || !failed.stream().allMatch(id -> ISSUE_ID.matcher(id).matches())) {
-                    return "待核定";
+                    return reportText("待核定");
                 }
                 var shown = failed.stream().sorted(Comparator.comparingInt(String::length)
                         .thenComparing(Comparator.naturalOrder())).limit(6).toList();
-                return "待核定，已知缺项 " + String.join("、", shown)
-                        + (failed.size() > shown.size() ? " 等 " + failed.size() + " 项" : "");
+                return reportText("待核定，已知缺项 ") + String.join(reportText("、"), shown)
+                        + (failed.size() > shown.size() ? reportText(" 等 ") + failed.size() + reportText(" 项") : "");
             }
-            if (counted == 0) return complete() ? "不适用（0/0） " + basis : "0/0 缺少依据";
-            return passed + "/" + counted + "（" + 100L * passed / counted + "%）";
+            if (counted == 0) return complete() ? reportText("不适用（0/0） ") + basis : reportText("0/0 缺少依据");
+            return passed + "/" + counted + reportText("（") + 100L * passed / counted + reportText("%）");
         }
     }
 

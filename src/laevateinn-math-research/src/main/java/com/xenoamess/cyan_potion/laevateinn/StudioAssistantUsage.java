@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 
@@ -35,18 +37,19 @@ final class StudioAssistantUsage {
             if (readOnly) break;
             String state;
             if (!latest) {
-                state = "历史版只读，请打开最新版";
+                state = reportText("历史版只读，请打开最新版");
             } else if (System.nanoTime() - started >= SCAN_BUDGET) {
-                state = "未检查，已到时限，请重试";
+                state = reportText("未检查，已到时限，请重试");
             } else {
                 try {
-                    String candidate = StudioAssistantActions.excerpt(key, notebook, paperId, edition, gameHome, profile);
+                    String candidate = ReportText.canonical(() -> StudioAssistantActions.excerpt(
+                            key, notebook, paperId, edition, gameHome, profile));
                     if (candidate.isBlank()) {
-                        state = "本版暂无可用摘录";
+                        state = reportText("本版暂无可用摘录");
                     } else if (key.equals("sources") && SourceDesk.needsReview(candidate)) {
-                        state = "原件或登记状态待核，请查看资料档案";
+                        state = reportText("原件或登记状态待核，请查看资料档案");
                     } else {
-                        state = "可预览摘录";
+                        state = reportText("可预览摘录");
                         available++;
                     }
                 } catch (InterruptedIOException cancelled) {
@@ -55,8 +58,8 @@ final class StudioAssistantUsage {
                     state = reason(unavailable);
                 }
             }
-            rows.append('\n').append(StudioAssistantActions.title(key)).append("（").append(key)
-                    .append("）  ").append(state);
+            rows.append('\n').append(reportText(StudioAssistantActions.title(key))).append(reportText("（")).append(key)
+                    .append(reportText("）  ")).append(state);
         }
         checkCancelled();
         if (latest) {
@@ -65,14 +68,14 @@ final class StudioAssistantUsage {
                 notebook.store().readVersion(paperId, edition);
             } catch (IOException | SecurityException unavailable) {
                 checkCancelled();
-                return heading(edition, 0) + "\n归档原稿无法核对，请检查本版文件后重新查看。";
+                return heading(edition, 0) + reportText("\n归档原稿无法核对，请检查本版文件后重新查看。");
             }
             checkCancelled();
             try {
                 notebook.store().verifyArchivedPdf(paperId, edition);
             } catch (IOException | SecurityException unavailable) {
                 checkCancelled();
-                return heading(edition, 0) + "\n归档 PDF 无法核对，请检查本版文件后重新查看。";
+                return heading(edition, 0) + reportText("\n归档 PDF 无法核对，请检查本版文件后重新查看。");
             }
             if (!versions.equals(notebook.store().open(paperId).versions())) {
                 throw new IOException("扫描期间稿件版本已变更，请打开最新版重新查看。");
@@ -80,7 +83,7 @@ final class StudioAssistantUsage {
             // Shelving can disable the desktop's excerpt action without changing the edition.
             if (readOnly || notebook.kind(paperId) != Notebook.Kind.NOTES) {
                 checkCancelled();
-                return heading(edition, 0) + "\n本篇只读，可浏览助手报告。摘录仅限最新版可编辑研究笔记。";
+                return heading(edition, 0) + reportText("\n本篇只读，可浏览助手报告。摘录仅限最新版可编辑研究笔记。");
             }
         }
         checkCancelled();
@@ -88,8 +91,8 @@ final class StudioAssistantUsage {
     }
 
     private static String heading(int edition, int available) {
-        return "本篇研究助手  ·  第 " + edition + " 版  ·  可预览 " + available + " / " + KEYS.size()
-                + "\n本机只读，未发送。摘录不会自动选入讨论，可预览不代表研究完成或通过验收。";
+        return reportText("本篇研究助手  ·  第 ") + edition + reportText(" 版  ·  可预览 ") + available + " / " + KEYS.size()
+                + reportText("\n本机只读，未发送。摘录不会自动选入讨论，可预览不代表研究完成或通过验收。");
     }
 
     private static void checkCancelled() throws InterruptedIOException {
@@ -100,12 +103,12 @@ final class StudioAssistantUsage {
     private static String reason(Exception failure) {
         String message = String.valueOf(failure.getMessage());
         if (message.contains("私人信息") || message.contains("凭据") || message.contains("隐私")) {
-            return "隐私检查未通过，请核对本机资料";
+            return reportText("隐私检查未通过，请核对本机资料");
         }
-        if (message.contains("损坏")) return "资料读取或校验失败，请查看助手";
+        if (message.contains("损坏")) return reportText("资料读取或校验失败，请查看助手");
         if (message.contains("版本不符") || message.contains("与本版不符") || message.contains("失效")) {
-            return "记录与本版不符，请重新核对";
+            return reportText("记录与本版不符，请重新核对");
         }
-        return "资料读取或校验失败，请查看助手";
+        return reportText("资料读取或校验失败，请查看助手");
     }
 }

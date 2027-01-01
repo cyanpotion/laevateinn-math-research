@@ -27,6 +27,16 @@ final class StudioOpeningPagesTest {
         }
     }
 
+    @Test void englishPagesKeepWordsTogetherAndStillAdvanceOverLongTokens() {
+        var metrics = new CountingMetrics();
+        String source = "x\n".repeat(15) + "Check the manuscript\n1234567890123456";
+        var pages = new StudioOpeningPages(source, 12, metrics, true);
+        assertEquals(2, pages.count());
+        assertEquals("Check the ", pages.rows(source, 0, metrics).getLast());
+        assertEquals(List.of("manuscript", "123456789012", "3456"), pages.rows(source, 1, metrics));
+        assertEquals("Check the ", pages.rows(source, 0, metrics).getLast());
+    }
+
     @Test void millionCharactersAreIndexedOnceAndOnlyTheVisiblePageIsMeasuredAgain() {
         var metrics = new CountingMetrics();
         var text = "A\n".repeat(499_999) + "ZZ";

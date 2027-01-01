@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -40,9 +42,9 @@ final class ReviewRoundReceipts {
             else supplements++;
         }
         if (counted.isEmpty()) return "";
-        var out = new StringBuilder("论文历程中的本版审稿回执");
-        if (reviews > 0) out.append("\n第 5 步自动审稿 ").append(reviews).append(" 轮");
-        if (supplements > 0) out.append("\n第 6 步补审 ").append(supplements).append(" 轮");
+        var out = new StringBuilder(reportText("论文历程中的本版审稿回执"));
+        if (reviews > 0) out.append(reportText("\n第 5 步自动审稿 ")).append(reviews).append(reportText(" 轮"));
+        if (supplements > 0) out.append(reportText("\n第 6 步补审 ")).append(supplements).append(reportText(" 轮"));
         return out.toString();
     }
 

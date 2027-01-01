@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.prior;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.prior.PriorEvidence.Entry;
 
 import java.net.URI;
@@ -57,24 +59,24 @@ final class PriorComparison {
     }
 
     static String report(List<Entry> entries) {
-        if (entries.isEmpty()) return "尚未登记前作。请先在表单记录来源和定理位置，再对照假设、结论与差异。";
+        if (entries.isEmpty()) return reportText("尚未登记前作。请先在表单记录来源和定理位置，再对照假设、结论与差异。");
         var groups = groups(entries);
-        var risk = new StringJoiner("、");
+        var risk = new StringJoiner(reportText("、"));
         for (int i = 0; i < entries.size(); i++) {
             if (overlap(entries.get(i))) risk.add("#" + (i + 1));
         }
-        var out = new StringBuilder("前作来源索引  ·  玩家登记 ").append(entries.size())
-                .append(" 条，合并为 ").append(groups.size()).append(" 个来源。")
-                .append("\n编号对应表单顺序。未核对原文，覆盖关系待复核。");
-        if (risk.length() != 0) out.append("\n优先核对覆盖风险  ").append(risk);
+        var out = new StringBuilder(reportText("前作来源索引  ·  玩家登记 ")).append(entries.size())
+                .append(reportText(" 条，合并为 ")).append(groups.size()).append(reportText(" 个来源。"))
+                .append(reportText("\n编号对应表单顺序。未核对原文，覆盖关系待复核。"));
+        if (risk.length() != 0) out.append(reportText("\n优先核对覆盖风险  ")).append(risk);
         int source = 0;
         for (var group : groups.entrySet()) {
-            out.append("\n\n来源 ").append(++source).append("  ·  ").append(label(group.getKey()));
+            out.append(reportText("\n\n来源 ")).append(++source).append("  ·  ").append(label(group.getKey()));
             List<Integer> rows = group.getValue();
             if (rows.size() > 1) {
-                out.append("  ·  同源登记 ").append(rows.size()).append(" 条，核对版本与重复项");
+                out.append(reportText("  ·  同源登记 ")).append(rows.size()).append(reportText(" 条，核对版本与重复项"));
                 if (rows.stream().map(i -> entries.get(i).title().strip().toLowerCase(Locale.ROOT)).distinct().count() > 1)
-                    out.append("\n同源题名不一致，请核对文献。");
+                    out.append(reportText("\n同源题名不一致，请核对文献。"));
             }
             var marked = new LinkedHashMap<List<String>, Integer>();
             for (int index : rows) {
@@ -83,24 +85,24 @@ final class PriorComparison {
                         .append("  ·  ").append(entry.relation());
                 String version = entry.version();
                 if (group.getKey().startsWith("arxiv:"))
-                    out.append("  ·  ").append(version.isEmpty() ? "编号未指定版本，请核对定位" : "arXiv " + summary(version));
+                    out.append("  ·  ").append(version.isEmpty() ? reportText("编号未指定版本，请核对定位") : "arXiv " + summary(version));
                 String location = entry.location().replaceAll("\\h+", " ").strip().toLowerCase(Locale.ROOT);
                 if (!location.isEmpty() && !entry.relation().equals("待核")) {
                     // A revision may strengthen or replace a theorem without changing its number.
                     Integer previous = marked.putIfAbsent(List.of(version, location), index);
                     if (previous != null && !entries.get(previous).relation().equals(entry.relation()))
-                        out.append("  ·  与 #").append(previous + 1).append(" 同处的标记冲突，请复核");
+                        out.append(reportText("  ·  与 #")).append(previous + 1).append(reportText(" 同处的标记冲突，请复核"));
                 }
-                out.append("\n定位  ").append(summary(entry.location()))
-                        .append("  ·  范围  ").append(summary(entry.scope()))
-                        .append("\n差异  ").append(summary(entry.difference()));
+                out.append(reportText("\n定位  ")).append(summary(entry.location()))
+                        .append(reportText("  ·  范围  ")).append(summary(entry.scope()))
+                        .append(reportText("\n差异  ")).append(summary(entry.difference()));
             }
         }
         return out.toString();
     }
 
     static String summary(String text) {
-        if (text == null || text.isBlank()) return "待补";
+        if (text == null || text.isBlank()) return reportText("待补");
         if (SENSITIVE.matcher(text).find()) return PRIVATE;
         return text.codePointCount(0, text.length()) <= 48 ? text : text.substring(0, text.offsetByCodePoints(0, 48)) + "…";
     }

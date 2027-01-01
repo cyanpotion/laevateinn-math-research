@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
@@ -65,7 +67,7 @@ final class StudioSearchHistory {
             try {
                 require(store.readCommittedEvidence(id, "research/workflow/state.json").isPresent());
             } catch (IOException unavailable) {
-                return "当前研究记录暂时无法与本机 Git 核对，未展示检索对照。可继续查看研究历程。";
+                return reportText("当前研究记录暂时无法与本机 Git 核对，未展示检索对照。可继续查看研究历程。");
             }
             int current = store.open(id).versions().size();
             int start = 0;
@@ -75,13 +77,13 @@ final class StudioSearchHistory {
                     break;
                 }
             }
-            String prefix = start == 0 ? "" : "已转入衍生问题，原题的调查不沿用。\n\n";
-            String result = prefix + "第 1 步 · 开题与前作对照\n" + section(notebook, run, start, current, 1)
-                    + "\n\n第 2 步 · 选刊来源对照\n" + section(notebook, run, start, current, 2)
-                    + "\n\n第 3 步 · 优化来源对照\n" + section(notebook, run, start, current, 3)
-                    + "\n\n新记录保留公开文献参数和定位，隐藏私人查询。旧记录沿用当时的网址比对方式。"
-                    + "页面列入清单不等于核实全文、期刊政策或录用估计。"
-                    + "无匹配也不能据此判断是否撞题，请核对原文的假设、结论与适用范围。";
+            String prefix = start == 0 ? "" : reportText("已转入衍生问题，原题的调查不沿用。\n\n");
+            String result = prefix + reportText("第 1 步 · 开题与前作对照\n") + section(notebook, run, start, current, 1)
+                    + reportText("\n\n第 2 步 · 选刊来源对照\n") + section(notebook, run, start, current, 2)
+                    + reportText("\n\n第 3 步 · 优化来源对照\n") + section(notebook, run, start, current, 3)
+                    + reportText("\n\n新记录保留公开文献参数和定位，隐藏私人查询。旧记录沿用当时的网址比对方式。")
+                    + reportText("页面列入清单不等于核实全文、期刊政策或录用估计。")
+                    + reportText("无匹配也不能据此判断是否撞题，请核对原文的假设、结论与适用范围。");
             require(notebook.run(id).filter(run::equals).isPresent()
                     && store.open(id).versions().size() == current);
             return result;
@@ -91,7 +93,7 @@ final class StudioSearchHistory {
     }
 
     private static String section(Notebook book, ResearchRun run, int start, int current, int step) {
-        if (run.skipped().contains(step)) return "已人工跳过，本步未核验。";
+        if (run.skipped().contains(step)) return reportText("已人工跳过，本步未核验。");
         boolean rejected = false;
         for (int i = run.history().size() - 1; i >= start; i--) {
             Event event = run.history().get(i);
@@ -119,9 +121,9 @@ final class StudioSearchHistory {
                         && event.attempt().id().equals(run.id() + "-attempt-" + dispatch)
                         && event.attempt().step() == step && event.attempt().group() == event.group());
                 int edition = edition(book, run.id(), report.revision(), current);
-                String version = edition == 0 ? "开题前" : "第 " + edition + " 版";
-                if (edition != current) version += "（旧版，当前第 " + current + " 版）";
-                String status = event.action() == Action.PASS ? "" : overlap ? " · 撞题调查" : " · 本轮未通过";
+                String version = edition == 0 ? reportText("开题前") : reportText("第 ") + edition + reportText(" 版");
+                if (edition != current) version += reportText("（旧版，当前第 ") + current + reportText(" 版）");
+                String status = event.action() == Action.PASS ? "" : overlap ? reportText(" · 撞题调查") : reportText(" · 本轮未通过");
                 String location = receipts.getFirst().location();
                 String details;
                 if (step == 1) {
@@ -135,7 +137,7 @@ final class StudioSearchHistory {
                             && (event.action() != Action.PASS || edition > 0));
                     byte[] bytes = book.store().readCommittedEvidence(run.id(), path).orElseThrow(IOException::new);
                     require(legacy || location.equals(path + "#" + digest(bytes)));
-                    details = (legacy ? "旧回执未记录内容摘要，仅展示当前本机已提交版本。\n" : "")
+                    details = (legacy ? reportText("旧回执未记录内容摘要，仅展示当前本机已提交版本。\n") : "")
                             + opening(bytes, overlap, event.action() == Action.PASS);
                 } else if (step == 2) {
                     require(edition > 0 && report.revision().equals(event.attempt().revision()));
@@ -143,9 +145,9 @@ final class StudioSearchHistory {
                 } else {
                     require(edition > 0);
                     var comparison = OptimizeStage.searchReport(book, run.id(), event);
-                    details = comparison.isEmpty() ? "本轮优化旧存档没有来源对照表。" : optimization(comparison.get());
+                    details = comparison.isEmpty() ? reportText("本轮优化旧存档没有来源对照表。") : optimization(comparison.get());
                 }
-                return (rejected ? "较新的记录未能核对，以下为最近可核对的历史调查。\n" : "")
+                return (rejected ? reportText("较新的记录未能核对，以下为最近可核对的历史调查。\n") : "")
                         + version + status + "\n" + details;
             } catch (IOException | RuntimeException invalid) {
                 // Opening attempts have separate files. The journal survey has just one current pair.
@@ -154,11 +156,11 @@ final class StudioSearchHistory {
             }
         }
         if (rejected) return switch (step) {
-            case 1 -> "开题回执与本机存档无法核对，未展示。";
-            case 2 -> "选刊回执、存档摘要或对照表无法核对，未展示。";
-            default -> "优化回执与本机对照表无法核对，未展示。";
+            case 1 -> reportText("开题回执与本机存档无法核对，未展示。");
+            case 2 -> reportText("选刊回执、存档摘要或对照表无法核对，未展示。");
+            default -> reportText("优化回执与本机对照表无法核对，未展示。");
         };
-        return "暂无本题已确认的检索回执。";
+        return reportText("暂无本题已确认的检索回执。");
     }
 
     private static String optimization(String comparison) throws IOException {
@@ -189,15 +191,15 @@ final class StudioSearchHistory {
     static String opening(byte[] bytes, boolean overlap, boolean passed) throws IOException {
         var lines = lines(bytes);
         require(lines.next().equals("# 检索与前作对照"));
-        var out = new StringBuilder("检索日期 ").append(LocalDate.parse(value(lines, "检索日期 ")));
+        var out = new StringBuilder(reportText("检索日期 ")).append(LocalDate.parse(value(lines, "检索日期 ")));
         String line = lines.next();
-        String scope = "检索范围（客户端回传） ";
+        String scope = reportText("检索范围（客户端回传） ");
         boolean scoped = line.startsWith(scope);
         String domains = scoped ? line.substring(scope.length()) : "";
         if (scoped) line = lines.next();
         if (!scoped || line.equals("主笔补充记录")) {
             if (scoped) line = lines.next();
-            for (String field : List.of("已查渠道 ", "检索词与别名 ", "未查渠道与风险 ")) {
+            for (String field : List.of(reportText("已查渠道 "), reportText("检索词与别名 "), reportText("未查渠道与风险 "))) {
                 if (scoped && !line.startsWith(field)) continue;
                 require(line.startsWith(field) && line.length() > field.length());
                 out.append('\n').append(field).append(text(line.substring(field.length())));
@@ -216,12 +218,12 @@ final class StudioSearchHistory {
             if (noPages) line = lines.next();
             boolean truncated = line.equals("仅核对前 128 条回传记录。");
             if (truncated) {
-                out.append("\n仅核对前 128 条回传记录。");
+                out.append(reportText("\n仅核对前 128 条回传记录。"));
                 line = lines.next();
             }
             while (line.startsWith("检索页 ")) {
                 int index = pages.size() + 1;
-                String prefix = "检索页 " + index + "  ";
+                String prefix = reportText("检索页 ") + index + "  ";
                 require(line.startsWith(prefix) && (!truncated || index <= 128));
                 String page = archivedPage(line.substring(prefix.length()), legacy).orElseThrow(IOException::new);
                 require(pages.putIfAbsent(page, index) == null);
@@ -230,7 +232,7 @@ final class StudioSearchHistory {
             }
             require(noPages == pages.isEmpty());
             if (scoped) {
-                String verified = pages.isEmpty() ? "无可用回传" : String.join("、", pages.keySet().stream()
+                String verified = pages.isEmpty() ? reportText("无可用回传") : String.join(reportText("、"), pages.keySet().stream()
                         .map(page -> URI.create(page).getHost()).distinct().toList());
                 require(domains.equals(verified));
                 out.append('\n').append(scope).append(safe(verified));
@@ -242,11 +244,11 @@ final class StudioSearchHistory {
             require(line.startsWith("以下前作信息与比较来自模型答复"));
         } else {
             require(line.startsWith("以下对照来自本轮联网检索答复"));
-            out.append("\n旧记录未附检索页。");
+            out.append(reportText("\n旧记录未附检索页。"));
         }
-        if (pages.isEmpty()) out.append("\n无可用回传");
-        out.append("\n以下前作对照来自模型，原文及引用仍需核实。");
-        var missing = new StringJoiner("、").setEmptyValue("无");
+        if (pages.isEmpty()) out.append(reportText("\n无可用回传"));
+        out.append(reportText("\n以下前作对照来自模型，原文及引用仍需核实。"));
+        var missing = new StringJoiner(reportText("、")).setEmptyValue(reportText("无"));
         int number = 0;
         boolean covered = false;
         while (lines.hasNext()) {
@@ -264,12 +266,12 @@ final class StudioSearchHistory {
                 if (index == null) index = pages.get(page);
                 links.add(safe(page));
             }
-            String status = index != null ? "匹配（检索页 " + index + "）" : pages.isEmpty() ? "无可用回传" : "无匹配";
+            String status = index != null ? reportText("匹配（检索页 ") + index + reportText("）") : pages.isEmpty() ? reportText("无可用回传") : reportText("无匹配");
             if (indexed) require(value(lines, "检索页对照 ").equals(status));
             if (index == null) missing.add("[" + number + "]");
             out.append("\n\n[").append(number).append("] ").append(text(work.description()))
-                    .append('\n').append(links).append("\n检索页对照 ").append(status);
-            for (String field : List.of("原文定位 ", "假设 ", "结论 ", "覆盖关系 ", "与目标的比较 ")) {
+                    .append('\n').append(links).append(reportText("\n检索页对照 ")).append(status);
+            for (String field : List.of(reportText("原文定位 "), reportText("假设 "), reportText("结论 "), reportText("覆盖关系 "), reportText("与目标的比较 "))) {
                 String detail = value(lines, field);
                 if (field.equals("覆盖关系 ")) {
                     require(List.of("覆盖核心问题", "部分重合", "不同").contains(detail));
@@ -280,7 +282,7 @@ final class StudioSearchHistory {
             if (indexed) require(lines.hasNext());
         }
         require(number > 0 && (!overlap || covered) && (!passed || !covered));
-        return out.append("\n\n未匹配编号 ").append(missing).toString();
+        return out.append(reportText("\n\n未匹配编号 ")).append(missing).toString();
     }
 
     private static String journal(Notebook book, String id, Event event, int edition, String location)
@@ -296,7 +298,7 @@ final class StudioSearchHistory {
         var companion = book.store().readCommittedEvidence(id, SURVEY);
         if (companion.isEmpty()) {
             require(sourceDigest.isEmpty());
-            return "旧回执仅核对了选刊记录，未找到对应的来源对照表。";
+            return reportText("旧回执仅核对了选刊记录，未找到对应的来源对照表。");
         }
         if (sourceDigest.isPresent()) require(sourceDigest.get().equals(digest(companion.get())));
         // A complete comparison contains eleven source rows per route. Stream the verified report.
@@ -310,53 +312,53 @@ final class StudioSearchHistory {
         require(hasPages || summary.startsWith("本轮未回传检索来源网址。")
                 || summary.startsWith("本轮回传的网址均不可用于公开页面比对。"));
         var out = new StringBuilder();
-        if (sourceDigest.isEmpty()) out.append("旧回执仅绑定选刊记录，未保存附表摘要。以下为当前本机已提交的附表。\n");
-        out.append("以下为当时的选刊调查。改刊或调整顺序后，当前首投请查看选刊表。\n检索日期 ")
+        if (sourceDigest.isEmpty()) out.append(reportText("旧回执仅绑定选刊记录，未保存附表摘要。以下为当前本机已提交的附表。\n"));
+        out.append(reportText("以下为当时的选刊调查。改刊或调整顺序后，当前首投请查看选刊表。\n检索日期 "))
                 .append(date).append('\n')
-                .append(hasPages ? pages.group() : "无可用回传");
+                .append(hasPages ? pages.group() : reportText("无可用回传"));
         var routes = archive.path("data").path("routes");
         require(routes.isArray() && !routes.isEmpty());
         boolean writingOnly = JournalStage.WRITING_ONLY.equals(archive.path("slot").asText());
-        String purpose = writingOnly ? "写作参考" : "当时首投";
+        String purpose = writingOnly ? reportText("写作参考") : reportText("当时首投");
         int matched = 0;
         int selected = 0;
         int uncomparable = 0;
         var pageStates = new HashMap<String, String>();
         var listed = new HashSet<String>();
         var choicePages = new HashSet<String>();
-        var pending = new StringJoiner("、");
+        var pending = new StringJoiner(reportText("、"));
         var rows = new StringBuilder();
         String heading = lines.next();
         boolean legacy = heading.startsWith("网址比对忽略查询参数和片段。");
         while (!heading.startsWith("## 第 ")) heading = lines.next();
         for (int i = 0; i < routes.size(); i++) {
             var route = routes.get(i);
-            String journal = VenueAutomation.publicLabel(route.path("期刊").asText().strip());
-            String name = VenueAutomation.publicLabel(route.path("路线").asText().strip());
-            String label = "第 " + (i + 1) + " 条 · " + journal + " · " + name;
+            String journal = VenueAutomation.publicLabel(route.path(reportText("期刊")).asText().strip());
+            String name = VenueAutomation.publicLabel(route.path(reportText("路线")).asText().strip());
+            String label = reportText("第 ") + (i + 1) + reportText(" 条 · ") + journal + " · " + name;
             if (i > 0) heading = lines.next();
             boolean chosen = journal.equals(archive.at("/selected/journal").textValue())
                     && name.equals(archive.at("/selected/route").textValue());
             if (chosen) selected++;
-            String suffix = writingOnly ? "（写作参考，未预留）" : "（本轮首投）";
+            String suffix = writingOnly ? reportText("（写作参考，未预留）") : reportText("（本轮首投）");
             require(heading.equals("## " + label + (chosen ? suffix : "")));
             // Both names can contain parentheses. Keep the decision outside quoted, untrusted labels.
-            String tier = route.path("级别").asText().strip();
+            String tier = route.path(reportText("级别")).asText().strip();
             require(List.of("主投", "冲刺", "备选").contains(tier));
-            rows.append("\n\n第 ").append(i + 1).append(" 条").append(chosen ? "【" + purpose + "】" : comparisonLabel(route))
-                    .append(tier).append(" · 期刊「").append(text(journal)).append("」 · 路线「").append(text(name)).append("」");
+            rows.append(reportText("\n\n第 ")).append(i + 1).append(reportText(" 条")).append(chosen ? reportText("【") + purpose + reportText("】") : comparisonLabel(route))
+                    .append(tier).append(reportText(" · 期刊「")).append(text(journal)).append(reportText("」 · 路线「")).append(text(name)).append("」");
             for (String code : route.path("ISSN").asText().split("\\|")) {
                 if (code.strip().matches("[0-9]{4}-?[0-9]{3}[0-9Xx]")) rows.append(" · ISSN ").append(code.strip());
             }
             var missing = JournalStage.missingFields(route);
-            if (!missing.isEmpty()) rows.append("\n待补项目  ").append(String.join("、", missing));
+            if (!missing.isEmpty()) rows.append(reportText("\n待补项目  ")).append(String.join(reportText("、"), missing));
             require(lines.next().equals("| 核查项 | 选刊表登记页 | 本轮检索元数据 |"));
             require(lines.next().equals("| --- | --- | --- |"));
             for (String field : SOURCES) {
                 require(route.path(field).isTextual() || route.path(field).isMissingNode() && missing.contains(field));
                 String source = route.path(field).asText().split("\\|", 2)[0].strip();
                 var page = archivedPage(source, legacy);
-                String link = page.map(url -> "`" + url + "`").orElse("未显示");
+                String link = page.map(url -> "`" + url + "`").orElse(reportText("未显示"));
                 String state = value(lines, "| " + field + " | " + link + " | ");
                 if (page.isEmpty()) {
                     require(state.equals(missing.contains(field) ? "待补来源 |" : "登记网址不可比对 |"));
@@ -373,40 +375,40 @@ final class StudioSearchHistory {
                 }
                 if (chosen && !state.equals(LISTED)) pending.add(field);
                 rows.append('\n').append(field).append(" · ").append(state, 0, state.length() - 2)
-                        .append("  ").append(page.map(StudioSearchHistory::safe).orElse("未显示"));
+                        .append("  ").append(page.map(StudioSearchHistory::safe).orElse(reportText("未显示")));
             }
         }
         int total = routes.size() * SOURCES.size();
-        String counts = "共 " + total + " 栏，其中 " + matched + " 栏的网址在清单中，另有 " + (total - matched) + " 栏需补核。";
+        String counts = reportText("共 ") + total + reportText(" 栏，其中 ") + matched + reportText(" 栏的网址在清单中，另有 ") + (total - matched) + reportText(" 栏需补核。");
         require(selected == 1 && !lines.hasNext() && summary.contains(counts));
         if (hasPages) require(listed.size() <= Integer.parseInt(pages.group(1)));
         // Rebuild the historical summary only from verified states and fixed field names.
         out.append('\n').append(counts)
-                .append('\n').append(coverage("全表", pageStates.keySet(), listed, hasPages))
+                .append('\n').append(coverage(reportText("全表"), pageStates.keySet(), listed, hasPages))
                 .append('\n').append(coverage(purpose, choicePages, listed, hasPages));
-        if (writingOnly) out.append("\n本次仅作写作参考，未预留名额。投稿前请核对条款、费用、预算、名额及冷却期。");
-        if (uncomparable > 0) out.append("\n另有 ").append(uncomparable).append(" 栏网址不可比对，未计入页数。");
-        if (pending.length() > 0) out.append("\n投稿前请核对").append(purpose).append("的").append(pending).append("，确认原文和适用范围。");
-        return out.append("\n同一网址只计一页。页数不能说明搜索次数，未匹配也不能断定未检索。").append(rows).toString();
+        if (writingOnly) out.append(reportText("\n本次仅作写作参考，未预留名额。投稿前请核对条款、费用、预算、名额及冷却期。"));
+        if (uncomparable > 0) out.append(reportText("\n另有 ")).append(uncomparable).append(reportText(" 栏网址不可比对，未计入页数。"));
+        if (pending.length() > 0) out.append(reportText("\n投稿前请核对")).append(purpose).append(reportText("的")).append(pending).append(reportText("，确认原文和适用范围。"));
+        return out.append(reportText("\n同一网址只计一页。页数不能说明搜索次数，未匹配也不能断定未检索。")).append(rows).toString();
     }
 
     // Use only the survey's recorded judgments. Older surveys may lack the three review fields.
     static String comparisonLabel(JsonNode route) {
         boolean confirmed = true;
-        for (String key : List.of("匹配", "条款支持", "费用有据", "可预留")) {
+        for (String key : List.of(reportText("匹配"), reportText("条款支持"), reportText("费用有据"), reportText("可预留"))) {
             String answer = route.path(key).asText("").strip();
-            if (answer.equals("否")) return "【仅作比较，暂不推荐】";
+            if (answer.equals("否")) return reportText("【仅作比较，暂不推荐】");
             if (!answer.equals("是")) confirmed = false;
         }
-        return confirmed ? "【其他候选】" : "【待核实】";
+        return confirmed ? reportText("【其他候选】") : reportText("【待核实】");
     }
 
     private static String coverage(String label, Set<String> registered, Set<String> listed, boolean hasPages) {
-        if (registered.isEmpty()) return label + "没有可比对的登记页。";
-        String count = label + "有 " + registered.size() + " 个不同的可比对登记页，";
-        if (!hasPages) return count + "无可用回传，均需补核。";
+        if (registered.isEmpty()) return label + reportText("没有可比对的登记页。");
+        String count = label + reportText("有 ") + registered.size() + reportText(" 个不同的可比对登记页，");
+        if (!hasPages) return count + reportText("无可用回传，均需补核。");
         long matched = registered.stream().filter(listed::contains).count();
-        return count + "清单列出 " + matched + " 个，" + (registered.size() - matched) + " 个待核。";
+        return count + reportText("清单列出 ") + matched + reportText(" 个，") + (registered.size() - matched) + reportText(" 个待核。");
     }
 
     private static String digest(byte[] bytes) {

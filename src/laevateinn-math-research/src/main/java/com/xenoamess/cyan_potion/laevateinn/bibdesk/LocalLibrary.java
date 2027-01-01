@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.bibdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Invalid;
 import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Located;
 import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Work;
@@ -150,8 +152,8 @@ final class LocalLibrary {
                 }
                 int added = works.size() - previous;
                 if (added > 0) write(works);
-                return "文献库  ·  新增 " + added + " 条，重复 " + (batch.size() - added) + " 条，现有 "
-                        + works.size() + " 条。重复项保留先收录的资料，请核对版本。" + retained
+                return reportText("文献库  ·  新增 ") + added + reportText(" 条，重复 ") + (batch.size() - added) + reportText(" 条，现有 ")
+                        + works.size() + reportText(" 条。重复项保留先收录的资料，请核对版本。") + retained
                         + "\n可输入 查看=引用键 阅读条目。未改动论文或核验原文。";
             }
         }

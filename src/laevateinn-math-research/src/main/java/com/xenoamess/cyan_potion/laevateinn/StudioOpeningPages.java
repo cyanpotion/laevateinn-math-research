@@ -12,11 +12,17 @@ final class StudioOpeningPages {
     private static final int SLOTS = 256;
     private final WeakReference<String> source;
     private final int width;
+    private final boolean wordWrap;
     private final int[] starts;
     private final int[] ends = new int[ROWS];
     private int visible = -1;
 
     StudioOpeningPages(String text, int width, FontMetrics metrics) {
+        this(text, width, metrics, false);
+    }
+
+    StudioOpeningPages(String text, int width, FontMetrics metrics, boolean wordWrap) {
+        this.wordWrap = wordWrap;
         source = new WeakReference<>(text);
         this.width = width;
         // Only the initial full scan needs a cache. Each slot holds one code point and its advance.
@@ -100,14 +106,19 @@ final class StudioOpeningPages {
     }
 
     private int lineEnd(String text, int start, FontMetrics metrics, int[] advances) {
-        int used = 0;
+        int used = 0, lastBreak = start;
         for (int i = start; i < text.length();) {
             int cp = text.codePointAt(i);
             if (cp == '\n') return i;
             // Bound shaping work even for long sequences of zero-width characters.
             if (i - start >= 512) return i;
             int advance = advance(cp, metrics, advances);
-            if (i > start && used + advance > width) return keepClosingPhrase(text, start, i);
+            if (i > start && used + advance > width) {
+                // Keep words intact on the English layout. Long tokens such as hashes still wrap.
+                if (wordWrap && lastBreak > start && !Character.isWhitespace(cp)) return lastBreak;
+                return keepClosingPhrase(text, start, i);
+            }
+            if (wordWrap && (cp == ' ' || cp == '\t') && used > 0) lastBreak = i + 1;
             used += advance;
             i += Character.charCount(cp);
         }

@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.bibdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Invalid;
 import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Work;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex;
@@ -44,14 +46,14 @@ public final class BibDesk {
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         var catalog = new LocalLibrary(profile).read();
-        String intro = "文献库  ·  本机共 " + catalog.size() + " 条\n"
-                + "打开本机编辑框，可粘贴 BibTeX 或 RIS、查找文献或复制引用。\n";
-        if (paperId == null || paperId.isBlank() || edition < 1) return intro + "保存草稿后即可对照引用键。";
+        String intro = reportText("文献库  ·  本机共 ") + catalog.size() + reportText(" 条\n")
+                + reportText("打开本机编辑框，可粘贴 BibTeX 或 RIS、查找文献或复制引用。\n");
+        if (paperId == null || paperId.isBlank() || edition < 1) return intro + reportText("保存草稿后即可对照引用键。");
         try {
             String summary = compare(notebook, paperId, edition, catalog, false);
-            return intro + (summary.isEmpty() ? "这份 PDF 没有可对照的论文源码。" : summary);
+            return intro + (summary.isEmpty() ? reportText("这份 PDF 没有可对照的论文源码。") : summary);
         } catch (IOException invalid) {
-            return intro + "本版源码无法读取或索引，请确认存档完整。";
+            return intro + reportText("本版源码无法读取或索引，请确认存档完整。");
         }
     }
 
@@ -88,17 +90,17 @@ public final class BibDesk {
                 .map(BibliographyIndex.Citation::key).collect(Collectors.toSet());
         if (excerpt && keys.isEmpty()) return "";
         long matches = keys.stream().filter(catalog::containsKey).count();
-        String data = "第 " + edition + " 版主稿识别 " + keys.size() + " 个不同的正文引用键，库中匹配 "
-                + matches + " 个，未匹配 " + (keys.size() - matches) + " 个。"
-                + (index.incomplete() ? "\n存在未解析语法或外部文件，盘点不完整。" : "")
-                + "\n只对照键名。文内书目或外部数据库可能另有记录，仍须在第 6 步查原文。";
-        if (draft.isPresent()) data += "\n按英文草稿正文计行，引用命令仅作线索。";
+        String data = reportText("第 ") + edition + reportText(" 版主稿识别 ") + keys.size() + reportText(" 个不同的正文引用键，库中匹配 ")
+                + matches + reportText(" 个，未匹配 ") + (keys.size() - matches) + reportText(" 个。")
+                + (index.incomplete() ? reportText("\n存在未解析语法或外部文件，盘点不完整。") : "")
+                + reportText("\n只对照键名。文内书目或外部数据库可能另有记录，仍须在第 6 步查原文。");
+        if (draft.isPresent()) data += reportText("\n按英文草稿正文计行，引用命令仅作线索。");
         if (!excerpt) return data;
         var gaps = index.citations().stream().filter(c -> !c.bibliographyOnly() && !catalog.containsKey(c.key()))
                 .map(BibliographyIndex.Citation::keyAt).limit(13).toList();
         if (gaps.isEmpty()) return data;
-        return data + "\n未匹配位置" + (gaps.size() > 12 ? "（仅列前 12 处）" : "") + "  "
-                + gaps.stream().limit(12).map(p -> "L" + p.line() + ":" + p.column()).collect(Collectors.joining("、"));
+        return data + reportText("\n未匹配位置") + (gaps.size() > 12 ? reportText("（仅列前 12 处）") : "") + "  "
+                + gaps.stream().limit(12).map(p -> "L" + p.line() + ":" + p.column()).collect(Collectors.joining(reportText("、")));
     }
 
     /**

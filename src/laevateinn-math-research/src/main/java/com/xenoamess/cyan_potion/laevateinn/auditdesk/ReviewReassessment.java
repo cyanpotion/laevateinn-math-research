@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk.Sheet;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewHistory.Entry;
@@ -129,9 +131,9 @@ record ReviewReassessment(Notebook notebook, String id, int edition, Path home, 
             } catch (IOException invalid) {
                 // Never attach a different archived version to a saved comparison.
             }
-            return "前版重评未核。请核对前版本文与本版存档。";
+            return reportText("前版重评未核。请核对前版本文与本版存档。");
         }
-        return "前版重评未核。本版尚无可对照的副表。";
+        return reportText("前版重评未核。本版尚无可对照的副表。");
     }
 
     private static Map<String, Score> rows(Result result) throws IOException {

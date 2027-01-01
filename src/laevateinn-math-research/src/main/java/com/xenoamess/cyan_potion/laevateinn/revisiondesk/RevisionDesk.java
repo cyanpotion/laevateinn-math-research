@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.revisiondesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Draft;
@@ -69,7 +71,7 @@ public final class RevisionDesk {
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         Snapshot state = load(notebook, paperId, edition, profile);
-        if (state == null) return MISSING;
+        if (state == null) return reportText(MISSING);
         boolean latest = edition == notebook.store().open(paperId).versions().size();
         if (!latest && state.saved != null) return state.saved.summary;
         Round round = currentRound(profile, paperId);
@@ -179,28 +181,28 @@ public final class RevisionDesk {
 
     // Deadlines are local and mutable. Never bake them into the reply, saved answers or discussion excerpt.
     private static String localSummary(Round round, Result result, boolean stale) {
-        String notice = stale ? "旧答复未绑定本轮，已保留在原保存目录。本轮尚未录入意见，请重新填写。" : "";
+        String notice = stale ? reportText("旧答复未绑定本轮，已保留在原保存目录。本轮尚未录入意见，请重新填写。") : "";
         if (round.base == 0) return stale ? notice + "\n" + result.summary : result.summary;
         var t = round.timeline;
-        String kind = t.status() == SubmissionLedger.Type.MAJOR_REVISION ? "大修" : "小修";
-        var text = new StringBuilder("本机登记  ·  第 ").append(t.resubmissions() + 1)
-                .append(" 轮").append(kind).append("  ·  投出第 ").append(round.base).append(" 版");
+        String kind = t.status() == SubmissionLedger.Type.MAJOR_REVISION ? reportText("大修") : reportText("小修");
+        var text = new StringBuilder(reportText("本机登记  ·  第 ")).append(t.resubmissions() + 1)
+                .append(reportText(" 轮")).append(kind).append(reportText("  ·  投出第 ")).append(round.base).append(reportText(" 版"));
         if (round.base != result.base)
-            text.append("\n对照版与本轮投出版不同，请先核对行号和回复。");
-        if (t.withdrawalRequested()) text.append("\n已申请撤回，等待期刊确认。");
+            text.append(reportText("\n对照版与本轮投出版不同，请先核对行号和回复。"));
+        if (t.withdrawalRequested()) text.append(reportText("\n已申请撤回，等待期刊确认。"));
         var due = t.deadline();
-        if (due == null) text.append("\n尚未登记返修截止时间，请核对决定信。");
+        if (due == null) text.append(reportText("\n尚未登记返修截止时间，请核对决定信。"));
         else {
-            text.append("\n登记截止  ").append(due);
+            text.append(reportText("\n登记截止  ")).append(due);
             try {
-                text.append("\n本地截止  ").append(due.withZoneSameInstant(ZoneId.systemDefault()));
+                text.append(reportText("\n本地截止  ")).append(due.withZoneSameInstant(ZoneId.systemDefault()));
             } catch (java.time.DateTimeException unavailable) {
-                text.append("无法换算，请查看投稿记录。");
+                text.append(reportText("无法换算，请查看投稿记录。"));
             }
         }
         if (stale) return text.append('\n').append(notice).toString();
         if (round.base != result.base)
-            return text.append("\n请在编写说明中核对对照版后再统计本轮答复。").toString();
+            return text.append(reportText("\n请在编写说明中核对对照版后再统计本轮答复。")).toString();
         return text.append("\n\n").append(result.summary).toString();
     }
 
@@ -247,27 +249,27 @@ public final class RevisionDesk {
         String declarations() {
             String statements = reply + "\n" + reason;
             var checks = new ArrayList<String>();
-            if (ATTACHMENT.matcher(statements).find()) checks.add("附件");
-            if (AUTHOR_APPROVAL.matcher(statements).find()) checks.add("作者批准");
-            if (AI_DISCLOSURE.matcher(statements).find()) checks.add("AI 使用声明");
-            return checks.isEmpty() ? "" : "需作者确认" + String.join("、", checks);
+            if (ATTACHMENT.matcher(statements).find()) checks.add(reportText("附件"));
+            if (AUTHOR_APPROVAL.matcher(statements).find()) checks.add(reportText("作者批准"));
+            if (AI_DISCLOSURE.matcher(statements).find()) checks.add(reportText("AI 使用声明"));
+            return checks.isEmpty() ? "" : reportText("需作者确认") + String.join(reportText("、"), checks);
         }
 
         String gap(List<String> oldText, List<String> newText, boolean changed) {
-            if (missing(comment)) return "缺意见";
-            if (action.equals("待定")) return "待裁定";
-            if (missing(reply)) return "缺回复";
-            if (missing(reason)) return "缺修订说明或保留理由";
+            if (missing(comment)) return reportText("缺意见");
+            if (action.equals("待定")) return reportText("待裁定");
+            if (missing(reply)) return reportText("缺回复");
+            if (missing(reason)) return reportText("缺修订说明或保留理由");
             String a = line(oldText, before), b = line(newText, after);
             if (a == null && !before.equals("-") || b == null && !after.equals("-") || a == null && b == null)
-                return "请核对原行与新行";
+                return reportText("请核对原行与新行");
             if (action.equals("修改")) {
                 // Different line numbers can point to two untouched passages. If either passage
                 // occurs in both editions, the claimed replacement still needs a human check.
                 if (!changed || (a != null && newText.contains(a)) || (b != null && oldText.contains(b)))
-                    return "未能从所指行确认修改";
-            } else if (a == null || !a.equals(b)) return "所指行有变动，请复核保留理由";
-            return missing(location) ? "缺终稿定位" : "";
+                    return reportText("未能从所指行确认修改");
+            } else if (a == null || !a.equals(b)) return reportText("所指行有变动，请复核保留理由");
+            return missing(location) ? reportText("缺终稿定位") : "";
         }
 
         private static String line(List<String> lines, String index) {
@@ -316,9 +318,9 @@ public final class RevisionDesk {
             String declarations = item.declarations();
             if (!gap.isEmpty() || !declarations.isEmpty()) {
                 // Count each reviewer item once. The discussion excerpt omits declaration categories.
-                String joiner = gap.isEmpty() || declarations.isEmpty() ? "" : "，";
+                String joiner = gap.isEmpty() || declarations.isEmpty() ? "" : reportText("，");
                 pending.add(item.id + "  " + gap + joiner + declarations);
-                gaps.merge(gap.isEmpty() ? "声明需作者确认" : gap, 1, Integer::sum);
+                gaps.merge(gap.isEmpty() ? reportText("声明需作者确认") : gap, 1, Integer::sum);
             } else if (item.action.equals("修改")) revised++;
             else retained++;
         }
@@ -328,37 +330,37 @@ public final class RevisionDesk {
             a--;
             b--;
         }
-        String delta = a == prefix && b == prefix ? "正文各行相同" :
-                "首尾差异范围（含中间未变行）  原稿 " + range(prefix, a) + "  →  本稿 " + range(prefix, b);
-        String overview = "审稿意见回复  ·  对照第 " + base + " 版与第 " + edition + " 版\n"
-                + (original.title().equals(state.draft.title()) ? "标题未变" : "标题有改动") + "  ·  " + delta
-                + (lines.size() == 1 ? "\n尚未录入意见。请打开编辑框核对投出稿版号，逐项填写英文回复。"
-                : "\n拟修改 " + revised + " 条，拟保留 " + retained + " 条，待处理 " + pending.size() + " 条。");
+        String delta = a == prefix && b == prefix ? reportText("正文各行相同") :
+                reportText("首尾差异范围（含中间未变行）  原稿 ") + range(prefix, a) + reportText("  →  本稿 ") + range(prefix, b);
+        String overview = reportText("审稿意见回复  ·  对照第 ") + base + reportText(" 版与第 ") + edition + reportText(" 版\n")
+                + (original.title().equals(state.draft.title()) ? reportText("标题未变") : reportText("标题有改动")) + "  ·  " + delta
+                + (lines.size() == 1 ? reportText("\n尚未录入意见。请打开编辑框核对投出稿版号，逐项填写英文回复。")
+                : reportText("\n拟修改 ") + revised + reportText(" 条，拟保留 ") + retained + reportText(" 条，待处理 ") + pending.size() + reportText(" 条。"));
         if (!pending.isEmpty()) {
-            int undecided = gaps.getOrDefault("待裁定", 0);
-            overview += "\n其中待裁定 " + undecided + " 条，待核验或补充 " + (pending.size() - undecided) + " 条。";
+            int undecided = gaps.getOrDefault(reportText("待裁定"), 0);
+            overview += reportText("\n其中待裁定 ") + undecided + reportText(" 条，待核验或补充 ") + (pending.size() - undecided) + reportText(" 条。");
         }
         var conflicts = new StringBuilder();
         byLine.forEach((line, related) -> {
             if (related.stream().map(Item::action).distinct().count() < 2) return;
-            conflicts.append("\n原稿第 ").append(line).append(" 行有不同处理，请核对是否冲突。");
-            for (Item item : related) conflicts.append("  ").append(item.id).append(item.action);
+            conflicts.append(reportText("\n原稿第 ")).append(line).append(reportText(" 行有不同处理，请核对是否冲突。"));
+            for (Item item : related) conflicts.append("  ").append(item.id).append(reportText(item.action));
         });
         String summary = overview + conflicts
                 + (pending.isEmpty() ? "" : "\n" + String.join("\n", pending))
-                + "\n仅对照本地正文。终稿定位、数学结论和引用仍需复核，本页不会登记修回。";
+                + reportText("\n仅对照本地正文。终稿定位、数学结论和引用仍需复核，本页不会登记修回。");
         // Each key is a fixed diagnostic from Item.gap; repeated issues never expand the excerpt.
         var excerpt = new StringBuilder();
         if (hasMaterial) {
             excerpt.append(overview);
-            gaps.forEach((gap, count) -> excerpt.append('\n').append(gap).append("  ·  ").append(count).append(" 条"));
-            excerpt.append("\n仅为本机草稿的统计，未摘录审稿意见或答复原文。定位和论证仍需核对。");
+            gaps.forEach((gap, count) -> excerpt.append('\n').append(gap).append("  ·  ").append(count).append(reportText(" 条")));
+            excerpt.append(reportText("\n仅为本机草稿的统计，未摘录审稿意见或答复原文。定位和论证仍需核对。"));
         }
         return new Result(Integer.parseInt(base), letter.toString(), summary, excerpt.toString());
     }
 
     private static String range(int start, int end) {
-        return start == end ? "无对应行" : "第 " + (start + 1) + "–" + end + " 行";
+        return start == end ? reportText("无对应行") : reportText("第 ") + (start + 1) + "–" + end + reportText(" 行");
     }
 
     private static List<Item> items(List<String> lines) {

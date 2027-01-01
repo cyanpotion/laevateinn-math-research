@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.lessonsdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.lesson.Lesson;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonDraft;
@@ -78,9 +80,9 @@ public final class LessonDesk {
     }
 
     private static String ruleLabel(RuleLoader.Snapshot rules) {
-        if (rules == null) return "第 7 步公共规范不可用，仍可手工记录";
-        if (rules.privateSource()) return "第 7 步私人规范（已核准摘录）";
-        return "第 7 步公共规范  ·  " + rules.digest().substring(0, 12);
+        if (rules == null) return reportText("第 7 步公共规范不可用，仍可手工记录");
+        if (rules.privateSource()) return reportText("第 7 步私人规范（已核准摘录）");
+        return reportText("第 7 步公共规范  ·  ") + rules.digest().substring(0, 12);
     }
 
     // Only the bundled checklist can provide prompts. Never quote another paper's lessons or
@@ -90,7 +92,7 @@ public final class LessonDesk {
         try {
             byte[] bytes = RecoveryFiles.read(home.toAbsolutePath().normalize().resolve("math_research_public")
                     .resolve(CHECKLIST), 128 * 1024);
-            if (!hash(bytes).equals(rules.hashes().get(CHECKLIST))) return "\n检查表已变更，请重新打开。";
+            if (!hash(bytes).equals(rules.hashes().get(CHECKLIST))) return reportText("\n检查表已变更，请重新打开。");
             // A manifest may have selected one heading only. Its hash still covers the entire file.
             String source = new String(bytes, UTF_8).replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
             if (!rules.text().contains("\n--- " + CHECKLIST + " ---\n" + source + "\n")) return "";
@@ -100,12 +102,12 @@ public final class LessonDesk {
                 if (!line.startsWith("- ") || line.length() > 220 || Lesson.privateField(line)
                         || UNSAFE_ITEM.matcher(Normalizer.normalize(line, Normalizer.Form.NFKC)).find()) continue;
                 OutboundMaterial.check(line, true);
-                items.append("\n").append(line);
+                items.append("\n").append(reportText(line));
                 if (++count == 8) break;
             }
-            return items.isEmpty() ? "" : "\n\n公共检查表选读  ·  供复盘时参考" + items;
+            return items.isEmpty() ? "" : reportText("\n\n公共检查表选读  ·  供复盘时参考") + items;
         } catch (IOException | SecurityException invalid) {
-            return "\n未能安全预览公共检查表，请核对本机规范包。";
+            return reportText("\n未能安全预览公共检查表，请核对本机规范包。");
         }
     }
 
@@ -131,7 +133,7 @@ public final class LessonDesk {
     }
 
     private static String reuseSummary(boolean ready, int count) {
-        return "本版可供下一篇在本机复用 " + (ready ? count : 0) + " 条。复用前仍需核对证据和适用边界。";
+        return reportText("本版可供下一篇在本机复用 ") + (ready ? count : 0) + reportText(" 条。复用前仍需核对证据和适用边界。");
     }
 
     /**
@@ -171,7 +173,7 @@ public final class LessonDesk {
     /** Read this edition's lessons and the local closing summary. Excerpts never read the summary. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        if (edition < 1) return MISSING;
+        if (edition < 1) return reportText(MISSING);
         return report(notebook, paperId, edition, gameHome, profile, null) + closingSummary(notebook, paperId, edition);
     }
 
@@ -193,58 +195,58 @@ public final class LessonDesk {
                     || !report.revision().equals(LessonBook.revision(notebook.store(), id))
                     || notebook.store().readCommittedEvidence(id, "research/workflow/state.json").isEmpty()) return "";
             String summary = report.reply();
-            if (Lesson.privateField(summary)) return HIDDEN_SUMMARY;
+            if (Lesson.privateField(summary)) return reportText(HIDDEN_SUMMARY);
             OutboundMaterial.check(summary, true);
-            return "\n\n第 7 步收尾摘要  ·  仅供本机查阅，不纳入共享经验\n本机上架不代表适合投稿。\n" + summary;
+            return reportText("\n\n第 7 步收尾摘要  ·  仅供本机查阅，不纳入共享经验\n本机上架不代表适合投稿。\n") + summary;
         } catch (IOException | SecurityException unavailable) {
-            return HIDDEN_SUMMARY;
+            return reportText(HIDDEN_SUMMARY);
         }
     }
 
     // A save receipt describes the same confirmed selection that justified clearing the draft.
     private static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
                                  LessonBook.Inspection saved) {
-        var out = new StringBuilder("研究经验  ·  第 ").append(edition).append(" 版\n");
+        var out = new StringBuilder(reportText("研究经验  ·  第 ")).append(edition).append(reportText(" 版\n"));
         try {
             if (edition == notebook.store().open(paperId).versions().size()
                     && !LessonDraft.open(notebook, paperId, edition, gameHome, profile).fields().isEmpty()) {
-                out.append("本版有个人草稿。点「写下经验」继续，草稿不计入共享条数。\n");
+                out.append(reportText("本版有个人草稿。点「写下经验」继续，草稿不计入共享条数。\n"));
             }
         } catch (IOException | SecurityException unavailable) {
-            out.append("未能核对个人草稿，请检查本机档案。\n");
+            out.append(reportText("未能核对个人草稿，请检查本机档案。\n"));
         }
         try {
             var book = new LessonBook(gameHome);
             var view = saved == null ? book.inspect(notebook.store(), paperId, edition) : saved;
             var lessons = view.lessons();
-            if (lostHistory(view)) return out.append(LOST).toString();
-            out.append("本版关联 ").append(lessons.size()).append(" 条。");
+            if (lostHistory(view)) return out.append(reportText(LOST)).toString();
+            out.append(reportText("本版关联 ")).append(lessons.size()).append(reportText(" 条。"));
             if (view.otherEntries() > 0) {
-                out.append("另有 ").append(view.otherEntries()).append(" 条属于其他稿件版本或摘要，未在这里展示。");
+                out.append(reportText("另有 ")).append(view.otherEntries()).append(reportText(" 条属于其他稿件版本或摘要，未在这里展示。"));
             }
             if (lessons.isEmpty()) {
-                out.append("\n在最新版点「写下经验」，只记录可复用的判断和做法。证据用章节或记录编号定位。");
+                out.append(reportText("\n在最新版点「写下经验」，只记录可复用的判断和做法。证据用章节或记录编号定位。"));
             }
             boolean ready = saved != null || reusable(book, paperId, view);
             if (!lessons.isEmpty()) {
-                out.append("\n本篇索引").append(view.indexed() ? "已关联" : "缺项")
-                        .append("  ·  下一篇检查表").append(view.checklistReady() ? "已关联" : "缺项");
+                out.append(reportText("\n本篇索引")).append(view.indexed() ? reportText("已关联") : reportText("缺项"))
+                        .append(reportText("  ·  下一篇检查表")).append(view.checklistReady() ? reportText("已关联") : reportText("缺项"));
                 out.append('\n').append(reuseSummary(ready, lessons.size()));
                 if (!view.indexed() || !view.checklistReady()) {
-                    out.append("\n请核对经验文件，重新保存同一条经验可补齐缺项。");
+                    out.append(reportText("\n请核对经验文件，重新保存同一条经验可补齐缺项。"));
                 } else if (!ready) {
-                    out.append("\n请先核对本篇各版经验的五项内容、去标识情况及共享目录。");
+                    out.append(reportText("\n请先核对本篇各版经验的五项内容、去标识情况及共享目录。"));
                 }
             } else if (view.otherEntries() > 0) {
-                out.append("\n本版没有可复用记录，其他版本的关联不计入本版。");
+                out.append(reportText("\n本版没有可复用记录，其他版本的关联不计入本版。"));
             }
-            out.append("\n本机共享目录 paper_lessons_learned。不会自动发送给模型，也不改变研究步骤或上架状态。");
+            out.append(reportText("\n本机共享目录 paper_lessons_learned。不会自动发送给模型，也不改变研究步骤或上架状态。"));
             for (int i = lessons.size() - 1; i >= 0; i--) {
                 Lesson lesson = lessons.get(i);
-                out.append("\n\n经验 ").append(i + 1).append(ready ? "  ·  本机可复用" : "  ·  复用待核对");
+                out.append(reportText("\n\n经验 ")).append(i + 1).append(ready ? reportText("  ·  本机可复用") : reportText("  ·  复用待核对"));
                 List<String> fields = lessonFields(lesson);
                 if (fields.stream().anyMatch(Lesson::privateField)) {
-                    out.append("  ·  可能包含身份信息，已隐藏，请核对本机记录。");
+                    out.append(reportText("  ·  可能包含身份信息，已隐藏，请核对本机记录。"));
                     continue;
                 }
                 for (int j = 0; j < fields.size(); j++) {
@@ -262,7 +264,7 @@ public final class LessonDesk {
             return out.append("\n\n").append(ruleLabel(current.snapshot()))
                     .append(checklist(gameHome, current.snapshot())).toString();
         } catch (IOException | SecurityException failure) {
-            return out.append(UNAVAILABLE).append("可在「写下经验」选择「暂存」，仅保留本版个人草稿。").toString();
+            return out.append(UNAVAILABLE).append(reportText("可在「写下经验」选择「暂存」，仅保留本版个人草稿。")).toString();
         }
     }
 

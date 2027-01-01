@@ -36,6 +36,28 @@ class StudioProofSettingsTest extends ProofLaunchSettings {
         StudioProofSettings.editWindows(room, profile());
     }
 
+    @Test void englishFieldsRoundTripThroughTheSameProfileAndKeepValuesLiteral() throws IOException {
+        try (var room = room()) {
+            room.language.texts().setLanguage("en");
+            assertFalse(room.language.reportLabel(StudioProofSettings.LINUX).matches("(?s).*\\p{IsHan}.*"));
+            room.editor = (title, form, accept) -> {
+                assertFalse((title + form).matches("(?s).*\\p{IsHan}.*"));
+                assertTrue(form.contains("Distribution=\nToolchainRoot="));
+                accept.accept(form.replace("Distribution=", "Distribution=ProofOnly_21")
+                        .replace("ToolchainRoot=", "ToolchainRoot=/opt/isolated/lean-test"));
+            };
+            StudioProofSettings.editWindows(room, profile());
+            assertFalse(room.message.matches("(?s).*\\p{IsHan}.*"));
+            assertEquals(SAVED, ProofEnvironment.load(profile()).orElseThrow());
+            submit(room, "Distribution=ProofOnly_21\nToolchainRoot=relative");
+            assertTrue(room.message.contains("/opt/"), room.message);
+            assertEquals(SAVED, ProofEnvironment.load(profile()).orElseThrow());
+            room.language.texts().setLanguage("zh-CN");
+            room.editor = (title, form, accept) -> assertTrue(form.contains(INPUT), form);
+            StudioProofSettings.editWindows(room, profile());
+        }
+    }
+
     @Test void cancellationAndConfirmationKeepTheLeanChoiceAndOnlyPersistTheExplicitPair() throws IOException {
         try (var room = room()) {
             var selection = room.lean;

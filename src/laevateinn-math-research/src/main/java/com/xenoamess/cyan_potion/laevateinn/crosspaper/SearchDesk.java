@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.crosspaper;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -41,23 +43,23 @@ public final class SearchDesk {
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         Paper selected = selected(notebook, paperId, edition);
-        if (selected == null) return MISSING;
+        if (selected == null) return reportText(MISSING);
         // The scope field accepts exact IDs copied from this report. Never abbreviate a visible ID.
         String id = paperId.matches("(?i)[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
-                || !PRIVATE.matcher(paperId).find() ? paperId : HIDDEN;
-        String scope = "跨文检索 · 本机只读\n当前选中第 " + edition + " 版，共 " + selected.versions().size() + " 版。"
-                + "\n论文编号 " + id;
+                || !PRIVATE.matcher(paperId).find() ? paperId : reportText(HIDDEN);
+        String scope = reportText("跨文检索 · 本机只读\n当前选中第 ") + edition + reportText(" 版，共 ") + selected.versions().size() + reportText(" 版。")
+                + reportText("\n论文编号 ") + id;
         try {
             String source = notebook.store().readVersion(paperId, edition, Formalization.readBudget());
-            scope += source.startsWith("% Read-only PDF import.") ? "\n已导入 PDF，检索依赖可提取的文字层。"
-                    : "\n稿源共 " + source.lines().count() + " 行。只查这份存档，不读取未存档的编辑。";
+            scope += source.startsWith("% Read-only PDF import.") ? reportText("\n已导入 PDF，检索依赖可提取的文字层。")
+                    : reportText("\n稿源共 ") + source.lines().count() + reportText(" 行。只查这份存档，不读取未存档的编辑。");
         } catch (IOException unreadable) {
-            return scope + "\n无法核对这一版的稿源，请检查存档。";
+            return scope + reportText("\n无法核对这一版的稿源，请检查存档。");
         }
         return scope
-                + "\n默认仅查本篇所选版本。查重时用「其他论文」排除本篇所有版本，「书架」则包含本篇。"
-                + "\n可限定旧版、章节或定理。结果标出源码行号，导入的 PDF 标出页码。"
-                + "\n检索不会联网或保存查询，命中位置需要对照原稿核实。";
+                + reportText("\n默认仅查本篇所选版本。查重时用「其他论文」排除本篇所有版本，「书架」则包含本篇。")
+                + reportText("\n可限定旧版、章节或定理。结果标出源码行号，导入的 PDF 标出页码。")
+                + reportText("\n检索不会联网或保存查询，命中位置需要对照原稿核实。");
     }
 
     /**
@@ -430,17 +432,17 @@ public final class SearchDesk {
             if (display.equals(key.claimId())) return display;
             // Use query-local numbers so the same masked claim can be followed in either direction.
             int number = maskedLabels.computeIfAbsent(key, ignored -> maskedLabels.size() + 1);
-            return display + "〔本次 " + number + "〕";
+            return display + reportText("〔本次 ") + number + "〕";
         }
 
         private String position(KnowledgeIndex.Key key) {
-            return "书架 " + claims.get(key.paperId()).slot + " 的 " + claimLabel(key);
+            return reportText("书架 ") + claims.get(key.paperId()).slot + reportText(" 的 ") + claimLabel(key);
         }
 
         private String positions(String relation, Set<KnowledgeIndex.Key> items) {
             if (items.isEmpty()) return "";
-            return " · " + relation + " " + String.join("、", items.stream().limit(3).map(this::position).toList())
-                    + (items.size() > 3 ? " 等 " + items.size() + " 项" : "");
+            return " · " + relation + " " + String.join(reportText("、"), items.stream().limit(3).map(this::position).toList())
+                    + (items.size() > 3 ? reportText(" 等 ") + items.size() + reportText(" 项") : "");
         }
 
         private void inspect(int slot, Paper paper, PaperStore.Version version, String prefix) throws IOException {
@@ -470,18 +472,18 @@ public final class SearchDesk {
         }
 
         private String results() {
-            String message = "跨文检索 · 本机只读\n已查 " + completed + " 版，命中 " + matches + " 处。";
-            if (query.otherPapers) message += " 已排除本篇所有版本。";
+            String message = reportText("跨文检索 · 本机只读\n已查 ") + completed + reportText(" 版，命中 ") + matches + reportText(" 处。");
+            if (query.otherPapers) message += reportText(" 已排除本篇所有版本。");
             if (matches == 0) {
-                if (attempted == 0) message += " 所选范围没有可读版本，请核对论文编号和版本。";
-                else message += " 可尝试缩短词句或改查全文。";
+                if (attempted == 0) message += reportText(" 所选范围没有可读版本，请核对论文编号和版本。");
+                else message += reportText(" 可尝试缩短词句或改查全文。");
             }
             if (query.type.equals("结论卡") && matches > 0) {
-                rows.append("\n只列检索范围内相同版本与证据的直接证明依赖。登记状态和文字匹配不能替代证明核验。");
+                rows.append(reportText("\n只列检索范围内相同版本与证据的直接证明依赖。登记状态和文字匹配不能替代证明核验。"));
             }
-            if (rulesUnavailable) rows.append("\n跳过 ").append(skipped).append(" 版。无法核对第 1 步跨篇复用规范，请检查所选规范及摘录核准。");
-            else if (skipped > 0) rows.append("\n跳过 ").append(skipped).append(" 版。请检查存档、结论清单、文本层或本机可用内存。");
-            if (partial) rows.append("\n仅显示部分范围。请检查论文编号或 PDF 文字层。");
+            if (rulesUnavailable) rows.append(reportText("\n跳过 ")).append(skipped).append(reportText(" 版。无法核对第 1 步跨篇复用规范，请检查所选规范及摘录核准。"));
+            else if (skipped > 0) rows.append(reportText("\n跳过 ")).append(skipped).append(reportText(" 版。请检查存档、结论清单、文本层或本机可用内存。"));
+            if (partial) rows.append(reportText("\n仅显示部分范围。请检查论文编号或 PDF 文字层。"));
             if ((long) rows.length() + message.length() > PaperPdf.bookByteBudget() / 2) throw new ResultCapacity();
             return rows.insert(0, message).toString();
         }

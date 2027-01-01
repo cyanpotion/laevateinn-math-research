@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
@@ -323,9 +325,9 @@ final class StudioAccounts {
     private static List<String> missingReading(Profile profile, Instant now, Function<UUID, String> refreshStatus) {
         if (profile.identity().isEmpty()) return List.of(loginInstruction(profile));
         String status;
-        if (!profile.identity().orElseThrow().planEnabled()) status = "请先点「授权方案」";
-        else if (profile.usageLimited()) status = "核对用量后再恢复";
-        else if (!profile.enabled()) status = "启用后自动刷新模型";
+        if (!profile.identity().orElseThrow().planEnabled()) status = reportText("请先点「授权方案」");
+        else if (profile.usageLimited()) status = reportText("核对用量后再恢复");
+        else if (!profile.enabled()) status = reportText("启用后自动刷新模型");
         else status = refreshStatus.apply(profile.id());
 
         if (profile.windows().isEmpty()) return List.of(status.isBlank() ? NO_READING : status);
@@ -336,7 +338,7 @@ final class StudioAccounts {
     private static String usageEntry(Profile profile, Instant now, Function<UUID, String> refreshStatus) {
         var details = profile.windows().map(w -> w.details(now)).orElseGet(List::of);
         if (details.isEmpty()) return String.join("  ·  ", missingReading(profile, now, refreshStatus));
-        return (profile.usageLimited() ? "确认额度可用后，请在账号管理点「核对后恢复」。\n" : "")
+        return (profile.usageLimited() ? reportText("确认额度可用后，请在账号管理点「核对后恢复」。\n") : "")
                 + String.join("\n", details);
     }
 
@@ -371,7 +373,7 @@ final class StudioAccounts {
                 name = name.substring(0, name.offsetByCodePoints(0, 8)) + "…"
                         + name.substring(name.offsetByCodePoints(name.length(), -8));
             }
-            entries.append("第 ").append(i + 1).append(" 位  ·  ").append(name).append("  ·  ")
+            entries.append(reportText("第 ")).append(i + 1).append(reportText(" 位  ·  ")).append(name).append("  ·  ")
                     .append(priorityLabel(profile, i + 1 == preferred)).append('\n')
                     .append(usageEntry(profile, now, refreshStatus));
             if (registrationUsage != null) entries.append('\n').append(registrationUsage.apply(profile.id()));
@@ -383,16 +385,16 @@ final class StudioAccounts {
                 }
             }
         }
-        if (entries.isEmpty()) return "尚未登录，暂无账号用量可查看。";
+        if (entries.isEmpty()) return reportText("尚未登录，暂无账号用量可查看。");
         String scope = registrationUsage == null ? ""
-                : "研究预算累计自动研究和中文伴读。同一登记位换号登录后仍合计历史记录。\n";
-        if (hasUsage) scope += "账号卡合计本次运行中当前登录的聊天和抽卡用量。\n";
+                : reportText("研究预算累计自动研究和中文伴读。同一登记位换号登录后仍合计历史记录。\n");
+        if (hasUsage) scope += reportText("账号卡合计本次运行中当前登录的聊天和抽卡用量。\n");
         if (registrationUsage != null || hasUsage) {
-            scope += "token 只计服务已报数量，缺报标为未知。不能据此推算订阅余额。\n";
+            scope += reportText("token 只计服务已报数量，缺报标为未知。不能据此推算订阅余额。\n");
         }
-        return scope + "Codex 窗口参考    ·    本机时间    ·    最多有效 5 分钟，窗口重置时失效\n"
+        return scope + reportText("Codex 窗口参考    ·    本机时间    ·    最多有效 5 分钟，窗口重置时失效\n")
                 + entries
-                + "\n模型目录不提供 ChatGPT 方案余额。请到「管理用量」核对账号及额度。";
+                + reportText("\n模型目录不提供 ChatGPT 方案余额。请到「管理用量」核对账号及额度。");
     }
 
     static String loginNote(Profile profile, boolean remembered) {

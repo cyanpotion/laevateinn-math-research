@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit;
@@ -36,14 +38,14 @@ public final class ReferenceAuditSummary {
      */
     public static String report(Notebook notebook, String paperId, int edition) {
         if (edition < 1) return "";
-        String title = "第 6 步自动核验  ·  第 " + edition + " 版  ·  ";
+        String title = reportText("第 6 步自动核验  ·  第 ") + edition + reportText(" 版  ·  ");
         try {
             var run = notebook.run(paperId).orElse(null);
             if (run == null || run.step() < 6) return "";
             int current = notebook.store().open(paperId).versions().size();
             if (edition > current) return title + UNAVAILABLE;
-            if (edition < current) return title + "历史稿\n仅对最新版重放验收记录。";
-            if (run.skipped().contains(6)) return title + "已跳过，未验证。";
+            if (edition < current) return title + reportText("历史稿\n仅对最新版重放验收记录。");
+            if (run.skipped().contains(6)) return title + reportText("已跳过，未验证。");
             Event latest = null;
             int rounds = 0;
             for (var event : run.history().reversed()) {
@@ -52,7 +54,7 @@ public final class ReferenceAuditSummary {
                 if (latest == null) latest = event;
                 rounds++;
             }
-            if (latest == null) return title + "待核\n当前流程尚无引用核验提交。";
+            if (latest == null) return title + reportText("待核\n当前流程尚无引用核验提交。");
             if (latest.action() != Action.PASS) return title + pending(notebook, run, latest, rounds);
             var checked = ReferenceStage.verifiedPublication(notebook, paperId, latest);
             if (checked.edition() != edition || !run.equals(checked.run())
@@ -65,9 +67,9 @@ public final class ReferenceAuditSummary {
 
     private static String pending(Notebook notebook, ResearchRun run, Event latest, int rounds) throws IOException {
         var record = ReferenceStageArchive.committed(notebook, run.id(), latest);
-        String status = record.path("sealed").asBoolean() ? "最近记录为初核封存"
-                : record.has("revised") ? "最近记录为修订，新稿须全量复核" : "尚无完整验收记录";
-        return "待核\n" + status + "。当前流程记录 " + rounds + " 轮。\n最近一份记录  "
+        String status = record.path("sealed").asBoolean() ? reportText("最近记录为初核封存")
+                : record.has("revised") ? reportText("最近记录为修订，新稿须全量复核") : reportText("尚无完整验收记录");
+        return reportText("待核\n") + status + reportText("。当前流程记录 ") + rounds + reportText(" 轮。\n最近一份记录  ")
                 + ReferenceStageArchive.path(latest.attempt().id());
     }
 
@@ -83,24 +85,24 @@ public final class ReferenceAuditSummary {
         // Only ask the existing verifier to enumerate denominators. It has no tables here and grants
         // no approval. The separately verified METRICS and ZERO_ERRORS receipts certify every numerator.
         var counts = ReferenceAudit.verify(inventory, null, null, null, List.of()).rates();
-        var out = new StringBuilder("存档验收通过\n已核对本版稿件、PDF、两表和验收回执，未重新查阅外部原文。\n")
-                .append("当前流程记录 ").append(rounds).append(" 轮，书目 ").append(index.works().size())
-                .append(" 条，正文引文 ").append(index.uses().size()).append(" 处。");
+        var out = new StringBuilder(reportText("存档验收通过\n已核对本版稿件、PDF、两表和验收回执，未重新查阅外部原文。\n"))
+                .append(reportText("当前流程记录 ")).append(rounds).append(reportText(" 轮，书目 ")).append(index.works().size())
+                .append(reportText(" 条，正文引文 ")).append(index.uses().size()).append(reportText(" 处。"));
         for (var metric : Metric.values()) {
             var rate = counts.get(metric);
             require(rate != null && rate.denominatorKnown() && (rate.counted() > 0 || rate.complete()),
                     "核验分母未能重建。");
             out.append('\n').append(metric).append("  ");
             if (rate.counted() == 0) out.append(rate.summary());
-            else out.append(rate.counted()).append('/').append(rate.counted()).append("（100%）");
+            else out.append(rate.counted()).append('/').append(rate.counted()).append(reportText("（100%）"));
         }
         for (var fault : Fault.values()) out.append('\n').append(fault).append("  0");
         for (int step : List.of(4, 5)) if (checked.run().skipped().contains(step)) {
-            out.append("\n第 ").append(step).append(" 步已跳过，仍未验证。");
+            out.append(reportText("\n第 ")).append(step).append(reportText(" 步已跳过，仍未验证。"));
         }
         return out.append("\nPDF SHA-256  ").append(index.pdfHash())
-                .append("\n从论文目录查看本机记录\n初核  ").append(ReferenceStageArchive.path(first))
-                .append("\n盲核与裁决  ").append(ReferenceStageArchive.path(field(finalRecord, "attempt")))
+                .append(reportText("\n从论文目录查看本机记录\n初核  ")).append(ReferenceStageArchive.path(first))
+                .append(reportText("\n盲核与裁决  ")).append(ReferenceStageArchive.path(field(finalRecord, "attempt")))
                 .toString();
     }
 

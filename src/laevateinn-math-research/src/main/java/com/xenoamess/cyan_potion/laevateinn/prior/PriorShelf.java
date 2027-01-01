@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.prior;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.LocalTopic;
 
@@ -31,9 +33,9 @@ final class PriorShelf {
         int points() { return match.points(); }
 
         String explanation() {
-            return "本篇" + FIELDS.get(left) + " ↔ 对方" + FIELDS.get(right) + "  ·  "
-                    + (match.mainTitle() ? "按主标题比较，副标题另核  ·  " : "")
-                    + (match.commonTerms() == 0 ? "仅有拼写片段相似" : "共有 " + match.commonTerms() + " 个主题词或汉字词组");
+            return reportText("本篇") + FIELDS.get(left) + reportText(" ↔ 对方") + FIELDS.get(right) + "  ·  "
+                    + (match.mainTitle() ? reportText("按主标题比较，副标题另核  ·  ") : "")
+                    + (match.commonTerms() == 0 ? reportText("仅有拼写片段相似") : reportText("共有 ") + match.commonTerms() + reportText(" 个主题词或汉字词组"));
         }
     }
 
@@ -91,24 +93,24 @@ final class PriorShelf {
             if (paper.best != null) hits.add(paper.best);
         }
         hits.sort(Comparator.comparingInt(Hit::points).reversed().thenComparing(Hit::title));
-        var out = new StringBuilder("本机书架  ·  排除本篇后比对 ").append(papers.size()).append(" 项，近似线索 ")
-                .append(hits.size()).append(" 项。");
-        if (directories > papers.size()) out.append("\n同一论文编号有多个副本，按篇计数并保留最高分线索。请核对工作副本。");
-        if (incomplete > 0) out.append("\n有 ").append(incomplete).append(" 项材料损坏、缺失或无法完整读取。");
-        if (lacking > 0) out.append("\n有 ").append(lacking).append(" 项仅用书架题名比对。");
-        if (current.manuscriptTitle().isBlank()) out.append("\n本篇没有可提取的笔记标题。");
-        if (current.question().isBlank()) out.append("\n本篇没有关联题卡问题。");
-        if (abstractTerms.isEmpty()) out.append("\n本版没有可比对的明确摘要。");
-        else out.append("\n另比对 ").append(abstracts).append(" 份笔记摘要，至少共有两个主题词或汉字词组才列为线索。");
+        var out = new StringBuilder(reportText("本机书架  ·  排除本篇后比对 ")).append(papers.size()).append(reportText(" 项，近似线索 "))
+                .append(hits.size()).append(reportText(" 项。"));
+        if (directories > papers.size()) out.append(reportText("\n同一论文编号有多个副本，按篇计数并保留最高分线索。请核对工作副本。"));
+        if (incomplete > 0) out.append(reportText("\n有 ")).append(incomplete).append(reportText(" 项材料损坏、缺失或无法完整读取。"));
+        if (lacking > 0) out.append(reportText("\n有 ")).append(lacking).append(reportText(" 项仅用书架题名比对。"));
+        if (current.manuscriptTitle().isBlank()) out.append(reportText("\n本篇没有可提取的笔记标题。"));
+        if (current.question().isBlank()) out.append(reportText("\n本篇没有关联题卡问题。"));
+        if (abstractTerms.isEmpty()) out.append(reportText("\n本版没有可比对的明确摘要。"));
+        else out.append(reportText("\n另比对 ")).append(abstracts).append(reportText(" 份笔记摘要，至少共有两个主题词或汉字词组才列为线索。"));
         for (Hit hit : hits) {
-            out.append("\n").append(hit.left() == 3 ? "摘要" : hit.left() == 2 || hit.right() == 2 ? "问题" : "题名")
-                    .append("接近度 ").append(hit.points()).append(" / 100  ·  ")
+            out.append("\n").append(hit.left() == 3 ? reportText("摘要") : hit.left() == 2 || hit.right() == 2 ? reportText("问题") : reportText("题名"))
+                    .append(reportText("接近度 ")).append(hit.points()).append(" / 100  ·  ")
                     .append(PriorComparison.summary(hit.title())).append("\n").append(hit.explanation());
         }
-        return out.append("\n比对本版和其他论文最新笔记的标题、摘要、书架题名及题卡问题。")
-                .append("\n合并常见别名和词形后取最接近的一组字段。仅有通用修饰词相同不计分。")
-                .append("达到 ").append(THRESHOLD).append(" 分提示复查，分数只反映措辞。")
-                .append("\n未比对全文、其他历史版及未识别目录。别名有限，公式、同构改写和同义表述可能漏检。")
+        return out.append(reportText("\n比对本版和其他论文最新笔记的标题、摘要、书架题名及题卡问题。"))
+                .append(reportText("\n合并常见别名和词形后取最接近的一组字段。仅有通用修饰词相同不计分。"))
+                .append(reportText("达到 ")).append(THRESHOLD).append(reportText(" 分提示复查，分数只反映措辞。"))
+                .append(reportText("\n未比对全文、其他历史版及未识别目录。别名有限，公式、同构改写和同义表述可能漏检。"))
                 .toString();
     }
 

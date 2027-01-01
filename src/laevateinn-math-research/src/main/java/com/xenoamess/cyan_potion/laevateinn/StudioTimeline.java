@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.StudioReviewScores;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
@@ -34,7 +36,7 @@ final class StudioTimeline {
     }
 
     static String report(ResearchRun run, Notebook book, Path profile) {
-        if (run == null) return "研究时间线\n没有可读取的研究记录，无法判断进度。";
+        if (run == null) return reportText("研究时间线\n没有可读取的研究记录，无法判断进度。");
 
         int dispatches = 0, answers = 0, rejected = 0, interrupted = 0, instructions = 0;
         for (var event : run.history()) {
@@ -48,79 +50,80 @@ final class StudioTimeline {
             // A local retry records an accepted turn, but carries no model answer.
             if (event.report() != null && !event.report().localRetryOnly()) answers++;
         }
-        var text = new StringBuilder("研究时间线  ·  第 ").append(run.step()).append(" 步  ")
-                .append(STEPS[run.step()]).append('\n');
+        var text = new StringBuilder(reportText("研究时间线  ·  第 ")).append(run.step()).append(reportText(" 步  "))
+                .append(reportText(STEPS[run.step()])).append('\n');
         switch (run.hold()) {
-            case PAUSED -> text.append("已暂停，恢复前不再派发。\n");
-            case STOPPED -> text.append("已停止，已保留进度和本组计数。\n");
+            case PAUSED -> text.append(reportText("已暂停，恢复前不再派发。\n"));
+            case STOPPED -> text.append(reportText("已停止，已保留进度和本组计数。\n"));
             case NONE -> { }
         }
         if (run.hold() != ResearchRun.Hold.NONE) {
-            text.append("先在最新版「研究记录」点「恢复研究」，再处理待办。\n");
+            text.append(reportText("先在最新版「研究记录」点「恢复研究」，再处理待办。\n"));
         }
         text.append(status(run));
         var target = currentTarget(run.history());
         var skippedSteps = run.skipped();
         appendProofHistory(text, run);
         if (run.step() == 5 && book != null) appendReviewProgress(text, run, target, book, profile);
-        if (run.step() > 0 && run.pending() != null) text.append('\n').append(StudioReview.REQUEST_ID_HINT);
-        text.append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
-                .append(StudioResearch.roundUsage(run, " / ", " 轮"));
-        if (run.pending() != null) text.append("  ·  另预留 1 轮");
-        text.append("\n累计派发记录 ").append(dispatches).append(" 条  ·  已发且确认受理 ")
-                .append(run.total()).append(" 轮  ·  有结果 ").append(answers).append(" 轮");
+        if (run.step() > 0 && run.pending() != null) text.append('\n').append(reportText(StudioReview.REQUEST_ID_HINT));
+        text.append('\n').append(ReportText.format("timeline.group", "第 " + run.group() + " 组  ·  已用 ",
+                "group", run.group())).append(StudioResearch.roundUsage(run, " / ", reportText(" 轮")));
+        if (run.pending() != null) text.append(reportText("  ·  另预留 1 轮"));
+        text.append(reportText("\n累计派发记录 ")).append(dispatches).append(reportText(" 条  ·  已发且确认受理 "))
+                .append(run.total()).append(reportText(" 轮  ·  有结果 ")).append(answers).append(reportText(" 轮"));
         if (rejected + interrupted > 0) {
-            text.append("\n未受理 ").append(rejected).append(" 次，不计轮次。受理后中断 ")
-                    .append(interrupted).append(" 轮，已计入轮次。");
+            text.append(reportText("\n未受理 ")).append(rejected).append(reportText(" 次，不计轮次。受理后中断 "))
+                    .append(interrupted).append(reportText(" 轮，已计入轮次。"));
         }
-        String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
-        text.append("\n本地指令 ").append(instructions).append(" 条  ·  本目标人工跳过")
-                .append(skipped.isEmpty() ? "  无" : "第 " + skipped + " 步，仍未核实");
+        String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining(reportText("、")));
+        text.append(reportText("\n本地指令 ")).append(instructions).append(reportText(" 条  ·  本目标人工跳过"))
+                .append(skipped.isEmpty() ? reportText("  无") : reportText("第 ") + skipped + reportText(" 步，仍未核实"));
         StudioInstructions.append(text, run, instructions);
         for (String hint : StudioReview.guidance(run)) text.append("\n· ").append(hint);
         if (run.phase() == ResearchRun.Status.SHELVED) appendShelfChecks(text, run);
         if (!skipped.isEmpty()) appendSkipped(text, target);
         if (!run.gaps().isEmpty() && !skippedSteps.contains(run.step())) {
             var gaps = summary(run.gaps(), target);
-            text.append("\n\n本步缺口与待核记录  ·  ").append(gaps.count()).append(" 项");
+            text.append(reportText("\n\n本步缺口与待核记录  ·  ")).append(gaps.count()).append(reportText(" 项"));
             appendGaps(text, gaps);
             if (run.step() == 5 && gaps.checks().contains("缺少核验 · " + StepReport.Check.EQUAL_REVIEWS.description())) {
-                text.append('\n').append(StudioReview.PAIR_REQUIREMENT)
-                        .append("可在「研究助手 → 审稿轮次」查看记录。");
+                text.append('\n').append(reportText(StudioReview.PAIR_REQUIREMENT))
+                        .append(reportText("可在「研究助手 → 审稿轮次」查看记录。"));
             }
         }
 
         int size = run.history().size();
-        if (size == 0) return text.append("\n\n暂无研究事件。").toString();
+        if (size == 0) return text.append(reportText("\n\n暂无研究事件。")).toString();
         if (target.size() > EVENTS) appendEarlierIssues(text, target.subList(0, target.size() - EVENTS));
-        text.append("\n\n最近记录  ·  从新到旧");
+        text.append(reportText("\n\n最近记录  ·  从新到旧"));
         boolean priorAudit = false;
         var supplementary = run.step() == 6 ? StudioReview.recentReview(run) : null;
         String supplement = StudioReview.supplementaryReview(run, supplementary);
         for (int i = size; i > Math.max(0, size - EVENTS); i--) {
             var event = run.history().get(i - 1);
             if (event.action() == ResearchRun.Action.REAUDIT) priorAudit = true;
-            text.append('\n').append(i).append("  第 ").append(event.step()).append(" 步  ")
-                    .append(event.group()).append(" 组");
+            text.append('\n').append(i).append(ReportText.format("timeline.event",
+                    "  第 " + event.step() + " 步  " + event.group() + " 组",
+                    "step", event.step(), "group", event.group()));
             if (event.attempt() != null) {
-                text.append(" 第 ").append(event.attempt().number());
+                String round = Integer.toString(event.attempt().number());
                 // Group numbers restart on a new target, and step 7 restarts after a fresh audit.
                 if (i > size - target.size() && !(priorAudit && event.step() == 7)) {
                     int limit = run.groupLimit(event.step(), event.group());
-                    if (limit != ResearchRun.UNLIMITED) text.append(" / ").append(limit);
+                    if (limit != ResearchRun.UNLIMITED) round += " / " + limit;
                 }
-                text.append(" 轮");
+                text.append(ReportText.format("timeline.round", " 第 " + round + " 轮", "round", round));
             }
             text.append("  ·  ").append(event == supplementary && !supplement.isEmpty()
                     ? supplement : describe(run.history(), i - 1, instructions));
             if (event.action() == ResearchRun.Action.EXTEND) {
                 int rounds = event.nextLimit() == null ? run.limit() : event.nextLimit();
-                if (rounds == ResearchRun.UNLIMITED) text.append("，轮次不限");
-                else text.append("，上限 ").append(rounds).append(" 轮");
+                if (rounds == ResearchRun.UNLIMITED) text.append(reportText("，轮次不限"));
+                else text.append(reportText("，上限 ")).append(rounds).append(reportText(" 轮"));
             }
             if (event.action() == ResearchRun.Action.INSTRUCT) instructions--;
         }
-        if (size > EVENTS) text.append("\n另有 ").append(size - EVENTS).append(" 条更早的记录。");
+        if (size > EVENTS) text.append(reportText("\n另有 ")).append(size - EVENTS).append(reportText(" 条更早的记录。"));
         return text.toString();
     }
 
@@ -135,17 +138,17 @@ final class StudioTimeline {
             int current = edition(revision);
             if (current == 0 || pending.values().stream().anyMatch(issue -> issue.edition() > current)) return;
             long prior = pending.values().stream().filter(issue -> issue.edition() < current).count();
-            text.append("\n自动审稿  ·  ");
+            text.append(reportText("\n自动审稿  ·  "));
             switch (lastReviewMatch(target, revision)) {
-                case RAW -> text.append("上次审稿已取得同版两轮独审回执。");
-                case ADJUDICATED -> text.append("上次审稿").append(StudioReview.ADJUDICATED).append("。");
+                case RAW -> text.append(reportText("上次审稿已取得同版两轮独审回执。"));
+                case ADJUDICATED -> text.append(reportText("上次审稿")).append(StudioReview.ADJUDICATED).append(reportText("。"));
                 case NONE -> { }
             }
-            text.append("待核对的旧版意见 ").append(prior).append(" 条，本版意见 ")
-                    .append(pending.size() - prior).append(" 条。");
-            text.append("\n可在「研究助手 → 审稿轮次」查看意见。主笔复核后才能逐条关闭。");
+            text.append(reportText("待核对的旧版意见 ")).append(prior).append(reportText(" 条，本版意见 "))
+                    .append(pending.size() - prior).append(reportText(" 条。"));
+            text.append(reportText("\n可在「研究助手 → 审稿轮次」查看意见。主笔复核后才能逐条关闭。"));
         } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
-            text.append("\n暂时无法核对审稿意见数，请刷新本篇研究记录。");
+            text.append(reportText("\n暂时无法核对审稿意见数，请刷新本篇研究记录。"));
         }
     }
 
@@ -225,15 +228,15 @@ final class StudioTimeline {
     private static void appendProofHistory(StringBuilder text, ResearchRun run) {
         var proof = proofHistory(run);
         if (proof == null) return;
-        String previous = "\n按研究记录，第 " + proof.passed() + " 版已通过第 4 步全文核验。";
+        String previous = reportText("\n按研究记录，第 ") + proof.passed() + reportText(" 版已通过第 4 步全文核验。");
         if (proof.revised() != 0) {
-            text.append(previous).append("第 ").append(proof.revisionStep())
-                    .append(proof.localChange() ? " 步发现稿件已换版，第 " : " 步修稿后，第 ")
-                    .append(proof.revised()).append(" 版待补验。");
+            text.append(previous).append(reportText("第 ")).append(proof.revisionStep())
+                    .append(proof.localChange() ? reportText(" 步发现稿件已换版，第 ") : reportText(" 步修稿后，第 "))
+                    .append(proof.revised()).append(reportText(" 版待补验。"));
         } else if (run.step() == 5) {
-            text.append(previous).append("当前为第 5 步审稿。");
+            text.append(previous).append(reportText("当前为第 5 步审稿。"));
         } else if (run.step() == 6) {
-            text.append(previous).append("当前为第 6 步。");
+            text.append(previous).append(reportText("当前为第 6 步。"));
         }
     }
 
@@ -250,11 +253,11 @@ final class StudioTimeline {
         for (var event : history) {
             if (event.step() < 0 || event.step() >= STEPS.length) continue;
             String label = switch (event.action()) {
-                case REJECT -> "未受理";
-                case INTERRUPT -> "中断";
-                case RETRY -> "需重试";
-                case BLOCK -> "遇阻";
-                case QUARANTINE -> "隔离旧提案";
+                case REJECT -> reportText("未受理");
+                case INTERRUPT -> reportText("中断");
+                case RETRY -> reportText("需重试");
+                case BLOCK -> reportText("遇阻");
+                case QUARANTINE -> reportText("隔离旧提案");
                 default -> null;
             };
             if (label == null) continue;
@@ -262,38 +265,39 @@ final class StudioTimeline {
             lastGroup[event.step()] = event.group();
         }
         if (counts.isEmpty()) return;
-        text.append("\n\n本目标更早的异常记录  ·  不含最近 ").append(EVENTS).append(" 条");
-        counts.forEach((step, issues) -> text.append("\n· 第 ").append(step).append(" 步  ").append(STEPS[step])
+        text.append(reportText("\n\n本目标更早的异常记录  ·  不含最近 ")).append(EVENTS).append(reportText(" 条"));
+        counts.forEach((step, issues) -> text.append(reportText("\n· 第 ")).append(step).append(reportText(" 步  ")).append(reportText(STEPS[step]))
                 .append("  ·  ").append(issues.entrySet().stream()
-                        .map(entry -> entry.getKey() + " " + entry.getValue() + " 次").collect(Collectors.joining("、")))
-                .append("  ·  最后出现在第 ").append(lastGroup[step]).append(" 组"));
+                        .map(entry -> entry.getKey() + " " + entry.getValue() + reportText(" 次")).collect(Collectors.joining(reportText("、"))))
+                .append(ReportText.format("timeline.lastGroup", "  ·  最后出现在第 " + lastGroup[step] + " 组",
+                                "group", lastGroup[step])));
     }
 
     private static String status(ResearchRun run) {
         if (run.awaitingReferenceChoice()) {
-            return "引用尚未核实。请回研究对话选择再试一次、保留未核项跳到第 7 步，或写下其他做法。离开后仍会等待。";
+            return reportText("引用尚未核实。请回研究对话选择再试一次、保留未核项跳到第 7 步，或写下其他做法。离开后仍会等待。");
         }
         return switch (run.phase()) {
-            case READY -> run.hold() != ResearchRun.Hold.NONE ? "本步尚未结束。"
-                    : run.step() == 0 ? "就绪，等待派发。" : "本步已就绪。若研究尚未启动，可在「研究记录」点「继续研究」。";
-            case PENDING -> run.step() == 0 ? "已预留请求，尚无回执。"
-                    : "原请求已预留，尚无回执。若显示「原请求待核对」，请先确认其他窗口和后台都已停止处理本篇，"
-                    + "再到「研究记录 → 核对请求」核实，不自动重发。";
-            case UNKNOWN -> "原请求待核对。尚未确认请求是否受理。确认后台处理已停止后，到「研究记录 → 核对请求」核实，不自动重发。";
-            case BLOCKED -> "遇到阻碍。请在「研究记录」核对本轮情况，再决定是否继续。"
-                    + (StudioResearch.exhausted(run) ? "本组已用完，继续前还须决定" + StudioReview.limitOptions(run) + "。" : "")
+            case READY -> run.hold() != ResearchRun.Hold.NONE ? reportText("本步尚未结束。")
+                    : run.step() == 0 ? reportText("就绪，等待派发。") : reportText("本步已就绪。若研究尚未启动，可在「研究记录」点「继续研究」。");
+            case PENDING -> run.step() == 0 ? reportText("已预留请求，尚无回执。")
+                    : reportText("原请求已预留，尚无回执。若显示「原请求待核对」，请先确认其他窗口和后台都已停止处理本篇，"
+                    + "再到「研究记录 → 核对请求」核实，不自动重发。");
+            case UNKNOWN -> reportText("原请求待核对。尚未确认请求是否受理。确认后台处理已停止后，到「研究记录 → 核对请求」核实，不自动重发。");
+            case BLOCKED -> reportText("遇到阻碍。请在「研究记录」核对本轮情况，再决定是否继续。")
+                    + (StudioResearch.exhausted(run) ? reportText("本组已用完，继续前还须决定") + StudioReview.limitOptions(run) + reportText("。") : "")
                     + run.skipBlock();
-            case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步。" + run.skipBlock()
-                    : "本步结果已通过，恢复后才推进。";
-            case STOPPED -> "本步已停止。";
-            case LIMIT -> "本组已达上限，本步未通过。" + run.skipBlock()
-                    + (run.hold() == ResearchRun.Hold.NONE ? "请选择" : "恢复后可选择")
-                    + (run.skipBlock().isEmpty() ? "继续一组、停止或跳过本步" : StudioReview.limitOptions(run))
-                    + "。请到「研究记录 → 调整轮次」决定。" + StudioResearch.extensionHint(run);
-            case COLLISION -> "遇到撞题。到「研究记录 → 处理撞题」决定寻找衍生问题，或保留文件并结束本篇。";
-            case SHELVED -> "流程已结束，论文已上架。结论和引用仍以核验记录为准。";
-            case POOL -> "本批已结束，仅保留核实的题卡。";
-            case FAILED -> "本篇研究已终止，未上架。";
+            case PAUSED -> run.needsNewPass() ? reportText("原回执须重新核验，恢复后留在本步。") + run.skipBlock()
+                    : reportText("本步结果已通过，恢复后才推进。");
+            case STOPPED -> reportText("本步已停止。");
+            case LIMIT -> reportText("本组已达上限，本步未通过。") + run.skipBlock()
+                    + (run.hold() == ResearchRun.Hold.NONE ? reportText("请选择") : reportText("恢复后可选择"))
+                    + (run.skipBlock().isEmpty() ? reportText("继续一组、停止或跳过本步") : StudioReview.limitOptions(run))
+                    + reportText("。请到「研究记录 → 调整轮次」决定。") + StudioResearch.extensionHint(run);
+            case COLLISION -> reportText("遇到撞题。到「研究记录 → 处理撞题」决定寻找衍生问题，或保留文件并结束本篇。");
+            case SHELVED -> reportText("流程已结束，论文已上架。结论和引用仍以核验记录为准。");
+            case POOL -> reportText("本批已结束，仅保留核实的题卡。");
+            case FAILED -> reportText("本篇研究已终止，未上架。");
         };
     }
 
@@ -317,25 +321,25 @@ final class StudioTimeline {
                 if (event.step() == 6 && references == null) references = event.report();
             }
         }
-        text.append("\n\n上架时的核验记录  ·  仅对照历程，未重读磁盘稿件");
+        text.append(reportText("\n\n上架时的核验记录  ·  仅对照历程，未重读磁盘稿件"));
         for (int step : new int[]{4, 6}) {
             StepReport recorded = step == 4 ? proof : references;
-            text.append("\n· ").append(STEPS[step]).append("  ·  ");
+            text.append("\n· ").append(reportText(STEPS[step])).append("  ·  ");
             if (run.skipped().contains(step)) {
-                text.append("人工跳过，未核验");
+                text.append(reportText("人工跳过，未核验"));
             } else if (step == 6 && run.auditNeedsRecheck()) {
-                text.append("上架前未能确认引用核验仍适用，待重核");
+                text.append(reportText("上架前未能确认引用核验仍适用，待重核"));
             } else if (recorded == null || !recorded.gaps(step).isEmpty()) {
-                text.append("缺少完整验收记录，待核对");
+                text.append(reportText("缺少完整验收记录，待核对"));
             } else if (latest == null || uncertain) {
-                text.append("上架版本未能确认，请核对补验记录");
+                text.append(reportText("上架版本未能确认，请核对补验记录"));
             } else if (!recorded.revision().equals(latest)) {
-                text.append("与最近回执的稿件版本不同，请核对补验记录");
+                text.append(reportText("与最近回执的稿件版本不同，请核对补验记录"));
             } else {
-                text.append(step == 4 ? "同版已记录 Lean 与本机 Comparator 双检" : "同版已记录初核与独立盲核");
+                text.append(step == 4 ? reportText("同版已记录 Lean 与本机 Comparator 双检") : reportText("同版已记录初核与独立盲核"));
             }
         }
-        text.append("\n官方核验未执行。");
+        text.append(reportText("\n官方核验未执行。"));
     }
 
     // A skip's unresolved items are cleared from the live checkpoint when the next step starts.
@@ -345,65 +349,66 @@ final class StudioTimeline {
             var event = history.get(i);
             if (event.action() != ResearchRun.Action.SKIP || event.step() < 0 || event.step() >= STEPS.length) continue;
             var gaps = summary(event.gaps(), history.subList(0, i));
-            text.append("\n· 第 ").append(event.step()).append(" 步  ").append(STEPS[event.step()])
-                    .append("  ·  第 ").append(event.group())
-                    .append(event.referenceChoiceRevision() == null ? " 组已达上限，仍有 " : " 组由你选择跳过，仍有 ")
-                    .append(gaps.count()).append(" 项待核");
+            text.append(reportText("\n· 第 ")).append(event.step()).append(reportText(" 步  ")).append(reportText(STEPS[event.step()]))
+                    .append(reportText("  ·  第 ")).append(event.group())
+                    .append(event.referenceChoiceRevision() == null ? reportText(" 组已达上限，仍有 ") : reportText(" 组由你选择跳过，仍有 "))
+                    .append(gaps.count()).append(reportText(" 项待核"));
             appendGaps(text, gaps);
         }
     }
 
     private static String dispatchLabel(List<ResearchRun.Event> history, int index) {
         for (int i = index - 1; i >= 0; i--) {
-            if (history.get(i).step() != history.get(index).step()) return "预留请求";
+            if (history.get(i).step() != history.get(index).step()) return reportText("预留请求");
             switch (history.get(i).action()) {
                 case INSTRUCT, PAUSE, STOP, RESUME -> { }
                 case RECOVER -> { return ResearchRun.retriedReferences(history.get(i))
-                        ? "再次核对引用，预留请求" : "解除阻碍后重新派发，预留请求"; }
-                case EXTEND -> { return "新一组首次派发，预留请求"; }
-                case RETRY, QUARANTINE -> { return "仍有待核项，重新派发并预留请求"; }
-                default -> { return "预留请求"; }
+                        ? reportText("再次核对引用，预留请求") : reportText("解除阻碍后重新派发，预留请求"); }
+                case EXTEND -> { return reportText("新一组首次派发，预留请求"); }
+                case RETRY, QUARANTINE -> { return reportText("仍有待核项，重新派发并预留请求"); }
+                default -> { return reportText("预留请求"); }
             }
         }
-        return "预留请求";
+        return reportText("预留请求");
     }
 
     static String describe(List<ResearchRun.Event> history, int index, int instruction) {
         var event = history.get(index);
-        if (ResearchRun.retriedReferences(event)) return "已选择再次核对引用，保留未核项";
+        if (ResearchRun.retriedReferences(event)) return reportText("已选择再次核对引用，保留未核项");
         if (event.action() == ResearchRun.Action.SKIP && event.referenceChoiceRevision() != null)
-            return "已选择跳到第 7 步。未核项已保留，引用仍未核实。";
+            return reportText("已选择跳到第 7 步。未核项已保留，引用仍未核实。");
         return switch (event.action()) {
             case DISPATCH -> dispatchLabel(history, index);
-            case UNKNOWN -> "受理情况待核对";
-            case REJECT -> "未受理，已释放预留" + StudioReview.transportReason(history, index);
-            case INTERRUPT -> "受理后中断，未取得结果" + StudioReview.transportReason(history, index);
-            case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
-            case QUARANTINE -> "版本或指令已变，隔离旧提案";
+            case UNKNOWN -> reportText("受理情况待核对");
+            case REJECT -> reportText("未受理，已释放预留") + StudioReview.transportReason(history, index);
+            case INTERRUPT -> reportText("受理后中断，未取得结果") + StudioReview.transportReason(history, index);
+            case INSTRUCT -> reportText("记录第 ") + instruction + reportText(" 条本地指令");
+            case QUARANTINE -> reportText("版本或指令已变，隔离旧提案");
             case RETRY -> {
                 String review = StudioReview.supplementaryRecord(history, index);
                 if (!review.isEmpty()) yield review;
                 String failure = StudioReview.retryNotice(event);
                 if (!failure.isEmpty()) yield failure;
                 yield event.report() != null && event.report().localRetryOnly()
-                        ? "本机检查未通过，本轮结果未采纳"
-                        : retryLabel(event) + scoreNote(event) + "，仍有 " + summary(event).count() + " 项待核";
+                        ? reportText("本机检查未通过，本轮结果未采纳")
+                        : retryLabel(event) + scoreNote(event) + reportText("，仍有 ") + summary(event).count() + reportText(" 项待核");
             }
-            case BLOCK -> ResearchRun.referenceChoice(event) ? "引用尚未核实，已请你选择下一步" : "收到答复，本轮遇到阻碍";
-            case PASS -> "本步验收通过" + scoreNote(event);
-            case PAUSE -> "暂停研究";
-            case STOP -> "停止研究";
-            case RESUME -> event.attempt() == null ? "恢复研究" : "恢复研究，保留原请求，未重发";
-            case RECOVER -> "已解除阻碍，保留本组计数";
+            case BLOCK -> ResearchRun.referenceChoice(event) ? reportText("引用尚未核实，已请你选择下一步") : reportText("收到答复，本轮遇到阻碍");
+            case PASS -> reportText("本步验收通过") + scoreNote(event);
+            case PAUSE -> reportText("暂停研究");
+            case STOP -> reportText("停止研究");
+            case RESUME -> event.attempt() == null ? reportText("恢复研究") : reportText("恢复研究，保留原请求，未重发");
+            case RECOVER -> reportText("已解除阻碍，保留本组计数");
             case REPROVE -> StudioReview.LOCAL_REPROOF;
-            case EXTEND -> "本组已达上限，人工同意续至第 " + (event.group() + 1) + " 组";
-            case SKIP -> "本组已达上限，人工跳过，保留 "
-                    + summary(event.gaps(), history.subList(0, index)).count() + " 项缺口";
-            case COLLISION -> "撞题，等候决定";
-            case RECHECK -> "上架前未能确认引用核验仍适用，需重核引用";
-            case REAUDIT -> "人工返回第 6 步，从初核重新核验引用，旧审计保留";
-            case DERIVE -> "撞题后改找衍生问题，重新开题，原目标的跳过记录不沿用";
-            case ABANDON -> "撞题后结束本篇，保留稿件和证据，未上架";
+            case EXTEND -> ReportText.format("timeline.extension",
+                    "本组已达上限，人工同意续至第 " + (event.group() + 1) + " 组", "group", event.group() + 1);
+            case SKIP -> reportText("本组已达上限，人工跳过，保留 ")
+                    + summary(event.gaps(), history.subList(0, index)).count() + reportText(" 项缺口");
+            case COLLISION -> reportText("撞题，等候决定");
+            case RECHECK -> reportText("上架前未能确认引用核验仍适用，需重核引用");
+            case REAUDIT -> reportText("人工返回第 6 步，从初核重新核验引用，旧审计保留");
+            case DERIVE -> reportText("撞题后改找衍生问题，重新开题，原目标的跳过记录不沿用");
+            case ABANDON -> reportText("撞题后结束本篇，保留稿件和证据，未上架");
         };
     }
 
@@ -411,17 +416,17 @@ final class StudioTimeline {
         return event.step() == 5 && event.report() != null && event.attempt() != null
                 && event.attempt().revision().equals(event.report().revision())
                 && StudioReviewScores.match(event.report()) == StudioReviewScores.Match.ADJUDICATED
-                ? "，" + StudioReview.ADJUDICATED : "";
+                ? reportText("，") + StudioReview.ADJUDICATED : "";
     }
 
     private static String retryLabel(ResearchRun.Event event) {
-        if (event.report() == null) return "收到结果";
+        if (event.report() == null) return reportText("收到结果");
         return switch (event.report().meaning()) {
-            case COMPLETE -> "回复称已完成，验收条件不足";
-            case INCOMPLETE -> "回复明确未完成";
-            case UNCLEAR -> "回复没有明确结论";
-            case COLLISION -> "撞题依据待核对";
-            case BLOCKED -> "回复提到阻碍";
+            case COMPLETE -> reportText("回复称已完成，验收条件不足");
+            case INCOMPLETE -> reportText("回复明确未完成");
+            case UNCLEAR -> reportText("回复没有明确结论");
+            case COLLISION -> reportText("撞题依据待核对");
+            case BLOCKED -> reportText("回复提到阻碍");
         };
     }
 
@@ -461,18 +466,26 @@ final class StudioTimeline {
 
     private static void appendGaps(StringBuilder text, GapSummary gaps) {
         if (!gaps.proof().isEmpty()) {
-            text.append("\n    · ").append(gaps.proof()).append(StudioReview.PROOF_PENDING);
+            text.append("\n    · ").append(gaps.proof()).append(reportText(StudioReview.PROOF_PENDING));
             return;
         }
         int shown = 0;
         for (String gap : gaps.checks()) {
             String label = GAP_LABELS.get(gap);
             if (label != null) {
-                text.append("\n    · ").append(label);
+                int split = label.indexOf(" · ");
+                text.append("\n    · ");
+                if (split < 0) text.append(reportText(label));
+                else text.append(reportText(label.substring(0, split))).append(" · ")
+                        .append(reportText(label.substring(split + 3)));
                 if (++shown == GAPS) break;
             }
         }
-        if (shown < gaps.count()) text.append("\n    另有 ").append(gaps.count() - shown).append(" 项，详情未在此展开。");
+        if (shown < gaps.count()) {
+            int remaining = gaps.count() - shown;
+            text.append(ReportText.format("timeline.remaining", "\n    另有 " + remaining + " 项，详情未在此展开。",
+                    "count", remaining));
+        }
     }
 
     // Unknown gaps may be free text from a rejected request, a private document or a player.

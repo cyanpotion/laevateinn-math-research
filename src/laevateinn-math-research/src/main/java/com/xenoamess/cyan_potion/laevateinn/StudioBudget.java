@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Permit;
@@ -550,7 +552,7 @@ final class StudioBudget {
     synchronized String report(String paper) {
         refresh();
         if (blocked) return DAMAGED;
-        var out = new StringBuilder("研究预算 · 本机累计记录\n");
+        var out = new StringBuilder(reportText("研究预算 · 本机累计记录\n"));
         append(out, null);
         if (paper != null) append(out, paper);
         out.append(RESEARCH_COST).append('\n').append(SHARED).append('\n').append(transportCosts()).append('\n').append("""
@@ -559,7 +561,7 @@ final class StudioBudget {
                 不含抽题、手动讨论、编译和本地证明。不能从请求次数推算订阅余额。
                 达到上限只暂停新请求。调整预算后可重新预览伴读，或回研究记录处理阻碍并重新委托。
                 """).append(REVIEW_LIMIT).append('\n');
-        out.append(paper == null ? "全室" : "本篇").append("最近 20 次请求 · 按开始顺序编号，起止时间为 UTC\n");
+        out.append(paper == null ? reportText("全室") : reportText("本篇")).append(reportText("最近 20 次请求 · 按开始顺序编号，起止时间为 UTC\n"));
         var rows = meter.checkpoint().stream().filter(row -> paper == null || paper.equals(row.request().paper()))
                 .sorted(java.util.Comparator.comparing(Receipt::started)).toList();
         int first = Math.max(0, rows.size() - 20);
@@ -577,24 +579,24 @@ final class StudioBudget {
             var receipt = rows.get(i);
             var r = receipt.request();
             boolean running = active.contains(r.requestId());
-            String status = running ? "运行中" : switch (receipt.usage().outcome()) {
-                case COMPLETED -> "收到回复";
-                case REJECTED -> "未受理";
-                case FAILED -> "失败";
-                case UNKNOWN -> "结果未知";
+            String status = running ? reportText("运行中") : switch (receipt.usage().outcome()) {
+                case COMPLETED -> reportText("收到回复");
+                case REJECTED -> reportText("未受理");
+                case FAILED -> reportText("失败");
+                case UNKNOWN -> reportText("结果未知");
             };
-            out.append("第 ").append(i + 1).append(" 笔 · ");
+            out.append(reportText("第 ")).append(i + 1).append(reportText(" 笔 · "));
             if (receipt.reconnectOf() != null) {
                 reconnects.put(receipt.reconnectOf().toString(), i + 1);
-                out.append("第 ").append(numbers.get(receipt.reconnectOf().toString())).append(" 笔的重连 · ");
+                out.append(reportText("第 ")).append(numbers.get(receipt.reconnectOf().toString())).append(reportText(" 笔的重连 · "));
             }
-            if (r.step() == 0) out.append("中文伴读 · ");
-            else out.append("第 ").append(r.step()).append(" 步 · ")
-                    .append("independent".equals(r.role()) ? "独立核对" : "主会话").append(" · ");
-            out.append("unknown".equals(r.model()) ? "模型未知" : r.model()).append(" · ").append(status)
+            if (r.step() == 0) out.append(reportText("中文伴读 · "));
+            else out.append(reportText("第 ")).append(r.step()).append(reportText(" 步 · "))
+                    .append("independent".equals(r.role()) ? reportText("独立核对") : reportText("主会话")).append(" · ");
+            out.append("unknown".equals(r.model()) ? reportText("模型未知") : r.model()).append(" · ").append(status)
                     .append("\n").append(receipt.started().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
-                    .append(!running && receipt.usage().outcome() == Outcome.UNKNOWN ? " 记录至 " : " 至 ")
-                    .append(running ? "现在" : receipt.ended().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
+                    .append(!running && receipt.usage().outcome() == Outcome.UNKNOWN ? reportText(" 记录至 ") : reportText(" 至 "))
+                    .append(running ? reportText("现在") : receipt.ended().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
                     .append("\n");
             var outcome = receipt.usage().outcome();
             if (!running && r.step() > 0 && outcome != Outcome.COMPLETED) {
@@ -609,38 +611,38 @@ final class StudioBudget {
             var stop = BudgetLog.responseStop(profile, UUID.fromString(request)).orElse(null);
             if (stop == null || rejected && !stop.cause().rejectedRequest()) return;
             String cause = switch (stop.cause()) {
-                case HTTP_400 -> "HTTP 400，请求无效，请核对模型和输入";
-                case HTTP_401 -> "HTTP 401，认证未通过，请核对登录状态";
-                case HTTP_402 -> "HTTP 402，请核对当前账号的付费方案";
-                case HTTP_403 -> "HTTP 403，无权访问，请核对权限和网络";
-                case HTTP_404 -> "HTTP 404，未找到请求的资源";
-                case HTTP_405 -> "HTTP 405，请求方法不受支持";
-                case HTTP_413 -> "HTTP 413，请求内容过大";
-                case HTTP_415 -> "HTTP 415，请求内容类型不受支持";
-                case HTTP_422 -> "HTTP 422，服务无法处理本次输入";
-                case PROTOCOL_INVALID -> "回复格式异常，未能核实本次结果";
-                case HTTP_UNEXPECTED -> "收到异常 HTTP 状态，未能核实本次结果";
-                case TLS_INTERRUPTED -> "建立 TLS 连接时对端中断";
-                case TLS_FAILED -> "TLS 连接失败，请检查网络与代理";
-                case NETWORK_INTERRUPTED -> "等待响应或读取回复时连接中断";
-                case SERVICE_UNAVAILABLE -> "服务暂时不可用（HTTP 5xx）";
-                case STREAM_TEMPORARY -> "回复流报告临时服务异常";
-                case STREAM_UNKNOWN_ERROR -> "回复流报告未识别的错误";
-                case ERROR_EVENT -> "收到单独的错误通知，缺少可接续的失败回执";
-                case INVALID_FAILURE -> "失败回执缺少错误对象或字段类型不符";
-                case LIMIT_REPORTED -> "服务报告额度或频率限制";
-                case POLICY_REJECTED -> "服务拒绝了这次请求";
-                case REQUEST_REJECTED -> "请检查请求参数、账号授权和可用模型";
-                case BUSY -> "服务暂时没有可用容量";
-                case RETRIES_EXHAUSTED -> "本轮自动接续后服务仍返回失败";
-                case SEARCH_UNVERIFIED -> "未确认检索完成";
-                case MISSING_COMPLETION -> "未收到成功完成事件";
-                case TRUNCATED_EVENT -> "回复流在事件中途结束";
-                case TRAILING_EVENT -> "结束标记后仍有残缺事件";
+                case HTTP_400 -> reportText("HTTP 400，请求无效，请核对模型和输入");
+                case HTTP_401 -> reportText("HTTP 401，认证未通过，请核对登录状态");
+                case HTTP_402 -> reportText("HTTP 402，请核对当前账号的付费方案");
+                case HTTP_403 -> reportText("HTTP 403，无权访问，请核对权限和网络");
+                case HTTP_404 -> reportText("HTTP 404，未找到请求的资源");
+                case HTTP_405 -> reportText("HTTP 405，请求方法不受支持");
+                case HTTP_413 -> reportText("HTTP 413，请求内容过大");
+                case HTTP_415 -> reportText("HTTP 415，请求内容类型不受支持");
+                case HTTP_422 -> reportText("HTTP 422，服务无法处理本次输入");
+                case PROTOCOL_INVALID -> reportText("回复格式异常，未能核实本次结果");
+                case HTTP_UNEXPECTED -> reportText("收到异常 HTTP 状态，未能核实本次结果");
+                case TLS_INTERRUPTED -> reportText("建立 TLS 连接时对端中断");
+                case TLS_FAILED -> reportText("TLS 连接失败，请检查网络与代理");
+                case NETWORK_INTERRUPTED -> reportText("等待响应或读取回复时连接中断");
+                case SERVICE_UNAVAILABLE -> reportText("服务暂时不可用（HTTP 5xx）");
+                case STREAM_TEMPORARY -> reportText("回复流报告临时服务异常");
+                case STREAM_UNKNOWN_ERROR -> reportText("回复流报告未识别的错误");
+                case ERROR_EVENT -> reportText("收到单独的错误通知，缺少可接续的失败回执");
+                case INVALID_FAILURE -> reportText("失败回执缺少错误对象或字段类型不符");
+                case LIMIT_REPORTED -> reportText("服务报告额度或频率限制");
+                case POLICY_REJECTED -> reportText("服务拒绝了这次请求");
+                case REQUEST_REJECTED -> reportText("请检查请求参数、账号授权和可用模型");
+                case BUSY -> reportText("服务暂时没有可用容量");
+                case RETRIES_EXHAUSTED -> reportText("本轮自动接续后服务仍返回失败");
+                case SEARCH_UNVERIFIED -> reportText("未确认检索完成");
+                case MISSING_COMPLETION -> reportText("未收到成功完成事件");
+                case TRUNCATED_EVENT -> reportText("回复流在事件中途结束");
+                case TRAILING_EVENT -> reportText("结束标记后仍有残缺事件");
             };
-            out.append(rejected ? "直连未受理 · " : "直连中断 · ").append(cause)
-                    .append(stop.reconnectAllowed() ? " · 当时允许自动接续" : " · 当时不允许自动接续")
-                    .append(reconnect == null ? " · 未见重连记录" : " · 重连见第 " + reconnect + " 笔")
+            out.append(rejected ? reportText("直连未受理 · ") : reportText("直连中断 · ")).append(cause)
+                    .append(stop.reconnectAllowed() ? reportText(" · 当时允许自动接续") : reportText(" · 当时不允许自动接续"))
+                    .append(reconnect == null ? reportText(" · 未见重连记录") : reportText(" · 重连见第 ") + reconnect + reportText(" 笔"))
                     .append('\n');
         } catch (IOException | RuntimeException unavailable) {
             // A missing or invalid diagnostic must never hide the ledger or disclose local data.

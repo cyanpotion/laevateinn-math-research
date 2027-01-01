@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.refdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Report;
 
 import java.net.URI;
@@ -215,7 +217,7 @@ final class SourceEvidence {
     }
 
     static String report(Report index, String text) {
-        return status(index, text) + "\n实际支持范围待核。此表未查原文，不能代替独立盲核。";
+        return status(index, text) + reportText("\n实际支持范围待核。此表未查原文，不能代替独立盲核。");
     }
 
     /** Counts and fixed gap labels only. Manual locations may contain sensitive text, so use ordinals. */
@@ -232,7 +234,7 @@ final class SourceEvidence {
         var firstKey = new HashMap<String, String>();
         int missing = 0, manual = 0, duplicates = 0, sources = 0;
         for (var item : notes.values()) {
-            String label = item.site().manual() ? "手录第 " + (++manual) + " 项" : item.site().location();
+            String label = item.site().manual() ? reportText("手录第 ") + (++manual) + reportText(" 项") : item.site().location();
             if (!item.source().isEmpty()) {
                 sources++;
                 String source = item.source().replaceFirst("(?i)^(?:https?://(?:dx\\.)?doi\\.org/|doi:)", "");
@@ -241,19 +243,19 @@ final class SourceEvidence {
                 String key = hiddenByLocation.getOrDefault(item.site().anchor(), item.site().key());
                 String other = firstKey.putIfAbsent(source, key);
                 if (other != null && !other.equals(key) && ++duplicates <= 8) {
-                    lines.append('\n').append(label).append("  不同键指向同一来源，核对是否重复收录。");
+                    lines.append('\n').append(label).append(reportText("  不同键指向同一来源，核对是否重复收录。"));
                 }
             }
             String gaps = item.missing();
             if (!gaps.isEmpty() && ++missing <= 16) {
-                lines.append('\n').append(label).append("  缺").append(gaps);
+                lines.append('\n').append(label).append(reportText("  缺")).append(gaps);
             }
         }
         int extra = notes.size() - keys.size() - manual;
-        return "证据登记  ·  主稿正文 " + keys.size() + " 处，手录 " + manual + " 项，已登记 " + saved + " 项"
-                + (extra == 0 ? "" : "（含同处追加主张 " + extra + " 项）")
-                + "，其中填写来源 " + sources + " 项。\n缺项 " + missing + " 处，疑似重复来源 " + duplicates
-                + " 处。" + lines + (missing > 16 || duplicates > 8 ? "\n仅列部分问题，请在表中逐项检查。" : "")
-                + (keys.isEmpty() ? "\n未识别到主稿正文引用，请核对手写引文和遗漏项。" : "");
+        return reportText("证据登记  ·  主稿正文 ") + keys.size() + reportText(" 处，手录 ") + manual + reportText(" 项，已登记 ") + saved + reportText(" 项")
+                + (extra == 0 ? "" : reportText("（含同处追加主张 ") + extra + reportText(" 项）"))
+                + reportText("，其中填写来源 ") + sources + reportText(" 项。\n缺项 ") + missing + reportText(" 处，疑似重复来源 ") + duplicates
+                + reportText(" 处。") + lines + (missing > 16 || duplicates > 8 ? reportText("\n仅列部分问题，请在表中逐项检查。") : "")
+                + (keys.isEmpty() ? reportText("\n未识别到主稿正文引用，请核对手写引文和遗漏项。") : "");
     }
 }

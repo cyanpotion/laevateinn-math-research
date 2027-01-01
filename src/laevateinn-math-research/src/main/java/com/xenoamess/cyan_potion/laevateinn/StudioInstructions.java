@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Attempt;
@@ -17,14 +19,14 @@ final class StudioInstructions {
     static void append(StringBuilder text, ResearchRun run, int count) {
         if (count == 0) return;
         var notes = notes(run, index -> false);
-        text.append("\n\n插话回执  ·  按本地指令编号，仅核对协调请求");
+        text.append(reportText("\n\n插话回执  ·  按本地指令编号，仅核对协调请求"));
         for (int end = notes.size(); end > 0;) {
             String status = notes.get(end - 1).status();
             int first = end;
             while (first > 1 && status.equals(notes.get(first - 2).status())) first--;
-            text.append("\n第 ").append(first);
-            if (first != end) text.append(" 至 ").append(end);
-            text.append(" 条  ·  ").append(status).append("  ·  尚无采纳依据");
+            text.append(reportText("\n第 ")).append(first);
+            if (first != end) text.append(reportText(" 至 ")).append(end);
+            text.append(reportText(" 条  ·  ")).append(status).append(reportText("  ·  尚无采纳依据"));
             end = first - 1;
         }
     }
@@ -114,18 +116,18 @@ final class StudioInstructions {
         }
 
         String delivery(String waiting, Set<String> confirmed) {
-            if (sameTurn || liveId != null && confirmed.contains(liveId)) return "本轮已送达";
-            if (later != null) return "后续轮已送达";
-            if (!waiting.isEmpty()) return "已记录 · " + waiting + "，下一轮送达";
-            return liveId != null || unknown ? "已记录 · 送达待核对" : "已记录";
+            if (sameTurn || liveId != null && confirmed.contains(liveId)) return reportText("本轮已送达");
+            if (later != null) return reportText("后续轮已送达");
+            if (!waiting.isEmpty()) return reportText("已记录 · ") + waiting + reportText("，下一轮送达");
+            return liveId != null || unknown ? reportText("已记录 · 送达待核对") : reportText("已记录");
         }
 
         String status() {
-            String live = sameTurn ? "同轮已送达" : liveId != null ? "同轮送达未知" : "";
-            if (later != null) return (live.isEmpty() ? "" : live + "，") + "已进入后续轮（第 "
-                    + later.step() + " 步 " + later.group() + " 组第 " + later.number() + " 次）";
+            String live = sameTurn ? reportText("同轮已送达") : liveId != null ? reportText("同轮送达未知") : "";
+            if (later != null) return (live.isEmpty() ? "" : live + reportText("，")) + reportText("已进入后续轮（第 ")
+                    + later.step() + reportText(" 步 ") + later.group() + reportText(" 组第 ") + later.number() + reportText(" 次）");
             if (!live.isEmpty()) return live;
-            return unknown ? "送达未知" : "仅本地记录";
+            return unknown ? reportText("送达未知") : reportText("仅本地记录");
         }
     }
 }

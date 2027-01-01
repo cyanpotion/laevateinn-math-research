@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -206,11 +208,11 @@ final class StudioResearch {
     }
 
     static String attempts(ResearchRun run) {
-        return "第" + run.group() + "组　已计 " + roundUsage(run, "/", " 轮");
+        return reportText("第") + run.group() + reportText("组　已计 ") + roundUsage(run, "/", reportText(" 轮"));
     }
 
     static String roundUsage(ResearchRun run, String separator, String unit) {
-        if (run.unlimited()) return run.used() + " 轮，轮次不限";
+        if (run.unlimited()) return run.used() + reportText(" 轮，轮次不限");
         return run.used() + separator + run.groupLimitText() + unit;
     }
 

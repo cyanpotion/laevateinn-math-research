@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.claims;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimForm.Entry;
 
 import java.util.ArrayDeque;
@@ -19,7 +21,7 @@ final class ClaimChanges {
     // Keep user-entered identifiers out of the discussion excerpt, including dependency names.
     private record Change(String prompt, String via) {
         Change(String prompt) { this(prompt, null); }
-        String localDetail() { return via == null ? prompt : "依赖 " + via + "，待复核"; }
+        String localDetail() { return via == null ? prompt : reportText("依赖 ") + via + reportText("，待复核"); }
     }
 
     static final class Comparison {
@@ -98,20 +100,20 @@ final class ClaimChanges {
         reasons.entrySet().stream().limit(DETAIL_LIMIT).forEach(item -> {
             Entry before = old.get(item.getKey()), row = now.get(item.getKey());
             text.append('\n').append(item.getKey()).append(" · ").append(item.getValue().localDetail());
-            if (before != null) text.append("，上版第 ").append(before.displayLines()).append(" 行");
+            if (before != null) text.append(reportText("，上版第 ")).append(before.displayLines()).append(reportText(" 行"));
             if (row == null) {
-                text.append("。请核对是否漏标或改号。");
+                text.append(reportText("。请核对是否漏标或改号。"));
                 return;
             }
-            text.append("，本版第 ").append(row.displayLines()).append(" 行");
+            text.append(reportText("，本版第 ")).append(row.displayLines()).append(reportText(" 行"));
             var missing = new ArrayList<String>();
-            if (row.statement().isBlank()) missing.add("结论");
-            if (row.premises().isBlank()) missing.add("前提");
-            if (row.evidence().isBlank()) missing.add("证据位置");
-            if (row.lean().isBlank()) missing.add("Lean 声明名");
-            if (!missing.isEmpty()) text.append("。请补充").append(String.join("、", missing)).append("。");
+            if (row.statement().isBlank()) missing.add(reportText("结论"));
+            if (row.premises().isBlank()) missing.add(reportText("前提"));
+            if (row.evidence().isBlank()) missing.add(reportText("证据位置"));
+            if (row.lean().isBlank()) missing.add(reportText("Lean 声明名"));
+            if (!missing.isEmpty()) text.append(reportText("。请补充")).append(String.join(reportText("、"), missing)).append(reportText("。"));
         });
-        if (reasons.size() > DETAIL_LIMIT) text.append("\n仅列出前 ").append(DETAIL_LIMIT).append(" 项。");
+        if (reasons.size() > DETAIL_LIMIT) text.append(reportText("\n仅列出前 ")).append(DETAIL_LIMIT).append(reportText(" 项。"));
         return text.toString();
     }
 

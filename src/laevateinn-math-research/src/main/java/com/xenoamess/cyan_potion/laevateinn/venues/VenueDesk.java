@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.venues;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -38,18 +40,18 @@ public final class VenueDesk {
             throws IOException {
         String revision = revision(notebook, paperId, edition);
         var snapshot = new VenueStore(profile, paperId, revision).read();
-        String title = "第 " + edition + " 版  ·  选刊\n";
+        String title = reportText("第 ") + edition + reportText(" 版  ·  选刊\n");
         if (snapshot.form().isBlank()) {
-            return title + "本版尚未录入期刊。请在最新稿填写期刊、发表路线和逐项核查来源。\n"
-                    + "其他版本的选刊依据不能直接沿用。已有计划和在投记录仍按论文计入同刊名额。";
+            return title + reportText("本版尚未录入期刊。请在最新稿填写期刊、发表路线和逐项核查来源。\n")
+                    + reportText("其他版本的选刊依据不能直接沿用。已有计划和在投记录仍按论文计入同刊名额。");
         }
         var form = VenueForm.parse(snapshot.form(), paperId, revision);
         var decision = planner(gameHome, profile).compare(form.request());
-        String status = form.release() ? "本表选择取消计划。以下比较仅供参考，请核对名额状态。\n" : "";
+        String status = form.release() ? reportText("本表选择取消计划。以下比较仅供参考，请核对名额状态。\n") : "";
         if (edition != notebook.store().open(paperId).versions().size())
-            status += "历史稿只读。以下按当前政策时效、首投指令和名额重算。\n";
+            status += reportText("历史稿只读。以下按当前政策时效、首投指令和名额重算。\n");
         if (!form.release() && !decision.playerChoice().equals(Optional.ofNullable(form.choice())))
-            status += "当前首投指令与本表不同。请在最新稿复核并重新保存。\n";
+            status += reportText("当前首投指令与本表不同。请在最新稿复核并重新保存。\n");
         return title + status + VenueReport.render(form.request(), decision);
     }
 

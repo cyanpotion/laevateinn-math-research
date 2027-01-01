@@ -10,6 +10,10 @@
 
 开发、无窗口验收和发行包均读取 [英文](../resources/i18n/en/game.json) 与 [简体中文](../resources/i18n/zh-CN/game.json) 两套词条。界面使用稳定的键和 ICU 具名参数。剧情与游戏逻辑共用的内置文案在显示时按原文匹配 `caption.*`，勿将玩家输入或模型输出送入此映射。新增文案时同步修改两份 JSON，并运行 `StudioLanguageTest` 核对键、格式参数、剧情和保存恢复。
 
+研究报告和研究助手在只读展示入口用 `ReportText.display` 绑定当前房间的语言。只将游戏内置的标题、提示和状态交给 `reportText`，在 `report.*` 中维护译文。动态计数和位置优先用 `ReportText.format` 的具名参数。保留玩家输入、历史记录、模型答复、私人摘录和原文引句。用于校验和保存的字段保持原值，在报告中生成供讨论使用的摘录时通过 `ReportText.canonical` 暂停翻译。运行 `ReportLanguageTest` 检查随包研究规范、研究助手和异常恢复，运行 `StudioOpeningPagesTest` 检查跨页换行。
+
+托盘、退出确认、编辑器和文件选择器标题随游戏语言切换。已有窗口可能需要重新打开，文件选择器内的系统按钮和导航文字由操作系统提供。运行 `NativeLanguageTest` 核对游戏提供的文案，Windows 桌面验收时另检查托盘菜单和退出后的研究状态。
+
 1. 快进子模块后，从游戏仓库根目录运行 [构建脚本](../scripts/build-laevateinn.ps1)。Maven 会一起构建三个引擎 JAR。只换同名 SNAPSHOT 后也要重建。
 2. 运行 `node scripts/laevateinn-smoke.mjs --headless` 和有桌面时的 `node scripts/laevateinn-smoke.mjs`，检查研究室、对话、书架和恢复。通过 MCP 的 `press` 操作触发 `id=language`，检查 `state.language` 在 `zh-CN` 与 `en` 之间切换，重启后保持。核对两种设置页截图和原生窗口标题。
 3. 依赖变动时按[打包说明](../src/laevateinn-math-research/packaging/README.md)核对许可、两平台原生库和安装包文件清单。按[源码附包流程](../src/laevateinn-math-research/packaging/game-sources.md)核对游戏与引擎的锁定提交和四个 JAR。

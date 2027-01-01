@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.refdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Citation;
@@ -27,8 +29,8 @@ final class BlindGaps {
     }
 
     static Preview preview(String paperId, String digest, BibliographyIndex.Report index) {
-        var text = new StringBuilder("独立盲核  ·  待核\n");
-        if (index.incomplete()) text.append("索引未能完整解析，请先补查缺失的材料与语法。\n");
+        var text = new StringBuilder(reportText("独立盲核  ·  待核\n"));
+        if (index.incomplete()) text.append(reportText("索引未能完整解析，请先补查缺失的材料与语法。\n"));
         // This snapshot covers one input only. Never infer a submission manifest, sealed
         // tables, a comparison session or verified findings from a player's notes.
         var snapshot = new Freeze(paperId, digest, "desk-preview", digest);
@@ -39,28 +41,28 @@ final class BlindGaps {
         var result = ReferenceAudit.verify(empty, null, null, null, List.of());
         var correspondence = result.rates().get(Metric.CORRESPONDENCE);
         if (correspondence != null) {
-            text.append("候选书目 ").append(inventory.references().size()).append(" 条（含缺项占位），")
-                    .append("正文引文键出现 ").append(inventory.citations().size()).append(" 次。\n");
+            text.append(reportText("候选书目 ")).append(inventory.references().size()).append(reportText(" 条（含缺项占位），"))
+                    .append(reportText("正文引文键出现 ")).append(inventory.citations().size()).append(reportText(" 次。\n"));
             correspondence = knownGaps(inventory);
             int problems = correspondence.failed().size();
-            if (problems > 0) text.append("有 ").append(problems).append(" 条书目需补查条目或用途。\n");
+            if (problems > 0) text.append(reportText("有 ")).append(problems).append(reportText(" 条书目需补查条目或用途。\n"));
         } else {
-            text.append("缺少有效的稿件标识或版本摘要。\n");
+            text.append(reportText("缺少有效的稿件标识或版本摘要。\n"));
         }
-        text.append("请按实际主张拆分引用，核对漏引与最终交付件后再确定分母。");
+        text.append(reportText("请按实际主张拆分引用，核对漏引与最终交付件后再确定分母。"));
         for (Metric metric : Metric.values()) {
             var rate = metric == Metric.CORRESPONDENCE ? correspondence : result.rates().get(metric);
-            text.append('\n').append(metric).append("  ·  ").append(rate == null ? "待核定" : rate.summary());
+            text.append('\n').append(reportText(metric.toString())).append("  ·  ").append(rate == null ? reportText("待核定") : rate.summary());
         }
         String missing = StepReport.required(6).stream().sorted()
                 .filter(check -> result.receipts().stream().noneMatch(r -> r.check() == check))
                 .map(check -> switch (check) {
-                    case METRICS -> "七项指标的核验依据";
-                    case ZERO_ERRORS -> "三类错误与待核项的复查记录";
-                    default -> check.description();
-                }).collect(Collectors.joining("、"));
-        text.append("\n尚缺可信回执  ·  ").append(missing)
-                .append("\n提交初核表后，独立复核人应在只读会话中对同一版先交盲核表，再对照两表并回查原文裁定分歧。");
+                    case METRICS -> reportText("七项指标的核验依据");
+                    case ZERO_ERRORS -> reportText("三类错误与待核项的复查记录");
+                    default -> reportText(check.description());
+                }).collect(Collectors.joining(reportText("、")));
+        text.append(reportText("\n尚缺可信回执  ·  ")).append(missing)
+                .append(reportText("\n提交初核表后，独立复核人应在只读会话中对同一版先交盲核表，再对照两表并回查原文裁定分歧。"));
         return new Preview(inventory, text.toString());
     }
 

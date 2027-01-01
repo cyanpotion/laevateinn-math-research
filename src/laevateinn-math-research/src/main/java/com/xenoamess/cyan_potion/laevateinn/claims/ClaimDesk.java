@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.claims;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimForm.Entry;
@@ -258,8 +260,8 @@ public final class ClaimDesk {
     /** Read the requested edition, including its own annotations and adjacent change summary. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        if (edition < 1) return "请先保存一版英文正文。";
-        if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) return PDF;
+        if (edition < 1) return reportText("请先保存一版英文正文。");
+        if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) return reportText(PDF);
         return describe(notebook, gameHome, profile, load(notebook, paperId, edition, new ClaimStore(profile)));
     }
 
@@ -411,7 +413,7 @@ public final class ClaimDesk {
     /** Step four only. Point into the authorized manuscript without sharing the form or any free text. */
     public static String pendingLocations(Notebook notebook, String id, int edition, Path profile) throws IOException {
         return locations(pendingRows(notebook, id, edition, profile), profile, 0,
-                "仅供定位，请复核原文、前提和证据，重交完整清单和证明。");
+                reportText("仅供定位，请复核原文、前提和证据，重交完整清单和证明。"));
     }
 
     /** Prioritize unfinished rows. Use spare space for recent saved rows' manuscript coordinates. */
@@ -419,7 +421,7 @@ public final class ClaimDesk {
             throws IOException {
         if (offset < 0) throw new IllegalArgumentException("已保存的候选数量不能为负数。");
         return locations(pendingRows(notebook, id, edition, profile), profile, offset,
-                "仅供定位，请按原序号复核原文、前提和证据。");
+                reportText("仅供定位，请按原序号复核原文、前提和证据。"));
     }
 
     private static String locations(Optional<PendingRows> pending, Path profile, int offset, String guidance)
@@ -428,21 +430,21 @@ public final class ClaimDesk {
         var data = pending.get();
         var page = data.page;
         var rows = data.rows;
-        var out = new StringBuilder("本版待审候选共 ").append(rows.size())
-                .append(offset == 0 ? " 项，未核定，无证明草案。" : " 项，未核定，无完整证明草案。")
-                .append("按清单顺序列出正文行，方括号内为从 1 起的原文字符范围，箭头指向建议的证明起始行。")
+        var out = new StringBuilder(reportText("本版待审候选共 ")).append(rows.size())
+                .append(offset == 0 ? reportText(" 项，未核定，无证明草案。") : reportText(" 项，未核定，无完整证明草案。"))
+                .append(reportText("按清单顺序列出正文行，方括号内为从 1 起的原文字符范围，箭头指向建议的证明起始行。"))
                 .append(guidance).append('\n');
         int index = offset;
         while (index < rows.size() && out.length() <= 3800) {
             appendLocation(out, data, index++);
         }
-        if (index < rows.size()) out.append("还有 ").append(rows.size() - index).append(" 项未列出。\n");
+        if (index < rows.size()) out.append(reportText("还有 ")).append(rows.size() - index).append(reportText(" 项未列出。\n"));
         var other = ClaimDeskFindings.read(profile, page.key, page.lines).unlistedLines(rows, data.body);
         if (!other.isEmpty()) {
-            out.append("此前候选中另有 ").append(other.size()).append(" 项未按原文列入本清单，可能是改写或误报，请核对。");
+            out.append(reportText("此前候选中另有 ")).append(other.size()).append(reportText(" 项未按原文列入本清单，可能是改写或误报，请核对。"));
             for (int line : other) {
                 if (out.length() > 4050) {
-                    out.append("…其余行号已略。");
+                    out.append(reportText("…其余行号已略。"));
                     break;
                 }
                 out.append(" L").append(line);
@@ -451,7 +453,7 @@ public final class ClaimDesk {
         }
         for (int number = offset; number > 0 && number <= rows.size(); number--) {
             int before = out.length();
-            if (number == offset) out.append("已暂存前项（未核定、未验证），# 后为清单序号。引用前请复核原文。\n");
+            if (number == offset) out.append(reportText("已暂存前项（未核定、未验证），# 后为清单序号。引用前请复核原文。\n"));
             appendLocation(out.append('#'), data, number - 1);
             if (out.length() > MAX_LOCATIONS) {
                 out.setLength(before);
@@ -737,94 +739,94 @@ public final class ClaimDesk {
             if (rows.isEmpty()) return false;
             if (proof.isPresent() && proof.get().automatic(notebook, page.id, page.edition)
                     && matchesWorkingCopy(notebook, page)) {
-                text.append("\n自动研究已启用本版候选，共 ").append(rows.size())
-                        .append(" 项。未记录人工核定。独立核对和本机重放的结果见研究记录。");
+                text.append(reportText("\n自动研究已启用本版候选，共 ")).append(rows.size())
+                        .append(reportText(" 项。未记录人工核定。独立核对和本机重放的结果见研究记录。"));
                 return true;
             }
-            text.append("\n自动研究待审 ").append(rows.size()).append(" 项，尚未核定。");
+            text.append(reportText("\n自动研究待审 ")).append(rows.size()).append(reportText(" 项，尚未核定。"));
             text.append(proof.isPresent()
-                    ? "本版候选包含 Lean 声明和证明草案，仍需逐项核对并在本机重放。"
-                    : "本版候选是正文摘录，请核对前提、证据位置和建议名称。没有 Lean 声明和证明草案。");
+                    ? reportText("本版候选包含 Lean 声明和证明草案，仍需逐项核对并在本机重放。")
+                    : reportText("本版候选是正文摘录，请核对前提、证据位置和建议名称。没有 Lean 声明和证明草案。"));
             if (notebook.kind(page.id) == Notebook.Kind.NOTES && matchesWorkingCopy(notebook, page)) {
-                text.append("可在「整理结论」逐项核对原句与证明位置。");
+                text.append(reportText("可在「整理结论」逐项核对原句与证明位置。"));
             }
         } catch (IOException | IllegalArgumentException unreadable) {
-            text.append("\n无法读取待审候选。仍可查看本机扫描结果。");
+            text.append(reportText("\n无法读取待审候选。仍可查看本机扫描结果。"));
         }
         return false;
     }
 
     private static String describe(Notebook notebook, Path gameHome, Path profile, Page page) {
         var entries = page.entries;
-        var text = new StringBuilder("数学结论清单 · 第 " + page.edition + " 版 · 正文 " + page.lines + " 行\n");
+        var text = new StringBuilder(reportText("数学结论清单 · 第 ") + page.edition + reportText(" 版 · 正文 ") + page.lines + reportText(" 行\n"));
         var missed = page.unmarked();
-        text.append("本机扫描候选 ").append(page.candidates.size()).append(" 行，已标注 ").append(entries.size()).append(" 项。");
+        text.append(reportText("本机扫描候选 ")).append(page.candidates.size()).append(reportText(" 行，已标注 ")).append(entries.size()).append(reportText(" 项。"));
         if (pending(text, notebook, profile, page)) return text.toString();
         if (!missed.isEmpty()) {
-            text.append("\n尚未标注的候选行 ").append(list(missed)).append("。");
+            text.append(reportText("\n尚未标注的候选行 ")).append(list(missed)).append(reportText("。"));
         }
-        if (page.priorUnavailable) text.append('\n').append(PRIOR_UNAVAILABLE);
+        if (page.priorUnavailable) text.append('\n').append(reportText(PRIOR_UNAVAILABLE));
         if (page.saved()) {
             var stamp = page.record.lines().skip(2).findFirst().orElse("");
             if (stamp.startsWith(APPROVAL)) {
                 try {
                     if (notebook.store().open(page.id).versions().size() != page.edition) {
-                        text.append("\n仅显示历史核定记录，不能用于当前稿件。");
+                        text.append(reportText("\n仅显示历史核定记录，不能用于当前稿件。"));
                     } else if (!matchesWorkingCopy(notebook, page)) {
-                        text.append('\n').append(CHANGED);
+                        text.append('\n').append(reportText(CHANGED));
                     } else {
                         String sha = challenge(notebook, page.id);
                         if (approvalToken(notebook, profile, page, sha).isEmpty())
-                            text.append("\n本版证明尚未启用，不能沿用旧核定。请在「整理结论」重新确认。");
-                        else if (!stamp.equals(APPROVAL + sha)) text.append("\n独立声明已变化，请重新核定本版清单。");
+                            text.append(reportText("\n本版证明尚未启用，不能沿用旧核定。请在「整理结论」重新确认。"));
+                        else if (!stamp.equals(APPROVAL + sha)) text.append(reportText("\n独立声明已变化，请重新核定本版清单。"));
                         else if (approval(page, sha, profile).isEmpty())
-                            text.append("\n本版有待核对的候选行或补项，请在「整理结论」复核后重新核定。");
-                        else text.append("\n本版人工核定与当前独立声明一致，未据此判定证明结果。");
+                            text.append(reportText("\n本版有待核对的候选行或补项，请在「整理结论」复核后重新核定。"));
+                        else text.append(reportText("\n本版人工核定与当前独立声明一致，未据此判定证明结果。"));
                     }
                 } catch (IOException unavailable) {
-                    text.append("\n无法核对本版稿件、声明或补项，原核定不得用于重放。");
+                    text.append(reportText("\n无法核对本版稿件、声明或补项，原核定不得用于重放。"));
                 }
             } else {
-                text.append("\n本版只保存了标注，尚未全文核定。");
+                text.append(reportText("\n本版只保存了标注，尚未全文核定。"));
             }
             for (var row : entries.stream().limit(12).toList()) {
-                text.append('\n').append(row.id()).append(" · 第 ").append(row.displayLines()).append(" 行");
-                if (!row.dependencies().isEmpty()) text.append(" · 依赖 ").append(list(row.dependencies()));
+                text.append('\n').append(row.id()).append(reportText(" · 第 ")).append(row.displayLines()).append(reportText(" 行"));
+                if (!row.dependencies().isEmpty()) text.append(reportText(" · 依赖 ")).append(list(row.dependencies()));
             }
-            if (entries.size() > 12) text.append("\n仅列出前 12 项定位。");
-            missing(text, "结论", entries.stream().filter(e -> e.statement().isBlank()).toList());
-            missing(text, "前提", entries.stream().filter(e -> e.premises().isBlank()).toList());
-            missing(text, "证据位置", entries.stream().filter(e -> e.evidence().isBlank()).toList());
-            missing(text, "Lean 声明名", entries.stream().filter(e -> e.lean().isBlank()).toList());
+            if (entries.size() > 12) text.append(reportText("\n仅列出前 12 项定位。"));
+            missing(text, reportText("结论"), entries.stream().filter(e -> e.statement().isBlank()).toList());
+            missing(text, reportText("前提"), entries.stream().filter(e -> e.premises().isBlank()).toList());
+            missing(text, reportText("证据位置"), entries.stream().filter(e -> e.evidence().isBlank()).toList());
+            missing(text, reportText("Lean 声明名"), entries.stream().filter(e -> e.lean().isBlank()).toList());
             text.append('\n').append(ClaimMapping.report(notebook, page.id, page.edition, gameHome, profile, entries));
             if (page.edition > 1 && !page.priorUnavailable) {
-                text.append('\n').append(page.previous.isEmpty() ? "上一版未保存清单，无法对照。"
+                text.append('\n').append(page.previous.isEmpty() ? reportText("上一版未保存清单，无法对照。")
                         : ClaimChanges.report(page.previous, entries));
             }
         } else {
-            text.append("\n本版尚未保存清单。请在最新研究笔记逐条标注。");
-            if (page.edition > 1) text.append('\n').append(REVISED);
+            text.append(reportText("\n本版尚未保存清单。请在最新研究笔记逐条标注。"));
+            if (page.edition > 1) text.append('\n').append(reportText(REVISED));
             if (!page.previous.isEmpty()) {
-                text.append("\n上版编号 ").append(list(page.previous.stream().map(Entry::id).toList()))
-                        .append("。请为同一结论保留原编号。");
+                text.append(reportText("\n上版编号 ")).append(list(page.previous.stream().map(Entry::id).toList()))
+                        .append(reportText("。请为同一结论保留原编号。"));
                 var preview = suggestions(page).stream().collect(Collectors.toMap(Entry::id, Entry::line));
                 for (var before : page.previous.stream().limit(12).toList()) {
-                    text.append('\n').append(before.id()).append(" · 上版第 ").append(before.displayLines()).append(" 行");
+                    text.append('\n').append(before.id()).append(reportText(" · 上版第 ")).append(before.displayLines()).append(reportText(" 行"));
                     Integer line = preview.get(before.id());
-                    if (line == null) text.append("，请核对此项在本版的位置或是否已移除。");
-                    else text.append("，本版候选第 ").append(line).append(" 行，待复核。");
+                    if (line == null) text.append(reportText("，请核对此项在本版的位置或是否已移除。"));
+                    else text.append(reportText("，本版候选第 ")).append(line).append(reportText(" 行，待复核。"));
                 }
-                text.append("\n请在本版重填前提、依赖、证据位置与 Lean 声明名。");
+                text.append(reportText("\n请在本版重填前提、依赖、证据位置与 Lean 声明名。"));
             }
         }
-        return text.append("\n定位仅按标题和常见环境匹配。请另查未编号的结论、附录与补编。")
-                .append("\n证据位置和名称仅供核对。未重放 Lean，未运行本机 Comparator，未作官方核验。")
+        return text.append(reportText("\n定位仅按标题和常见环境匹配。请另查未编号的结论、附录与补编。"))
+                .append(reportText("\n证据位置和名称仅供核对。未重放 Lean，未运行本机 Comparator，未作官方核验。"))
                 .toString();
     }
 
     private static void missing(StringBuilder text, String field, List<Entry> rows) {
         if (rows.isEmpty()) return;
-        text.append('\n').append(field).append("待补 ").append(rows.size()).append(" 项 · ")
+        text.append('\n').append(field).append(reportText("待补 ")).append(rows.size()).append(reportText(" 项 · "))
                 .append(list(rows.stream().map(Entry::id).toList()));
     }
 

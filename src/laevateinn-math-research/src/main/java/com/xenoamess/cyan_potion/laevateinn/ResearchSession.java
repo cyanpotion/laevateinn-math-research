@@ -1159,8 +1159,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private long usageSecond = -1;
 
     private String usageReport() {
-        return StudioAccounts.usageReport(advisor.profiles(), java.time.Instant.now(), accounts.refresh::status,
-                budget.registrationUsage(), accounts.chatUsage);
+        return ReportText.display(language, () -> StudioAccounts.usageReport(advisor.profiles(),
+                java.time.Instant.now(), accounts.refresh::status, budget.registrationUsage(), accounts.chatUsage));
     }
 
     void tickDraw(long clockNanos, StudioDraw.Output output) {
@@ -2967,7 +2967,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "budget_history" -> {
-                reportFromHere(budget.report(paper == null ? null : paper.id()));
+                reportFromHere(ReportText.display(language, () -> budget.report(paper == null ? null : paper.id())));
                 reportTitle = "用量记录";
             }
             case "schedule" -> {
@@ -3289,12 +3289,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         Supplier<Boolean> visible = () -> screen == Screen.ASSISTANTS && source == notebook
                 && selectedBook == paper && version == edition;
         String label = switch (key) {
-            case "auditdesk" -> "登记审稿  ·  确认后用内置评分器复算";
-            case StudioAssistantActions.PREVIOUS_REVIEW -> "前版重评  ·  第 " + version + " 版审稿  ·  重评第 "
-                    + (version - 1) + " 版  ·  确认后用本机评分器复算";
-            case "crosspaper" -> "跨文检索  ·  仅在本机查询";
-            case "preprints" -> "预印本准备  ·  仅保存本机草稿，不上传，请勿填入令牌";
-            default -> "研究助手  ·  第 " + version + " 版  ·  请核对表单，确认后在本机处理";
+            case "auditdesk" -> language.texts().get("assistants.reviewForm");
+            case StudioAssistantActions.PREVIOUS_REVIEW -> language.texts().format("assistants.previousReviewForm",
+                    "current", version, "previous", version - 1);
+            case "crosspaper" -> language.texts().get("assistants.searchForm");
+            case "preprints" -> language.texts().get("assistants.preprintForm");
+            default -> language.texts().format("assistants.localForm", "version", version);
         };
         async("正在读取本机记录…", () -> {
             String form;
@@ -3352,7 +3352,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var shelfRoot = collection;
         int version = edition;
         async("正在检查本机资料…", () -> {
-            String result = switch (id) {
+            String result = ReportText.display(language, () -> switch (id) {
                 case "preflight" -> StudioChecks.preflight(shelfStore.readVersion(selectedBook.id(), version));
                 case "citations" -> StudioChecks.citations(shelfStore.readVersion(selectedBook.id(), version));
                 case "check_library" -> StudioChecks.library(shelfRoot);
@@ -3366,7 +3366,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     try {
                         search = StudioSearchHistory.report(source, journal);
                     } catch (IOException unavailable) {
-                        search = "检索对照暂时无法读取，请刷新本篇研究进度后再试。";
+                        search = language.texts().get("ui.research.searchUnavailable");
                     }
                     yield history + "\n\n" + search;
                 }
@@ -3374,7 +3374,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "proof_status" -> StudioLean.report(source, selectedBook.id(), preference, profile, home);
                 case "submissions" -> StudioSubmissions.report(profile, selectedBook.id());
                 default -> StudioAssistantActions.report(id.substring("helper_".length()), source, selectedBook.id(), version, home, profile);
-            };
+            });
             return () -> {
                 if (paper != selectedBook || edition != version || screen != origin || notebook != source || run != journal) {
                     message = "已离开本版工具页，未在其他稿件上显示报告。";

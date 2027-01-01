@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.refdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Location;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Report;
 
@@ -64,18 +66,18 @@ final class ReferenceChanges {
     }
 
     static String report(Report previous, Report current, String oldSource, String newSource) {
-        if (current == null) return "版本对照  ·  缺少本版索引，无法比较。";
-        if (previous == null) return "版本对照  ·  没有可供比较的前版索引。";
-        var out = new StringBuilder("版本对照  ·  前版 → 本版");
+        if (current == null) return reportText("版本对照  ·  缺少本版索引，无法比较。");
+        if (previous == null) return reportText("版本对照  ·  没有可供比较的前版索引。");
+        var out = new StringBuilder(reportText("版本对照  ·  前版 → 本版"));
         if (previous.incomplete() || current.incomplete()) {
-            out.append("\n未解析项 ").append(previous.issues().size()).append(" → ").append(current.issues().size())
-                    .append("。只列已识别部分，无法判定实际增删。");
+            out.append(reportText("\n未解析项 ")).append(previous.issues().size()).append(" → ").append(current.issues().size())
+                    .append(reportText("。只列已识别部分，无法判定实际增删。"));
         }
-        out.append("\n缺少定义的引用或列入请求 ").append(previous.unresolved().size()).append(" → ")
-                .append(current.unresolved().size()).append(" 处，重复定义涉及的条目 ")
-                .append(previous.duplicates().size()).append(" → ").append(current.duplicates().size()).append(" 条。");
-        if (!previous.sha256().equals(current.sha256())) out.append("\n所选文件或文件内容有变。");
-        out.append("\n索引无法判断论断、书目信息或证据是否仍然相符。");
+        out.append(reportText("\n缺少定义的引用或列入请求 ")).append(previous.unresolved().size()).append(" → ")
+                .append(current.unresolved().size()).append(reportText(" 处，重复定义涉及的条目 "))
+                .append(previous.duplicates().size()).append(" → ").append(current.duplicates().size()).append(reportText(" 条。"));
+        if (!previous.sha256().equals(current.sha256())) out.append(reportText("\n所选文件或文件内容有变。"));
+        out.append(reportText("\n索引无法判断论断、书目信息或证据是否仍然相符。"));
 
         Map<String, Integer> contexts = new HashMap<>();
         var before = index(previous, oldSource, contexts);
@@ -83,7 +85,7 @@ final class ReferenceChanges {
         // Compare only recurring keys with unchanged multiplicity. A new or removed
         // occurrence alone does not establish a change in the relative order.
         if (!order(before, after).equals(order(after, before))) {
-            out.append("\n正文引用顺序有变，请重新核对每处引用对应的证据。");
+            out.append(reportText("\n正文引用顺序有变，请重新核对每处引用对应的证据。"));
         }
         before.keySet().forEach(group -> after.putIfAbsent(group, List.of()));
         Map<String, Integer> keys = new HashMap<>();
@@ -94,29 +96,29 @@ final class ReferenceChanges {
             var old = before.getOrDefault(group, List.of());
             var now = row.getValue();
             if (old.equals(now) || ++changes > MAX_CHANGES) continue;
-            if (changes == 1) out.append("\n键号仅用于本次对照。每项列出次数和首处差异。");
+            if (changes == 1) out.append(reportText("\n键号仅用于本次对照。每项列出次数和首处差异。"));
             int id = keys.computeIfAbsent(group.key, k -> keys.size() + 1);
             int i = 0;
             while (i < Math.min(old.size(), now.size()) && old.get(i).equals(now.get(i))) i++;
-            out.append("\n键 ").append(id).append(" · ").append(group.category).append(" ")
-                    .append(old.size()).append(" → ").append(now.size()).append(" 次　")
+            out.append(reportText("\n键 ")).append(id).append(" · ").append(group.category).append(" ")
+                    .append(old.size()).append(" → ").append(now.size()).append(reportText(" 次　"))
                     .append(position(old, i, files)).append(" → ").append(position(now, i, files));
             if (i >= Math.min(old.size(), now.size())) continue;
             var prior = old.get(i);
             var latest = now.get(i);
-            if (!prior.kind.equals(latest.kind)) out.append("（命令或条目类型不同）");
+            if (!prior.kind.equals(latest.kind)) out.append(reportText("（命令或条目类型不同）"));
             if (prior.groupSize != latest.groupSize) {
-                out.append("（同一命令内的引文数 ").append(prior.groupSize).append(" → ").append(latest.groupSize)
-                        .append("，请分条重核）");
+                out.append(reportText("（同一命令内的引文数 ")).append(prior.groupSize).append(" → ").append(latest.groupSize)
+                        .append(reportText("，请分条重核）"));
             } else if (prior.commandContext != latest.commandContext) {
-                out.append("（引用命令所在行有变，请按主张重核）");
+                out.append(reportText("（引用命令所在行有变，请按主张重核）"));
             } else if (prior.keyContext != latest.keyContext) {
                 out.append(group.category.equals("书目定义")
-                        ? "（书目定义所在行有变，请重新核对来源）" : "（引文键所在行有变，请按主张重核）");
+                        ? reportText("（书目定义所在行有变，请重新核对来源）") : reportText("（引文键所在行有变，请按主张重核）"));
             }
         }
-        if (changes == 0) out.append("\n已识别的键、次数、位置及类型未见变化。");
-        if (changes > MAX_CHANGES) out.append("\n另有 ").append(changes - MAX_CHANGES).append(" 项差异未列出。");
+        if (changes == 0) out.append(reportText("\n已识别的键、次数、位置及类型未见变化。"));
+        if (changes > MAX_CHANGES) out.append(reportText("\n另有 ")).append(changes - MAX_CHANGES).append(reportText(" 项差异未列出。"));
         return out.toString();
     }
 
@@ -132,6 +134,6 @@ final class ReferenceChanges {
         if (index == sites.size()) return "—";
         Location at = sites.get(index).at;
         int file = files.computeIfAbsent(at.file(), k -> files.size() + 1);
-        return "文件" + file + " 第" + at.line() + "行第" + at.column() + "列";
+        return reportText("文件") + file + reportText(" 第") + at.line() + reportText("行第") + at.column() + reportText("列");
     }
 }

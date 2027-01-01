@@ -205,7 +205,7 @@ final class StudioSubmissionExport {
             }
             if (s.screen != ResearchSession.Screen.REPORT) {
                 try {
-                    s.reportFromHere(StudioSubmissions.report(profile, s.paper.id()));
+                    s.reportFromHere(ReportText.display(s.language, () -> StudioSubmissions.report(profile, s.paper.id())));
                 } catch (IOException | RuntimeException unavailable) {
                     status += "未能刷新投稿记录，请稍后重新查看。";
                 }

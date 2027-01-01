@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.StudioReviewScores;
@@ -231,26 +233,26 @@ final class StudioReview {
 
     static String transportReason(List<ResearchRun.Event> history, int index) {
         String reason = transportGap(history, index);
-        if (reason.equals(BUDGET)) return " · 本机预算暂停";
+        if (reason.equals(BUDGET)) return reportText(" · 本机预算暂停");
         var issue = acceptedIssue(history, index, reason);
-        if (issue == Issue.UNKNOWN) return " · 缺完整答复或检索凭据，请核对账号和检索能力";
-        if (issue != null) return " · " + issue.label();
+        if (issue == Issue.UNKNOWN) return reportText(" · 缺完整答复或检索凭据，请核对账号和检索能力");
+        if (issue != null) return " · " + reportText(issue.label());
         return switch (reason) {
-            case "暂停前尚未发出请求", "停机前尚未发出请求" -> " · 尚未发出请求";
-            case "授权问题" -> " · 请核对原账号的登录状态和方案";
-            case REFUSAL -> " · 请核对模型、订阅及可用额度";
+            case "暂停前尚未发出请求", "停机前尚未发出请求" -> reportText(" · 尚未发出请求");
+            case "授权问题" -> reportText(" · 请核对原账号的登录状态和方案");
+            case REFUSAL -> reportText(" · 请核对模型、订阅及可用额度");
             // Historical saves may contain either of the two former interpreter diagnostics.
             case ReviewStage.PREPARATION_FAILED,
                     "审稿规范已变或评分工具不可用，请核对第 5 步所选规范、内置量表和 Python 环境。",
                     "审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。" ->
-                    " · 请核对第 5 步所选规范和内置量表后恢复研究";
-            case "缺少能交给复核人的匿名稿件。" -> " · 请备好同版匿名稿件再独立复核";
-            case "本轮规范或核准范围已变化，请重新核对后继续。" -> " · 规范或核准范围已变化，请核对本步规范和研究范围";
+                    reportText(" · 请核对第 5 步所选规范和内置量表后恢复研究");
+            case "缺少能交给复核人的匿名稿件。" -> reportText(" · 请备好同版匿名稿件再独立复核");
+            case "本轮规范或核准范围已变化，请重新核对后继续。" -> reportText(" · 规范或核准范围已变化，请核对本步规范和研究范围");
             case "本轮授权资料或规范已变化，请重新核对", "无法重新核对本轮授权或规范" ->
-                    " · 请核对本轮研究资料和规范";
-            case "本地准备未完成，请核对本步要求及稿件。" -> " · 请核对本步要求和本机稿件";
-            case "人工已核实请求未受理" -> " · 已人工核实";
-            case "人工已核实请求已受理但结果无法恢复" -> " · 已人工核实结果无法恢复";
+                    reportText(" · 请核对本轮研究资料和规范");
+            case "本地准备未完成，请核对本步要求及稿件。" -> reportText(" · 请核对本步要求和本机稿件");
+            case "人工已核实请求未受理" -> reportText(" · 已人工核实");
+            case "人工已核实请求已受理但结果无法恢复" -> reportText(" · 已人工核实结果无法恢复");
             default -> "";
         };
     }
@@ -276,40 +278,40 @@ final class StudioReview {
 
     private static String acceptedCheck(Issue issue) {
         return switch (issue) {
-            case SEARCH_STATUS_MISSING -> "缺少与网页工具对应的完成事件。请核对本轮请求记录。";
-            case SEARCH_ACTION_FAILED -> "网页操作未成功，未采用本次检索。请核对本轮请求记录。";
-            case SEARCH_PAGES_ONLY -> "本轮打开了网页，还需独立检索并核对来源。";
-            case SEARCH_UNVERIFIED -> "请核对本篇所用模型和通道能否完成联网检索。";
-            case NO_SOURCE -> "请核对检索工具能否返回实际查阅的网页来源。";
-            case DISCONNECTED -> "记录未说明断开的具体原因。" + CHECK_CONNECTION;
-            case CODEX_PROCESS_EXITED, CODEX_CHANNEL -> "请检查本机 Codex 能否正常启动和通信。" + REQUEST_ID_HINT;
-            case CODEX_TOOL_EVENT -> "请核对本轮启用的工具与工作副本。未采用该事件或回复。" + REQUEST_ID_HINT;
-            case CODEX_RESTRICTED -> "请核对服务提示和本轮研究内容。" + REQUEST_ID_HINT;
-            case CODEX_SESSION_BUDGET -> "请核对 Codex 会话的用量。此提示来自 Codex，调整游戏的研究预算无法解除。";
+            case SEARCH_STATUS_MISSING -> reportText("缺少与网页工具对应的完成事件。请核对本轮请求记录。");
+            case SEARCH_ACTION_FAILED -> reportText("网页操作未成功，未采用本次检索。请核对本轮请求记录。");
+            case SEARCH_PAGES_ONLY -> reportText("本轮打开了网页，还需独立检索并核对来源。");
+            case SEARCH_UNVERIFIED -> reportText("请核对本篇所用模型和通道能否完成联网检索。");
+            case NO_SOURCE -> reportText("请核对检索工具能否返回实际查阅的网页来源。");
+            case DISCONNECTED -> reportText("记录未说明断开的具体原因。") + reportText(CHECK_CONNECTION);
+            case CODEX_PROCESS_EXITED, CODEX_CHANNEL -> reportText("请检查本机 Codex 能否正常启动和通信。") + reportText(REQUEST_ID_HINT);
+            case CODEX_TOOL_EVENT -> reportText("请核对本轮启用的工具与工作副本。未采用该事件或回复。") + reportText(REQUEST_ID_HINT);
+            case CODEX_RESTRICTED -> reportText("请核对服务提示和本轮研究内容。") + reportText(REQUEST_ID_HINT);
+            case CODEX_SESSION_BUDGET -> reportText("请核对 Codex 会话的用量。此提示来自 Codex，调整游戏的研究预算无法解除。");
             case CODEX_API_KEY_SPEND_LIMIT, CODEX_PROJECT_SPEND_LIMIT, CODEX_ORGANIZATION_SPEND_LIMIT,
-                    CODEX_GATEWAY_SPEND_LIMIT -> "请核对服务端的支出设置。此提示不能说明 ChatGPT 订阅用量已耗尽。";
-            case CODEX_BAD_REQUEST -> "请核对所选模型与请求参数，保留本轮记录。";
-            case CODEX_SANDBOX_ERROR -> "请检查 Codex 运行环境与执行权限。";
-            case CODEX_ROLLBACK_FAILED, CODEX_NOT_STEERABLE -> "请先核对已保存的稿件和本轮记录。";
-            case CODEX_INTERRUPTED, CODEX_NO_ANSWER, CODEX_TURN_FAILED -> "请核对本轮请求记录，不能用回复片段代替最终答复。" + REQUEST_ID_HINT;
+                    CODEX_GATEWAY_SPEND_LIMIT -> reportText("请核对服务端的支出设置。此提示不能说明 ChatGPT 订阅用量已耗尽。");
+            case CODEX_BAD_REQUEST -> reportText("请核对所选模型与请求参数，保留本轮记录。");
+            case CODEX_SANDBOX_ERROR -> reportText("请检查 Codex 运行环境与执行权限。");
+            case CODEX_ROLLBACK_FAILED, CODEX_NOT_STEERABLE -> reportText("请先核对已保存的稿件和本轮记录。");
+            case CODEX_INTERRUPTED, CODEX_NO_ANSWER, CODEX_TURN_FAILED -> reportText("请核对本轮请求记录，不能用回复片段代替最终答复。") + reportText(REQUEST_ID_HINT);
             case CONNECTION, DEADLINE, HEADERS_TIMEOUT, HEADERS_IO, STREAM_READ_TIMEOUT,
                     STREAM_PROGRESS_TIMEOUT, STREAM_SILENCE_TIMEOUT, SOCKET_INTERRUPTED,
-                    SOCKET_RESET, SOCKET_CLOSED -> CHECK_CONNECTION;
+                    SOCKET_RESET, SOCKET_CLOSED -> reportText(CHECK_CONNECTION);
             case MISSING_COMPLETION, TRUNCATED_EVENT, TRUNCATED_BODY, INVALID_DELTA, INVALID_MESSAGE,
-                    INVALID_TEXT_PART -> "回复片段不能作为完整结果。" + CHECK_CONNECTION;
+                    INVALID_TEXT_PART -> reportText("回复片段不能作为完整结果。") + reportText(CHECK_CONNECTION);
             case STREAM_EOF_TIMEOUT, TRAILING_EVENT, RESET_AFTER_DONE, RESET_DONE_ONLY,
-                    INTERRUPTED_AFTER_DONE, INTERRUPTED_DONE_ONLY -> "结束标记本身不能证明传输完整。" + CHECK_CONNECTION;
+                    INTERRUPTED_AFTER_DONE, INTERRUPTED_DONE_ONLY -> reportText("结束标记本身不能证明传输完整。") + reportText(CHECK_CONNECTION);
             case RESET_AFTER_COMPLETION, INTERRUPTED_AFTER_COMPLETION ->
-                    "完成事件本身不能证明传输完整。" + CHECK_CONNECTION;
-            case PROTOCOL -> "记录未说明格式异常的具体原因。" + CHECK_CONNECTION;
-            case MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA -> "无法核对完整的回复事件。" + CHECK_CONNECTION;
-            case CONFLICTING_RESPONSE -> "无法确认片段属于同一条回复。" + CHECK_CONNECTION;
+                    reportText("完成事件本身不能证明传输完整。") + reportText(CHECK_CONNECTION);
+            case PROTOCOL -> reportText("记录未说明格式异常的具体原因。") + reportText(CHECK_CONNECTION);
+            case MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA -> reportText("无法核对完整的回复事件。") + reportText(CHECK_CONNECTION);
+            case CONFLICTING_RESPONSE -> reportText("无法确认片段属于同一条回复。") + reportText(CHECK_CONNECTION);
             case SEQUENCE_MISSING, SEQUENCE_INVALID, SEQUENCE_REPEATED, SEQUENCE_REVERSED, SEQUENCE_GAP ->
-                    "无法核实回复事件的顺序。" + CHECK_CONNECTION;
-            case INVALID_COMPLETION -> "无法确认本轮已正常完成。" + CHECK_CONNECTION;
-            case INVALID_TOOL_CALL -> "请核对服务状态，并确认当前通道支持所需工具。" + REQUEST_ID_HINT;
-            case TOOL_FAILED -> "请核对本轮工具权限、工作副本和最新稿件，再决定是否重试。";
-            default -> CHECK_FILES;
+                    reportText("无法核实回复事件的顺序。") + reportText(CHECK_CONNECTION);
+            case INVALID_COMPLETION -> reportText("无法确认本轮已正常完成。") + reportText(CHECK_CONNECTION);
+            case INVALID_TOOL_CALL -> reportText("请核对服务状态，并确认当前通道支持所需工具。") + reportText(REQUEST_ID_HINT);
+            case TOOL_FAILED -> reportText("请核对本轮工具权限、工作副本和最新稿件，再决定是否重试。");
+            default -> reportText(CHECK_FILES);
         };
     }
 
@@ -359,14 +361,14 @@ final class StudioReview {
                     var previous = history.get(i - 1);
                     if (event.report() != null || event.attempt() == null
                             || !event.attempt().equals(previous.attempt())) return "";
-                    if (recovered) return "上次请求的阻碍已解除，本步保留 " + run.gaps().size() + " 条记录";
+                    if (recovered) return reportText("上次请求的阻碍已解除，本步保留 ") + run.gaps().size() + reportText(" 条记录");
                     if (run.phase() != ResearchRun.Status.BLOCKED || event.group() != run.group()) return "";
                     String reason = transportReason(history, i);
                     int prior = previous.gaps().size();
                     if (reason.isEmpty() && prior == 0) return "";
-                    String retained = prior == event.gaps().size() ? " · 保留 " : " · 另有 ";
-                    return (event.action() == ResearchRun.Action.REJECT ? "本轮未受理" : "本轮中断")
-                            + reason + (prior == 0 ? "" : retained + prior + " 条先前记录");
+                    String retained = prior == event.gaps().size() ? reportText(" · 保留 ") : reportText(" · 另有 ");
+                    return (event.action() == ResearchRun.Action.REJECT ? reportText("本轮未受理") : reportText("本轮中断"))
+                            + reason + (prior == 0 ? "" : retained + prior + reportText(" 条先前记录"));
                 }
                 default -> { return ""; }
             }
@@ -411,23 +413,23 @@ final class StudioReview {
 
     static List<String> guidance(ResearchRun run) {
         String rateLimit = StudioReviewBudget.rateLimit(run);
-        if (!rateLimit.isEmpty()) return List.of(rateLimit, CHECK_ACCOUNT, ACCOUNT_BINDING);
+        if (!rateLimit.isEmpty()) return List.of(rateLimit, reportText(CHECK_ACCOUNT), reportText(ACCOUNT_BINDING));
         String citation = citationNotice(run);
         if (!citation.isEmpty()) {
-            return List.of(citation + "。继续研究时，莱雯婷会重新核对逐字引文和精确页码。"
-                    + "来源 PDF 从第 1 页起算，逐字引文须在同一页连续出现。匹配多处时补入相邻原文，跨页时分段并分别标明页码。");
+            return List.of(citation + reportText("。继续研究时，莱雯婷会重新核对逐字引文和精确页码。")
+                    + reportText("来源 PDF 从第 1 页起算，逐字引文须在同一页连续出现。匹配多处时补入相邻原文，跨页时分段并分别标明页码。"));
         }
         boolean betweenBatches = run.step() == 4 && run.phase() == ResearchRun.Status.READY;
         if (!betweenBatches && run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT)
             return List.of();
-        if (betweenBatches && run.gaps().isEmpty()) return List.of(StudioLean.AUTOMATIC_PROOF);
+        if (betweenBatches && run.gaps().isEmpty()) return List.of(reportText(StudioLean.AUTOMATIC_PROOF));
         var change = backForProof(run);
         if (change != null) {
             if (change.action() == ResearchRun.Action.REPROVE) {
-                return List.of("旧版的核验记录只适用于当时的稿件。第 4 步须重新核验新版全文证明，"
-                        + "取得独立复核意见后再继续第 " + change.step() + " 步。");
+                return List.of(reportText("旧版的核验记录只适用于当时的稿件。第 4 步须重新核验新版全文证明，"
+                        + "取得独立复核意见后再继续第 ") + change.step() + reportText(" 步。"));
             }
-            return List.of("修订稿已返回第 4 步。自动研究将重新核验新版全文证明，并由独立模型复核后继续研究。");
+            return List.of(reportText("修订稿已返回第 4 步。自动研究将重新核验新版全文证明，并由独立模型复核后继续研究。"));
         }
         var history = run.history();
         int i = lastResult(run);
@@ -435,32 +437,34 @@ final class StudioReview {
             var event = history.get(i);
             switch (event.action()) {
                 case RECHECK -> {
-                    return List.of("上架前未能确认第 6 步引用核验仍适用。请核对公共规范包，选择「重核引用」从初核重新开始。");
+                    return List.of(reportText("上架前未能确认第 6 步引用核验仍适用。请核对公共规范包，选择「重核引用」从初核重新开始。"));
                 }
                 case REJECT, INTERRUPT -> {
                     if (run.phase() != ResearchRun.Status.BLOCKED) return List.of();
                     String reason = transportGap(history, i);
                     if (reason.equals(BUDGET)) {
                         var hints = new java.util.ArrayList<String>();
-                        hints.add("本机预算暂停不代表订阅额度耗尽。一轮研究可能用多次请求。");
-                        if (run.step() == 5 || run.step() == 6) hints.add(StudioBudget.REVIEW_MINIMUM);
-                        hints.add("到「更多功能 → 研究状态 → 研究预算」核对或调整全室和本篇上限。");
-                        hints.add("在「研究状态 → 用量记录」查明细。等并发请求结束或预算可用后再重试。");
+                        hints.add(reportText("本机预算暂停不代表订阅额度耗尽。一轮研究可能用多次请求。"));
+                        if (run.step() == 5 || run.step() == 6) hints.add(reportText(StudioBudget.REVIEW_MINIMUM));
+                        hints.add(reportText("到「更多功能 → 研究状态 → 研究预算」核对或调整全室和本篇上限。"));
+                        hints.add(reportText("在「研究状态 → 用量记录」查明细。等并发请求结束或预算可用后再重试。"));
                         return List.copyOf(hints);
                     }
                     if (event.action() == ResearchRun.Action.INTERRUPT) {
                         var issue = acceptedIssue(history, i, reason);
                         if (issue != null && issue != Issue.UNKNOWN) {
                             String prior = history.get(i - 1).gaps().isEmpty() ? ""
-                                    : "先前记录仍保留，请按本轮提示处理当前阻碍。";
-                            return List.of(issue.acceptedGap(), "本轮已计次，不会自动重发。" + acceptedCheck(issue) + prior);
+                                    : reportText("先前记录仍保留，请按本轮提示处理当前阻碍。");
+                            return List.of(ReportText.format("timeline.interruption", issue.acceptedGap(),
+                                            "reason", reportText(issue.label())),
+                                    reportText("本轮已计次，不会自动重发。") + acceptedCheck(issue) + prior);
                         }
-                        String review = "本轮已受理但结果不完整。" + CHECK_FILES;
+                        String review = reportText("本轮已受理但结果不完整。") + reportText(CHECK_FILES);
                         return run.step() > 0 && issue == Issue.UNKNOWN
-                                ? List.of(review, CHECK_ACCOUNT, ACCOUNT_BINDING) : List.of(review);
+                                ? List.of(review, reportText(CHECK_ACCOUNT), reportText(ACCOUNT_BINDING)) : List.of(review);
                     }
                     if (run.step() > 0 && (reason.equals(REFUSAL) || reason.equals("授权问题"))) {
-                        return List.of(CHECK_ACCOUNT, ACCOUNT_BINDING);
+                        return List.of(reportText(CHECK_ACCOUNT), reportText(ACCOUNT_BINDING));
                     }
                     return List.of();
                 }
@@ -499,7 +503,7 @@ final class StudioReview {
                 || event.action() == ResearchRun.Action.BLOCK && event.report().meaning() == StepReport.Meaning.BLOCKED
                 && reason.equals("指定的首投路线有冲突，请在「期刊选择」核对政策、费用和名额后再继续。"))) return "";
         if (reason.equals(localGap) && JournalStage.isFieldWarning(reason)) {
-            return recovery.isEmpty() ? "" : "选刊草案未通过字段检查，未保存。" + recovery;
+            return recovery.isEmpty() ? "" : reportText("选刊草案未通过字段检查，未保存。") + recovery;
         }
         return JournalDraft.notice(event, localGap) + recovery;
     }
@@ -507,13 +511,13 @@ final class StudioReview {
     private static String journalRecovery(ResearchRun.Event event, String reason) {
         if (event.action() == ResearchRun.Action.BLOCK && event.report().meaning() == StepReport.Meaning.BLOCKED
                 && JournalStage.isReportedBlock(reason)) {
-            return "选刊受阻，本轮未登记首投。请逐刊查阅现行作者指南和收费页，确认本稿必付费用上限。"
+            return reportText("选刊受阻，本轮未登记首投。请逐刊查阅现行作者指南和收费页，确认本稿必付费用上限。"
                     + "对照 AI 政策核实研究和写作中的实际用途，并查明分区体系、年份和原始出处。"
-                    + "若原站无法访问，可另查资料公开的其他期刊。不得编造依据，关键证据未核实前不能通过选刊。";
+                    + "若原站无法访问，可另查资料公开的其他期刊。不得编造依据，关键证据未核实前不能通过选刊。");
         }
         if (reason.equals("期刊或路线标签需先在本机核对。") || JOURNAL_LABEL.matcher(reason).matches()) {
-            return reason + "期刊只填正式刊名，路线只填简短路线名，分区只填简短分区标签。"
-                    + "网址和依据请另填对应的来源字段。";
+            return reason + reportText("期刊只填正式刊名，路线只填简短路线名，分区只填简短分区标签。")
+                    + reportText("网址和依据请另填对应的来源字段。");
         }
         // Only a completed proposal that failed the local survey check can produce a field warning.
         var attempt = event.attempt();
@@ -524,30 +528,30 @@ final class StudioReview {
                 || event.gaps().size() < unresolved.size()
                 || !event.gaps().subList(0, unresolved.size()).equals(unresolved)) return "";
         if (reason.equals("选刊结果包含异常字段或私人信息。")) {
-            return reason + "请逐栏核对，只保留公开的期刊信息和来源。";
+            return reason + reportText("请逐栏核对，只保留公开的期刊信息和来源。");
         }
         if (JournalStage.isReviewWarning(reason)) return reason;
         if (!JournalStage.isFieldWarning(reason)) return "";
-        if (reason.endsWith("含控制字符。")) return reason + "请去掉换行、制表符和不可见字符，保留单行文字。";
-        if (reason.endsWith("含身份或联系信息。")) return reason + "请去掉姓名、邮箱和电话，仅保留公开条款。";
-        if (reason.endsWith("含私人路径。")) return reason + "请去掉本机路径，引用资料时改用公开网页。";
-        if (reason.endsWith("含凭据标记。")) return reason + "请移除密钥、令牌等凭据，引用无需登录的公开网页。";
+        if (reason.endsWith("含控制字符。")) return reason + reportText("请去掉换行、制表符和不可见字符，保留单行文字。");
+        if (reason.endsWith("含身份或联系信息。")) return reason + reportText("请去掉姓名、邮箱和电话，仅保留公开条款。");
+        if (reason.endsWith("含私人路径。")) return reason + reportText("请去掉本机路径，引用资料时改用公开网页。");
+        if (reason.endsWith("含凭据标记。")) return reason + reportText("请移除密钥、令牌等凭据，引用无需登录的公开网页。");
         return "";
     }
 
     private static String advice(ResearchRun run, ResearchRun.Event event, String gap) {
         int step = event.step();
-        if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
+        if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + reportText("已计入本组次数，不会自动重发。");
         if (step == 1) return OpeningStage.failureAdvice(gap);
         if (step == 2) return journalAdvice(event, gap);
         if (step == 7 && LessonsStage.STORAGE_GAP.equals(gap)
                 && event.action() == ResearchRun.Action.BLOCK && event.report().meaning() == StepReport.Meaning.BLOCKED
                 && event.attempt() != null && event.attempt().revision().equals(event.report().revision())
                 && event.report().receipts().isEmpty() && event.report().localGaps().equals(List.of(gap))) {
-            String choice = run.phase() == ResearchRun.Status.LIMIT ? "续组" : RETRY;
-            return LessonsStage.STORAGE_GAP + "请关闭占用文件的程序，核对游戏目录 paper_lessons_learned 下的本篇经验、"
-                    + "README.md 和 paper_checklist.md。若已有记录损坏，先从备份恢复。"
-                    + "排除故障后选择「" + choice + "」。继续研究时会重新整理经验。";
+            String choice = run.phase() == ResearchRun.Status.LIMIT ? reportText("续组") : RETRY;
+            return LessonsStage.STORAGE_GAP + reportText("请关闭占用文件的程序，核对游戏目录 paper_lessons_learned 下的本篇经验、")
+                    + reportText("README.md 和 paper_checklist.md。若已有记录损坏，先从备份恢复。")
+                    + reportText("排除故障后选择「") + choice + reportText("」。继续研究时会重新整理经验。");
         }
         if (step < 4 || step > 6) return "";
         if (step == 4 && PROOF_CONFLICT.equals(gap)) return PROOF_CONFLICT;
@@ -565,25 +569,25 @@ final class StudioReview {
                 if (code < Integer.MIN_VALUE || code > Integer.MAX_VALUE) return "";
             }
             // Historical reports counted submitted declarations even when the player never approved them.
-            return "本版清单含 " + gap.substring(progress.start(1)) + "正常退出不代表证明通过。";
+            return reportText("本版清单含 ") + gap.substring(progress.start(1)) + reportText("正常退出不代表证明通过。");
         }
         // Derive available choices exclusively from the saved status, even on a revised edition.
         if (step == 5 || step == 6) {
             if (ResearchRun.REVISION_PROOF_GAP.equals(gap) && ResearchRun.requiresRevisionProof(event)
                     && !run.skipped().contains(4)) {
-                return "修订稿已保存。继续自动研究时，先回第 4 步重新核验新版全文证明并取得独立复核意见。";
+                return reportText("修订稿已保存。继续自动研究时，先回第 4 步重新核验新版全文证明并取得独立复核意见。");
             }
             if (ReviewStage.revisionNotice(gap)) return gap;
             switch (gap) {
                 case REVISED + "已解除」并继续自动研究。", REVISED + "续组」并继续自动研究。" -> {
-                    return "修订后须重新形式化核验。人工接管时，" + CLAIMS + "重新完成全文核定，保存后继续研究。";
+                    return reportText("修订后须重新形式化核验。人工接管时，") + CLAIMS + reportText("重新完成全文核定，保存后继续研究。");
                 }
                 case "未取得与新稿和当前规范一致的完整 Lean 候选，请先核对本篇证明文件。" -> {
-                    return "新版缺少符合当前规范的完整 Lean 候选。点「打开论文目录」核对本篇 lean 下的声明和证明，再看「研究记录 → 形式化准备」。";
+                    return reportText("新版缺少符合当前规范的完整 Lean 候选。点「打开论文目录」核对本篇 lean 下的声明和证明，再看「研究记录 → 形式化准备」。");
                 }
                 case "缺少本版正式编译记录，请先核对并重编。",
                         "本版正式稿 PDF 或构建记录无法核实，请核对存档后使用「正式排版」或「编辑正式稿」重新编译。" -> {
-                    return "正式稿 PDF 或构建记录待核实。请核对存档，在研究对话中请莱雯婷重新编译。";
+                    return reportText("正式稿 PDF 或构建记录待核实。请核对存档，在研究对话中请莱雯婷重新编译。");
                 }
             }
         }
@@ -592,56 +596,56 @@ final class StudioReview {
                 // Only local bibliography numbers and one exact known diagnosis can reach this branch.
                 int split = gap.indexOf(' ');
                 if (split <= 32) return gap;
-                return gap.substring(0, gap.lastIndexOf('、', 32)) + "等" + gap.substring(split + 1);
+                return gap.substring(0, gap.lastIndexOf('、', 32)) + reportText("等") + gap.substring(split + 1);
             }
             var source = MISSING_SOURCE.matcher(gap);
             boolean missing = source.matches();
             if (missing || gap.equals("原文版本或页码已变化，请重新初核。")) {
-                return (missing ? source.group(1) + " 未能定位原文。" : "原文版本或页码有变。")
-                        + "在最新版「研究记录 → 研究助手 → 资料档案 → 登记资料」核对来源、PDF 版本及引文所在页。";
+                return (missing ? source.group(1) + reportText(" 未能定位原文。") : reportText("原文版本或页码有变。"))
+                        + reportText("在最新版「研究记录 → 研究助手 → 资料档案 → 登记资料」核对来源、PDF 版本及引文所在页。");
             }
         }
         return switch (gap) {
             case "已将未验证的 Lean 候选保存到本篇 Git。在「整理结论」核对文件后可将「启用候选」改为是。"
                     + "全文核定可一并确认，保存后继续研究以执行本机重放。" ->
-                    "Lean 候选已保存，尚未核验。人工接管时，" + CLAIMS + "逐项比对声明、证明与原文。"
-                            + "确认采用后把「启用候选」改为是。另行确认「全文核定」，保存后仍需本机重放。";
+                    reportText("Lean 候选已保存，尚未核验。人工接管时，") + CLAIMS + reportText("逐项比对声明、证明与原文。")
+                            + reportText("确认采用后把「启用候选」改为是。另行确认「全文核定」，保存后仍需本机重放。");
             case "无法新增或回读本版 Lean 候选。请检查本篇 Git 和已有候选，在「整理结论」核对后继续。",
                     EXISTING_PROOF + CHECKLIST, EXISTING_PROOF + CHECKLIST_WITH_SUPPLEMENTS ->
-                    CLAIMS + "检查已有候选与核定记录。点「打开论文目录」核对本篇 Lean 文件，保留原件。";
+                    CLAIMS + reportText("检查已有候选与核定记录。点「打开论文目录」核对本篇 Lean 文件，保留原件。");
             case CHECKLIST_WITH_SUPPLEMENTS, "发现未登记的候选结论。请在「整理结论」逐项核对补项并重新全文核定。" ->
-                    "人工接管时，" + CLAIMS + "逐条核对前提、证据位置和声明名，处理全部补项后将「全文核定」改为是并保存。";
+                    reportText("人工接管时，") + CLAIMS + reportText("逐条核对前提、证据位置和声明名，处理全部补项后将「全文核定」改为是并保存。");
             case "Solution 中有定理只写了 by，请为每条声明补齐证明策略。" ->
-                    "点「打开论文目录」检查 Solution.lean。每个定理的 by 后都要有证明策略，续行须缩进。";
+                    reportText("点「打开论文目录」检查 Solution.lean。每个定理的 by 后都要有证明策略，续行须缩进。");
             case "原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。" ->
-                    "本机比较未通过。核对本版导出、目标和公理清单，重新运行并保留完整报告。";
+                    reportText("本机比较未通过。核对本版导出、目标和公理清单，重新运行并保留完整报告。");
             case CHECKLIST, "本轮发现清单外的候选行，请对照原文复核漏项后重新核定。",
                     "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。",
                     "声明、核定记录、核验会话或规范已变更，请重新核定本版。", "核验期间清单或规范已变更，请重新核定。" ->
-                    "人工接管时，" + CLAIMS + "逐条核对前提、证据位置和声明名，确认无漏项后将「全文核定」改为是并保存。";
+                    reportText("人工接管时，") + CLAIMS + reportText("逐条核对前提、证据位置和声明名，确认无漏项后将「全文核定」改为是并保存。");
             case MISSING_CHALLENGE -> event.report().localGaps().stream().anyMatch(
                     value -> CHECKLIST.equals(value) || CHECKLIST_WITH_SUPPLEMENTS.equals(value))
-                    ? "人工接管时，点「打开论文目录」，先在本篇 lean 目录准备 Challenge.lean 独立声明和 Solution.lean 证明。"
-                            + "重新打开「整理结论」，读取声明后才会显示「全文核定」。"
-                    : "本版尚缺声明。可由自动研究准备 Challenge.lean 独立声明和 Solution.lean 证明，无需手改文件。";
+                    ? reportText("人工接管时，点「打开论文目录」，先在本篇 lean 目录准备 Challenge.lean 独立声明和 Solution.lean 证明。"
+                            + "重新打开「整理结论」，读取声明后才会显示「全文核定」。")
+                    : reportText("本版尚缺声明。可由自动研究准备 Challenge.lean 独立声明和 Solution.lean 证明，无需手改文件。");
             case "请在研究记录中固定本篇 Lean 版本。", "无法确认版本锁，请在研究记录中固定本篇 Lean 版本并重新核对。" ->
-                    "到「研究记录 → 固定 Lean」核对本篇版本。版本锁不会安装工具。";
+                    reportText("到「研究记录 → 固定 Lean」核对本篇版本。版本锁不会安装工具。");
             case "本机证明环境配置无效，请在研究设置中重新核对。" ->
-                    "到「研究设置 → 证明环境」重新核对本机配置，再回本篇「研究记录 → 形式化准备」检查。";
+                    reportText("到「研究设置 → 证明环境」重新核对本机配置，再回本篇「研究记录 → 形式化准备」检查。");
             case "原生检查仅接受本版受限声明生成的完整题面、解答、配置与公理检查。请重新核对证明草案。" ->
-                    "本次原生核验无法从受限证明草案重建同版输入。先到「研究记录 → 形式化准备」核对证明材料。" + MANUAL_PROOF;
+                    reportText("本次原生核验无法从受限证明草案重建同版输入。先到「研究记录 → 形式化准备」核对证明材料。") + MANUAL_PROOF;
             case "请只指定一套启动参数，选择原生工具链或 WSL。" ->
-                    "原生与 WSL 启动参数冲突。保留 laevateinn.proof.nativeRoot 或成对的 WSL 启动参数后重启。";
+                    reportText("原生与 WSL 启动参数冲突。保留 laevateinn.proof.nativeRoot 或成对的 WSL 启动参数后重启。");
             case "请检查本机原生工具链与临时目录，不能从论文中加载工具或构建配置。" ->
-                    "请将可信的原生工具链和本机临时目录放在论文目录以外，再到「研究记录 → 形式化准备」核对。";
+                    reportText("请将可信的原生工具链和本机临时目录放在论文目录以外，再到「研究记录 → 形式化准备」核对。");
             case "重放期间工具链发生变化，请重新核对后运行。" ->
-                    "本次重放期间工具链发生变化。请先核对「研究记录 → 形式化准备」，再重新运行。";
+                    reportText("本次重放期间工具链发生变化。请先核对「研究记录 → 形式化准备」，再重新运行。");
             case "未找到与本篇锁匹配的原生 Lean 工具链，请安装同版 Elan 工具链或指定可信的原生工具链根目录。" ->
-                    "先看「研究记录 → 形式化准备」。请安装与本篇锁一致的 Elan 工具链，或用启动属性 "
-                            + "laevateinn.proof.nativeRoot 指定可信的原生工具链根目录。";
+                    reportText("先看「研究记录 → 形式化准备」。请安装与本篇锁一致的 Elan 工具链，或用启动属性 "
+                            + "laevateinn.proof.nativeRoot 指定可信的原生工具链根目录。");
             case "选用 WSL 隔离时须同时指定发行版和 Linux 工具链根目录，未运行本机重放。" ->
-                    "请在「研究设置 → 证明环境」核对 WSL 设置。启动参数也须成对填写。"
-                            + "如要原生检查受限草案，请清除这两项设置和 WSL 启动参数。";
+                    reportText("请在「研究设置 → 证明环境」核对 WSL 设置。启动参数也须成对填写。"
+                            + "如要原生检查受限草案，请清除这两项设置和 WSL 启动参数。");
             // Existing paper histories can contain diagnostics from the earlier isolated-only runner.
             case "Windows 未配置专用 WSL 核验环境和本篇 Linux 工具链，未运行本机重放。",
                     "缺少本篇的 Linux 工具链或 bubblewrap 隔离环境，未获得本机核验结果。",
@@ -650,22 +654,22 @@ final class StudioReview {
                     "本篇版本锁与本机 Lean 或 Lake 版本不符，或工具无法启动。",
                     "当前 Lake 未提供可核实的比较功能。",
                     "当前 Lake 未提供可核实的隔离比较功能。" ->
-                    "先看「研究记录 → 形式化准备」，核对同版 Lean 和 Lake 比较功能。受限草案可用可信工具链原生检查。"
-                            + "若选用 WSL 隔离，请在「研究设置 → 证明环境」核对配置，并检查发行版内的 bubblewrap。";
+                    reportText("先看「研究记录 → 形式化准备」，核对同版 Lean 和 Lake 比较功能。受限草案可用可信工具链原生检查。"
+                            + "若选用 WSL 隔离，请在「研究设置 → 证明环境」核对配置，并检查发行版内的 bubblewrap。");
             case "本机重放未完成，请核对清单、同版证明材料、锁定工具链及 Linux 隔离环境。",
                     "本机重放未完成，请核对清单、同版证明材料、锁定工具链及所选运行环境。",
                     "本版缺少有效的本机形式化补验，请核对本版结论清单与证明材料。",
                     "本版缺少有效的本机形式化补验。请先核对「形式化准备」和「数学结论 → 整理结论」。",
                     "本版需补验受影响的 Lean 和本机 Comparator 证明。" ->
-                    "本版仍缺证明核验。先到「研究记录 → 形式化准备」检查工具链和材料。"
-                            + "材料和工具齐备后，莱雯婷会继续补验。" + MANUAL_PROOF;
+                    reportText("本版仍缺证明核验。先到「研究记录 → 形式化准备」检查工具链和材料。"
+                            + "材料和工具齐备后，莱雯婷会继续补验。") + MANUAL_PROOF;
             default -> "";
         };
     }
 
     private record ReviewCounts(int replies, int feedback, int checks) {
         String summary() {
-            return "答复列出 " + replies + " 条 · 本机核验 " + (feedback + checks) + " 条";
+            return reportText("答复列出 ") + replies + reportText(" 条 · 本机核验 ") + (feedback + checks) + reportText(" 条");
         }
     }
 
@@ -694,9 +698,9 @@ final class StudioReview {
 
     private static String reviewNotice(ResearchRun.Event event) {
         if (event == null) return "";
-        if (ResearchPilot.missingSourceRetry(event)) return SOURCE_NOTICE;
+        if (ResearchPilot.missingSourceRetry(event)) return reportText(SOURCE_NOTICE);
         var counts = reviewCounts(event);
-        return counts == null ? "" : "上轮审稿待核 · " + counts.summary();
+        return counts == null ? "" : reportText("上轮审稿待核 · ") + counts.summary();
     }
 
     // A supplementary review settles as RETRY because the citation checks still belong to step six.
@@ -710,22 +714,22 @@ final class StudioReview {
         while (last >= 0 && history.get(last) != latest) last--;
         if (!supplementaryRound(history, last)) return "";
         if (latest.report().receipts().size() == 2) {
-            return "本版补审无待修项，需再独立复审。评分差异由主笔逐项复核";
+            return reportText("本版补审无待修项，需再独立复审。评分差异由主笔逐项复核");
         }
         if (!previousSupplementMatches(history, last)) return "";
         return StudioReviewScores.match(latest.report()) == StudioReviewScores.Match.ADJUDICATED
-                ? "本版补审已通过。" + ADJUDICATED + "。接着初核引用，再盲核"
-                : "本版补审已通过，接下来先做引用初核，再做盲核";
+                ? reportText("本版补审已通过。") + ADJUDICATED + reportText("。接着初核引用，再盲核")
+                : reportText("本版补审已通过，接下来先做引用初核，再做盲核");
     }
 
     // A past supplementary review is not a failed citation audit or a live instruction.
     static String supplementaryRecord(List<ResearchRun.Event> history, int index) {
         if (!supplementaryRound(history, index)) return "";
         var report = history.get(index).report();
-        if (report.receipts().size() == 2) return "已记录独立补审，未提出待修项";
+        if (report.receipts().size() == 2) return reportText("已记录独立补审，未提出待修项");
         if (!previousSupplementMatches(history, index)) return "";
         return StudioReviewScores.match(report) == StudioReviewScores.Match.ADJUDICATED
-                ? "同版两轮补审通过，" + ADJUDICATED : "同版两轮补审通过，原分逐项相同";
+                ? reportText("同版两轮补审通过，") + ADJUDICATED : reportText("同版两轮补审通过，原分逐项相同");
     }
 
     // The current seal binds both replies, but the comparison also needs the previous scorecard.
@@ -818,22 +822,22 @@ final class StudioReview {
 
     private static String roundResult(ResearchRun.Event event) {
         var report = event.report();
-        if (report == null) return "缺少本轮报告，请核对研究记录";
-        if (ResearchPilot.missingSourceRetry(event)) return "缺少可核对的网页检索来源，意见未采用";
+        if (report == null) return reportText("缺少本轮报告，请核对研究记录");
+        if (ResearchPilot.missingSourceRetry(event)) return reportText("缺少可核对的网页检索来源，意见未采用");
         String failure = retryNotice(event);
         if (!failure.isEmpty()) return failure;
         String verdict = switch (report.meaning()) {
-            case COMPLETE -> "答复称已完成，验收条件不足";
-            case INCOMPLETE -> "答复明确未完成";
+            case COMPLETE -> reportText("答复称已完成，验收条件不足");
+            case INCOMPLETE -> reportText("答复明确未完成");
             case UNCLEAR -> "本轮答复或本机证据未能完整核对。".equals(report.reply())
-                    ? "答复格式或本机证据未能核对，请检查本步资料" : "答复缺少明确结论";
-            case BLOCKED -> "本轮遇到阻碍";
-            case COLLISION -> "疑似撞题，缺少可确认覆盖的原句或唯一同版回执";
+                    ? reportText("答复格式或本机证据未能核对，请检查本步资料") : reportText("答复缺少明确结论");
+            case BLOCKED -> reportText("本轮遇到阻碍");
+            case COLLISION -> reportText("疑似撞题，缺少可确认覆盖的原句或唯一同版回执");
         };
         var result = new StringBuilder(verdict);
         var review = reviewCounts(event);
         if (review != null) result.append(" · ").append(review.summary());
-        else if (!report.unresolved().isEmpty()) result.append(" · 待处理 ").append(report.unresolved().size()).append(" 项");
+        else if (!report.unresolved().isEmpty()) result.append(reportText(" · 待处理 ")).append(report.unresolved().size()).append(reportText(" 项"));
         // The model can supply arbitrary gaps. Only inspect the suffix added by the local verifier.
         var checks = localChecks(event);
         var missing = EnumSet.noneOf(Check.class);
@@ -841,12 +845,12 @@ final class StudioReview {
             if (checks.contains("缺少核验 · " + check.description())) missing.add(check);
         }
         if (!missing.isEmpty()) {
-            result.append(" · 缺 ").append(missing.stream().limit(2).map(Check::description)
-                    .collect(Collectors.joining("、")));
-            if (missing.size() > 2) result.append("等 ").append(missing.size()).append(" 项");
+            result.append(reportText(" · 缺 ")).append(missing.stream().limit(2).map(check -> reportText(check.description()))
+                    .collect(Collectors.joining(reportText("、"))));
+            if (missing.size() > 2) result.append(reportText("等 ")).append(missing.size()).append(reportText(" 项"));
         }
         if (checks.stream().anyMatch(g -> g.startsWith("回执版本不符 · ") || g.startsWith("回执重复 · "))) {
-            result.append(" · 回执版本不符或重复");
+            result.append(reportText(" · 回执版本不符或重复"));
         }
         return result.toString();
     }

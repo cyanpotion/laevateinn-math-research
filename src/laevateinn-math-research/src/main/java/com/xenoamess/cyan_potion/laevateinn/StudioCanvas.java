@@ -495,7 +495,7 @@ final class StudioCanvas {
             s.knowledge.comparison().paint(this);
             return;
         }
-        title(report ? caption(s.reportTitle) : tr("ui.room.aLetterFromLaevateinn"), 78, 156, 32, INK);
+        title(report ? language.reportLabel(s.reportTitle) : tr("ui.room.aLetterFromLaevateinn"), 78, 156, 32, INK);
         if (report) s.knowledge.paint(this, s);
         if (s.zoteroControls()) button("zotero_search", tr("ui.room.zoteroRetrieval"), 325, 122, 178, 42, false, true);
         if (s.preprintControls()) {
@@ -519,7 +519,8 @@ final class StudioCanvas {
         var fm = metrics(fontSize);
         if (readingPages == null || !readingPages.matches(content)) {
             readingScreen = s.screen;
-            readingPages = new StudioOpeningPages(content, (report ? 752 : 727) - 6, fm);
+            readingPages = new StudioOpeningPages(content, (report ? 752 : 727) - 6, fm,
+                    language.texts().settings().wordWrap());
         }
         int pages = readingPages.count();
         int page = Math.clamp(report ? s.reportPage : s.replyPage, 0, pages - 1);

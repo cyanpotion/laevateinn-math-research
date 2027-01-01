@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.leandesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -50,7 +52,7 @@ public final class LeanDesk {
             var saved = draft.get();
             return "第 " + edition + " 版 Lean 草稿 · 仅列文本扫描结果，未附源码。\n"
                     + saved.provenance(lock(paper.directory()), rules(gameHome, profile), false)
-                    + "\n" + LeanScan.describe(saved.source) + DISCLAIMER;
+                    + "\n" + LeanScan.describe(saved.source) + reportText(DISCLAIMER);
         } catch (IOException | IllegalArgumentException invalid) {
             throw new IOException("无法核对本版 Lean 草稿，请检查本地存档。");
         }
@@ -144,9 +146,9 @@ public final class LeanDesk {
 
     private static String label(String lock) {
         return switch (lock) {
-            case "pending" -> "未锁定，请在重放前固定具体版本";
-            case "unresolved" -> "无法核实，请核对 lean-toolchain";
-            default -> lock + (LeanToolchains.choose(lock).prerelease() ? "（预发布版）" : "");
+            case "pending" -> reportText("未锁定，请在重放前固定具体版本");
+            case "unresolved" -> reportText("无法核实，请核对 lean-toolchain");
+            default -> lock + (LeanToolchains.choose(lock).prerelease() ? reportText("（预发布版）") : "");
         };
     }
 
@@ -184,14 +186,14 @@ public final class LeanDesk {
         }
 
         String provenance(String currentLock, String currentRules, boolean showDigest) {
-            var text = new StringBuilder("保存时版本锁  ·  ").append(label(lock));
-            if (!currentLock.equals(lock)) text.append("\n版本锁有变化，请在当前环境重新核对依赖和证明。");
-            if (rules.isEmpty()) text.append("\n草稿未记录第 4 步规范版本，请重新核对。");
-            else if (currentRules.isEmpty()) text.append("\n当前无法比对第 4 步规范。");
+            var text = new StringBuilder(reportText("保存时版本锁  ·  ")).append(label(lock));
+            if (!currentLock.equals(lock)) text.append(reportText("\n版本锁有变化，请在当前环境重新核对依赖和证明。"));
+            if (rules.isEmpty()) text.append(reportText("\n草稿未记录第 4 步规范版本，请重新核对。"));
+            else if (currentRules.isEmpty()) text.append(reportText("\n当前无法比对第 4 步规范。"));
             else if (!rules.equals(currentRules)) {
-                text.append("\n第 4 步规范已变化。");
-                if (showDigest) text.append("草稿保存于 ").append(rules, 0, 12).append("。");
-                text.append("请按新规范重查结论清单与目标映射。");
+                text.append(reportText("\n第 4 步规范已变化。"));
+                if (showDigest) text.append(reportText("草稿保存于 ")).append(rules, 0, 12).append(reportText("。"));
+                text.append(reportText("请按新规范重查结论清单与目标映射。"));
             }
             return text.toString();
         }
@@ -199,42 +201,42 @@ public final class LeanDesk {
 
     private record View(int edition, boolean editable, String lock, Optional<Draft> draft, Optional<Draft> comparison) {
         String summary(String rules) {
-            var text = new StringBuilder("Lean 源码  ·  第 ").append(edition).append(" 版")
-                    .append(editable ? "  ·  本机草稿" : "  ·  只读")
-                    .append("\n本篇当前版本锁  ·  ").append(label(lock));
+            var text = new StringBuilder(reportText("Lean 源码  ·  第 ")).append(edition).append(reportText(" 版"))
+                    .append(editable ? reportText("  ·  本机草稿") : reportText("  ·  只读"))
+                    .append(reportText("\n本篇当前版本锁  ·  ")).append(label(lock));
             if (draft.isEmpty()) {
-                text.append("\n本版尚无 Lean 草稿。")
-                        .append(editable ? "请在本机编辑框中手写或粘贴源码后保存。" : "请切换到最新可编辑稿。");
+                text.append(reportText("\n本版尚无 Lean 草稿。"))
+                        .append(editable ? reportText("请在本机编辑框中手写或粘贴源码后保存。") : reportText("请切换到最新可编辑稿。"));
             } else {
                 Draft saved = draft.get();
                 text.append('\n').append(saved.provenance(lock, rules, true));
                 text.append('\n').append(LeanScan.describe(saved.source, comparison.map(Draft::source).orElse(null)));
                 if (edition > 1) {
-                    text.append("\n与上一版草稿比较  ·  ")
+                    text.append(reportText("\n与上一版草稿比较  ·  "))
                             .append(comparison.map(old -> difference(old.source, saved.source).message)
-                                    .orElse("无可读的上一版草稿"));
+                                    .orElse(reportText("无可读的上一版草稿")));
                 }
             }
-            if (rules.isEmpty()) text.append("\n第 4 步规范未就绪，请检查所选规范及摘录的核准状态。");
-            else text.append("\n第 4 步规范  ·  ").append(rules, 0, 12)
-                    .append("\n待核对  ·  ").append(StepReport.required(4).stream().sorted()
-                            .map(StepReport.Check::description).collect(Collectors.joining("、")));
-            return text.append(DISCLAIMER).toString();
+            if (rules.isEmpty()) text.append(reportText("\n第 4 步规范未就绪，请检查所选规范及摘录的核准状态。"));
+            else text.append(reportText("\n第 4 步规范  ·  ")).append(rules, 0, 12)
+                    .append(reportText("\n待核对  ·  ")).append(StepReport.required(4).stream().sorted()
+                            .map(check -> reportText(check.description())).collect(Collectors.joining(reportText("、"))));
+            return text.append(reportText(DISCLAIMER)).toString();
         }
     }
 
     private record Difference(String message, boolean sameLines) {}
 
     private static Difference difference(String previous, String current) {
-        if (previous.equals(current)) return new Difference("源码相同", true);
+        if (previous.equals(current)) return new Difference(reportText("源码相同"), true);
         var before = previous.lines().iterator();
         var after = current.lines().iterator();
         int line = 1;
         while (before.hasNext() && after.hasNext()) {
-            if (!before.next().equals(after.next())) return new Difference("首处差异在第 " + line + " 行", false);
+            if (!before.next().equals(after.next())) return new Difference(reportText("首处差异在第 ") + line + reportText(" 行"), false);
             line++;
         }
-        return before.hasNext() || after.hasNext() ? new Difference("首处差异在第 " + line + " 行", false)
-                : new Difference("仅行尾换行有变化", true);
+        return before.hasNext() || after.hasNext() ? new Difference(reportText("首处差异在第 ") + line + reportText(" 行"), false)
+                : new Difference(reportText("仅行尾换行有变化"), true);
     }
 }

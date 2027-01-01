@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.texdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
@@ -76,7 +78,7 @@ public final class TexDesk {
      */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        if (edition < 1) return MISSING;
+        if (edition < 1) return reportText(MISSING);
         Snapshot snapshot;
         try {
             snapshot = load(notebook, paperId, edition);
@@ -84,9 +86,9 @@ public final class TexDesk {
             return unavailable.getMessage();
         }
         if (snapshot.count == 0) {
-            return "英文原稿  ·  第 " + edition + " 版\n本版尚无手写 TeX。编辑时请保留首行，在下方替换整份源码。"
-                    + "\n首次编辑从本版笔记源码开始。保存位置在「打开目录」下的 " + snapshot.folder
-                    + "\n只保存匿名英文稿。确认前请自行删除个人资料、路径和凭据。\n" + BOUNDARY
+            return reportText("英文原稿  ·  第 ") + edition + reportText(" 版\n本版尚无手写 TeX。编辑时请保留首行，在下方替换整份源码。")
+                    + reportText("\n首次编辑从本版笔记源码开始。保存位置在「打开目录」下的 ") + snapshot.folder
+                    + reportText("\n只保存匿名英文稿。确认前请自行删除个人资料、路径和凭据。\n") + reportText(BOUNDARY)
                     + workingCopy(notebook, paperId, edition, snapshot);
         }
         String history = "";
@@ -95,7 +97,7 @@ public final class TexDesk {
                 String old = readCopy(notebook, paperId, snapshot, snapshot.previous, snapshot.count - 1);
                 history = history(snapshot.previous, old, snapshot.text);
             } catch (IOException | SecurityException invalid) {
-                history = "上一份手写稿无法核对，未对比差异。请从本篇本地 Git 核查原文件。";
+                history = reportText("上一份手写稿无法核对，未对比差异。请从本篇本地 Git 核查原文件。");
             }
         }
         return describe(edition, snapshot.count, snapshot.folder + snapshot.latest, history, snapshot.text,
@@ -265,17 +267,17 @@ public final class TexDesk {
     private static String workingCopy(Notebook notebook, String id, int edition, Snapshot snapshot) {
         try {
             var paper = notebook.store().open(id);
-            if (paper.versions().size() != edition) return "\n历史版未与当前工作稿对比。";
+            if (paper.versions().size() != edition) return reportText("\n历史版未与当前工作稿对比。");
             if (!paper.directory().equals(snapshot.directory)) throw new IOException();
             byte[] bytes = RecoveryFiles.read(snapshot.directory.resolve("manuscript/main.tex"));
             String working = UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
             if (!notebook.store().open(id).equals(paper)) throw new IOException();
-            String heading = "\n主稿对照 · 工作稿与第 " + edition + " 版归档源码";
-            return heading + (snapshot.archived.equals(working) ? "一致。"
-                    : "不同。工作稿改动尚未收入本版，请先备份再核对。\n"
+            String heading = reportText("\n主稿对照 · 工作稿与第 ") + edition + reportText(" 版归档源码");
+            return heading + (snapshot.archived.equals(working) ? reportText("一致。")
+                    : reportText("不同。工作稿改动尚未收入本版，请先备份再核对。\n")
                     + TexReview.compare(snapshot.archived, working));
         } catch (IOException | SecurityException unavailable) {
-            return "\n无法核对工作稿。请检查主稿文件、编码、大小和当前版号。";
+            return reportText("\n无法核对工作稿。请检查主稿文件、编码、大小和当前版号。");
         }
     }
 
@@ -296,14 +298,14 @@ public final class TexDesk {
 
     private static String history(String name, String old, String current) {
         if (name.isEmpty()) return "";
-        return "上一份手写稿仍在同一目录下 " + name + "\n" + TexReview.changes(old, current);
+        return reportText("上一份手写稿仍在同一目录下 ") + name + "\n" + TexReview.changes(old, current);
     }
 
     private static String describe(int edition, long count, String file, String history, String source, Report check) {
-        return "英文原稿  ·  笔记第 " + edition + " 版  ·  第 " + count + " 份手写稿\n"
-                + "在「打开目录」中查找\n" + file + "\n"
-                + (history.isEmpty() ? "首次手写前的笔记源码仍保留在本版存档中。" : history)
-                + "\n" + BOUNDARY + "\n" + diagnostics(check) + "\n" + TexReview.citations(source);
+        return reportText("英文原稿  ·  笔记第 ") + edition + reportText(" 版  ·  第 ") + count + reportText(" 份手写稿\n")
+                + reportText("在「打开目录」中查找\n") + file + "\n"
+                + (history.isEmpty() ? reportText("首次手写前的笔记源码仍保留在本版存档中。") : history)
+                + "\n" + reportText(BOUNDARY) + "\n" + diagnostics(check) + "\n" + TexReview.citations(source);
     }
 
     private static boolean blocking(TexPreflight.Issue i) {
@@ -315,26 +317,26 @@ public final class TexDesk {
     }
 
     private static String diagnostics(Report check, boolean excerpt) {
-        var text = new StringBuilder("预检只查看这一份源码。未展开宏或核对书目，无法保证执行安全。");
-        if (check.issues().isEmpty()) return text.append("\n暂未发现可定位的问题。").toString();
-        text.append("\n需核对 ").append(check.issues().size()).append(" 处。");
+        var text = new StringBuilder(reportText("预检只查看这一份源码。未展开宏或核对书目，无法保证执行安全。"));
+        if (check.issues().isEmpty()) return text.append(reportText("\n暂未发现可定位的问题。")).toString();
+        text.append(reportText("\n需核对 ")).append(check.issues().size()).append(reportText(" 处。"));
         var blocking = check.issues().stream().filter(TexDesk::blocking);
         var warnings = check.issues().stream().filter(issue -> !blocking(issue));
         for (var issue : Stream.concat(blocking, warnings).limit(10).toList()) {
-            text.append("\n第 ").append(issue.line()).append(" 行  ");
+            text.append(reportText("\n第 ")).append(issue.line()).append(reportText(" 行  "));
             text.append(excerpt ? switch (issue.kind()) {
-                case EXTERNAL_ACTION -> "可能访问外部文件或程序";
-                case INVALID_PATH -> "引用路径异常";
-                case MISSING_FILE -> "当前预检缺少所需文件";
-                case INCLUDE_CYCLE -> "文件循环引用";
-                case UNSUPPORTED -> "正文或命令需人工核对";
-                case DUPLICATE_LABEL -> "标签重复";
-                case UNKNOWN_LABEL -> "引用的标签未在本稿定义";
-                case STRUCTURE -> "文档结构或配对符异常";
-                case LIMIT -> "已达预检上限，检查不完整";
+                case EXTERNAL_ACTION -> reportText("可能访问外部文件或程序");
+                case INVALID_PATH -> reportText("引用路径异常");
+                case MISSING_FILE -> reportText("当前预检缺少所需文件");
+                case INCLUDE_CYCLE -> reportText("文件循环引用");
+                case UNSUPPORTED -> reportText("正文或命令需人工核对");
+                case DUPLICATE_LABEL -> reportText("标签重复");
+                case UNKNOWN_LABEL -> reportText("引用的标签未在本稿定义");
+                case STRUCTURE -> reportText("文档结构或配对符异常");
+                case LIMIT -> reportText("已达预检上限，检查不完整");
             } : issue.message());
         }
-        if (check.issues().size() > 10) text.append("\n本页仅列前 10 处。");
+        if (check.issues().size() > 10) text.append(reportText("\n本页仅列前 10 处。"));
         return text.toString();
     }
 

@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.sources;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
@@ -129,17 +131,17 @@ public final class SourceDesk {
             throws IOException {
         Path file = index(notebook, paperId, edition, profile);
         var sources = read(file);
-        if (sources.isEmpty()) return "第 " + edition + " 版还没有资料。请在本机登记一份前作 PDF 和页码。"
-                + (edition > 1 ? "\n若书目与上版相同，可在「登记资料」中选择「沿用」，按编号逐份确认。" : "");
-        StringBuilder text = new StringBuilder("资料档案 · 第 ").append(edition).append(" 版\n");
+        if (sources.isEmpty()) return reportText("第 ") + edition + reportText(" 版还没有资料。请在本机登记一份前作 PDF 和页码。")
+                + (edition > 1 ? reportText("\n若书目与上版相同，可在「登记资料」中选择「沿用」，按编号逐份确认。") : "");
+        StringBuilder text = new StringBuilder(reportText("资料档案 · 第 ")).append(edition).append(reportText(" 版\n"));
         for (var item : sources.entrySet()) {
             Source source = item.getValue();
-            text.append(item.getKey()).append(source.label()).append(" · 登记时 PDF 第 ").append(source.pages).append(" 页，共 ")
-                    .append(source.count).append(" 页 · 登记摘要 ").append(source.sha256, 0, 12)
+            text.append(item.getKey()).append(source.label()).append(reportText(" · 登记时 PDF 第 ")).append(source.pages).append(reportText(" 页，共 "))
+                    .append(source.count).append(reportText(" 页 · 登记摘要 ")).append(source.sha256, 0, 12)
                     .append("\n");
             if (source.use() != Use.HISTORY) text.append(status(file, source).detail).append("\n");
         }
-        return text.append("点「登记资料」查看题名、出处和版本。文件一致只表示字节相同。").toString();
+        return text.append(reportText("点「登记资料」查看题名、出处和版本。文件一致只表示字节相同。")).toString();
     }
 
     /**

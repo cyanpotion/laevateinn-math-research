@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalDraft;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -19,12 +21,12 @@ final class StudioJournalDraft {
 
     static String report(Notebook book, ResearchRun run) {
         int index = JournalDraft.latestIndex(run);
-        if (index < 0) return UNAVAILABLE;
+        if (index < 0) return reportText(UNAVAILABLE);
         try {
             var draft = JournalDraft.read(book, run, index);
-            return draft.isEmpty() ? UNAVAILABLE : draft.orElseThrow().report();
+            return draft.isEmpty() ? reportText(UNAVAILABLE) : draft.orElseThrow().report();
         } catch (IOException | SecurityException unavailable) {
-            return UNAVAILABLE;
+            return reportText(UNAVAILABLE);
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.letters;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -35,7 +37,7 @@ final class LetterScope {
                 if (line.contains("投稿信") || line.contains("投稿附信")) matches.add(Integer.toString(number));
             }
         }
-        return matches.isEmpty() ? "" : "\n投稿信相关要求见公共检查表第 " + String.join("、", matches) + " 行。";
+        return matches.isEmpty() ? "" : reportText("\n投稿信相关要求见公共检查表第 ") + String.join(reportText("、"), matches) + reportText(" 行。");
     }
 
     private record Heading(int line, boolean conditional) {}
@@ -46,7 +48,7 @@ final class LetterScope {
     }
 
     static String report(String manuscript, String letter, String title) {
-        if (manuscript == null) return "\n本版没有英文笔记正文，请打开原稿手动比对各句贡献和前提。";
+        if (manuscript == null) return reportText("\n本版没有英文笔记正文，请打开原稿手动比对各句贡献和前提。");
         letter = withoutQuotedTitle(letter, title);
         var references = new HashSet<String>();
         var labels = RESULT.matcher(letter);
@@ -79,23 +81,23 @@ final class LetterScope {
                 var reference = RESULT.matcher(part);
                 boolean numbered = reference.find();
                 if (!numbered && !CONTRIBUTION.matcher(part).find()) continue;
-                result.append("\n附信第 ").append(row).append(" 行第 ").append(sentence).append(" 句");
+                result.append(reportText("\n附信第 ")).append(row).append(reportText(" 行第 ")).append(sentence).append(reportText(" 句"));
                 if (!numbered) {
-                    result.append("，请定位原稿中对应的结论及条件。");
+                    result.append(reportText("，请定位原稿中对应的结论及条件。"));
                     continue;
                 }
                 var heading = statements.get(reference.group(1).toLowerCase(Locale.ROOT) + reference.group(2));
                 if (reference.find() || heading == null || heading.line() == 0) {
-                    result.append("，未能按编号唯一定位，请逐条对照原稿。");
+                    result.append(reportText("，未能按编号唯一定位，请逐条对照原稿。"));
                     continue;
                 }
-                result.append("，请对照正文第 ").append(heading.line()).append(" 行。");
+                result.append(reportText("，请对照正文第 ")).append(heading.line()).append(reportText(" 行。"));
                 if (heading.conditional() && !CONDITION.matcher(part).find()) {
-                    result.append("标题行含条件标记，本句未识别到，请检查是否漏写前提。");
+                    result.append(reportText("标题行含条件标记，本句未识别到，请检查是否漏写前提。"));
                 }
             }
         }
-        if (result.isEmpty()) return "\n未识别出常见的英文贡献句，请手动定位结论和必要条件。";
-        return "\n贡献句定位仅按英文措辞与编号初筛。附信从首行英文计，按行分句，换行处请合读。" + result;
+        if (result.isEmpty()) return reportText("\n未识别出常见的英文贡献句，请手动定位结论和必要条件。");
+        return reportText("\n贡献句定位仅按英文措辞与编号初筛。附信从首行英文计，按行分句，换行处请合读。") + result;
     }
 }

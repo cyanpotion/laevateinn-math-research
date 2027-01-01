@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.letters;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -61,7 +63,7 @@ public final class LetterDesk {
     /** Read-only diagnostics. Never returns names, paths, title or letter text. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        if (edition < 1 || edition > notebook.store().open(paperId).versions().size()) return EDITION;
+        if (edition < 1 || edition > notebook.store().open(paperId).versions().size()) return reportText(EDITION);
         Draft draft = load(notebook, paperId, edition, gameHome, profile);
         return draft.summary(draft.text, draft.saved);
     }
@@ -139,33 +141,33 @@ public final class LetterDesk {
 
         String checklist(String body) {
             var gaps = new ArrayList<String>();
-            if (title == null || !body.contains(title)) gaps.add("英文题名与存档对照");
-            if (body.contains("[Target journal]")) gaps.add("目标期刊");
-            if (body.contains("[Article type]")) gaps.add("稿型");
-            if (body.contains("[Explain the contribution")) gaps.add("实质贡献与定理前提");
-            if (body.contains("[Explain why")) gaps.add("期刊适配理由");
-            if (body.contains("[Describe any preprints")) gaps.add("预印本和关联稿");
-            if (body.contains("[Author to sign")) gaps.add("作者亲签");
+            if (title == null || !body.contains(title)) gaps.add(reportText("英文题名与存档对照"));
+            if (body.contains("[Target journal]")) gaps.add(reportText("目标期刊"));
+            if (body.contains("[Article type]")) gaps.add(reportText("稿型"));
+            if (body.contains("[Explain the contribution")) gaps.add(reportText("实质贡献与定理前提"));
+            if (body.contains("[Explain why")) gaps.add(reportText("期刊适配理由"));
+            if (body.contains("[Describe any preprints")) gaps.add(reportText("预印本和关联稿"));
+            if (body.contains("[Author to sign")) gaps.add(reportText("作者亲签"));
             String prose = LetterScope.withoutQuotedTitle(body, title);
-            if (ATTACHMENT.matcher(prose).find()) gaps.add("附件与实际文件");
-            if (DECLARATION.matcher(prose).find()) gaps.add("作者声明与本人确认");
-            if (NO_AI.matcher(prose).find()) gaps.add("AI 使用否定表述与实际记录");
+            if (ATTACHMENT.matcher(prose).find()) gaps.add(reportText("附件与实际文件"));
+            if (DECLARATION.matcher(prose).find()) gaps.add(reportText("作者声明与本人确认"));
+            if (NO_AI.matcher(prose).find()) gaps.add(reportText("AI 使用否定表述与实际记录"));
             boolean disclosure = prose.contains("[Check the journal's AI") || !AI.matcher(prose).find();
-            return (gaps.isEmpty() ? "未发现已知占位项。删除占位符不会核实内容。" : "待补或待核对　" + String.join("、", gaps))
-                    + "\nAI 披露　" + (disclosure ? "未找到明确说明。" : "检测到相关字样，内容未经核实。");
+            return (gaps.isEmpty() ? reportText("未发现已知占位项。删除占位符不会核实内容。") : reportText("待补或待核对　") + String.join(reportText("、"), gaps))
+                    + reportText("\nAI 披露　") + (disclosure ? reportText("未找到明确说明。") : reportText("检测到相关字样，内容未经核实。"));
         }
 
         String summary(String body, boolean exists) {
-            String status = exists ? "已保存本地草稿，文件前缀 " + file.substring(0, 14)
-                    : rules.blocked() ? "未保存，仅供查阅" : "未保存，请打开编辑";
-            return "第 " + edition + " 版 · 英文投稿附信 · " + status
+            String status = exists ? reportText("已保存本地草稿，文件前缀 ") + file.substring(0, 14)
+                    : rules.blocked() ? reportText("未保存，仅供查阅") : reportText("未保存，请打开编辑");
+            return reportText("第 ") + edition + reportText(" 版 · 英文投稿附信 · ") + status
                     + "\n" + checklist(body)
-                    + "请按期刊最新要求核对工具名称、实际用途、涉及的研究或写作环节、作者复核方式和披露位置。"
+                    + reportText("请按期刊最新要求核对工具名称、实际用途、涉及的研究或写作环节、作者复核方式和披露位置。")
                     + "\n" + rules.notice
                     + (exists ? LetterScope.report(manuscript, body, title) : "")
-                    + "\n附信未核对附件清单或作者同意。请逐件确认文件及版本，由各作者核实声明。"
-                    + "\n逐句核对贡献、定理限制和引用。改投时请重新核对稿型、适配理由及声明。"
-                    + "\n仅作起草提示，不代表作者作出声明或签字。未联网，未投稿。";
+                    + reportText("\n附信未核对附件清单或作者同意。请逐件确认文件及版本，由各作者核实声明。")
+                    + reportText("\n逐句核对贡献、定理限制和引用。改投时请重新核对稿型、适配理由及声明。")
+                    + reportText("\n仅作起草提示，不代表作者作出声明或签字。未联网，未投稿。");
         }
     }
 
@@ -254,19 +256,19 @@ public final class LetterDesk {
             Rules current;
             try {
                 var snapshot = loader.snapshot("journal_delivery", RuleLoader.Role.COORDINATOR);
-                String guidance = snapshot.privateSource() ? "\n本次使用私人规范中已核准的摘录。"
+                String guidance = snapshot.privateSource() ? reportText("\n本次使用私人规范中已核准的摘录。")
                         : LetterScope.guidance(snapshot.text());
                 current = new Rules(snapshot.digest() + "\0" + revision,
-                        "本次读取投稿规范 " + snapshot.digest().substring(0, 12) + "。" + guidance, false);
+                        reportText("本次读取投稿规范 ") + snapshot.digest().substring(0, 12) + reportText("。") + guidance, false);
             } catch (IOException | SecurityException missing) {
                 if (loader.isPrivate()) throw missing;
-                current = new Rules(revision, "投稿规范不可用，请检查公共规范包。", false);
+                current = new Rules(revision, reportText("投稿规范不可用，请检查公共规范包。"), false);
             }
             if (revision.equals(loader.selectionRevision())) return current;
         } catch (IOException | SecurityException unavailable) {
             // Preserve access to the local draft. Do not expose the private source or loader diagnostics.
         }
-        return new Rules("", "投稿规范不可用，请核对规范来源和摘录核准。", true);
+        return new Rules("", reportText("投稿规范不可用，请核对规范来源和摘录核准。"), true);
     }
 
     private static boolean validBody(String body) {

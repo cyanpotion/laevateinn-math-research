@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningDraft;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -20,18 +22,18 @@ final class StudioOpeningDraft {
 
     static String report(Notebook book, ResearchRun run) {
         int index = OpeningDraft.latestIndex(run);
-        if (index < 0) return UNAVAILABLE;
+        if (index < 0) return reportText(UNAVAILABLE);
         try {
             var result = OpeningDraft.read(book, run, index);
-            if (result.isEmpty()) return UNAVAILABLE;
+            if (result.isEmpty()) return reportText(UNAVAILABLE);
             var draft = result.orElseThrow();
             var event = run.history().get(index);
-            String status = event.report().meaning() == StepReport.Meaning.COMPLETE ? "本机核验未通过" : "未完成";
-            return "第 1 步 · 第 " + event.group() + " 组 · 第 " + event.attempt().number() + " 轮 · " + status + "\n"
-                    + "此稿仅供本机查看，未计入正式版本，不随研究请求发送。\n\n"
+            String status = event.report().meaning() == StepReport.Meaning.COMPLETE ? reportText("本机核验未通过") : reportText("未完成");
+            return reportText("第 1 步 · 第 ") + event.group() + reportText(" 组 · 第 ") + event.attempt().number() + reportText(" 轮 · ") + status + "\n"
+                    + reportText("此稿仅供本机查看，未计入正式版本，不随研究请求发送。\n\n")
                     + (draft.title().isBlank() ? "" : draft.title() + "\n\n") + draft.body();
         } catch (IOException | SecurityException unavailable) {
-            return UNAVAILABLE;
+            return reportText(UNAVAILABLE);
         }
     }
 }

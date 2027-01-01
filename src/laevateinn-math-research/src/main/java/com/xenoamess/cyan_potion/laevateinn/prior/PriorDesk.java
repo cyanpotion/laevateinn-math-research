@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.prior;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
@@ -20,10 +22,10 @@ public final class PriorDesk {
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         Sheet sheet = open(notebook, paperId, edition, gameHome, profile);
-        return "前作对照  ·  第 " + edition + " 版\n仅检查本机资料。未联网检索，不能据此判断首创或撞题。\n"
+        return reportText("前作对照  ·  第 ") + edition + reportText(" 版\n仅检查本机资料。未联网检索，不能据此判断首创或撞题。\n")
                 + sheet.notice() + "\n\n" + PriorShelf.report(notebook, paperId, edition) + "\n\n"
-                + sheet.search.report() + "\n\n请另查公开论文、预印本、引用链和勘误，核对最强前作的定理与假设。"
-                + "若可能已覆盖核心问题，请先暂停并复核。";
+                + sheet.search.report() + reportText("\n\n请另查公开论文、预印本、引用链和勘误，核对最强前作的定理与假设。")
+                + reportText("若可能已覆盖核心问题，请先暂停并复核。");
     }
 
     /**
@@ -90,16 +92,16 @@ public final class PriorDesk {
 
     private record Sheet(String digest, Rules rules, String previous, String binding, PriorSearch search) {
         String warning() {
-            if (rules.blocked()) return "第 1 步所选规范不可用。请核对规范来源和摘录核准。";
-            if (rules.digest.equals("-")) return "第 1 步公共规范不可用。请核对规范包。";
+            if (rules.blocked()) return reportText("第 1 步所选规范不可用。请核对规范来源和摘录核准。");
+            if (rules.digest.equals("-")) return reportText("第 1 步公共规范不可用。请核对规范包。");
             return previous.isEmpty() || previous.startsWith(rules.digest + "\n") ? ""
-                    : "登记时的规范不同或缺失，请按当前规范复查。";
+                    : reportText("登记时的规范不同或缺失，请按当前规范复查。");
         }
 
         String notice() {
             String warning = warning();
             if (rules.digest.equals("-")) return warning;
-            String label = (rules.privateSource ? "第 1 步私人规范（已核准摘录）" : "第 1 步公共规范")
+            String label = (rules.privateSource ? reportText("第 1 步私人规范（已核准摘录）") : reportText("第 1 步公共规范"))
                     + "  ·  " + rules.digest.substring(0, 12);
             return warning.isEmpty() ? label : label + "\n" + warning;
         }

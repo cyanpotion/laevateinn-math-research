@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.refdesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceAuditSummary;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Location;
@@ -43,9 +45,9 @@ public final class ReferenceDesk {
      */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        if (edition < 1) return "引用核验  ·  待核\n请先保存稿件，再选择要核验的版本。";
+        if (edition < 1) return reportText("引用核验  ·  待核\n请先保存稿件，再选择要核验的版本。");
         var source = scan(notebook, paperId, edition);
-        if (source.isEmpty()) return "引用核验  ·  待核\n" + IMPORTED;
+        if (source.isEmpty()) return reportText("引用核验  ·  待核\n") + reportText(IMPORTED);
         var current = source.orElseThrow();
         String saved = ReferenceLedger.read(profile, paperId, edition, current.digest);
         String verified = ReferenceAuditSummary.report(notebook, paperId, edition);
@@ -204,31 +206,31 @@ public final class ReferenceDesk {
     private static String render(Notebook notebook, String paperId, int edition, Path profile, String rules,
                                  Snapshot snapshot, String saved) {
         var index = snapshot.index;
-        var out = new StringBuilder("手录证据  ·  第 ").append(edition).append(" 版  ·  待核\n")
-                .append(snapshot.notes ? "按英文草稿正文定位，首行从标题下一行算起。命令仅作引文线索。"
-                        : "按已归档的 main.tex 定位，行列从 1 开始。")
-                .append("\n手录清单未检查外部文献库、分章、原文和 PDF。手录证据不计入核验率。\n")
-                .append(rules.isEmpty() ? "第 6 步规范未就绪或两种角色的依赖不一致，请核对所选规范及两种角色的摘录。"
-                        : "第 6 步规范版本  " + rules.substring(0, 12))
-                .append("  ·  稿源摘要  ").append(snapshot.digest, 0, 12)
+        var out = new StringBuilder(reportText("手录证据  ·  第 ")).append(edition).append(reportText(" 版  ·  待核\n"))
+                .append(snapshot.notes ? reportText("按英文草稿正文定位，首行从标题下一行算起。命令仅作引文线索。")
+                        : reportText("按已归档的 main.tex 定位，行列从 1 开始。"))
+                .append(reportText("\n手录清单未检查外部文献库、分章、原文和 PDF。手录证据不计入核验率。\n"))
+                .append(rules.isEmpty() ? reportText("第 6 步规范未就绪或两种角色的依赖不一致，请核对所选规范及两种角色的摘录。")
+                        : reportText("第 6 步规范版本  ") + rules.substring(0, 12))
+                .append(reportText("  ·  稿源摘要  ")).append(snapshot.digest, 0, 12)
                 .append("\n\n").append(SourceEvidence.report(index, saved)).append("\n\n");
         var blind = BlindGaps.preview(paperId, snapshot.digest, index);
         inventory(out, index, blind.inventory());
         out.append("\n\n").append(blind.text());
         if (edition > 1) {
-            out.append("\n\n与第 ").append(edition - 1).append(" 版对照  ·  新版需逐项重核\n");
+            out.append(reportText("\n\n与第 ")).append(edition - 1).append(reportText(" 版对照  ·  新版需逐项重核\n"));
             try {
                 var prior = selected(notebook, paperId, edition - 1);
-                if (prior.notes != snapshot.notes) out.append("稿件格式已变化，行列可能无法直接比较。\n");
+                if (prior.notes != snapshot.notes) out.append(reportText("稿件格式已变化，行列可能无法直接比较。\n"));
                 out.append(ReferenceChanges.report(prior.index, index, prior.source, snapshot.source));
                 try {
                     String old = ReferenceLedger.read(profile, paperId, edition - 1, prior.digest);
                     if (!old.isBlank()) out.append('\n').append(SourceEvidence.recheck(prior.index, old, index));
                 } catch (IOException | IllegalArgumentException unavailable) {
-                    out.append("\n前版证据无法读取，请在前版中核对原始记录。");
+                    out.append(reportText("\n前版证据无法读取，请在前版中核对原始记录。"));
                 }
             } catch (IOException unreadable) {
-                out.append("前版稿源无法核对，无法比较变化。");
+                out.append(reportText("前版稿源无法核对，无法比较变化。"));
             }
         }
         return out.toString();
@@ -251,16 +253,16 @@ public final class ReferenceDesk {
             if (!cite.bibliographyOnly()) totals.merge(cite.key(), 1, Integer::sum);
         }
         long requests = citations.stream().filter(BibliographyIndex.Citation::bibliographyOnly).count();
-        out.append("正文引用 ").append(citations.size() - requests).append(" 处，单列书目请求 ")
-                .append(requests).append(" 处，文内书目 ").append(index.entries().size()).append(" 条。")
-                .append("\n缺少定义 ").append(index.unresolved().size()).append(" 处，重复键 ")
-                .append(duplicates.size()).append(" 个，正文未引 ").append(index.uncited().size()).append(" 条。");
+        out.append(reportText("正文引用 ")).append(citations.size() - requests).append(reportText(" 处，单列书目请求 "))
+                .append(requests).append(reportText(" 处，文内书目 ")).append(index.entries().size()).append(reportText(" 条。"))
+                .append(reportText("\n缺少定义 ")).append(index.unresolved().size()).append(reportText(" 处，重复键 "))
+                .append(duplicates.size()).append(reportText(" 个，正文未引 ")).append(index.uncited().size()).append(reportText(" 条。"));
         if (index.incomplete()) {
-            out.append("\n有 ").append(index.issues().size()).append(" 处未完整解析，请从 ")
-                    .append(at(index.issues().getFirst().location())).append(" 开始核对。");
+            out.append(reportText("\n有 ")).append(index.issues().size()).append(reportText(" 处未完整解析，请从 "))
+                    .append(at(index.issues().getFirst().location())).append(reportText(" 开始核对。"));
         }
         if (candidates != null && (!index.entries().isEmpty() || citations.size() > requests)) {
-            out.append("\n本版候选编号  R 表示书目，C 表示正文位置。一个位置有多条主张时请拆行，正式核验另行编号。");
+            out.append(reportText("\n本版候选编号  R 表示书目，C 表示正文位置。一个位置有多条主张时请拆行，正式核验另行编号。"));
         }
         int body = 0;
         for (int i = 0; i < Math.min(SHOWN, citations.size()); i++) {
@@ -275,34 +277,34 @@ public final class ReferenceDesk {
                 out.append(i + 1);
             }
             out.append("  ").append(at(cite.keyAt()));
-            if (cite.bibliographyOnly()) out.append("  单列书目");
+            if (cite.bibliographyOnly()) out.append(reportText("  单列书目"));
             else if (totals.get(cite.key()) > 1) {
-                out.append("  同键第 ").append(seen.merge(cite.key(), 1, Integer::sum))
-                        .append('/').append(totals.get(cite.key())).append(" 处");
+                out.append(reportText("  同键第 ")).append(seen.merge(cite.key(), 1, Integer::sum))
+                        .append('/').append(totals.get(cite.key())).append(reportText(" 处"));
             }
-            if (cite.bibliographyOnly() && "*".equals(cite.key())) out.append("  全部条目");
-            else if (location == null) out.append("  主稿未见书目");
-            else if (duplicates.contains(cite.key())) out.append("  定义重复，首处 ").append(at(location));
-            else out.append("  →  书目 ").append(at(location));
+            if (cite.bibliographyOnly() && "*".equals(cite.key())) out.append(reportText("  全部条目"));
+            else if (location == null) out.append(reportText("  主稿未见书目"));
+            else if (duplicates.contains(cite.key())) out.append(reportText("  定义重复，首处 ")).append(at(location));
+            else out.append(reportText("  →  书目 ")).append(at(location));
         }
-        if (citations.size() > SHOWN) out.append("\n这里只列前 ").append(SHOWN).append(" 处。");
+        if (citations.size() > SHOWN) out.append(reportText("\n这里只列前 ")).append(SHOWN).append(reportText(" 处。"));
         if (candidates != null) {
             for (int i = 0; i < Math.min(SHOWN, candidates.references().size()); i++) {
                 var row = candidates.references().get(i);
                 out.append('\n').append(row.id()).append("  ");
                 if (!row.present()) {
-                    out.append("缺失书目占位，请核对文献库。");
+                    out.append(reportText("缺失书目占位，请核对文献库。"));
                     continue;
                 }
                 var entry = index.entries().get(i);
                 out.append(at(entry.location()));
-                if (duplicates.contains(entry.key())) out.append("  定义重复，暂不关联正文。");
-                else if (!totals.containsKey(entry.key())) out.append("  正文未引，请核对遗漏引用或独立阅读依据。");
-                else out.append("  正文引用 ").append(totals.get(entry.key())).append(" 处");
+                if (duplicates.contains(entry.key())) out.append(reportText("  定义重复，暂不关联正文。"));
+                else if (!totals.containsKey(entry.key())) out.append(reportText("  正文未引，请核对遗漏引用或独立阅读依据。"));
+                else out.append(reportText("  正文引用 ")).append(totals.get(entry.key())).append(reportText(" 处"));
             }
-            if (candidates.references().size() > SHOWN) out.append("\n这里只列前 ").append(SHOWN).append(" 条书目。");
+            if (candidates.references().size() > SHOWN) out.append(reportText("\n这里只列前 ")).append(SHOWN).append(reportText(" 条书目。"));
         }
         index.duplicates().stream().limit(SHOWN).forEach(entry ->
-                out.append("\n重复定义  ").append(at(entry.location())));
+                out.append(reportText("\n重复定义  ")).append(at(entry.location())));
     }
 }

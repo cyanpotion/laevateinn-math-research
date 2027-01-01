@@ -102,13 +102,13 @@ final class StudioZotero {
         Runnable save(ResearchSession s, Path home, Path profile, String retained) {
             try {
                 if (!current(s)) return notice(s, CHANGED);
-                String feedback = BibDesk.save(book, paper.id(), edition, home, profile, retained);
+                String feedback = ReportText.display(s.language, () -> BibDesk.save(book, paper.id(), edition, home, profile, retained));
                 // Subsequent detail lines can contain private citation keys. Keep only the status summary.
                 String summary = feedback.lines().findFirst().orElse("");
-                String refreshed = BibDesk.report(book, paper.id(), edition, home, profile);
+                String refreshed = ReportText.display(s.language, () -> BibDesk.report(book, paper.id(), edition, home, profile));
                 return () -> {
                     if (!visible(s)) return;
-                    s.report = refreshed + "\n\n上次导入反馈\n" + summary;
+                    s.report = refreshed + s.language.texts().get("assistants.importSummary") + summary;
                     s.reportPage = 0;
                     s.message = "请核对本机文献库的处理结果。未写入 Zotero。";
                 };

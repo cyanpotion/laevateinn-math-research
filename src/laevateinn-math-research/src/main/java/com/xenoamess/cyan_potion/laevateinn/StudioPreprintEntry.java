@@ -45,8 +45,8 @@ final class StudioPreprintEntry {
         var entry = new StudioPreprintEntry(s);
         var run = s.run;
         s.async("正在预检本版预印本，尚未联网…", () -> {
-            String result = StudioAssistantActions.report(KEY, entry.book, entry.paper.id(), entry.edition,
-                    s.installation(), s.profile);
+            String result = ReportText.display(s.language, () -> StudioAssistantActions.report(KEY, entry.book,
+                    entry.paper.id(), entry.edition, s.installation(), s.profile));
             var desk = entry.latest() ? new StudioPreprintDesk(s) : null;
             return () -> {
                 if (s.screen != RESEARCH || s.run != run || !entry.selected()) return;
@@ -94,8 +94,7 @@ final class StudioPreprintEntry {
             }
             return () -> {
                 if (!visible()) return;
-                s.edit("填写预印本信息  ·  站点填沙盒或正式站。本机账号只填自定别名，如 lab01。"
-                        + "请勿填写令牌。确认只保存本机草稿，不上传。", initial, this::save);
+                s.edit(s.language.texts().get("assistants.preprintDetails"), initial, this::save);
             };
         });
     }

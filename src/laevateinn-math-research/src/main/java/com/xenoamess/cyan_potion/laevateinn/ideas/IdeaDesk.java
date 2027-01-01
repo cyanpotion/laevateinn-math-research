@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.ideas;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.conjecture.ConjectureBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
@@ -114,11 +116,11 @@ public final class IdeaDesk {
     /** Show recent local entries for this edition. No other manuscript is consulted. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        if (paperId == null || paperId.isBlank() || edition < 1) return MISSING;
+        if (paperId == null || paperId.isBlank() || edition < 1) return reportText(MISSING);
         try {
             return new IdeaDesk(notebook, paperId, edition, profile).summary();
         } catch (IOException unavailable) {
-            return UNAVAILABLE;
+            return reportText(UNAVAILABLE);
         }
     }
 
@@ -286,10 +288,10 @@ public final class IdeaDesk {
 
     private String summary() throws IOException {
         var entries = pages();
-        var out = new StringBuilder("猜想簿  ·  第 " + source.edition() + " 版  ·  " + entries.size() + " 条\n");
-        if (entries.isEmpty()) return out + "先写一句能判断真假的陈述，列出适用条件。记录只留在本机。";
-        out.append("仅列本版手录。有限实验不能证明一般结论。填猜想号可回顾更多记录。\n");
-        if (entries.size() > PAGE_SIZE) out.append("先列最近六条。用右侧表单的检索操作可按关键词查找或翻页。\n");
+        var out = new StringBuilder(reportText("猜想簿  ·  第 ") + source.edition() + reportText(" 版  ·  ") + entries.size() + reportText(" 条\n"));
+        if (entries.isEmpty()) return out + reportText("先写一句能判断真假的陈述，列出适用条件。记录只留在本机。");
+        out.append(reportText("仅列本版手录。有限实验不能证明一般结论。填猜想号可回顾更多记录。\n"));
+        if (entries.size() > PAGE_SIZE) out.append(reportText("先列最近六条。用右侧表单的检索操作可按关键词查找或翻页。\n"));
         for (Page entry : entries.stream().limit(PAGE_SIZE).toList()) out.append(describe(entry, 0));
         return out.toString();
     }
@@ -341,7 +343,7 @@ public final class IdeaDesk {
     private record Summary(String label, boolean conflict) {}
 
     private static Summary summary(List<Item> findings, Map<UUID, Review> reviews) {
-        if (findings.isEmpty()) return new Summary("无证据", false);
+        if (findings.isEmpty()) return new Summary(reportText("无证据"), false);
         boolean positive = false, negative = false, prior = false, finite = false;
         boolean pending = false, suspended = false;
         for (var item : findings) {
@@ -363,12 +365,12 @@ public final class IdeaDesk {
                 }
             }
         }
-        if (suspended || positive && negative) return new Summary("待复核", positive && negative);
-        if (prior) return new Summary("前作", false);
-        if (positive) return new Summary("纸面证明", false);
-        if (negative) return new Summary("反例", false);
-        if (pending) return new Summary("待复核", false);
-        return new Summary(finite ? "有限实验" : "已否决", false);
+        if (suspended || positive && negative) return new Summary(reportText("待复核"), positive && negative);
+        if (prior) return new Summary(reportText("前作"), false);
+        if (positive) return new Summary(reportText("纸面证明"), false);
+        if (negative) return new Summary(reportText("反例"), false);
+        if (pending) return new Summary(reportText("待复核"), false);
+        return new Summary(finite ? reportText("有限实验") : reportText("已否决"), false);
     }
 
     private String describe(Page entry, int section) {
@@ -379,60 +381,60 @@ public final class IdeaDesk {
         boolean detail = section > 0;
         var status = latestReviews(entry);
         var s = entry.statement();
-        var out = new StringBuilder("\n猜想号 " + entry.id());
-        if (entry.parent() != null) out.append("\n由 ").append(entry.parent()).append(" 修订");
+        var out = new StringBuilder(reportText("\n猜想号 ") + entry.id());
+        if (entry.parent() != null) out.append(reportText("\n由 ")).append(entry.parent()).append(reportText(" 修订"));
         out.append("\n").append(detail ? visible(s.precise()) : brief(s.precise(), 64))
-                .append("\n条件  ").append(detail ? visible(s.conditions()) : brief(s.conditions(), 48)).append('\n');
+                .append(reportText("\n条件  ")).append(detail ? visible(s.conditions()) : brief(s.conditions(), 48)).append('\n');
         if (detail) {
-            if (!entry.relationship().isBlank()) out.append("变化  ").append(visible(entry.relationship())).append('\n');
-            if (!s.motivation().isBlank()) out.append("动机  ").append(visible(s.motivation())).append('\n');
-            if (!s.openQuestion().isBlank()) out.append("卡点  ").append(visible(s.openQuestion())).append('\n');
+            if (!entry.relationship().isBlank()) out.append(reportText("变化  ")).append(visible(entry.relationship())).append('\n');
+            if (!s.motivation().isBlank()) out.append(reportText("动机  ")).append(visible(s.motivation())).append('\n');
+            if (!s.openQuestion().isBlank()) out.append(reportText("卡点  ")).append(visible(s.openQuestion())).append('\n');
         }
         int count = detail ? EVIDENCE_PAGE_SIZE : 2;
         var state = summary(findings, status);
-        out.append("本版记录  ").append(state.label());
-        if (state.conflict()) out.append("  ·  已采纳证据的结论冲突，请回顾并重查。");
+        out.append(reportText("本版记录  ")).append(state.label());
+        if (state.conflict()) out.append(reportText("  ·  已采纳证据的结论冲突，请回顾并重查。"));
         out.append('\n');
-        if (findings.isEmpty()) out.append("尚无实验或反例。\n");
+        if (findings.isEmpty()) out.append(reportText("尚无实验或反例。\n"));
         int sections = Math.max(1, Math.ceilDiv(findings.size(), count));
-        if (section > sections) return "这条猜想的回顾共 " + sections + " 页，请调整回顾页。";
+        if (section > sections) return reportText("这条猜想的回顾共 ") + sections + reportText(" 页，请调整回顾页。");
         int offset = detail ? (section - 1) * count : 0;
         for (var item : findings.stream().skip(offset).limit(count).toList()) {
             var decision = status.get(item.id());
-            String label = decision == null ? "待复核" : switch (decision.decision()) {
-                case ACCEPT -> "人工采纳";
-                case REJECT -> "已否决";
-                case REOPEN -> "待重查";
+            String label = decision == null ? reportText("待复核") : switch (decision.decision()) {
+                case ACCEPT -> reportText("人工采纳");
+                case REJECT -> reportText("已否决");
+                case REOPEN -> reportText("待重查");
             };
-            out.append("证据号 ").append(detail ? item.id() : code(item.id())).append("  ·  ").append(label).append("  ·  ");
+            out.append(reportText("证据号 ")).append(detail ? item.id() : code(item.id())).append("  ·  ").append(label).append("  ·  ");
             if (item.change() instanceof Experiment experiment) {
-                out.append("有限实验  ").append(detail ? visible(experiment.range()) : brief(experiment.range(), 40)).append("，检查 ")
-                        .append(experiment.tested()).append(" 个对象\n");
-                if (detail) out.append("方法  ").append(visible(experiment.enumerationOrSeed()))
-                        .append("\n程序  ").append(visible(experiment.program()))
-                        .append("\n输出  ").append(visible(experiment.output())).append('\n');
+                out.append(reportText("有限实验  ")).append(detail ? visible(experiment.range()) : brief(experiment.range(), 40)).append(reportText("，检查 "))
+                        .append(experiment.tested()).append(reportText(" 个对象\n"));
+                if (detail) out.append(reportText("方法  ")).append(visible(experiment.enumerationOrSeed()))
+                        .append(reportText("\n程序  ")).append(visible(experiment.program()))
+                        .append(reportText("\n输出  ")).append(visible(experiment.output())).append('\n');
             } else if (item.change() instanceof PaperProof proof) {
-                out.append("纸面证明  ·  未核验 Lean 或 Comparator。\n");
-                if (detail) out.append("证明正文  ").append(visible(proof.proof()))
-                        .append("\n假设核对  ").append(visible(proof.hypothesesChecked()))
-                        .append("\n依赖核对  ").append(visible(proof.dependencyAudit())).append('\n');
+                out.append(reportText("纸面证明  ·  未核验 Lean 或 Comparator。\n"));
+                if (detail) out.append(reportText("证明正文  ")).append(visible(proof.proof()))
+                        .append(reportText("\n假设核对  ")).append(visible(proof.hypothesesChecked()))
+                        .append(reportText("\n依赖核对  ")).append(visible(proof.dependencyAudit())).append('\n');
             } else if (item.change() instanceof PriorArt work) {
-                out.append(work.outcome() == Outcome.PROVED ? "前作证明  " : "前作否定  ")
+                out.append(work.outcome() == Outcome.PROVED ? reportText("前作证明  ") : reportText("前作否定  "))
                         .append(detail ? visible(work.publication()) : brief(work.publication(), 46)).append('\n');
-                if (detail) out.append("原作者  ").append(visible(work.authors()))
-                        .append("\n出处版本  ").append(visible(work.version()))
-                        .append("\n原文定位  ").append(visible(work.location()))
-                        .append("\n覆盖关系  ").append(visible(work.coverage())).append('\n');
+                if (detail) out.append(reportText("原作者  ")).append(visible(work.authors()))
+                        .append(reportText("\n出处版本  ")).append(visible(work.version()))
+                        .append(reportText("\n原文定位  ")).append(visible(work.location()))
+                        .append(reportText("\n覆盖关系  ")).append(visible(work.coverage())).append('\n');
             } else if (item.change() instanceof Counterexample example) {
-                out.append("反例  ").append(detail ? visible(example.object()) : brief(example.object(), 52)).append('\n');
-                if (detail) out.append("假设核对  ").append(visible(example.hypothesesChecked()))
-                        .append("\n违反结论  ").append(visible(example.violation()))
-                        .append("\n复验  ").append(visible(example.replay())).append('\n');
+                out.append(reportText("反例  ")).append(detail ? visible(example.object()) : brief(example.object(), 52)).append('\n');
+                if (detail) out.append(reportText("假设核对  ")).append(visible(example.hypothesesChecked()))
+                        .append(reportText("\n违反结论  ")).append(visible(example.violation()))
+                        .append(reportText("\n复验  ")).append(visible(example.replay())).append('\n');
             }
-            if (detail && decision != null) out.append("复核理由  ").append(visible(decision.reason())).append('\n');
+            if (detail && decision != null) out.append(reportText("复核理由  ")).append(visible(decision.reason())).append('\n');
         }
-        if (sections > 1 && detail) out.append("回顾第 ").append(section).append(" / ").append(sections).append(" 页。\n");
-        if (sections > 1 && !detail) out.append("本次仅列最近两条证据。\n");
+        if (sections > 1 && detail) out.append(reportText("回顾第 ")).append(section).append(" / ").append(sections).append(reportText(" 页。\n"));
+        if (sections > 1 && !detail) out.append(reportText("本次仅列最近两条证据。\n"));
         return out.toString();
     }
 

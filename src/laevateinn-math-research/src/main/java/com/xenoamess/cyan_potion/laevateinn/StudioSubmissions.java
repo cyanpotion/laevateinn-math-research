@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Article;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Delivery;
@@ -69,78 +71,81 @@ final class StudioSubmissions {
 
     static String report(Path profile, String paperId, Clock clock) throws IOException {
         var history = history(new SubmissionLedger(profile), paperId);
-        if (history.isEmpty()) return "本篇暂无投稿记录。请在期刊系统亲自递交后登记，也可以先记录投稿计划。";
-        var out = new StringBuilder("本篇投稿与返修  ·  仅本机登记\n");
+        if (history.isEmpty()) return reportText("本篇暂无投稿记录。请在期刊系统亲自递交后登记，也可以先记录投稿计划。");
+        var out = new StringBuilder(reportText("本篇投稿与返修  ·  仅本机登记\n"));
         var snapshot = Clock.fixed(clock.instant(), clock.getZone());
         var attempts = SubmissionLedger.asOf(history, snapshot.instant());
         var latest = attempts.getLast().current();
         boolean planned = latest.status() == Type.PLANNED || latest.status() == Type.CANCELLED;
-        out.append("最近一次  ·  ").append(latest.registration().journal()).append("  ·  ")
-                .append(label(latest.status())).append(planned ? "  ·  计划稿第 " : "  ·  最近投出第 ")
-                .append(latest.delivery().edition()).append(" 版\n");
-        if (latest.withdrawalRequested()) out.append("已申请撤回，仍占用名额。请等待期刊确认。\n");
+        out.append(reportText("最近一次  ·  ")).append(latest.registration().journal()).append("  ·  ")
+                .append(reportText(label(latest.status()))).append(planned ? reportText("  ·  计划稿第 ") : reportText("  ·  最近投出第 "))
+                .append(latest.delivery().edition()).append(reportText(" 版\n"));
+        if (latest.withdrawalRequested()) out.append(reportText("已申请撤回，仍占用名额。请等待期刊确认。\n"));
         if (latest.status() == Type.MINOR_REVISION || latest.status() == Type.MAJOR_REVISION) {
-            out.append("返修第 ").append(latest.resubmissions() + 1).append(" 轮  ·  ");
+            out.append(reportText("返修第 ")).append(latest.resubmissions() + 1).append(reportText(" 轮  ·  "));
             deadline(out, latest.deadline(), snapshot);
         }
         if (!attempts.getLast().deferred().isEmpty()) {
-            out.append("事件 ").append(attempts.size()).append('.').append(latest.events().size() + 1)
-                    .append(" 的时间在未来，从该项起暂不计入当前进度。请核对日期和时区。\n");
+            out.append(reportText("事件 ")).append(attempts.size()).append('.').append(latest.events().size() + 1)
+                    .append(reportText(" 的时间在未来，从该项起暂不计入当前进度。请核对日期和时区。\n"));
         }
         // The archive keeps the original event numbers for corrections, including future entries.
         for (int attempt = history.size(); attempt > 0; attempt--) {
             var t = history.get(attempt - 1);
-            out.append("\n第 ").append(attempt).append(" 次  ·  ").append(t.registration().journal()).append("  ·  ");
+            out.append(reportText("\n第 ")).append(attempt).append(reportText(" 次  ·  ")).append(t.registration().journal()).append("  ·  ");
             if (attempt > attempts.size()) {
-                out.append("暂未生效\n");
+                out.append(reportText("暂未生效\n"));
             } else {
                 var current = attempts.get(attempt - 1).current();
-                out.append(label(current.status())).append("  ·  已修回 ").append(current.resubmissions()).append(" 次\n");
+                out.append(reportText(label(current.status()))).append(reportText("  ·  已修回 ")).append(current.resubmissions()).append(reportText(" 次\n"));
             }
             int index = 0;
             for (var event : t.events()) {
-                out.append(attempt).append('.').append(++index).append("  ").append(label(event.type()))
-                        .append("  ·  ").append(event.at() == null ? "日期未知" : event.at());
+                out.append(attempt).append('.').append(++index).append("  ").append(reportText(label(event.type())))
+                        .append("  ·  ").append(event.at() == null ? reportText("日期未知") : event.at());
                 if (attempt > attempts.size() || attempt == attempts.size() && index > latest.events().size())
-                    out.append("  ·  暂未生效");
-                if (event.delivery() != null) out.append("  ·  第 ").append(event.delivery().edition()).append(" 版");
+                    out.append(reportText("  ·  暂未生效"));
+                if (event.delivery() != null) {
+                    int edition = event.delivery().edition();
+                    out.append(ReportText.format("submissions.edition", "  ·  第 " + edition + " 版", "edition", edition));
+                }
                 if (event.delivery() != null && !event.delivery().attachmentSha256().isEmpty())
-                    out.append("  ·  已存附件摘要");
-                if (event.deadline() != null) out.append("  ·  当次截止 ").append(event.deadline());
-                out.append(event.confirmed() ? "  ·  玩家已核对" : event.evidence() == null ? "  ·  待补证" : "  ·  待核对");
+                    out.append(reportText("  ·  已存附件摘要"));
+                if (event.deadline() != null) out.append(reportText("  ·  当次截止 ")).append(event.deadline());
+                out.append(event.confirmed() ? reportText("  ·  玩家已核对") : event.evidence() == null ? reportText("  ·  待补证") : reportText("  ·  待核对"));
                 if (event.article() != null && event.article().ranking() != null) {
                     var rank = event.article().ranking();
-                    out.append("  ·  ").append(rank.year()).append(" 年 ").append(rank.quartile()).append(" 区")
-                            .append(rank.source().confirmedByPlayer() ? "（已核对）" : "（待核对）");
+                    out.append("  ·  ").append(rank.year()).append(reportText(" 年 ")).append(rank.quartile()).append(reportText(" 区"))
+                            .append(rank.source().confirmedByPlayer() ? reportText("（已核对）") : reportText("（待核对）"));
                 }
                 out.append('\n');
             }
             int revisions = t.history().size() - t.events().size();
-            if (revisions > 0) out.append("已更正 ").append(revisions).append(" 次，原记录保留在本地。\n");
+            if (revisions > 0) out.append(reportText("已更正 ")).append(revisions).append(reportText(" 次，原记录保留在本地。\n"));
         }
-        return out.append("\n未核对的决定暂不计入录用率。稿号、来信位置和链接仅存于本机档案。").toString();
+        return out.append(reportText("\n未核对的决定暂不计入录用率。稿号、来信位置和链接仅存于本机档案。")).toString();
     }
 
     // Compare instants, not local dates. A daylight-saving transition can make the last day shorter.
     private static void deadline(StringBuilder out, ZonedDateTime due, Clock clock) {
         if (due == null) {
-            out.append("截止时间未知，请核对期刊来信。\n");
+            out.append(reportText("截止时间未知，请核对期刊来信。\n"));
             return;
         }
-        out.append("当前截止时间  ").append(due).append('\n');
+        out.append(reportText("当前截止时间  ")).append(due).append('\n');
         try {
-            out.append("本地时间  ").append(due.withZoneSameInstant(clock.getZone()));
+            out.append(reportText("本地时间  ")).append(due.withZoneSameInstant(clock.getZone()));
         } catch (DateTimeException unsupported) {
-            out.append("超出本地时区显示范围");
+            out.append(reportText("超出本地时区显示范围"));
         }
         Duration left = Duration.between(clock.instant(), due.toInstant());
-        if (left.isNegative() || left.isZero()) out.append("  ·  已到期，请核对延期或修回记录。");
-        else if (left.toMinutes() == 0) out.append("  ·  距截止不足 1 分钟");
+        if (left.isNegative() || left.isZero()) out.append(reportText("  ·  已到期，请核对延期或修回记录。"));
+        else if (left.toMinutes() == 0) out.append(reportText("  ·  距截止不足 1 分钟"));
         else {
-            out.append("  ·  距截止 ");
-            if (left.toDays() > 0) out.append(left.toDays()).append(" 天 ");
-            if (left.toHoursPart() > 0) out.append(left.toHoursPart()).append(" 小时 ");
-            out.append(left.toMinutesPart()).append(" 分钟");
+            out.append(reportText("  ·  距截止 "));
+            if (left.toDays() > 0) out.append(left.toDays()).append(reportText(" 天 "));
+            if (left.toHoursPart() > 0) out.append(left.toHoursPart()).append(reportText(" 小时 "));
+            out.append(left.toMinutesPart()).append(reportText(" 分钟"));
         }
         out.append('\n');
     }

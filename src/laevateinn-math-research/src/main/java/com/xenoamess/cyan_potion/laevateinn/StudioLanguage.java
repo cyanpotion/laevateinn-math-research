@@ -80,9 +80,16 @@ public final class StudioLanguage {
         return caption(warning);
     }
 
+    String reportLabel(String original) {
+        if (original == null || original.isEmpty()) return original;
+        String key = Pack.REPORTS.get(original);
+        return key == null ? caption(original) : texts().get(key);
+    }
+
     private static final class Pack {
         static final Catalog CATALOG = read();
-        static final Map<String, String> CAPTIONS = captions();
+        static final Map<String, String> CAPTIONS = captions("caption.");
+        static final Map<String, String> REPORTS = captions("report.");
 
         private static Catalog read() {
             Path root = Path.of("resources/i18n");
@@ -99,10 +106,10 @@ public final class StudioLanguage {
             }
         }
 
-        private static Map<String, String> captions() {
+        private static Map<String, String> captions(String prefix) {
             var index = new HashMap<String, String>();
             CATALOG.entries("zh-CN").forEach((key, value) -> {
-                if (key.startsWith("caption.")) index.put(value.text(), key);
+                if (key.startsWith(prefix)) index.put(value.text(), key);
             });
             return Map.copyOf(index);
         }

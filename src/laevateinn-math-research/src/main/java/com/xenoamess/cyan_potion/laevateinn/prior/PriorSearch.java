@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.prior;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.List;
@@ -43,8 +45,8 @@ record PriorSearch(String date, String channels, String terms, String gaps, List
     }
 
     String report() {
-        return "检索记录  ·  玩家填写\n日期  " + summary(date) + "  ·  已查渠道  " + summary(channels)
-                + "\n检索词与别名  " + summary(terms) + "\n遗漏与风险  " + summary(gaps)
+        return reportText("检索记录  ·  玩家填写\n日期  ") + summary(date) + reportText("  ·  已查渠道  ") + summary(channels)
+                + reportText("\n检索词与别名  ") + summary(terms) + reportText("\n遗漏与风险  ") + summary(gaps)
                 + "\n\n" + PriorComparison.report(entries);
     }
 }

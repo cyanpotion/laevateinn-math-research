@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.preprints;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Author;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Metadata;
 
@@ -187,11 +189,11 @@ final class ReleaseMetadata {
     }
 
     String summary() {
-        String fields = complete() ? "公开元数据必填项已填写。" : "公开元数据待补充 " + String.join("、", missing()) + "。";
+        String fields = complete() ? reportText("公开元数据必填项已填写。") : reportText("公开元数据待补充 ") + String.join(reportText("、"), missing().stream().map(field -> reportText(field)).toList()) + reportText("。");
         if (authors.isEmpty()) return fields;
         long units = authors.stream().filter(a -> !a.affiliation().isEmpty()).count();
         long identifiers = authors.stream().filter(a -> !a.orcid().isEmpty()).count();
-        return fields + "共 " + authors.size() + " 位作者，其中 " + units + " 位填写单位，"
-                + identifiers + " 位填写 ORCID。仅检查格式和校验位，仍需核对署名、研究贡献、披露和许可。";
+        return fields + reportText("共 ") + authors.size() + reportText(" 位作者，其中 ") + units + reportText(" 位填写单位，")
+                + identifiers + reportText(" 位填写 ORCID。仅检查格式和校验位，仍需核对署名、研究贡献、披露和许可。");
     }
 }

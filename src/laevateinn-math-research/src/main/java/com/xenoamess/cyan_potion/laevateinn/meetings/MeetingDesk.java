@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.meetings;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.roundtable.Roundtable;
 import com.xenoamess.cyan_potion.laevateinn.roundtable.Roundtable.Excerpt;
@@ -130,7 +132,7 @@ public final class MeetingDesk {
     /** View the chosen edition without creating files. Partial rounds hide the text of all their seats. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        if (edition < 1) return EMPTY;
+        if (edition < 1) return reportText(EMPTY);
         return describe(edition, MeetingFile.read(notebook, paperId, edition, profile).topics());
     }
 
@@ -409,10 +411,10 @@ public final class MeetingDesk {
     private record Round(int number, List<Note> notes, Optional<Note> earlierCounterexample) {
         String status(boolean local) {
             if (notes.stream().anyMatch(n -> n.stance == Stance.OBJECT || n.stance == Stance.COUNTEREXAMPLE)) {
-                return local ? "仍有异议，请对照原文复核" : "仍有异议";
+                return local ? reportText("仍有异议，请对照原文复核") : reportText("仍有异议");
             }
-            if (notes.stream().anyMatch(n -> n.stance == Stance.UNCERTAIN)) return "仍缺依据";
-            return local ? "意见一致，仍需核对证明" : "意见一致";
+            if (notes.stream().anyMatch(n -> n.stance == Stance.UNCERTAIN)) return reportText("仍缺依据");
+            return local ? reportText("意见一致，仍需核对证明") : reportText("意见一致");
         }
     }
 
@@ -427,38 +429,38 @@ public final class MeetingDesk {
     }
 
     private static String describe(int edition, List<Topic> topics) {
-        var text = new StringBuilder("第 " + edition + " 版 · 圆桌讨论记录\n");
-        text.append("本机人工批注，未请求模型或独立盲核，不判定证明通过。\n");
-        if (topics.isEmpty()) return text + "请编辑记录，新建一个议题，写下原句、条件和位置。";
+        var text = new StringBuilder(reportText("第 ") + edition + reportText(" 版 · 圆桌讨论记录\n"));
+        text.append(reportText("本机人工批注，未请求模型或独立盲核，不判定证明通过。\n"));
+        if (topics.isEmpty()) return text + reportText("请编辑记录，新建一个议题，写下原句、条件和位置。");
         int start = Math.max(0, topics.size() - 4);
-        if (start > 0) text.append("共 ").append(topics.size()).append(" 个议题，列出最近 4 个。\n");
+        if (start > 0) text.append(reportText("共 ")).append(topics.size()).append(reportText(" 个议题，列出最近 4 个。\n"));
         for (int i = topics.size() - 1; i >= start; i--) {
             Topic topic = topics.get(i);
-            text.append("\n议题 ").append(i + 1).append(topic.closed() ? " · 已归档　" : " · 讨论中　")
-                    .append(brief(topic.claim)).append("\n定位　").append(brief(topic.location));
-            if (!topic.conditions.isEmpty()) text.append("　条件　").append(brief(topic.conditions));
+            text.append(reportText("\n议题 ")).append(i + 1).append(topic.closed() ? reportText(" · 已归档　") : reportText(" · 讨论中　"))
+                    .append(brief(topic.claim)).append(reportText("\n定位　")).append(brief(topic.location));
+            if (!topic.conditions.isEmpty()) text.append(reportText("　条件　")).append(brief(topic.conditions));
             text.append('\n');
             var round = latestRound(topic);
             if (!topic.pending().isEmpty()) {
-                text.append("第 ").append(round.number + 1).append(" 轮缺少").append(labels(topic.pending()))
-                        .append("的意见，本轮尚未汇齐。\n");
+                text.append(reportText("第 ")).append(round.number + 1).append(reportText(" 轮缺少")).append(labels(topic.pending()))
+                        .append(reportText("的意见，本轮尚未汇齐。\n"));
             }
             if (round.number > 0) {
-                text.append("第 ").append(round.number).append(" 轮 · ").append(round.status(true)).append("。\n");
+                text.append(reportText("第 ")).append(round.number).append(reportText(" 轮 · ")).append(round.status(true)).append(reportText("。\n"));
                 for (Note note : round.notes) {
                     text.append(ROLES.get(note.role)).append(" · ").append(STANCES.get(note.stance)).append("　")
-                            .append(brief(note.comment)).append("\n  复核　").append(brief(note.check)).append('\n');
+                            .append(brief(note.comment)).append(reportText("\n  复核　")).append(brief(note.check)).append('\n');
                 }
-                round.earlierCounterexample.ifPresent(note -> text.append("早期反例待核　")
+                round.earlierCounterexample.ifPresent(note -> text.append(reportText("早期反例待核　"))
                         .append(brief(note.comment)).append('\n'));
             }
-            if (topic.closed()) text.append("归档复核项　").append(brief(topic.summary)).append('\n');
+            if (topic.closed()) text.append(reportText("归档复核项　")).append(brief(topic.summary)).append('\n');
         }
         Topic last = topics.getLast();
-        if (last.closed()) text.append("可编辑记录，另开议题。");
-        else if (last.aligned()) text.append("请写下复核计划，再归档。");
-        else if (last.pending().isEmpty()) text.append("请逐席补充下一轮批注，或填写复核计划并归档。");
-        else text.append("请为未提交的席位分别录入意见。");
+        if (last.closed()) text.append(reportText("可编辑记录，另开议题。"));
+        else if (last.aligned()) text.append(reportText("请写下复核计划，再归档。"));
+        else if (last.pending().isEmpty()) text.append(reportText("请逐席补充下一轮批注，或填写复核计划并归档。"));
+        else text.append(reportText("请为未提交的席位分别录入意见。"));
         return text.toString();
     }
 }

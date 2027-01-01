@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.preprints;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
@@ -34,10 +36,10 @@ record PreprintPdf(String sha256, int size, boolean clear, String summary) {
         }
         var risks = PdfDisclosure.inspect(bytes, authors.stream().map(Author::name).toList(),
                 title, abstractText, keywords);
-        String status = risks.isEmpty() ? "PDF 结构检查未发现额外披露风险。"
-                : "PDF 待核对项包括" + risks.stream().map(Object::toString).collect(Collectors.joining("、"))
-                  + "。请核对公开字段，清理未获准的内容后另存新版。";
-        return new PreprintPdf(sha256(bytes), bytes.length, risks.isEmpty(), status + "正文和图片仍需逐页人工核对。");
+        String status = risks.isEmpty() ? reportText("PDF 结构检查未发现额外披露风险。")
+                : reportText("PDF 待核对项包括") + risks.stream().map(risk -> reportText(risk.toString())).collect(Collectors.joining(reportText("、")))
+                  + reportText("。请核对公开字段，清理未获准的内容后另存新版。");
+        return new PreprintPdf(sha256(bytes), bytes.length, risks.isEmpty(), status + reportText("正文和图片仍需逐页人工核对。"));
     }
 
     private static byte[] snapshot(Notebook notebook, String id, int edition) throws IOException {

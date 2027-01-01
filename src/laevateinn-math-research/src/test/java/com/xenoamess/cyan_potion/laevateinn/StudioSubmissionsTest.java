@@ -39,6 +39,20 @@ class StudioSubmissionsTest {
         assertEquals(before, ledger.timelines());
     }
 
+    @Test void journalNameThatMatchesALabelStaysLiteralWhenTheInterfaceIsEnglish() throws IOException {
+        save(opening().replace("测试刊", "猜想簿"));
+        var language = new StudioLanguage();
+        String original = StudioSubmissions.report(profile, "book");
+        assertEquals(original, ReportText.display(language, () -> StudioSubmissions.report(profile, "book")));
+        language.texts().setLanguage("en");
+        String report = ReportText.display(language, () -> StudioSubmissions.report(profile, "book"));
+        assertTrue(report.contains("猜想簿"), report);
+        assertFalse(report.contains("Conjectures"), report);
+        assertTrue(report.contains("Submitted") && report.contains("v2"), report);
+        assertFalse(report.contains("private-id"));
+        assertEquals(original, StudioSubmissions.report(profile, "book"));
+    }
+
     @Test void journalAndLocalDeadlinesFollowTheEffectiveRevisionAcrossDaylightSaving() throws Exception {
         var now = Clock.fixed(Instant.parse("2026-03-08T06:30:30Z"), ZoneId.of("Asia/Shanghai"));
         save(opening().replace("事件=投稿", "事件=计划"));

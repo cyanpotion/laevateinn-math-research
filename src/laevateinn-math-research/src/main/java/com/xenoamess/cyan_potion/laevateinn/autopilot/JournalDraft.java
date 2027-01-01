@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
@@ -179,21 +181,21 @@ public record JournalDraft(String report) {
     }
 
     private static String render(ResearchRun.Attempt attempt, JsonNode data, String flags) {
-        var out = new StringBuilder("第 2 步 · 第 ").append(attempt.group()).append(" 组 · 第 ")
-                .append(attempt.number()).append(" 轮 · 未采纳\n")
-                .append("仅供本机查看，不随研究请求发送。此草案不改变首投计划。\n")
-                .append("来源标记只说明本轮检索清单是否列出该页，投稿前请核对原文。\n");
+        var out = new StringBuilder(reportText("第 2 步 · 第 ")).append(attempt.group()).append(reportText(" 组 · 第 "))
+                .append(attempt.number()).append(reportText(" 轮 · 未采纳\n"))
+                .append(reportText("仅供本机查看，不随研究请求发送。此草案不改变首投计划。\n"))
+                .append(reportText("来源标记只说明本轮检索清单是否列出该页，投稿前请核对原文。\n"));
         int n = 0, index = 0;
         for (var row : data.path("routes")) {
-            out.append("\n").append(++n).append(" · ").append(row.path("期刊").asText())
-                    .append(" · ").append(row.path("级别").asText()).append("\n");
+            out.append("\n").append(++n).append(" · ").append(row.path(reportText("期刊")).asText())
+                    .append(" · ").append(row.path(reportText("级别")).asText()).append("\n");
             for (var field : row.properties()) {
                 String key = field.getKey();
                 if (key.equals("期刊") || key.equals("级别") || JournalStage.SOURCES.contains(key)) continue;
                 out.append(key).append("  ").append(field.getValue().asText()).append("\n");
             }
             for (String key : JournalStage.SOURCES) {
-                out.append(key).append(flags.charAt(index++) == '1' ? " · 已列出\n" : " · 未列出\n")
+                out.append(key).append(flags.charAt(index++) == '1' ? reportText(" · 已列出\n") : reportText(" · 未列出\n"))
                         .append(row.path(key).asText()).append("\n");
             }
         }

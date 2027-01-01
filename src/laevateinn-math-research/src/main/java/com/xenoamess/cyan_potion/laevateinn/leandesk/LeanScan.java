@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.leandesk;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -40,30 +42,30 @@ final class LeanScan {
         boolean compare = previous != null && !source.equals(previous);
         var scan = new LeanScan(compare ? new HashMap<>() : null);
         source.lines().forEach(scan::line);
-        StringBuilder text = new StringBuilder("草稿 ").append(scan.line - 1).append(" 行，定理与引理关键词 ")
-                .append(scan.declarations).append(" 处。待补标记 ").append(scan.holes)
-                .append(" 处，公理或计算依赖提示 ").append(scan.audit).append(" 处。");
-        if (!scan.locations.isEmpty()) text.append("\n").append(String.join("，", scan.locations));
-        if (scan.audit + scan.holes > scan.locations.size()) text.append("（仅列前 8 处）");
+        StringBuilder text = new StringBuilder(reportText("草稿 ")).append(scan.line - 1).append(reportText(" 行，定理与引理关键词 "))
+                .append(scan.declarations).append(reportText(" 处。待补标记 ")).append(scan.holes)
+                .append(reportText(" 处，公理或计算依赖提示 ")).append(scan.audit).append(reportText(" 处。"));
+        if (!scan.locations.isEmpty()) text.append("\n").append(String.join(reportText("，"), scan.locations));
+        if (scan.audit + scan.holes > scan.locations.size()) text.append(reportText("（仅列前 8 处）"));
         if (scan.closing != null || scan.commentDepth > 0 || !scan.outerExpressions.isEmpty()) {
-            text.append("\n发现未闭合的注释、引号或插值，请核对后续行。");
+            text.append(reportText("\n发现未闭合的注释、引号或插值，请核对后续行。"));
         }
         if (compare) {
             var old = new LeanScan(scan.identifiers);
             previous.lines().forEach(old::line);
             if (scan.declarations < old.declarations) {
-                text.append("\n定理与引理关键词从 ").append(old.declarations).append(" 处减少到 ")
-                        .append(scan.declarations).append(" 处。请在「数学结论」核对合并、移除或漏写的目标。");
+                text.append(reportText("\n定理与引理关键词从 ")).append(old.declarations).append(reportText(" 处减少到 "))
+                        .append(scan.declarations).append(reportText(" 处。请在「数学结论」核对合并、移除或漏写的目标。"));
             }
             old.names.removeAll(scan.names);
             if (!old.names.isEmpty()) {
-                text.append("\n有 ").append(old.names.size()).append(" 项声明名或命名空间在本版未找到。")
-                        .append("请核对改名、移除及 Comparator 目标映射。");
+                text.append(reportText("\n有 ")).append(old.names.size()).append(reportText(" 项声明名或命名空间在本版未找到。"))
+                        .append(reportText("请核对改名、移除及 Comparator 目标映射。"));
             }
             if (scan.holes > old.holes || scan.audit > old.audit) {
-                text.append("\n与上一版草稿相比，待补标记 ").append(old.holes).append(" → ").append(scan.holes)
-                        .append("，公理或计算依赖提示 ").append(old.audit).append(" → ").append(scan.audit)
-                        .append("。请逐处核对新增依赖和未完成证明。");
+                text.append(reportText("\n与上一版草稿相比，待补标记 ")).append(old.holes).append(" → ").append(scan.holes)
+                        .append(reportText("，公理或计算依赖提示 ")).append(old.audit).append(" → ").append(scan.audit)
+                        .append(reportText("。请逐处核对新增依赖和未完成证明。"));
             }
         }
         return text.toString();

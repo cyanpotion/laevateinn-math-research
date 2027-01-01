@@ -91,9 +91,11 @@ final class StudioAssistants {
                 c.button(StudioProofCorrection.TRIAL, c.tr("ui.assistants.trialCompilationInTemporaryStorage"), 361, y, 144, 49, false, true);
                 c.button(StudioProofCorrection.BUTTON, c.tr("ui.assistants.proofreadingTemporaryStorage"), 519, y, 144, 49, false, true);
             } else if (item.key().equals("auditdesk") && reason == null && s.edition > 1 && s.editor != null) {
-                c.lines(c.tr("ui.assistants.currentlyUnderReview") + s.edition + c.tr("ui.assistants.objectOfReEvaluationThe") + (s.edition - 1) + c.tr("caption.desk.ed"),
+                c.lines(c.format("assistants.reviewVersions", "current", s.edition, "previous", s.edition - 1),
                         294, y + 17, 216, 17, 2, INK);
                 c.button("edit_" + StudioAssistantActions.PREVIOUS_REVIEW, c.tr("caption.researchSession.reEvaluationOfPreviousVersions"), 519, y, 144, 49, false, true);
+            } else if (c.language.english()) {
+                c.lines(c.caption(item.description()), 294, y + 17, 368, 17, 2, INK);
             } else c.lines(c.caption(item.description()), 294, y + 31, 368, 18, 1, INK);
             if (reason == null) c.button("edit_" + item.key(), c.caption(item.action()), 677, y, 156, 49, true, true);
             else c.text(c.caption(reason), 680, y + 31, 18, MUTED);
