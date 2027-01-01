@@ -188,8 +188,8 @@ public final class ReviewStage implements Stage {
                 否则 basis 填写实际使用的外部文献对照编号，按文献编号排序。定位资料只用于匹配，
                 不能当作已核实的证据。贡献分请逐项写明结果编号、外部文献、原文位置和核对出的差异。
                 外层 data 有七个通用审稿字段。basis 填单行编号，另须给出以下六个字段，
-                excerpt（原样摘录本轮复核的一处英文正文）、review（中文复核位置、理由及本轮实际验证范围）、
-                scores（对象）、issues（可执行的中文意见字符串数组，逐条写明位置、理由和建议）、
+                excerpt（原样摘录本轮复核的一处英文正文）、review（复核位置、理由及本轮实际验证范围）、
+                scores（对象）、issues（可执行的意见字符串数组，逐条写明位置、理由和建议）、
                 noAdvice 与 exhausted（分别表示无建设性意见、无实质提升空间的布尔值）。
                 有意见时 noAdvice 与 exhausted 均填 false。没有意见时 issues 填 []。
                 noAdvice 与 exhausted 只判断本稿承诺范围内的建设性意见和实质提升空间。
@@ -202,7 +202,7 @@ public final class ReviewStage implements Stage {
                 scores 按本轮 RESEARCH_REVIEW_V2.json 逐项给出。键为“基础·”加各项 label_zh，
                 另列“已验证贡献·”加 verified_contribution 各权重项对应的基础中文标签。
                 每项是含 score、at、reason、gap、confidence 的对象。分数用 0 至 5 的半分数值，
-                证据不足用 null，仅不参与加权的可选基础项可标“不适用”。其他四项分别用单行中文说明
+                证据不足用 null，仅不参与加权的可选基础项可标“不适用”。其他四项分别用单行说明
                 证据位置、理由、缺口和把握度。贡献分须明确已验证结果编号及原始来源。
                 逐项对照本轮获准量表的整数档描述（公共量表为 REVIEW_RUBRIC.md），用可定位的事实说明达到哪一档、和更高一档差在哪里。
                 只有证据介于相邻两档时才给半分，并在 reason 和 gap 说明两边的依据。把握度单独写在 confidence。
@@ -231,11 +231,11 @@ public final class ReviewStage implements Stage {
                 不能把尚待系统安排的复审列作本轮未办事项。
                 外层 data 必须填写以下五个审稿字段。仅当本轮另附同稿分歧时，可增填 adjudication。不能复述独立评分表。
                 excerpt（原样摘录当前冻结稿中核对的英文正文）、
-                impact（单行中文说明受影响的陈述、证明、引用和实际复核，若修稿还须说明每项修改）、
+                impact（单行说明受影响的陈述、证明、引用和实际复核，若修稿还须说明每项修改）、
                 clear（本稿承诺范围内确实无待修意见及实质提升空间时为 true）、resolutions 数组和 replacement。
                 未来研究方向和评分差距本身不妨碍 clear 为 true。仍须逐项核对本轮意见与旧待办，
                 不得把本稿承诺的结论、必需的论证或尚未核实的事实改列为未来方向。
-                resolutions 仅处理已归档的前轮编号（含同版前轮）。每项含 id、change（单行中文修改和复核说明）、
+                resolutions 仅处理已归档的前轮编号（含同版前轮）。每项含 id、change（单行修改和复核说明）、
                 excerpt（当前冻结稿原文）。新增内容须摘录提出意见的旧版中没有的本版新原文。
                 删除或改写时可另填 before，逐字摘录提出意见的旧版中已从本版消失的原文。
                 此时 excerpt 摘录同一处对照中本版改写后的原文，整段删除时摘录标为「邻」的本版相邻原文。
@@ -255,7 +255,7 @@ public final class ReviewStage implements Stage {
                 仅调整空白或换行不算改写，不能作为关闭旧意见的依据或另存新版的理由。
                 同版前轮编号仅可凭本轮核实的 sourceUrls 或 proofTargets 处理，不能填 before 或声称已改文。
                 本轮新增意见留待后续复核。需要改文的意见须改稿后核对新版。尚未修完或未复核的意见保留原编号，不列入 resolutions。
-                没有已核实的旧意见时 resolutions 填 []。impact 和每项 change 均需具体的单行中文说明，不能只写“无”或“同上”。
+                没有已核实的旧意见时 resolutions 填 []。impact 和每项 change 均需具体的单行说明，不能只写“无”或“同上”。
                 除后文明示的附加字段外，不要增加其他键。只有英文正文实质改动时才提供新稿，不能只改题名。
                 每个 excerpt 均取自当前冻结稿的连续单行原文，before 取旧版连续单行原文。
                 无需改稿时 replacement 为 null。修稿时 clear 必须为 false，replacement 对象只含 title（单行英文标题）
@@ -1012,14 +1012,14 @@ public final class ReviewStage implements Stage {
     static boolean detail(String value) {
         String compact = value.replaceAll("[\\p{Z}\\p{P}]", "");
         return switch (compact.toLowerCase(Locale.ROOT)) {
-            case "无", "略", "同上", "不适用", "未提供", "待补", "待查", "未知", "na", "none", "null" -> false;
+            case "无", "略", "同上", "不适用", "未提供", "待补", "待查", "未知", "na", "none", "null", "sameasabove", "unknown", "todo", "tbd", "notapplicable" -> false;
             default -> compact.codePoints().anyMatch(Character::isLetterOrDigit);
         };
     }
 
     static String judgment(JsonNode item) {
         String result = text(item);
-        require(detail(result) && result.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN));
+        require(detail(result));
         return result;
     }
 

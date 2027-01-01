@@ -138,8 +138,8 @@ final class ManuscriptSubmission {
     }
 
     private static void note(JsonNode object, String field, String path) throws IOException {
-        if (text(object, field, path).codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN))
-            throw new IOException(path + "." + field + " 请用中文说明。");
+        if (text(object, field, path).codePoints().noneMatch(Character::isLetterOrDigit))
+            throw new IOException(path + "." + field + " 请填写具体说明。");
     }
 
     private static int percent(JsonNode object, String field, String path) throws IOException {

@@ -216,6 +216,11 @@ public final class ResearchAgent implements AutoCloseable {
     private enum Stage { NEW, STARTING, RUNNING, CANCELLING, FINISHED, CHAT_IDLE, COORDINATOR_IDLE, CLOSED }
 
     private final RuleLoader rules;
+    private boolean englishDiscussion;
+
+    public void discussionLanguage(boolean english) {
+        englishDiscussion = english;
+    }
     private final Path stateRoot;
     private final UUID requestId;
     private volatile UUID nativeRequest;
@@ -738,7 +743,7 @@ public final class ResearchAgent implements AutoCloseable {
                     throw round.failure("本步规范不可用或已变化，未发送。请重新预览。");
                 }
             }
-            String text = discussion == null ? input : discussion.prompt().instructions()
+            String text = discussion == null ? input : discussion.prompt().localized(englishDiscussion).instructions()
                     + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n" + input;
             result = execute(instructions, text, timeout, delta, round);
             checkOpen();

@@ -287,7 +287,8 @@ public final class ProofVerdictTest {
         correction(reply().put("status", "FAIL").toString(), "status");
         var objection = reply().put("status", "FAIL");
         objection.withObject("checks").put("semantics", "FAIL");
-        for (String problem : List.of("", "incomplete", "缺失\n第二行", "待核\t对")) {
+        assertFalse(ProofVerdict.read(objection.put("problem", "The proof does not cover zero.").toString(), EVIDENCE).passed());
+        for (String problem : List.of("", "...", "缺失\n第二行", "待核\t对")) {
             correction(objection.put("problem", problem).toString(), "problem");
         }
     }

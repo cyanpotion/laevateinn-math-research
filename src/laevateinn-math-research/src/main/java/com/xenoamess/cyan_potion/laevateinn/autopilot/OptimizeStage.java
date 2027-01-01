@@ -67,17 +67,17 @@ public final class OptimizeStage implements Stage {
                 对照上轮反馈重新检查当前稿。若只看到「本地另有」及数量，不能推断内容或已解决，数量本身不列为缺口。
                 若首投要求不设摘要，内部研究稿仍保留 Abstract，在 assessment 说明投稿前需另排版。
                 玩家跳过选刊且无人工首投时 firstChoice 为 null，journal、route 和 estimate 也填 null，只可继续或按主线收束。
-                先用中文写清主问题 question、暂缓旁支 deferred 和主线最关键的薄弱点 weakness。有可执行的实质改进就真实改稿。
+                先写清主问题 question、暂缓旁支 deferred 和主线最关键的薄弱点 weakness。有可执行的实质改进就真实改稿。
                 title 为单行英文标题，body 为完整英文稿，用普通段落和 # 至 ### 节标题。保留摘要、引言、完整论证和书目。
                 引文标记与主张同行同句，放在句末标点之前，编号范围展开如 [1][2]。
                 # References 下从 [1] 起连续编号，每条都要引用。每行一条，含作者、题名、四位年份和公开 HTTPS 来源或 DOI。
                 同一作品可列多个链接和 DOI。标明引用版本，将主来源放在最后一个链接位置。仅列 DOI 时首个为主。
                 claim、support 分别逐字摘录新稿的核心结论和支撑证据，两者须不同。before 摘录原稿相关论证，
                 实际改稿时 after 摘录新稿新增或改写的论证，不能沿用原稿已有文字。四项各用一个字符串，取自书目前的连续英文正文，
-                不在原文外另加引号或省略号。摘录须足以定位相关论证，中文说明据实填写。
-                中文 impact 比较前后证据，assessment 解释估计变化或无法估计的原因，切勿将评分、全刊统计当成本篇概率。
+                不在原文外另加引号或省略号。摘录须足以定位相关论证，说明据实填写。
+                impact 比较前后证据，assessment 解释估计变化或无法估计的原因，切勿将评分、全刊统计当成本篇概率。
                 estimate 无依据或首投资料无可核对的本稿估计时写 null，有依据写对象 low、high（0 至 100 整数百分比）、
-                basis（本篇对该刊的依据）、uncertainty（不确定性）。新写的估计用中文，原样沿用时保留原文语言。这些只是主观估计。
+                basis（本篇对该刊的依据）、uncertainty（不确定性）。原样沿用时保留原文语言。这些只是主观估计。
                 首投资料记录选刊时的写作目标和当时的估计，不能当作当前投稿许可。请重新核查可能变化的条件。
                 有首投目标时，请核对该栏目的现行篇幅要求，在 assessment 说明本机排版与刊方模板是否可比。
                 页数仅对应当前已编译版本。投稿前还须按正式版式复核，不能为缩短篇幅牺牲证明、假设或引用。
@@ -87,7 +87,7 @@ public final class OptimizeStage implements Stage {
                 查无明文或缺乏样本时相应数组填 []，在 assessment 中保留检索范围和风险。网址本身不能作为估计依据。
                 stop 填 continue 继续，或同刊下界已达目标时填 target。
                 主线已讲透且确实无实质改进时可填 exhausted，此时即使估计未知也须填写 closure 对象，
-                correctness、originality、reproducibility、fit 逐项写中文排查结果，reason 写停止依据，risks 写剩余风险，
+                correctness、originality、reproducibility、fit 逐项写排查结果，reason 写停止依据，risks 写剩余风险，
                 targetUnmet 和 noActionableChange 均为 true。其余情况 closure 写 null。
                 只有 target 或 exhausted 有充分证据且本步确无缺口时，才报告 COMPLETE 和 gaps=[]。
                 报告 COMPLETE 前，逐项核实 data.selfCheck 中的判断，全部通过才可确认完成。

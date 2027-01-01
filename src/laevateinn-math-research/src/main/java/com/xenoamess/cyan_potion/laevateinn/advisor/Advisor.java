@@ -138,6 +138,11 @@ public final class Advisor implements AutoCloseable {
     }
 
     private final RuleLoader rules;
+    private volatile java.util.function.BooleanSupplier preferEnglish = () -> false;
+
+    public void preferEnglish(java.util.function.BooleanSupplier preference) {
+        preferEnglish = java.util.Objects.requireNonNull(preference);
+    }
     private final ChatGptAccounts accounts;
     private final Function<UUID, AdvisorService> service;
     private final RequestCodexFactory codexFactory;
@@ -665,6 +670,7 @@ public final class Advisor implements AutoCloseable {
         } else {
             throw new Notice("此连接不支持 Codex。");
         }
+        agent.discussionLanguage(preferEnglish.getAsBoolean());
         agents.add(agent);
         return agent;
     }
@@ -856,7 +862,7 @@ public final class Advisor implements AutoCloseable {
     /** Resolve the same approved step-zero instructions for a read-only Codex search. */
     public String drawInstructions(String digest) throws IOException {
         if (digest == null || digest.isBlank()) throw new Notice("缺少本轮选题规范摘要，请重新核对。");
-        return ResearchPrompt.prepare(rules.requiringDigest(digest), 0, true).instructions();
+        return ResearchPrompt.prepare(rules.requiringDigest(digest), 0, true).localized(preferEnglish.getAsBoolean()).instructions();
     }
 
     /** One coordinator proposal for steps 1–7, with a local provenance header. */
@@ -1381,7 +1387,7 @@ public final class Advisor implements AutoCloseable {
             boolean search = ResearchPrompt.requiresAdviceSearch(step);
             ResearchPrompt prompt;
             try {
-                prompt = ResearchPrompt.prepare(source, step, search);
+                prompt = ResearchPrompt.prepare(source, step, search).localized(preferEnglish.getAsBoolean());
             } catch (IOException error) {
                 throw new Notice(error.getMessage());
             }

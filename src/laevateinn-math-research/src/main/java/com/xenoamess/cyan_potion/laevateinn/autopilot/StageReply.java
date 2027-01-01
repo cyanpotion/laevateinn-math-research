@@ -110,9 +110,6 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
         }
         String summary = text(root.get("summary"), "summary");
         String quote = text(root.get("quote"), "quote");
-        if (summary.codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
-            throw new Invalid("summary 缺少中文，请用中文说明本轮实际结论和未完成事项。");
-        }
         if (!summary.contains(quote)) quote = quote.strip();
         if (!summary.contains(quote)) {
             throw new Invalid("quote 与 summary 不一致，请从 summary 逐字复制支持 status 的连续原句。");
@@ -374,7 +371,7 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
                 最终答复只返回一个 JSON 对象，不加前言、围栏、注释或尾注。顶层包含以下五个字段，字段不得重复。
                 status 只能是 COMPLETE（本步任务已完成）、INCOMPLETE（仍有工作）、UNCLEAR（无法判断）、
                 BLOCKED（受阻）或 COLLISION（与既有成果冲突）之一。只报告本轮实际情况。
-                summary 用中文说明实际结论、限制与未完成事项。
+                summary 说明实际结论、限制与未完成事项。
                 quote 从 summary 逐字复制支持该状态的连续原句。
                 gaps 是未解决事项的字符串数组。确无缺口才填 []。
                 data 是本步要求的 JSON 对象。不得虚构证据、提供本机回执或包含登录凭据。

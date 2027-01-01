@@ -13,7 +13,7 @@ final class LessonSubmission {
     private static final String SHAPE = "data 须为 JSON 对象，只含 binding、anchor、judgment、discovery、scope、nextCheck 六个字符串字段。";
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final Pattern ENGLISH = Pattern.compile("[a-zA-Z]");
-    private static final Pattern CHINESE = Pattern.compile("\\p{IsHan}");
+    private static final Pattern DETAIL = Pattern.compile("[\\p{L}\\p{N}]");
     private static final Pattern LINE = Pattern.compile(
             "【(?:第([1-9][0-9]*+)版)?正文第([1-9][0-9]*+)(?:至([1-9][0-9]*+))?行】");
     static final Pattern LOCATOR = Pattern.compile(
@@ -48,10 +48,10 @@ final class LessonSubmission {
         }
         check(data, "binding", "原样填写本轮经验绑定码", null, errors);
         check(data, "anchor", "选择本轮列出的段落或修订定位码，或摘录可定位的英文正文", ENGLISH, errors);
-        check(data, "judgment", "用中文说明当时的判断", CHINESE, errors);
-        check(data, "discovery", "用中文说明实际发现或修正", CHINESE, errors);
-        check(data, "scope", "用中文说明适用边界", CHINESE, errors);
-        check(data, "nextCheck", "用中文说明下一篇的具体检查办法", CHINESE, errors);
+        check(data, "judgment", "说明当时的判断", DETAIL, errors);
+        check(data, "discovery", "说明实际发现或修正", DETAIL, errors);
+        check(data, "scope", "说明适用边界", DETAIL, errors);
+        check(data, "nextCheck", "说明下一篇的具体检查办法", DETAIL, errors);
         if (!errors.isEmpty()) throw new IOException(String.join("", errors));
         String text = data.get("anchor").textValue();
         if (text.startsWith("【V") && !LOCATOR.matcher(text).matches())
@@ -76,10 +76,10 @@ final class LessonSubmission {
         return value != null && !value.isBlank() && !CONTROL.matcher(value).find();
     }
 
-    private static void check(JsonNode data, String field, String hint, Pattern language, List<String> errors) {
+    private static void check(JsonNode data, String field, String hint, Pattern required, List<String> errors) {
         String text = data.path(field).textValue();
         if (!singleLine(text)
-                || language != null && !language.matcher(text).find()) {
+                || required != null && !required.matcher(text).find()) {
             errors.add("data." + field + " 须为非空单行字符串，请" + hint + "。");
         }
     }

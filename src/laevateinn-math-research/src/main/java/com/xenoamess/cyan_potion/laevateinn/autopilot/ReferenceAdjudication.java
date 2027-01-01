@@ -35,7 +35,7 @@ final class ReferenceAdjudication {
             无须坚持打开某个受限网页。明确说明未能访问的范围。不要推断读过未取得的页面。
             只裁决 fields 列出的字段。不得改变数学判断、原文摘录或补签其他核验。若另有实质缺口、证据冲突或不足，
             请返回 INCOMPLETE、在 gaps 列出原因和下一种查证办法。只有全部原有缺口均已解释且待核项逐项有据才能返回 COMPLETE。
-            只交一个 JSON 对象，status 为 COMPLETE 或 INCOMPLETE，summary 为中文结论，quote 逐字摘录结论中的一句，
+            只交一个 JSON 对象，status 为 COMPLETE 或 INCOMPLETE，summary 为本轮结论，quote 逐字摘录结论中的一句，
             gaps 为未决问题字符串数组，data.mode 为 publicationDecision，data.decisions 为数组，每个字段恰好一项。
             每项原样填写 id、metric 和给出的 doi（未给则省略），result 填 PASS、PENDING 或 FAIL，
             basis 说明具体字段值、比对过程和结论，source 填你本轮实际查到的完整公开网址。

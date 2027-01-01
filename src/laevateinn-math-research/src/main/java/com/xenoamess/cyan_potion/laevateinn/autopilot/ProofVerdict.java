@@ -128,7 +128,7 @@ final class ProofVerdict {
                     checks 是对象，恰含 %s。每项填字符串 PASS、FAIL 或 UNKNOWN。
                     只有该项的全部要求都核实无误才能填 PASS，发现不符合要求之处填 FAIL，证据不足填 UNKNOWN。
                     status 是总判定。任一项 FAIL 则填 FAIL，否则有 UNKNOWN 填 UNKNOWN，全部 PASS 才填 PASS。
-                    problem 通过时必须是空字符串。否则用一行中文说明具体问题或缺失的证据。
+                    problem 通过时必须是空字符串。否则用一行说明具体问题或缺失的证据。
                     不要抄录原文、日志、路径或凭据。不要返回代码、工具调用或其他研究步骤的答复。
                     executionSha256=%s
                     待核数据
@@ -212,8 +212,8 @@ final class ProofVerdict {
             return new Verdict(true, protocol.success());
         }
         if (HIDDEN.matcher(problem).find()) throw new Invalid("problem 应为一行文字，请去掉换行、制表符及隐藏字符。");
-        if (problem.codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
-            throw new Invalid("problem 缺少中文说明，请写出未通过的具体问题或无法确认的证据。");
+        if (problem.codePoints().noneMatch(Character::isLetterOrDigit)) {
+            throw new Invalid("problem 缺少说明，请写出未通过的具体问题或无法确认的证据。");
         }
         return new Verdict(false, (overall.equals("FAIL") ? FAILED : UNCERTAIN) + problem.strip());
     }

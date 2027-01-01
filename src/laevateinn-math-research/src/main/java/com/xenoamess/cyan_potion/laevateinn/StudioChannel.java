@@ -1003,6 +1003,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                 } else if (search == WebSearch.REQUIRED && mode == StudioExecution.Mode.CODEX) {
                     message = new Message(message.instructions() + "\n" + CODEX_SEARCH, message.input());
                 }
+                message = new Message(room.language.researchInstructions(message.instructions()), message.input());
                 var input = new ResearchProvider.Request(request, message, choice.slug(), choice.effort(),
                         search, independent, tools, step >= 1 && step <= 7);
                 if (location != null) turn = new ProjectConversation(location, input, mode, step);

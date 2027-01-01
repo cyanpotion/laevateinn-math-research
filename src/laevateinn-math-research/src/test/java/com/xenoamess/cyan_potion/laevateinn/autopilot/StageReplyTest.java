@@ -64,7 +64,7 @@ final class StageReplyTest {
         for (String invalid : List.of("", "null", "[]", "{}", VALID.replace("\"status\":", "\"meaning\":"),
                 VALID.replace("\"COMPLETE\"", "false"),
                 VALID.replace("已检查有限和。证明已写完。", "已检查有限和。"),
-                VALID.replace("已检查有限和。", "").replace("证明已写完。", "Proof finished."),
+                VALID.replace("已检查有限和。证明已写完。", "Proof finished."),
                 VALID.replace("\"quote\":\"证明已写完。\"", "\"quote\":\" \""),
                 VALID.replace("[]", "[1]"), VALID.replace("[]", "[null]"), VALID.replace("[]", "[\" \"]"),
                 VALID.replace("[]", "{}"),
@@ -214,13 +214,23 @@ final class StageReplyTest {
         }
     }
 
+    @Test void summaryLanguageDoesNotChangeValidationForEitherRole() throws Exception {
+        for (String result : List.of("Proof checked.", "Preuve vérifiée.", "証明を確認。", "تم التحقق.")) {
+            String reply = VALID.replace("已检查有限和。", "").replace("证明已写完。", result);
+            for (boolean independent : List.of(false, true)) {
+                assertEquals(result, StageReply.parse(reply, 4, independent).summary());
+            }
+            problem(reply.replace("\"quote\":\"" + result, "\"quote\":\"unrelated"), "quote");
+        }
+    }
+
     private static String encoded(String text) { return TextNode.valueOf(text).toString(); }
 
     @Test void invalidExplainsTheFieldOrPositionWithoutEchoingTheReport() {
         problem(VALID.replace("\"data\":", "\"private-example\":"), "缺少 data");
         problem(VALID.replace("\"COMPLETE\"", "\"private-example\""), "status");
         problem(VALID.replace("已检查有限和。证明已写完。", "未完成。"), "quote");
-        problem(VALID.replace("已检查有限和。", "").replace("证明已写完。", "Done."), "summary");
+        problem(VALID.replace("已检查有限和。证明已写完。", " "), "summary");
         problem(VALID.replace("[]", "[\"待查\",false]"), "gaps 第 2 项");
         problem(withData("[]"), "data");
         problem(withData("{\"issues\":[{}, {\"private-example\":\"Bearer private-example\"}]}"), "issues 第 2 项");

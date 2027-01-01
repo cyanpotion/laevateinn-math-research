@@ -42,7 +42,7 @@ final class ReviewSubmission {
             boolean none = flag(data, "noAdvice");
             boolean exhausted = flag(data, "exhausted");
             var issues = data.get("issues");
-            if (!issues.isArray()) throw new IOException("data.issues 必须是中文意见字符串数组，没有意见时填 []。");
+            if (!issues.isArray()) throw new IOException("data.issues 必须是意见字符串数组，没有意见时填 []。");
             if (!issues.isEmpty() && (none || exhausted))
                 throw new IOException("data.issues 有意见时，noAdvice 与 exhausted 必须都填 false。");
             int number = 0;
@@ -193,7 +193,7 @@ final class ReviewSubmission {
         try {
             return ReviewStage.judgment(item);
         } catch (IllegalArgumentException invalid) {
-            throw new IOException(path + " 请填写具体的单行中文说明，不能只写“无”或“同上”。");
+            throw new IOException(path + " 请填写具体的单行说明，不能只写“无”或“同上”。");
         }
     }
 

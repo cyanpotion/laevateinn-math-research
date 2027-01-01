@@ -44,16 +44,29 @@ class LessonSubmissionTest {
     }
 
     @Test void reportsEachRepairableFieldTogetherWithoutAssessingItsTruth() throws Exception {
-        String message = rejected(proposal().put("anchor", "仅有中文").put("scope", "PRIVATE")
+        String message = rejected(proposal().put("anchor", "仅有中文").put("scope", "   ")
                 .put("nextCheck", "检查\u2028原文"));
         assertTrue(message.contains("data.anchor") && message.contains("英文正文"));
-        assertTrue(message.contains("data.scope") && message.contains("中文") && message.contains("适用边界"));
+        assertTrue(message.contains("data.scope") && message.contains("适用边界"));
         assertTrue(message.contains("data.nextCheck") && message.contains("单行"));
         // A stale code, missing locator, duplicate conclusion or placeholder belongs to the stage's evidence check.
         var data = proposal().put("anchor", "Unverified source.").put("discovery", "原以为有边").put("scope", "待补充");
         var before = data.deepCopy();
         LessonSubmission.validate(data);
         assertEquals(before, data);
+    }
+
+    @Test void acceptsProseAcrossLanguagesWithoutCopyingOrLeakingEvidence() throws Exception {
+        var data = proposal().put("judgment", "The bound looked sharp.")
+                .put("discovery", "Equality requires a connected graph.")
+                .put("scope", "Graphes simples uniquement.")
+                .put("nextCheck", "Test disconnected examples first.");
+        var anchor = LessonSubmission.checkedAnchor(data);
+        assertNull(LessonsStage.noteIssue(data, "Some other manuscript.", anchor, java.util.List.of()));
+        for (String privateText : java.util.List.of("Contact me at private@example.com", "API key = private",
+                "Some other manuscript.")) {
+            assertNotNull(LessonsStage.noteIssue(data.put("scope", privateText), "Some other manuscript.", anchor, java.util.List.of()));
+        }
     }
 
     @Test void noArtificialLengthLimitsOrRewriting() throws Exception {

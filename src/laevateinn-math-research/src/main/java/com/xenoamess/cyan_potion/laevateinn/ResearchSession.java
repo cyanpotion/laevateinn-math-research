@@ -510,6 +510,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         zenodoSettingsPrompt = zenodoCredentials::manage;
         advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile, network,
                 nativeMode && !DesktopPaths.automated(this.profile)) : supplied;
+        advisor.preferEnglish(language::english);
         boolean settingsOk = true;
         try {
             cardSkin = StudioCardSkin.load(this.profile);
@@ -4008,7 +4009,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (embedded) {
                 Path executable = mode == StudioExecution.Mode.CODEX ? codex.verified() : null;
                 Path root = executable == null ? null : archive.directory();
-                var prompt = executable == null ? ResearchPrompt.prepare(approvedRules, step, false) : null;
+                var prompt = executable == null ? ResearchPrompt.prepare(approvedRules, step, false).localized(language.english()) : null;
                 UUID request = ledger.begin(owner, paperId);
                 try {
                     if (executable != null) {
@@ -4056,7 +4057,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
             } else if (mode == StudioExecution.Mode.CODEX) {
                 boolean search = ResearchPrompt.requiresAdviceSearch(step);
-                var prompt = ResearchPrompt.prepare(approvedRules, step, search);
+                var prompt = ResearchPrompt.prepare(approvedRules, step, search).localized(language.english());
                 UUID request = UUID.randomUUID();
                 try (var agent = advisor.codex(owner, codex.verified(), archive.directory(), request, null, search)) {
                     agent.useNetwork(network);

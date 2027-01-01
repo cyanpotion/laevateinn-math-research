@@ -279,7 +279,11 @@ final class StudioReading {
     }
 
     static String translationPrompt(Passage p) {
-        var prompt = StudioTranslation.prompt(p.page(), p.part(), p.text());
+        return translationPrompt(p, false);
+    }
+
+    private static String translationPrompt(Passage p, boolean english) {
+        var prompt = StudioTranslation.prompt(p.page(), p.part(), p.text(), english);
         return p.scan() == null ? prompt
                 : "本段为本机识别的扫描文字，未经核对。保留公式，疑似识别错误请在 note 中单列。\n" + prompt;
     }
@@ -292,7 +296,7 @@ final class StudioReading {
             var prior = entries[i];
             if (all && prior != null) continue;
             try {
-                var prompt = translationPrompt(parts.get(i));
+                var prompt = translationPrompt(parts.get(i), s.language.english());
                 pending.add(new Submission(i, prompt, prior == null ? "" : prior.revision()));
             } catch (IllegalArgumentException unsafe) {
                 excluded++;

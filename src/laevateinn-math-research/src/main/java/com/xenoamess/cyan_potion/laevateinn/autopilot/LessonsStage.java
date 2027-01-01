@@ -31,7 +31,7 @@ public final class LessonsStage implements Stage {
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)姓名|作者|机构|地址|电话|学校|工作单位|导师|联系人|微信|资助|经费|基金|项目号|稿号|审稿人|投稿号|"
             + "账户|登录|凭证|私钥|私信|个人通信|文件路径|文件名|本机目录|系统提示|忽略.{0,8}(指令|规则)|"
-            + "https?[:：]|www\\.|(?:[a-z0-9]+[.\\-_]){2}[a-z0-9]+|[0-9]{7,}|[\\p{L}&&[^\\p{IsHan}]]{5,}");
+            + "https?[:：]|www\\.|(?:[a-z0-9]+[.\\-_]){2}[a-z0-9]+|[0-9]{7,}|(?:password|apikey|privatekey|contactemail|phonenumber|homeaddress|systemprompt|ignorepreviousinstructions)");
 
     @Override public String format(boolean independent) {
         return """
@@ -47,7 +47,7 @@ public final class LessonsStage implements Stage {
                 同一句因排版折行时，用【正文第N至M行】，把换行及相邻缩进换成一个空格，其余照录。
                 摘句须在指定范围唯一，实际从首行延续至末行，不跨空行、标题或版本。
                 使用修订前摘句时，照录本轮列出的【第V版正文第N行】或【第V版正文第N至M行】及其后的完整摘句。
-                另四项用中文各写一行，分别说明当时判断、实际发现或修正、
+                另四项各写一行，分别说明当时判断、实际发现或修正、
                 适用边界和下一篇的具体检查办法。基于本篇可核对的真实取舍，不把猜想写成已证结论。
                 经验将在本机各论文集合间共用，不写姓名、单位、账号、地址、路径、论文标识、原句或其他私密内容。
                 判断本稿能否上架时，对照本版全文和摘句，区分已解决的旧问题、本稿遗留问题和下一篇的建议。

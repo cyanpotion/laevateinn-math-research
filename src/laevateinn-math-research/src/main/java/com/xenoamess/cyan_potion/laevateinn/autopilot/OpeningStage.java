@@ -116,7 +116,7 @@ public final class OpeningStage implements Stage {
                 reference（书目原文，含作者、题名及四位年份，不带编号）、url（该文具体 HTTPS 永久链接，不带查询参数）、
                 locator（原文定理号或页码）、assumptions（假设，核实原文确无额外假设时可填“无”）、result（原结论）、
                 comparison（与本题的条件、结论及剩余差异）、
-                relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
+                relation（covered 已解决核心问题，partial 部分重合，different 不同）。据实说明和对照，不得伪造文献。
                 同作的多个公开 HTTPS 永久链接和 DOI 可一并写入 reference，此时可省略 url。最后一个 HTTPS 链接为主来源，
                 仅有 DOI 时本机用首个 DOI 生成 https://doi.org/… 链接。不要猜测 DOI 或用检索结果页代替原文链接。
                 locator 要能定位到所引结论。链接或原文位置尚未核实且仍可补查时，报 INCOMPLETE，在 gaps 中列明文献和待查项。

@@ -231,7 +231,7 @@ class ReviewStageTest {
     @Test void onlyTheCoordinatorReceivesTheRendererSyntaxForReplacements() throws Exception {
         var c = start(false, 10, CITED);
         String prompt = StageReply.instruction(stage.format(c, false));
-        assertTrue(prompt.contains("impact 和每项 change 均需具体的单行中文说明"));
+        assertTrue(prompt.contains("impact 和每项 change 均需具体的单行说明"));
         assertFalse(prompt.contains("2048"));
         assertTrue(prompt.contains("resolutions 填 []"));
         assertTrue(prompt.contains("before") && prompt.contains("删除") && prompt.contains("实际"));

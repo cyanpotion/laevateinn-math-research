@@ -56,6 +56,10 @@ public final class StudioLanguage {
         return "en".equals(texts().language());
     }
 
+    String researchInstructions(String instructions) {
+        return com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt.prefer(instructions, english());
+    }
+
     void switchLanguage(Path profile) throws IOException {
         String next = english() ? "zh-CN" : "en";
         if (!texts().catalog().languages().containsKey(next)) throw new IOException("Missing language " + next);

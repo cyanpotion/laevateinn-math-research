@@ -104,6 +104,20 @@ class StudioLanguageTest {
         assertFalse(language.english());
     }
 
+    @Test void reportLanguageFollowsTheRoomWithoutChangingPaperOrPassage() {
+        var language = new StudioLanguage();
+        String chinese = language.researchInstructions("schema");
+        assertTrue(chinese.contains("简体中文"));
+        language.texts().setLanguage("en");
+        String english = language.researchInstructions("schema");
+        assertTrue(english.startsWith("schema\nPrefer English"));
+        for (String prompt : java.util.List.of(chinese, english)) assertTrue(prompt.contains("英文稿件"));
+        var passage = "中文伴读。接受英文。";
+        var translation = StudioTranslation.prompt(1, 2, passage, true);
+        assertTrue(translation.contains("英文讲解"));
+        assertTrue(translation.endsWith("{\"original\":\"" + passage + "\"}"));
+    }
+
     @Test void bothChatRoutesKeepTheSameToolRulesInEnglish() {
         for (boolean search : List.of(true, false)) {
             for (boolean attachments : List.of(true, false)) {
