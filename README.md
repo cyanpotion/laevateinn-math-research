@@ -8,6 +8,8 @@
 
 **[下载 Windows x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.1/Laevateinn-windows-x64.zip)　·　[下载 Linux x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.1/Laevateinn-linux-x64.tar.gz)**
 
+[观看《第三片叶子》60 秒预告片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)
+
 [0.1.1 更新说明与校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.1)　·　[第一篇论文怎么写](src/laevateinn-math-research/docs/manual/first-paper.md)　·　[实机画廊](docs/store/README.md)
 
 </div>

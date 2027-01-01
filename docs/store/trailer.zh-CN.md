@@ -2,7 +2,7 @@
 
 **《与莱雯婷博士一起的快乐数学研究时光》**　简体中文 · 60 秒主片 · 15 秒短剪 · 以 0.1.1 为拍摄基准
 
-[下载六页分镜 PDF](trailer.zh-CN.pdf) · [实机画廊](README.md) · [60 秒字幕](trailer-60.zh-CN.srt) · [15 秒字幕](trailer-15.zh-CN.srt)
+[观看成片和下载实际字幕](README.md#第三片叶子实机预告片) · [下载六页分镜 PDF](trailer.zh-CN.pdf) · [实机画廊](README.md) · [60 秒字幕](trailer-60.zh-CN.srt) · [15 秒字幕](trailer-15.zh-CN.srt)
 
 ## 这支片想让人记住什么
 

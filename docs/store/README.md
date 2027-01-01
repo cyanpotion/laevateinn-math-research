@@ -1,5 +1,20 @@
 # 《与莱雯婷博士一起的快乐数学研究时光》宣传资料
 
+## 《第三片叶子》实机预告片
+
+**[观看 60 秒主片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[观看 15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)**
+
+[主片字幕](video/third-leaf-60s.zh-CN.srt) · [短片字幕](video/third-leaf-15s.zh-CN.srt)
+
+「每棵树，都恰好有两片叶子吗？」从一道手录题出发，看看第三片叶子怎样改变了一篇稿子。
+
+- 在 Windows 版 0.1.1 的独立演示档案中录制。题卡、输入、原稿对照、单独讲解、书架和选笔均为游戏窗口画面。采用导演稿中的离线剪法，玩家手写两版笔记，问题停留在草稿。未向模型发送问题。
+- 镜头推近、剪辑指针、下划线和树形示意是后期讲解标注。画面中出现的英文稿件是笔记预览。
+- 玩家独白采用 [Kokoro 中文模型](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)的 [zf_043](https://huggingface.co/onnx-community/Kokoro-82M-v1.1-zh-ONNX/blob/6cc0f0d2ebe369a68b0df87c2b65c1af8c0ac3e3/voices/zf_043.bin) 声线，在本机合成。配乐与提示音剪自游戏的[《纸和笔都有》及变奏](../../src/laevateinn-math-research/docs/music.md)。画面里博士的台词留给玩家阅读。
+- 两支预览均为 1920×1080、30 fps、H.264、AAC 立体声，已内嵌简体中文字幕。下方的导演稿和原始字幕保留拍摄前的设计，配合成片使用请选上方字幕。
+
+## 制作资料
+
 [主视觉原图](key-art.png) · [中文商店文案](store-copy.zh-CN.md) · [导演稿 PDF](trailer.zh-CN.pdf) · [分镜文字稿](trailer.zh-CN.md) · [60 秒字幕](trailer-60.zh-CN.srt) · [15 秒字幕](trailer-15.zh-CN.srt)
 
 ## 实机画廊
