@@ -58,7 +58,10 @@ class StudioDecisionCommandsTest {
             room.execute("instruct", JSON.createObjectNode().put("text", form));
             var after = notebook.run(id).orElseThrow();
             assertEquals(ResearchRun.Action.INSTRUCT, after.history().getLast().action());
-            assertEquals(stored.instruct(after.instructions().getLast().id(), form), after);
+            var chat = new ResearchRun.Instruction(after.instructions().getLast().id(), form,
+                    ResearchRun.MessageKind.CHAT, null, null);
+            assertEquals(stored.post(chat), after);
+            assertEquals(stored.requirementCount(), after.requirementCount());
             assertFalse(room.researchInProgress());
         }
     }

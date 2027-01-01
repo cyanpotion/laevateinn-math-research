@@ -76,7 +76,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $codex = @(Get-ChildItem -Path "$env:TMP/runtime/codex/*/bin/codex.exe" -File)
           if ($codex.Count -ne 1) { throw 'Expected one verified Codex installation' }
-          $tests = 'SinglePaperSteeringJourneyTest,StudioInstructionsReopenTest,StudioChatTransportTest'
+          $tests = 'DoctorChatSteeringJourneyTest,SinglePaperSteeringJourneyTest,StudioInstructionsReopenTest,StudioChatTransportTest'
           ./scripts/invoke-maven-wrapper.ps1 -B -ntp -pl $game -am test "-Dtest=$tests" '-Dsurefire.failIfNoSpecifiedTests=false' "-Dlaevateinn.codex.executable=$($codex[0].FullName)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($test in $tests.Split(',')) {
