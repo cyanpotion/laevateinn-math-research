@@ -142,6 +142,87 @@ class SinglePaperSteeringJourneyTest {
         });
     }
 
+    @org.junit.jupiter.api.Test
+    void aProgressQuestionIsAnsweredBeforeTheOriginalSilentCommandIsReleased() throws Exception {
+        Path installed = install(home);
+        Path profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
+        var book = new Notebook(home, profile);
+        String id = book.start(book.topics().add("Trees", QUESTION).id(), "", 1).id();
+        book.saveDraft(id, 0, "Trees", DRAFT);
+        book.saveRun(id, ResearchRun.start(id, 4, 1).instruct("initial", INITIAL));
+        var accounts = SyntheticAccounts.open(profile);
+        var owner = accounts.add("offline");
+        accounts.login(owner);
+        accounts.select(owner);
+        runLocal(home.resolve("native"), accounts.accessToken(owner), requests::add, server -> {
+            var binding = new LoopbackAdvisor();
+            var advisor = binding.open(accounts, owner, installed, book.rules(), server);
+            try (var room = new ResearchSession(home, profile, true, advisor)) {
+                openDesk(room);
+                click(room, "auto_start");
+                Path workspace = room.paper.directory().resolve("private/workspace");
+                boolean windows = java.io.File.separatorChar == '\\';
+                String script = windows ? "check.cmd" : "check.sh";
+                try (var first = requests.poll(60, TimeUnit.SECONDS)) {
+                    read(first, owner);
+                    Files.writeString(workspace.resolve(script), windows
+                            ? "@echo off\r\necho once>>starts\r\n:again\r\nif not exist release goto again\r\necho verified\r\n"
+                            : "echo once >> starts\nwhile [ ! -f release ]; do sleep 0.05; done\necho verified\n");
+                    stream(first, tool("run_shell", JSON.createObjectNode()
+                            .put("command", (windows ? "call " : "sh ") + script)));
+                }
+                try {
+                    var started = workspace.resolve("starts");
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (!Files.exists(started) && System.nanoTime() < deadline) Thread.sleep(10);
+                    assertTrue(Files.exists(started));
+                    room.tick();
+                    var active = server.pendingTurn().orElseThrow();
+                    click(room, "desk_input");
+                    room.chatText(NOTE);
+                    room.chatKey(GLFW_KEY_ENTER, 0);
+                    String messageId = room.run.openMessages().getFirst().id();
+                    String session;
+                    try (var wake = requests.poll(6, TimeUnit.SECONDS)) {
+                        String payload = read(wake, owner).toString();
+                        assertTrue(payload.contains(NOTE) && payload.contains(messageId));
+                        var sessionId = java.util.regex.Pattern.compile("session_id=([0-9a-f-]{36})").matcher(payload);
+                        assertTrue(sessionId.find(), payload);
+                        session = sessionId.group(1);
+                        assertTrue(server.canAwait(active));
+                        stream(wake, tool("reply_to_player", JSON.createObjectNode().put("message_id", messageId)
+                                .put("answer", "本机命令仍在执行，结果尚未核验。").put("quote", "")
+                                .put("before", "").put("after", "").put("scope", "")));
+                    }
+                    try (var follow = requests.poll(15, TimeUnit.SECONDS)) {
+                        assertTrue(read(follow, owner).toString().contains("答复已显示"));
+                        room.tick();
+                        assertTrue(StudioDeskEntries.build(room).stream()
+                                .anyMatch(row -> row.text().equals("本机命令仍在执行，结果尚未核验。")));
+                        assertEquals(1, room.run.requirementCount());
+                        assertTrue(server.canAwait(active));
+                        Files.writeString(workspace.resolve("release"), "go");
+                        stream(follow, tool("write_stdin", JSON.createObjectNode().put("session_id", session)
+                                .put("chars", "").put("end_input", false).put("yield_time_ms", 10_000)));
+                    }
+                    try (var finished = requests.poll(15, TimeUnit.SECONDS)) {
+                        String payload = read(finished, owner).toString();
+                        assertTrue(payload.contains("exit=0") && payload.contains("verified"));
+                        stream(finished, reply(true));
+                    }
+                    settle(room);
+                    assertEquals(List.of("once"), Files.readAllLines(started));
+                    assertEquals(1, BudgetLog.load(profile).receipts().size());
+                    assertEquals(Action.BLOCK, book.run(id).orElseThrow().history().getLast().action());
+                    assertTrue(requests.isEmpty());
+                } finally {
+                    Files.writeString(workspace.resolve("release"), "go");
+                }
+            }
+        });
+    }
+
     private static void openDesk(ResearchSession room) {
         room.accounts.refresh.close();
         room.nativeEditor();

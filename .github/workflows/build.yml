@@ -68,6 +68,23 @@ jobs:
           node scripts/laevateinn-concurrent-smoke.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      - name: Exercise the bundled Codex against synthetic local replies
+        if: runner.os == 'Windows'
+        run: |
+          $game = 'src/laevateinn-math-research'
+          python -I -B -X utf8 "$game/tools/install_codex.py" --game-root "$env:TMP"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $codex = @(Get-ChildItem -Path "$env:TMP/runtime/codex/*/bin/codex.exe" -File)
+          if ($codex.Count -ne 1) { throw 'Expected one verified Codex installation' }
+          $tests = 'SinglePaperSteeringJourneyTest,StudioInstructionsReopenTest,StudioChatTransportTest'
+          ./scripts/invoke-maven-wrapper.ps1 -B -ntp -pl $game -am test "-Dtest=$tests" '-Dsurefire.failIfNoSpecifiedTests=false' "-Dlaevateinn.codex.executable=$($codex[0].FullName)"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($test in $tests.Split(',')) {
+            $report = "$game/target/surefire-reports/TEST-com.xenoamess.cyan_potion.laevateinn.$test.xml"
+            $suite = ([xml](Get-Content -LiteralPath $report -Raw -Encoding utf8)).testsuite
+            if ([int]$suite.tests -eq 0 -or [int]$suite.skipped -ne 0) { throw "Missing Codex coverage in $test" }
+          }
+
   regression:
     name: Windows tests · ${{ matrix.shard }}/4
     runs-on: windows-latest
