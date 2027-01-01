@@ -40,7 +40,10 @@ FONT = "engine/cyan_potion/resources/www/fonts/" + prepare_font.NAME
 WORKSPACE_FONT = "engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"
 SETTINGS = "settings/LaevateinnSettings.x8l"
 PINS = f"codex-{codex.VERSION}.properties"
-MUSIC = {f"laevateinn/music/{track}.wav" for track in ("theme", "question", "study", "draw", "gold", "bells")}
+CUES = {f"laevateinn/music/{track}.wav" for track in ("theme", "question", "draw", "gold", "bells")}
+SCORES = {f"laevateinn/music/{track}.ogg" for track in (
+    "office", "morning", "shelf", "tea", "reading", "margin", "proof", "lamp")}
+MUSIC = CUES | SCORES
 EXPRESSIONS = {"art/studio-laugh.png", "art/studio-puzzle.png"}
 CARD_SKINS = ("campus", "orbit", "paper", "print", "ink", "glass", "folded", "plan", "crystal", "chalk")
 TOPIC_CARDS = {f"art/topic-cards/{key}.png" for key in CARD_SKINS}
@@ -278,6 +281,19 @@ def windows_assets(stage):
 
 
 def check_music(stream, track):
+    if track in SCORES:
+        # The Java tests decode every track. Reject stale or truncated copies in a rebuilt jar.
+        with (GAME / "src/main/resources" / track).open("rb") as reference:
+            header = stream.read(35)
+            if (not header.startswith(b"OggS") or b"\x01vorbis" not in header
+                    or header != reference.read(35)):
+                raise ValueError(f"Invalid Vorbis score: {track}")
+            while block := reference.read(65536):
+                if block != stream.read(len(block)):
+                    raise ValueError(f"Changed Vorbis score: {track}")
+            if stream.read(1):
+                raise ValueError(f"Extra data in Vorbis score: {track}")
+        return
     try:
         with wave.open(stream, "rb") as audio:
             if (audio.getnchannels() != 2 or audio.getsampwidth() != 2 or not audio.getnframes()
@@ -307,7 +323,7 @@ def game_jar(source, stage, platform):
                   "log4j.properties", PINS}
         files = [item.filename for item in jar.infolist() if not item.is_dir()]
         if not MUSIC.issubset(files):
-            raise ValueError("Rebuild the desktop game jar with all six WAV files before packaging.")
+            raise ValueError("Missing music in game jar: " + ", ".join(sorted(MUSIC.difference(files))))
         if missing := TOPIC_CARDS.difference(files):
             raise ValueError("Missing topic-card sheets in game jar: " + ", ".join(sorted(missing)))
         if missing := DISCARD_CARDS.difference(files):

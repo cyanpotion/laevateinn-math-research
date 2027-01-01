@@ -43,7 +43,7 @@ GAME_FILES = (
     *(f"{GAME}/math_research_public/{name}" for name in (*rules.PACKAGE, *rules.OPTIONAL_TESTS)),
 )
 # Older, already shipped commits predate the fourth ZIP and its instructions.
-OPTIONAL = (f"{GAME}/packaging/game_sources.py", f"{GAME}/packaging/game-sources.md")
+OPTIONAL = (f"{GAME}/packaging/game_sources.py", f"{GAME}/packaging/game-sources.md", f"{GAME}/tools/music")
 ENGINE_FILES = (
     "LICENSE", "lombok.config", "src/parent/pom.xml", "src/parent/src/site/resources/checkstyle",
     "src/base/LICENSE", "src/base/lombok.config", "src/base/pom.xml", "src/base/src/main/java",
@@ -54,8 +54,9 @@ ENGINE_FILES = (
 # Refuse unexpected files in recursive selections, even when tracked. The public research
 # templates above are individually named, never selected by recursive directory traversal.
 SUBTREES = {
+    f"{GAME}/tools/music": r"(?:README\.md|render\.py|score\.json|sound(?:\.test)?\.mjs|takes/(?:0[1-8][abc]|09a|bells)\.flac)",
     f"{GAME}/src/main/java": r"[\w/-]+\.java",
-    f"{GAME}/src/main/resources": r"art/[\w/-]+\.png|laevateinn/music/\w+\.wav|story/prologue\.json"
+    f"{GAME}/src/main/resources": r"art/[\w/-]+\.png|laevateinn/music/\w+\.(?:wav|ogg)|story/prologue\.json"
                                   r"|codex-[\d.]+\.properties|log4j\.properties|META-INF/NOTICE",
     f"{GAME}/docs/art": r"[\w/-]+\.(?:md|png|css|js|html)",
     f"{GAME}/docs/characters": r"(?:README|AC|AG|AP|AT|CA|CO|CT|CV|DG|DS|FA|GM|GN|GR|GT|HO"

@@ -2,22 +2,29 @@
 
 核对已取得的发行包时，先查看平台目录中 `README.txt` 的「画面与声音」。按同批 `SOURCE-MATERIALS.md` 或发布页标明的「游戏提交」打开该版的 `src/laevateinn-math-research/docs/asset-provenance.md`。若未标明游戏提交，请向提供方索取。同一个开发版号可能对应多次构建。
 
-Windows 和 Linux 共用 71 份素材。用解压工具打开 `app/laevateinn.jar`，按表中路径可找到三张研究室图片、十张选题卡图集、十张 F 牌、32 张学科立绘、九张场景和六段声音。它们的路径与[游戏资源目录](../src/main/resources)中的相对路径相同。[打包脚本](../packaging/package.py)另从仓库根目录按原路径复制窗口图标。Windows 还附带一份多尺寸 ICO。
+Windows 和 Linux 共用 78 份素材。用解压工具打开 `app/laevateinn.jar`，按表中路径可找到三张研究室图片、十张选题卡图集、十张 F 牌、32 张学科立绘、九张场景和十三段声音。它们的路径与[游戏资源目录](../src/main/resources)中的相对路径相同。[打包脚本](../packaging/package.py)另从仓库根目录按原路径复制窗口图标。Windows 还附带一份多尺寸 ICO。
 
 表中「资源提交」指仓库中可取到同一份成品的 Git 提交，可能早于本次游戏提交。核对 SHA-256 时，对解压出的单个文件或发行目录中的图标计算摘要。制作记录和文件摘要用于追溯来源，无法据此确认作者身份或授权范围。
 
 ## 配乐与报时
 
-[录音记录](music.md)将五段配乐追溯到两段 Sound 原创器乐。序章、完整主题和阅读变奏来自同一段，抽卡和金卡提示来自另一段。暮钟另用一次 Sound 铜钟录音错开混合六次。原始录音的文件摘要未知。
+[录音与场景](music.md)和[配乐生成器](../tools/music/README.md)保留了制作流程。下表的制作提交包含可重建这些成品的无损分段、器乐生成参数和混音脚本。八首长曲和一首主题使用 Sound 原创器乐。序章、抽卡和金卡从中剪取。暮钟保留旧版六响混音，降低 3 dB。分段的 PCM 摘要见 [score.json](../tools/music/score.json)。
 
-| 发行路径 | 本地记录 | 资源提交 | SHA-256 |
+| 发行路径 | 本地记录 | 制作提交 | 成品 SHA-256 |
 | --- | --- | --- | --- |
-| `laevateinn/music/question.wav` | [序章问句](music.md) | `6fab31ff6` | `8f2b814e6d2d2e21b4df71815c58ab71bf015a90c292744170f9ed7d6cdc3812` |
-| `laevateinn/music/theme.wav` | [完整主题](music.md) | `6fab31ff6` | `b2df61d6b20a815e18a39444d45a7f4b3b6d0769210df3c4f73e654107830013` |
-| `laevateinn/music/study.wav` | [阅读变奏](music.md) | `6fab31ff6` | `226ff8d692f54ed34cb73359e29e152b7d2ec58ecc26667705cdf56a4d4006f8` |
-| `laevateinn/music/draw.wav` | [抽卡](music.md) | `6fab31ff6` | `630267fadb5e6aeab3503a9262ff4477bd61cef87b7c658ef387bee6a6b67820` |
-| `laevateinn/music/gold.wav` | [金卡提示](music.md) | `6fab31ff6` | `a548a94f009657581b70b438ec3e8fa4794b2535c1cdcbd2e6ef7f1ab3cc3db9` |
-| `laevateinn/music/bells.wav` | [暮钟](music.md) | `deef10f8e` | `188d41ba7dfb4ef816b30b8f30e0aa001297fff5396b40619eb4907a22864b2f` |
+| `laevateinn/music/office.ogg` | [午后答疑](music.md) | `790ea0092` | `e0bc7f0bb6010bdd184c59dabc380344978495ec3a1c4c517e263c9dc175d261` |
+| `laevateinn/music/morning.ogg` | [窗帘拉开一半](music.md) | `790ea0092` | `63bfe67e0ffb2b64c04fb55f487fede31c2224117bbc48bb0b4c59a6259d076c` |
+| `laevateinn/music/shelf.ogg` | [两枚书签](music.md) | `790ea0092` | `43cbfb668017a1f01a87587abaebce6c6ad9be5c061ad5d33a07dc1c5e373a69` |
+| `laevateinn/music/tea.ogg` | [茶还温着](music.md) | `790ea0092` | `c6b46b558d38835df98b7142ddb74e4ab8a10b531b45f550e5ea7e23df32a4a1` |
+| `laevateinn/music/reading.ogg` | [阅览室](music.md) | `790ea0092` | `3acea84ab38bea0cd4979628b9001d817ed285643e34de859795bf65b4ca092c` |
+| `laevateinn/music/margin.ogg` | [页边的空白](music.md) | `790ea0092` | `a6f61981177cec955620f64778b55cbb0b13b85abcdc053a27156f2d2f00eba6` |
+| `laevateinn/music/proof.ogg` | [再想一行](music.md) | `790ea0092` | `66b8d59d3e3b9df174b72d61e88fe191e62d902c6aa60b527a517c201e3b63a6` |
+| `laevateinn/music/lamp.ogg` | [桌灯下](music.md) | `790ea0092` | `66b9900c0e25b7bdbc74d2816f20277d809a918f0cf6db09efc513d7d0e238c2` |
+| `laevateinn/music/theme.wav` | [纸和笔都有](music.md) | `790ea0092` | `b94464c74ce3d7682d2be34be1621e9ce32630ac009d7d649a70e9a091114c75` |
+| `laevateinn/music/question.wav` | [你来了](music.md) | `790ea0092` | `b6c64d5c69bbcf7c09568e45d259ff295772e08e3c3fa4d082c03abeb293657c` |
+| `laevateinn/music/draw.wav` | [翻开一页](music.md) | `790ea0092` | `9f43c763b7daa4942c33d0300ea2bd926ea656a499161239cf64c010ee6c791c` |
+| `laevateinn/music/gold.wav` | [这一题](music.md) | `790ea0092` | `86713d097d325daab07245db83fb61d5ccd88d7c703145ff416e5c65a65dcabe` |
+| `laevateinn/music/bells.wav` | [暮钟](music.md) | `790ea0092` | `a6a7d7e77149b76bb0be66907deadb1b1f5bdf4e6089600a22a90e32e2274209` |
 
 ## 选题卡图集
 

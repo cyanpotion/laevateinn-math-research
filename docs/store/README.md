@@ -10,7 +10,7 @@
 
 - 在 Windows 版 0.1.1 的独立演示档案中录制。题卡、输入、原稿对照、单独讲解、书架和选笔均为游戏窗口画面。采用导演稿中的离线剪法，玩家手写两版笔记，问题停留在草稿。未向模型发送问题。
 - 镜头推近、剪辑指针、下划线和树形示意是后期讲解标注。画面中出现的英文稿件是笔记预览。
-- 玩家独白采用 [Kokoro 中文模型](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)的 [zf_044](https://huggingface.co/onnx-community/Kokoro-82M-v1.1-zh-ONNX/blob/6cc0f0d2ebe369a68b0df87c2b65c1af8c0ac3e3/voices/zf_044.bin) 声线，在本机合成。配乐与提示音剪自游戏的[《纸和笔都有》及变奏](../../src/laevateinn-math-research/docs/music.md)。画面里博士的台词留给玩家阅读。[查看桌面端语音性能测试](../benchmarks/kokoro-zh/README.md)。
+- 玩家独白采用 [Kokoro 中文模型](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)的 [zf_044](https://huggingface.co/onnx-community/Kokoro-82M-v1.1-zh-ONNX/blob/6cc0f0d2ebe369a68b0df87c2b65c1af8c0ac3e3/voices/zf_044.bin) 声线，在本机合成。预告片保留 [0.1.1 的原配乐](https://github.com/cyanpotion/laevateinn-math-research/tree/576e5fc5/src/laevateinn-math-research/src/main/resources/laevateinn/music)。[新版配乐与场景切换](../../src/laevateinn-math-research/docs/music.md)已在开发版接入。画面里博士的台词留给玩家阅读。[查看桌面端语音性能测试](../benchmarks/kokoro-zh/README.md)。
 - 两支预览均为 1920×1080、30 fps、H.264、AAC 立体声，已内嵌简体中文字幕。下方的导演稿和原始字幕保留拍摄前的设计，配合成片使用请选上方字幕。
 
 ## 制作资料

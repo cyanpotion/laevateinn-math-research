@@ -287,8 +287,8 @@ runtime/codex/{codex}/codex-resources/voice/sources.json。
 - art/ 下有研究室插画 studio.png 和两张表情图 studio-laugh.png、studio-puzzle.png。
   这三张图的创作者和参考图来源尚未确认。本版未另附独立角色模型。序章位于 story/prologue.json。
 - art/topic-cards/ 下有十张六格选题卡图集，art/topic-cards/discard/ 下有十张同名的 F 牌。
-- laevateinn/music/ 下有 theme.wav、question.wav、study.wav、draw.wav、gold.wav 和暮钟 bells.wav。
-  制作记录将这六段声音追溯到 Sound 录音，原始录音的文件摘要未知。
+- laevateinn/music/ 下有日常与专注两组共八首 Ogg Vorbis 长曲，以及序章、主题、抽卡、
+  金卡和暮钟五个 WAV。随附的游戏源码包 tools/music 下保存制作脚本、提示和无损录音。
 
 窗口和托盘共用 resources/www/icon/laevateinn.png。Windows 快捷方式使用同目录的
 laevateinn.ico。两者均取自为本游戏生成的莱雯婷金色双环发夹原图。

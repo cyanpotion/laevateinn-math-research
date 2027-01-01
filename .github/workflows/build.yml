@@ -47,7 +47,7 @@ jobs:
           $game = 'src/laevateinn-math-research'
           python -I -B -X utf8 "$game/tools/sync_public_rules.py" --check-package
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --test scripts/*.test.mjs "$game/packaging/test_*.mjs"
+          node --test scripts/*.test.mjs "$game/packaging/test_*.mjs" "$game/tools/music/sound.test.mjs"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Packaging and tool tests
         if: runner.os == 'Windows'

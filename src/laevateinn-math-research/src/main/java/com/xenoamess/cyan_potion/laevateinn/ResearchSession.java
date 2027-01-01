@@ -74,13 +74,33 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 && worker == null && reveal == null && expression() == StudioTouch.Expression.LISTENING;
     }
 
+    static String musicScene(Screen screen) {
+        return switch (screen) {
+            case PROLOGUE -> "question";
+            case DESK, READER, DIFF, REPORT, RESEARCH, PAPER_TOOLS, RULE_LIBRARY, LITERATURE_WATCH -> "focus";
+            default -> "study";
+        };
+    }
+
+    static int musicVolume(Screen screen, int volume) {
+        if (volume <= 0) return 0;
+        double level = switch (screen) {
+            case CHAT, REPLY, STORY -> 0.56;
+            case READER, DIFF -> 0.63;
+            default -> 1.0;
+        };
+        return Math.max(1, (int) Math.round(volume * level));
+    }
+
     private void soundtrack() {
         var now = java.time.LocalDateTime.now();
         boolean audible = hearTower(now);
         if (!foreground || !options.audibleAt(now.toLocalTime())) {
             music.scene("off", 0);
         } else {
-            music.scene(screen == Screen.PROLOGUE ? "question" : "study", options.volume());
+            String scene = musicScene(screen);
+            Screen mix = StudioConversationDesk.active(this) ? Screen.CHAT : screen;
+            music.scene(scene, musicVolume(mix, options.volume()));
             if (!audible) music.tower(false, false);
         }
         if (music.story(screen == Screen.STORY ? story.music() : null)) revision++;

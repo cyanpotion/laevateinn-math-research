@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Single local music voice. All asset and device I/O stays on a daemon thread. */
 final class StudioMusic implements AutoCloseable {
-    @FunctionalInterface interface Assets { InputStream open(String path) throws IOException; }
+    @FunctionalInterface interface Assets { AudioInputStream open(String path) throws IOException; }
     @FunctionalInterface interface Device { SourceDataLine line(AudioFormat format) throws LineUnavailableException; }
 
     private record Cue(String id) {}
@@ -41,7 +41,23 @@ final class StudioMusic implements AutoCloseable {
     private StoryCue story;
 
     StudioMusic() {
-        this(StudioMusic.class::getResourceAsStream, AudioSystem::getSourceDataLine, 45_000);
+        this(StudioMusic::open, AudioSystem::getSourceDataLine, 6_000);
+    }
+
+    static AudioInputStream open(String path) throws IOException {
+        InputStream input = StudioMusic.class.getResourceAsStream(path);
+        if (input == null) throw new IOException("Missing score " + path);
+        return path.endsWith(".ogg") ? StudioVorbis.open(input) : wav(input);
+    }
+
+    static AudioInputStream wav(InputStream input) throws IOException {
+        var stream = new BufferedInputStream(input);
+        try {
+            return AudioSystem.getAudioInputStream(stream);
+        } catch (UnsupportedAudioFileException | IOException | RuntimeException invalid) {
+            stream.close();
+            throw new IOException("无法读取本地配乐。", invalid);
+        }
     }
 
     StudioMusic(Assets files, Device device, long restMillis) {
@@ -53,7 +69,7 @@ final class StudioMusic implements AutoCloseable {
     /** Repeated renders of the same scene never restart playback. Off also cancels event music. */
     synchronized void scene(String id, int volume) {
         if (closed) return;
-        if (volume <= 0 || !("study".equals(id) || "question".equals(id))) {
+        if (volume <= 0 || !("study".equals(id) || "focus".equals(id) || "question".equals(id))) {
             if (requested == OFF) return;
             requested = OFF;
         } else {
@@ -124,8 +140,34 @@ final class StudioMusic implements AutoCloseable {
 
     private final class Player implements Runnable {
         private SourceDataLine line;
-        private Track background, event;
-        private long quietUntil, stalledSince;
+        // Park each programme at its current decoder position while another screen is shown.
+        private final Programme room = new Programme("study", "office.ogg", "morning.ogg", "shelf.ogg", "tea.ogg");
+        private final Programme desk = new Programme("focus", "reading.ogg", "margin.ogg", "proof.ogg", "lamp.ogg");
+        private final Programme intro = new Programme("question", "question.wav");
+        private Programme active;
+        private Track event;
+        private long stalledSince;
+
+        private final class Programme {
+            final String scene;
+            final String[] files;
+            int next;
+            Track current;
+            long quietUntil;
+            boolean finished;
+
+            Programme(String scene, String... files) {
+                this.scene = scene;
+                this.files = files;
+            }
+
+            void complete() {
+                current = discard(current);
+                next = (next + 1) % files.length;
+                if (this == intro) finished = true;
+                else quietUntil = System.nanoTime() + restNanos;
+            }
+        }
 
         @Override public void run() {
             try {
@@ -137,7 +179,7 @@ final class StudioMusic implements AutoCloseable {
                         // No UI errors or repeated device probes on every frame. A later scene can retry.
                         release(false);
                         event = discard(event);
-                        background = discard(background);
+                        if (active != null) active.current = discard(active.current);
                         if (state.cue != null) consumed(state.cue);
                         else idle(state, TimeUnit.SECONDS.toNanos(30));
                     }
@@ -146,13 +188,15 @@ final class StudioMusic implements AutoCloseable {
                 Thread.currentThread().interrupt();
             } finally {
                 discard(event);
-                discard(background);
+                discard(room.current);
+                discard(desk.current);
+                discard(intro.current);
                 release(false);
             }
         }
 
         private void tick(Request state) throws IOException, LineUnavailableException, InterruptedException {
-            Track playing = event == null ? background : event;
+            Track playing = event != null ? event : active == null ? null : active.current;
             if (playing != null && playing.gain > 0 && !playing.wanted(state)) {
                 play(playing, 0, state);
                 return;
@@ -163,24 +207,33 @@ final class StudioMusic implements AutoCloseable {
                 idle(state, 0);
                 return;
             }
-            if (background != null && !state.scene.equals(background.id)) background = discard(background);
-            if (!"study".equals(state.scene)) quietUntil = 0;
+            if (active == intro && !"question".equals(state.scene)) {
+                intro.current = discard(intro.current);
+                intro.finished = false;
+            }
+            active = switch (state.scene) {
+                case "question" -> intro;
+                case "focus" -> desk;
+                default -> room;
+            };
             if (state.cue != null) {
                 if (event == null) {
                     try {
-                        event = new Track(state.cue.id, state.cue);
+                        event = new Track(state.cue.id, state.cue.id + ".wav", state.cue);
                     } catch (IOException | RuntimeException missingCue) {
                         consumed(state.cue);
                         return;
                     }
                 }
                 play(event, state.volume, state);
-            } else if (quietUntil != 0 && quietUntil - System.nanoTime() > 0) {
+            } else if (active.finished || active.quietUntil - System.nanoTime() > 0) {
                 release(true);
-                idle(state, Math.max(1, quietUntil - System.nanoTime()));
+                idle(state, active.finished ? 0 : Math.max(1, active.quietUntil - System.nanoTime()));
             } else {
-                if (background == null) background = new Track(state.scene, null);
-                play(background, state.volume, state);
+                if (active.current == null) {
+                    active.current = new Track(active.scene, active.files[active.next], null);
+                }
+                play(active.current, state.volume, state);
             }
         }
 
@@ -218,8 +271,7 @@ final class StudioMusic implements AutoCloseable {
                 consumed(track.cue);
                 event = discard(track);
             } else {
-                if ("study".equals(track.id)) quietUntil = System.nanoTime() + restNanos;
-                background = discard(track);
+                active.complete();
             }
         }
 
@@ -267,26 +319,21 @@ final class StudioMusic implements AutoCloseable {
         long remaining;
         double gain;
 
-        Track(String id, Cue cue) throws IOException {
+        Track(String id, String filename, Cue cue) throws IOException {
             this.id = id;
             this.cue = cue;
-            InputStream resource = files.open("/laevateinn/music/" + id + ".wav");
-            if (resource == null) throw new IOException();
-            var stream = new BufferedInputStream(resource);
-            try {
-                audio = AudioSystem.getAudioInputStream(stream);
-                var format = audio.getFormat();
-                int rate = Math.round(format.getSampleRate());
-                remaining = audio.getFrameLength();
-                if (rate < 8_000 || rate > 192_000 || !format.getEncoding().equals(AudioFormat.Encoding.PCM_SIGNED)
-                        || format.getSampleSizeInBits() != 16 || format.getChannels() != 2 || format.isBigEndian()
-                        || format.getFrameSize() != FRAME || remaining <= 0) throw new IOException();
-                buffer = new byte[FRAME * (rate / 100)];
-                step = 1.0 / Math.max(1, Math.min(remaining / 4, rate / 8));
-            } catch (UnsupportedAudioFileException | IOException | RuntimeException | LinkageError invalid) {
-                stream.close();
-                throw new IOException("无法读取本地配乐。", invalid);
+            audio = files.open("/laevateinn/music/" + filename);
+            var format = audio.getFormat();
+            int rate = Math.round(format.getSampleRate());
+            remaining = audio.getFrameLength();
+            if (rate < 8_000 || rate > 192_000 || !format.getEncoding().equals(AudioFormat.Encoding.PCM_SIGNED)
+                    || format.getSampleSizeInBits() != 16 || format.getChannels() != 2 || format.isBigEndian()
+                    || format.getFrameSize() != FRAME || remaining <= 0) {
+                audio.close();
+                throw new IOException("无法读取本地配乐 " + filename);
             }
+            buffer = new byte[FRAME * (rate / 100)];
+            step = 1.0 / Math.max(1, Math.min(remaining / 4, rate / 8));
         }
 
         boolean wanted(Request state) {
