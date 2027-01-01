@@ -523,6 +523,28 @@ final class WindowsResearchProcess implements AutoCloseable {
         }
     }
 
+    @FunctionalInterface
+    interface ProcessListQuery {
+        void read(MemorySegment ids) throws IOException;
+    }
+
+    static long[] readJobProcessIds(Arena arena, ProcessListQuery query) throws IOException {
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST contains two DWORDs followed by ULONG_PTRs.
+        // The buffer already fits the active-process limit set at launch. A shell can be
+        // exiting during enumeration. Requery the list only, never repeat the command.
+        var ids = arena.allocate(8L + JOB_PROCESS_LIMIT * 8L, 8);
+        for (int attempt = 0; attempt < 6; attempt++) {
+            if (attempt > 0) java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L << (attempt - 1));
+            query.read(ids);
+            int assigned = ids.get(JAVA_INT, 0);
+            int returned = ids.get(JAVA_INT, 4);
+            if (assigned < 0 || assigned > JOB_PROCESS_LIMIT || returned < 0 || returned > JOB_PROCESS_LIMIT)
+                throw new IOException(ERROR);
+            if (returned == assigned) return ids.asSlice(8, returned * 8L).toArray(JAVA_LONG);
+        }
+        throw new IOException(ERROR);
+    }
+
     private final class Child implements AutoCloseable {
         private final Arena arena;
         private MemorySegment job = NULL, read = NULL, write = NULL, input = NULL, process = NULL, thread = NULL;
@@ -779,12 +801,7 @@ final class WindowsResearchProcess implements AutoCloseable {
         }
 
         private long[] jobProcessIds() throws IOException {
-            // JOBOBJECT_BASIC_PROCESS_ID_LIST contains two DWORDs followed by ULONG_PTRs.
-            var ids = arena.allocate(8L + JOB_PROCESS_LIMIT * 8L, 8);
-            check(Native.QUERY, job, 3, ids, (int) ids.byteSize(), NULL);
-            int returned = ids.get(JAVA_INT, 4);
-            if (returned < ids.get(JAVA_INT, 0) || returned > JOB_PROCESS_LIMIT) throw new IOException(ERROR);
-            return ids.asSlice(8, returned * 8L).toArray(JAVA_LONG);
+            return readJobProcessIds(arena, ids -> check(Native.QUERY, job, 3, ids, (int) ids.byteSize(), NULL));
         }
 
         private void captureDescendants(List<MemorySegment> handles) throws IOException {

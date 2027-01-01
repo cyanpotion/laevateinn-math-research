@@ -9,19 +9,56 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.lang.foreign.Arena;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledOnOs(OS.WINDOWS)
 class WindowsResearchProcessTest {
     @TempDir Path parent;
+
+    @Test void exitingShellIsRequeriedWithoutUsingAnIncompleteProcessList() throws Exception {
+        try (var arena = Arena.ofConfined()) {
+            var reads = new AtomicInteger();
+            long[] actual = WindowsResearchProcess.readJobProcessIds(arena, ids -> {
+                boolean partial = reads.incrementAndGet() == 1;
+                ids.set(JAVA_INT, 0, partial ? 2 : 1);
+                ids.set(JAVA_INT, 4, 1);
+                ids.set(JAVA_LONG, 8, partial ? 19 : 23);
+            });
+            assertArrayEquals(new long[]{23}, actual);
+            assertEquals(2, reads.get());
+        }
+    }
+
+    @Test void processListRetryIsBoundedAndDoesNotMaskNativeErrors() {
+        try (var arena = Arena.ofConfined()) {
+            var reads = new AtomicInteger();
+            assertThrows(IOException.class, () -> WindowsResearchProcess.readJobProcessIds(arena, ids -> {
+                reads.incrementAndGet();
+                ids.set(JAVA_INT, 0, 1);
+                ids.set(JAVA_INT, 4, 0);
+            }));
+            assertEquals(6, reads.get());
+            IOException failure = new IOException("query failed");
+            assertSame(failure, assertThrows(IOException.class,
+                    () -> WindowsResearchProcess.readJobProcessIds(arena, ids -> { throw failure; })));
+            assertThrows(IOException.class, () -> WindowsResearchProcess.readJobProcessIds(arena, ids -> {
+                ids.set(JAVA_INT, 0, 65);
+                ids.set(JAVA_INT, 4, 65);
+            }));
+        }
+    }
 
     @Test void onlyTheNewCopyAndItsChildrenAreAccessible() throws Exception {
         Path secret = Files.createDirectory(parent.resolve("sibling")).resolve("in.txt");
