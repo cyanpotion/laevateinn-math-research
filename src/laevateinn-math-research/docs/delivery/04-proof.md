@@ -231,7 +231,7 @@ print([sum('11' not in bin(k) for k in range(2**n)) for n in range(1, 6)])
 }
 ```
 
-`checks` 九项依次核对全文覆盖、原文语义、目标映射、前提及依赖、公理、占位、Lean 输出、Comparator 输出和全部退出码。每项只填 `PASS`、`FAIL` 或 `UNKNOWN`。`status` 优先取 `FAIL`，无失败但有疑点取 `UNKNOWN`，全部确认才取 `PASS`。通过时 `problem` 必须是空字符串，否则写单行中文说明，不复制原文、日志、路径或凭据。证据摘要不一致、输出缺失或截断时不能通过。
+`checks` 九项依次核对全文覆盖、原文语义、目标映射、前提及依赖、公理、占位、Lean 输出、Comparator 输出和全部退出码。每项只填 `PASS`、`FAIL` 或 `UNKNOWN`。`status` 优先取 `FAIL`，无失败但有疑点取 `UNKNOWN`，全部确认才取 `PASS`。通过时 `problem` 必须是空字符串，否则写单行文字说明，不复制原文、日志、路径或凭据。证据摘要不一致、输出缺失或截断时不能通过。
 
 ## 基线和工作区差异
 

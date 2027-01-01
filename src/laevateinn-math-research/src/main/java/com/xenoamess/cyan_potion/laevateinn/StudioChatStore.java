@@ -41,6 +41,8 @@ final class StudioChatStore implements AutoCloseable {
 
     String notice() { return notice; }
 
+    synchronized boolean writable() { return !readOnly; }
+
     synchronized void save(List<Entry> entries) {
         if (readOnly) return;
         pending = entries;

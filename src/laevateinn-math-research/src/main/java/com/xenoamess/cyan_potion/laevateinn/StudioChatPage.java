@@ -254,7 +254,7 @@ final class StudioChatPage {
     private void history() {
         c.text(c.caption(HISTORY_SCOPE), 826 - c.width(c.caption(HISTORY_SCOPE), 16), 113, 16, GOLD);
         c.title(c.tr("ui.chatPage.history"), 80, 194, 29, INK);
-        String notice = chat.storageNotice();
+        String notice = c.caption(chat.storageNotice());
         c.text(notice.isEmpty() ? c.tr("ui.chatPage.draftsAndTemporaryChatsDisappear") : notice,
                 80, 842, 18, WARM);
         var rows = chat.dialogue.threads();
@@ -303,7 +303,7 @@ final class StudioChatPage {
             c.text(number, 88 + (badge - c.width(number, 16)) / 2, y + 33, 16, selected ? LIGHT : WARM);
             boolean running = chat.dialogue.running(item.id());
             boolean badgeVisible = running || chat.interrupted(item.id());
-            StudioPool.excerpt(g, item.title(), x, y + 23, (badgeVisible ? 629 : 711) - x, 19, 1, INK, true);
+            StudioPool.excerpt(g, item.draftOnly() ? c.caption(item.title()) : item.title(), x, y + 23, (badgeVisible ? 629 : 711) - x, 19, 1, INK, true);
             if (badgeVisible) {
                 g.setColor(running ? INK : WARM);
                 g.fillRoundRect(641, y + 5, 78, 23, 18, 18);
@@ -314,7 +314,8 @@ final class StudioChatPage {
             c.text(c.tr("ui.chatPage.start") + CLOCK.format(item.startedAt()), x, y + 45, 15, MUTE);
             c.text(c.tr("ui.chatPage.latest") + CLOCK.format(item.updatedAt()), x + 244, y + 45, 15, MUTE);
             if (selected) c.text(c.tr("ui.chatPage.current"), 756, y + 23, 17, INK);
-            String mode = item.draftOnly() && !item.temporary() ? c.tr("ui.chatPage.theDraftIsOnlyFor") : c.caption(historyMode(item.temporary()));
+            String mode = chat.dialogue.hasSavedDraft(item.id()) && !chat.dialogue.running(item.id())
+                    ? c.tr("chat.savedDraft") : item.draftOnly() && !item.temporary() ? c.tr("ui.chatPage.theDraftIsOnlyFor") : c.caption(historyMode(item.temporary()));
             c.text(mode, 790 - c.width(mode, 15), y + 45, 15, WARM);
         }
         if (chat.dialogue.running(rows.get(focus).id())) {
@@ -427,12 +428,15 @@ final class StudioChatPage {
         String route = !viaPlan ? c.tr("ui.chatPage.offlinePreviewYouCanDraft")
                 : c.tr("ui.chatPage.chatgptPlan") + (chat.viaCodex(s) ? c.tr("ui.chatPage.codexLocalSessions") : c.tr("ui.chatPage.debuggingDirectConnectionToResponses"))
                 + "  ·  " + (autoSearch ? c.tr("ui.chatPage.searchForPublicInformationAs") : c.tr("ui.chatPage.searchHasBeenClosed"));
-        c.text(route, 564 - c.width(route, 16) / 2, 113, 16, GOLD);
+        String timing = chat.timing(c.language);
+        if (!timing.isEmpty()) route = timing;
+        int routeWidth = Math.min(550, c.width(route, 16));
+        c.boundedText(route, 564 - routeWidth / 2, 113, 16, 550, GOLD);
         if (viaPlan) {
             choice("chat_model", c.tr("ui.chatPage.model"), chat.modelLabel(s), 62, 279);
             choice("chat_effort", c.tr("ui.chatPage.effort"), chat.effortLabel(s), 352, 191);
         } else c.lines(c.caption(block), 75, 850, 464, 17, 1, WARM);
-        String notice = chat.storageNotice();
+        String notice = c.caption(chat.storageNotice());
         if (!chat.busy() && !files.busy() && files.count() > 0 && !chat.dialogue.turns().isEmpty()) {
             // Keep both actions in place while the archive writer updates its status.
             if (!notice.isEmpty()) c.text(notice, 444 - c.width(notice, 14) / 2, 141, 14, WARM);

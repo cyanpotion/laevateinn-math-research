@@ -40,6 +40,63 @@ final class StudioChatRestartTest {
         assertTrue(dialogue.completed(room, dialogue.begin(room, question), answer));
     }
 
+    @Test void explicitDraftSurvivesWithoutCreatingAnAnswerAndCanBeCleared() throws Exception {
+        try (var room = open()) {
+            room.chatText("A question still in my notebook");
+            room.chatKey(org.lwjgl.glfw.GLFW.GLFW_KEY_S, org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL);
+            assertTrue(room.chat.dialogue.hasSavedDraft(room.chat.dialogue.current()));
+        }
+        var bytes = ProfileFiles.readChats(profile()).orElseThrow();
+        assertTrue(new String(bytes, UTF_8).startsWith("chat-history-v7\t"));
+        try (var room = open()) {
+            var dialogue = room.chat.dialogue;
+            assertEquals(1, dialogue.threadCount());
+            assertTrue(dialogue.draft().isEmpty());
+            room.chat.press(room, "chat_history");
+            room.chat.press(room, "chat_pick_" + dialogue.threads().getFirst().id());
+            assertEquals("A question still in my notebook", room.chat.input.text());
+            assertFalse(room.chat.busy());
+            assertTrue(dialogue.context().isEmpty());
+            dialogue.draft("");
+        }
+        try (var room = open()) { assertEquals(0, room.chat.dialogue.threadCount()); }
+    }
+
+    @Test void onlyExplicitSafeTextIsRecoverableAndQueuedTextIsNeverReplayed() throws Exception {
+        try (var room = open()) {
+            var d = room.chat.dialogue;
+            d.draft("email: private@example.org");
+            assertFalse(d.saveDraft());
+            d.toggleTemporary();
+            d.draft("secret temporary draft");
+            assertFalse(d.saveDraft());
+            d.create();
+            turn(room, "Completed", "Verified");
+            var ticket = d.begin(room, "Original");
+            d.checkpoint(ticket, "Original\n\nQueued question");
+            assertTrue(d.completed(room, ticket, "Result", List.of(), true, "Queued question"));
+        }
+        var bytes = ProfileFiles.readChats(profile()).orElseThrow();
+        assertFalse(new String(bytes, UTF_8).contains("secret temporary draft"));
+        try (var room = open()) {
+            var d = room.chat.dialogue;
+            assertTrue(d.select(d.threads().getFirst().id()));
+            assertEquals("Queued question", d.draft());
+            assertEquals(List.of(new Turn("Completed", "Verified"), new Turn("Original", "Result")), d.context());
+            var interrupted = d.begin(room, "Another");
+            d.checkpoint(interrupted, "Another\n\nStill waiting");
+        }
+        try (var room = open()) {
+            var d = room.chat.dialogue;
+            assertTrue(d.select(d.threads().getFirst().id()));
+            assertEquals("Another\n\nStill waiting", d.draft());
+            assertEquals(2, d.context().size());
+            assertFalse(d.anyRunning());
+            d.remove();
+        }
+        assertTrue(StudioChatArchive.decode(ProfileFiles.readChats(profile()).orElseThrow()).isEmpty());
+    }
+
     @Test void sameRegistrationKeepsHistorySourcesAndPreferencesUntilDeleted() throws Exception {
         StudioDialogue.ThreadInfo first;
         String page = "https://arxiv.org/abs/2502.17655";

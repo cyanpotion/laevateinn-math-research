@@ -42,6 +42,11 @@ final class StudioChat {
     final StudioChatSources sources = new StudioChatSources();
     final StudioChatActivity activity = new StudioChatActivity();
 
+    String timing(StudioLanguage language) {
+        Stream stream = streams.get(thread);
+        return stream == null || stream.stopped ? "" : stream.clock.show(language, System.nanoTime());
+    }
+
     String activitySummary(int index) {
         var log = dialogue.activity(index);
         return log == null ? "" : log.summary();
@@ -332,6 +337,11 @@ final class StudioChat {
     void key(ResearchSession s, int key, int mods) {
         if (key == GLFW_KEY_ESCAPE) { escape(s); return; }
         int modifiers = mods & (GLFW_MOD_CONTROL | GLFW_MOD_SHIFT | GLFW_MOD_ALT | GLFW_MOD_SUPER);
+        if (key == GLFW_KEY_S && modifiers == GLFW_MOD_CONTROL && editingDraft() && !busy()) {
+            hint = dialogue.saveDraft() ? "正在保存本机草稿。" : "仅可保存开启历史、无附件且不含隐私的普通草稿。";
+            wake();
+            return;
+        }
         boolean copyReply = key == GLFW_KEY_C && modifiers == GLFW_MOD_CONTROL && transcript.hasSelection();
         boolean scrollReply = key == GLFW_KEY_PAGE_UP || key == GLFW_KEY_PAGE_DOWN;
         if (key == GLFW_KEY_V && modifiers == GLFW_MOD_CONTROL && composerActive()
@@ -436,6 +446,7 @@ final class StudioChat {
         String route;
         boolean replacing;
         final long sentAt;
+        final StudioTaskClock clock = new StudioTaskClock();
         final StringBuilder partial;
         boolean searching, stopped;
         Reading reading;
@@ -448,6 +459,7 @@ final class StudioChat {
             transport = chat.conversation;
             question = chat.question;
             sentAt = chat.sentAt;
+            clock.start(sentAt);
             partial = chat.partial;
         }
     }
@@ -576,6 +588,7 @@ final class StudioChat {
         for (var message : stream.messages.reversed()) {
             if (message.delivery != Delivery.QUEUED) continue;
             stream.messages.remove(message);
+            checkpoint(stream);
             input.replace(message.text + (blankDraft() ? "" : "\n\n" + input.text()));
             edited();
             hint = "已撤回到草稿。";
@@ -601,6 +614,7 @@ final class StudioChat {
         var follow = new FollowUp(text);
         if (replace) stream.messages.addFirst(follow);
         else stream.messages.add(follow);
+        checkpoint(stream);
         input.replace("");
         edited();
         if (replace) {
@@ -621,6 +635,12 @@ final class StudioChat {
                 }
             }, Thread::startVirtualThread);
         }
+    }
+
+    private void checkpoint(Stream stream) {
+        String rest = remaining(stream);
+        String text = stream.question + (rest.isEmpty() ? "" : "\n\n" + rest);
+        dialogue.checkpoint(stream.ticket, stream.grant.documents().isEmpty() ? text : "");
     }
 
     private boolean sameScope(ResearchSession s, Stream stream) throws IOException {
@@ -755,6 +775,7 @@ final class StudioChat {
             stream.model = model;
             stream.route = s.network.setting();
             streams.put(thread, stream);
+            checkpoint(stream);
             grants.add(approval);
             stream.worker = s.sendChat(ticket, history, text, model);
             dialogue.activity(ticket, "已发送", model.slug() + "  ·  " + model.effort());
@@ -789,6 +810,7 @@ final class StudioChat {
     ResponseActivity preview(Object expected, Consumer<Runnable> post, Runnable refresh) {
         var stream = stream(expected);
         Runnable repaint = () -> {
+            stream.clock.event(System.nanoTime());
             if (ticket != expected) return;
             reading = stream.reading;
             searching = stream.searching;
@@ -890,7 +912,10 @@ final class StudioChat {
                 ? pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream()).distinct().toList()
                 : List.<String>of();
         receipts(stream);
-        if (!dialogue.completed(s, expected, answer, visible, true)) {
+        // Store the answer and remove its pending question in the same archive snapshot.
+        String rest = remaining(stream);
+        if (!dialogue.completed(s, expected, answer, visible, true,
+                stream.grant != null && stream.grant.documents().isEmpty() ? rest : "")) {
             finish(stream, "没有收到完整回复。");
             return false;
         }
@@ -938,6 +963,7 @@ final class StudioChat {
                     edited();
                     if (busy()) {
                         streams.get(thread).messages.addAll(queue.subList(1, queue.size()));
+                        checkpoint(streams.get(thread));
                         hint = "已发送排队消息";
                         return;
                     }

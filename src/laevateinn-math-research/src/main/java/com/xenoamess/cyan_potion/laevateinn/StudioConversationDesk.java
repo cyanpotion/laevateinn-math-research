@@ -25,6 +25,24 @@ final class StudioConversationDesk implements AutoCloseable {
         final StudioDeskComposer composer = new StudioDeskComposer();
         final StudioDeskFeed feed = new StudioDeskFeed();
         final StudioDeskActivity events;
+        final StudioTaskClock clock = new StudioTaskClock();
+        private long lastSecond;
+        private String round = "";
+
+        void progress(int step, int group, int attempt) {
+            String incoming = step + "/" + group + "/" + attempt;
+            long now = System.nanoTime();
+            if (incoming.equals(round)) clock.event(now);
+            else clock.start(now);
+            round = incoming;
+        }
+
+        boolean tick(long now) {
+            long second = now / 1_000_000_000L;
+            if (lastSecond == second) return false;
+            lastSecond = second;
+            return true;
+        }
         final int scope;
         int selected = -1;
         boolean collapsed, reading;
@@ -98,7 +116,7 @@ final class StudioConversationDesk implements AutoCloseable {
         boolean references = s.run.awaitingReferenceChoice();
         boolean choice = ResearchPilot.awaitingChoice(s.run);
         String state = choice ? c.tr("caption.deskEntries.waitForYourChoice") : c.caption(StudioResources.status(s.run, live));
-        c.title(c.format("research.step", "number", s.run.step(), "state", state), 69, 201, 21, INK);
+        c.boundedTitle(c.format("research.step", "number", s.run.step(), "state", state), 69, 201, 21, 270, INK);
         String info = !v.notice.isBlank() ? v.notice : s.automationLine();
         if (choice && v.notice.isBlank()) info = references
                 ? c.tr("ui.conversationDesk.evenAfterLeavingOneWill") : c.tr("ui.conversationDesk.pleaseAnswerBelowAfterSubmission");
@@ -106,8 +124,13 @@ final class StudioConversationDesk implements AutoCloseable {
         if (info.isBlank()) info = StudioResearch.attempts(s.run);
         int width = v.collapsed ? 1306 : 846;
         boolean longNotice = !v.notice.isBlank() && (info.contains("\n") || c.width(info, 16) > width - 415);
-        if (longNotice) c.lines(info, 350, 185, width - 409, 14, 2, GOLD);
-        else c.lines(info, 350, 200, width - 409, 16, 1, GOLD);
+        if (live && !choice && v.notice.isBlank()) {
+            String activity = StudioResearch.currentActivity(s.run, info);
+            String timing = v.clock.show(c.language, System.nanoTime());
+            c.boundedText(timing, 350, 184, 14, width - 409, GOLD);
+            c.boundedText(c.caption(activity), 350, 204, 15, width - 409, INK);
+        } else if (longNotice) c.lines(c.caption(info), 350, 185, width - 409, 14, 2, GOLD);
+        else c.lines(c.caption(info), 350, 200, width - 409, 16, 1, GOLD);
         c.button("desk_graph", v.collapsed ? c.tr("ui.conversationDesk.showSteps") : c.tr("ui.conversationDesk.hideSteps"), 68 + width - 109, 176, 109, 32, false, false);
         if (!v.collapsed) {
             c.g.setColor(RULE);

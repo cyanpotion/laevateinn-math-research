@@ -32,11 +32,12 @@ import java.util.regex.Pattern;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Local completed conversations in creation order. No account details, grants or drafts. */
+/** Local conversations in creation order. Recovery text is never a completed turn or an authorization. */
 final class StudioChatArchive {
     private static final String V1 = "chat-history-v1\t", V2 = "chat-history-v2\t";
     private static final String V3 = "chat-history-v3\t", V4 = "chat-history-v4\t";
     private static final String V5 = "chat-history-v5\t", V6 = "chat-history-v6\t";
+    private static final String V7 = "chat-history-v7\t";
     private static final int HEADER = V1.length() + 64 + 1;
     private static final String INVALID = "聊天历史格式或内容不完整，请核对本地记录。";
     private static final Pattern NAME = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._:+/-]*");
@@ -48,7 +49,13 @@ final class StudioChatArchive {
 
     record Entry(Instant startedAt, Instant updatedAt, Choice choice, boolean includeHistory, boolean autoSearch,
                  List<Turn> turns, List<Sources> sources, List<TurnTimes> times, Set<Integer> gaps,
-                 List<List<Event>> activities, String recipient) {
+                 List<List<Event>> activities, String recipient, String draft) {
+        Entry(Instant startedAt, Instant updatedAt, Choice choice, boolean includeHistory, boolean autoSearch,
+              List<Turn> turns, List<Sources> sources, List<TurnTimes> times, Set<Integer> gaps,
+              List<List<Event>> activities, String recipient) {
+            this(startedAt, updatedAt, choice, includeHistory, autoSearch, turns, sources, times, gaps, activities, recipient, "");
+        }
+
         Entry(Instant startedAt, Instant updatedAt, Choice choice, boolean includeHistory, boolean autoSearch,
               List<Turn> turns, List<Sources> sources, List<TurnTimes> times, Set<Integer> gaps,
               List<List<Event>> activities) {
@@ -81,7 +88,8 @@ final class StudioChatArchive {
     static byte[] encode(List<Entry> entries) throws IOException {
         try {
             // Upgrade only when a record uses a newer field.
-            boolean recipients = entries.stream().anyMatch(entry -> entry.recipient() != null);
+            boolean drafts = entries.stream().anyMatch(entry -> !entry.draft().isEmpty());
+            boolean recipients = drafts || entries.stream().anyMatch(entry -> entry.recipient() != null);
             boolean activity = recipients || entries.stream().flatMap(entry -> entry.activities().stream())
                     .anyMatch(log -> !log.isEmpty());
             boolean segmented = activity || entries.stream().anyMatch(entry -> !entry.gaps().isEmpty());
@@ -108,6 +116,7 @@ final class StudioChatArchive {
                         out.writeBoolean(entry.recipient() != null);
                         if (entry.recipient() != null) out.write(HexFormat.of().parseHex(entry.recipient()));
                     }
+                    if (drafts) text(out, entry.draft());
                     out.writeInt(entry.turns().size());
                     // Gap k follows k retained pairs, including the leading and trailing positions.
                     if (segmented) out.writeBoolean(entry.gaps().contains(0));
@@ -143,7 +152,7 @@ final class StudioChatArchive {
                 }
             }
             byte[] result = bytes.toByteArray();
-            String version = recipients ? V6 : activity ? V5 : segmented ? V4 : timed ? V3 : evidence ? V2 : V1;
+            String version = drafts ? V7 : recipients ? V6 : activity ? V5 : segmented ? V4 : timed ? V3 : evidence ? V2 : V1;
             System.arraycopy(header(result, version), 0, result, 0, HEADER);
             return result;
         } catch (IOException | RuntimeException invalid) {
@@ -167,7 +176,8 @@ final class StudioChatArchive {
         try {
             if (bytes.length < HEADER) throw new IOException(INVALID);
             String version = new String(bytes, 0, V1.length(), US_ASCII);
-            boolean recipients = V6.equals(version);
+            boolean drafts = V7.equals(version);
+            boolean recipients = drafts || V6.equals(version);
             boolean activity = recipients || V5.equals(version);
             boolean segmented = activity || V4.equals(version);
             boolean timed = segmented || V3.equals(version);
@@ -192,6 +202,12 @@ final class StudioChatArchive {
                     in.get(digest);
                     recipient = HexFormat.of().formatHex(digest);
                 }
+                String draft = drafts ? metadata.text() : "";
+                if (draft == null || !draft.isEmpty() && !StudioDialogue.safe(draft)) {
+                    if (!recover) throw new IOException(INVALID);
+                    isolated++;
+                    draft = "";
+                }
                 var turns = new ArrayList<Turn>();
                 var sources = new ArrayList<Sources>();
                 var times = new ArrayList<TurnTimes>();
@@ -201,7 +217,7 @@ final class StudioChatArchive {
                 if (segmented && flag(in)) gaps.add(0);
                 boolean usable = metadata.valid && displayable(started) && displayable(updated)
                         && !updated.isBefore(started);
-                if (count == 0) {
+                if (count == 0 && (draft.isEmpty() || !usable || !gaps.isEmpty())) {
                     if (!recover) throw new IOException(INVALID);
                     isolated++;
                     continue;
@@ -257,9 +273,10 @@ final class StudioChatArchive {
                     activities.add(log);
                     if (gap) gaps.add(turns.size());
                 }
-                if (!turns.isEmpty()) {
+                if (!turns.isEmpty() || count == 0) {
                     entries.add(new Entry(started, updated, choice, history && before == isolated, search,
-                            turns, sources, times, gaps, activities, before == isolated ? recipient : null));
+                            turns, sources, times, gaps, activities, before == isolated ? recipient : null,
+                            before == isolated ? draft : ""));
                 }
             }
             if (in.hasRemaining()) throw new IOException(INVALID);
@@ -320,7 +337,9 @@ final class StudioChatArchive {
     private static void validate(Entry entry) throws IOException {
         if (entry.recipient() != null && entry.recipient().length() != 64) throw new IOException(INVALID);
         if (entry.startedAt().isBefore(EARLIEST) || entry.updatedAt().isAfter(LATEST)
-                || entry.updatedAt().isBefore(entry.startedAt()) || entry.turns().isEmpty()
+                || entry.updatedAt().isBefore(entry.startedAt())
+                || entry.turns().isEmpty() && (entry.draft().isEmpty() || !entry.gaps().isEmpty())
+                || !entry.draft().isEmpty() && !StudioDialogue.safe(entry.draft())
                 || entry.turns().size() != entry.sources().size()
                 || entry.turns().size() != entry.activities().size()
                 || entry.turns().size() != entry.times().size()) throw new IOException(INVALID);

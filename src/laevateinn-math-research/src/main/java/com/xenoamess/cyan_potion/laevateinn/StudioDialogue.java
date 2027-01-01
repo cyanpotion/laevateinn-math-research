@@ -151,6 +151,7 @@ final class StudioDialogue {
         String recipient;
         String title;
         String draft = "";
+        String recovery = "";
         boolean example;
         StudioChatAttachments.Focus draftFocus;
         double reading = -1;
@@ -287,6 +288,7 @@ final class StudioDialogue {
             thread.autoSearch = entry.autoSearch();
             thread.includeHistory = entry.includeHistory();
             thread.recipient = entry.recipient();
+            thread.draft = thread.recovery = entry.draft();
             thread.saved = entry;
             threads.add(thread);
         }
@@ -297,6 +299,8 @@ final class StudioDialogue {
     String storageNotice() {
         String note = store == null ? "" : store.notice();
         if (!note.isEmpty()) return note;
+        if (!current.recovery.isEmpty() && !running(current.id) && !current.draft.isEmpty())
+            return "有本机草稿，发送前请核对原请求与附件。";
         if (!current.gaps.isEmpty() && !current.temporary) {
             return "游戏历史已隔离私密问答，前文仅含最近缺口后的 " + current.context.size() + " 轮";
         }
@@ -311,17 +315,29 @@ final class StudioDialogue {
     void toggleTemporary() {
         if (current.turns.isEmpty() && !running(current.id)) {
             current.temporary = !current.temporary;
+            if (current.temporary && current.saved != null) {
+                current.saved = null;
+                current.recovery = "";
+                save();
+            }
             threadInfo = null;
         }
     }
 
     private void remember(Conversation thread) {
-        if (store == null || thread.temporary || thread.turns.size() == thread.privatePairs.cardinality()) return;
+        if (store == null || thread.temporary) return;
+        if (thread.turns.size() == thread.privatePairs.cardinality() && thread.recovery.isEmpty()) {
+            if (thread.saved != null) {
+                thread.saved = null;
+                save();
+            }
+            return;
+        }
         var choice = thread.restoredWithoutChoice ? null : StudioChatArchive.preference(thread.choice);
         thread.saved = new StudioChatArchive.Entry(thread.startedAt, thread.updatedAt, choice,
                 thread.includeHistory, thread.autoSearch, thread.retained(thread.turns),
                 thread.retained(thread.sourcesByTurn), thread.retained(thread.timesByTurn), thread.gaps,
-                thread.retained(thread.completedActivity), thread.recipient);
+                thread.retained(thread.completedActivity), thread.recipient, thread.recovery);
         save();
     }
 
@@ -484,7 +500,36 @@ final class StudioDialogue {
         return true;
     }
 
-    void draft(String text) { current.draft(text); }
+    void draft(String text) {
+        current.draft(text);
+        if (!running(current.id) && blankDraft(text) && !current.recovery.isEmpty()) {
+            current.recovery = "";
+            remember(current);
+        }
+    }
+
+    boolean hasSavedDraft(int id) {
+        return threads.stream().anyMatch(t -> t.id == id && !t.recovery.isEmpty());
+    }
+
+    // Keystrokes stay in memory. Save only an explicit local draft or a submitted text-only stream.
+    boolean saveDraft() {
+        if (store == null || !store.writable() || current.temporary || running(current.id) || current.attachments.privateContent()
+                || !current.gaps.isEmpty() || !safe(current.draft)) return false;
+        current.recovery = current.draft;
+        remember(current);
+        return true;
+    }
+
+    void checkpoint(Object ticket, String text) {
+        var pending = request(ticket);
+        if (pending == null || pending.thread.temporary) return;
+        var thread = pending.thread;
+        String next = thread.gaps.isEmpty() && safe(text) ? text : "";
+        if (next.equals(thread.recovery)) return;
+        thread.recovery = next;
+        remember(thread);
+    }
 
     void restoreDraft(Object ticket, String text) {
         var pending = request(ticket);
@@ -601,6 +646,11 @@ final class StudioDialogue {
     }
 
     boolean completed(ResearchSession s, Object ticket, String answer, List<String> sources, boolean finishActivity) {
+        return completed(s, ticket, answer, sources, finishActivity, "");
+    }
+
+    boolean completed(ResearchSession s, Object ticket, String answer, List<String> sources,
+                      boolean finishActivity, String remaining) {
         var selected = selected(s);
         sync(selected);
         var pending = request(ticket);
@@ -624,6 +674,7 @@ final class StudioDialogue {
         thread.completedActivity.add(log == null || thread.temporary || thread.privatePairs.get(thread.turns.size() - 1)
                 ? List.of() : log.archive());
         active.remove(thread.id);
+        thread.recovery = thread.gaps.isEmpty() && safe(remaining) ? remaining : "";
         thread.lastLogin = login;
         thread.restoredWithoutChoice = false;
         thread.recipient = shared && !thread.context.isEmpty() ? StudioChatArchive.recipient(selected.id()) : null;

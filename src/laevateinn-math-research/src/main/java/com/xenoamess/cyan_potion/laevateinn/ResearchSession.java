@@ -328,6 +328,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     if (source != notebook) return;
                     automationStatus.put(event.id(), "第 " + event.step() + " 步 · 第 " + event.group()
                             + " 组 · 第 " + event.attempt() + " 轮 · " + event.activity());
+                    conversation.view(this, event.id()).progress(event.step(), event.group(), event.attempt());
                     activity(event.id(), event.step(), event.activity());
                     if (event.tool()) {
                         // Tool callbacks can arrive in bursts. Never reload Git or the manuscript per edit.
@@ -1224,6 +1225,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (accounts.alias.active() && accounts.alias.blink(attentive)) revision++;
         if (chat.sync(this) || chat.blink(chatOpen() && attentive)) revision++;
         long clockNanos = System.nanoTime();
+        if (attentive && StudioConversationDesk.active(this) && automating()
+                && conversation.current(this).tick(clockNanos)) revision++;
         settleExpression(clockNanos);
         tickDraw(clockNanos, drawOutput);
         long nextFrame = attentive && screen == Screen.ROOM && options.motion()
