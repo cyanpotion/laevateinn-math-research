@@ -1,14 +1,14 @@
 {
   "english": {
     "name": "Mathematical Days with Dr. Lævateinn",
-    "short": "Bring a conjecture to Dr. Lævateinn. Draw a counterexample, revise a proof and compare two drafts side by side. In this quiet research sim, even a failed idea can earn a place in your notebook. The game interface and story are in Simplified Chinese.",
-    "about_html": "<h2>Can you draw a third leaf?</h2><p>Draw a path. It has two ends, like two leaves on a tree. Does every tree have exactly two leaves?</p><p>Before you start writing a proof, draw three lines from a single dot. There’s your third leaf. Change “exactly” to “at least” and try again with Dr. Lævateinn.</p><h2>From a question to a bookshelf</h2><ul><li>Pick a topic card or bring a problem of your own. Ask the doctor about a definition, then try to break your conjecture.</li><li>Take notes at your desk, read typeset PDFs and put two drafts side by side. Retrace a research conversation to find the first step that went wrong.</li><li>Keep a paper on your shelf or export its source project. Take a break, change your stationery and listen to a story by the window.</li></ul><h2>Before you start</h2><p>The game is in Simplified Chinese. Choose topics manually, take notes, read and typeset offline. Online chat, AI topic cards and automated research require an internet connection and your own eligible ChatGPT account. Provider limits and charges may apply. The game itself is free.</p><p>Automated research can run local commands in the background with your user permissions, access files and use the network. Back up files, keep sensitive data out of prompts and independently verify proofs, references and code. Linux has automated checks only. Manual testing is pending and bug reports are welcome.</p>",
+    "short": "Bring a conjecture to Dr. Lævateinn. Sketch a counterexample, mend a proof and compare two drafts side by side. In this quiet math research sim, even a failed idea can earn a place in your notebook. Play in English or Simplified Chinese.",
+    "about_html": "<h2>Can you draw a third leaf?</h2><p>Draw a path. It has two ends, like two leaves on a tree. Does every tree have exactly two leaves?</p><p>Before you start writing a proof, draw three lines from a single dot. There’s your third leaf. Change “exactly” to “at least” and try again with Dr. Lævateinn.</p><h2>From a question to a bookshelf</h2><ul><li>Pick a topic card or bring a problem of your own. Ask the doctor about a definition, then try to break your conjecture.</li><li>Take notes at your desk, read typeset PDFs and put two drafts side by side. Retrace a research conversation to find the first step that went wrong.</li><li>Keep a paper on your shelf or export its source project. Take a break, change your stationery and listen to a story by the window.</li></ul><h2>Before you start</h2><p>Switch between English and Simplified Chinese in Settings. The doctor uses your chosen language as a starting point. Your manuscripts, quotations and earlier conversations keep their original wording. Some technical notes may still appear in Chinese.</p><p> Choose topics manually, take notes, read and typeset offline. Online chat, AI topic cards and automated research require an internet connection and your own eligible ChatGPT account. Provider limits and charges may apply. The game itself is free.</p><p>Automated research can run local commands in the background with your user permissions, access files and use the network. Back up files, keep sensitive data out of prompts and independently verify proofs, references and code. Linux has automated checks only. Manual testing is pending and bug reports are welcome.</p>",
     "ai": "Some artwork, music and writing were made with generative AI. AI also assisted with programming. Optional online features use OpenAI Codex through your ChatGPT account to generate dialogue, topics, drafts and code. Automated research can run commands with your OS permissions. Back up your work, verify results and check your plan's limits and potential costs."
   },
   "schinese": {
     "name": "与莱雯婷博士一起的快乐数学研究时光",
     "short": "和莱雯婷博士一起，把一个猜想写成一篇论文。在这款数学研究模拟游戏里，你可以从题卡中挑个问题，也可以带自己的题来。找反例、改证明、翻读两版原稿。写累了，就去窗边挑一支笔，听她讲讲笔记本里的故事。",
-    "about_html": "<h2>你能画出第三片叶子吗？</h2><p>在纸上画一条路，两端就像两片叶子。所有的树都恰好有两片叶子吗？</p><p>先别急着写证明。画一个中心点，向三个方向各连出一条线。第三片叶子出现了。把「恰好」换成「至少」，和莱雯婷博士一起，再试一次。</p><h2>从题卡走到书架</h2><ul><li>从思维池挑张题卡，或者带一个自己的问题来。和博士聊天，追问一个定义，试着推翻一个猜想。</li><li>在研究桌上写笔记、读排版后的 PDF、并排比较两版稿件。顺着节点回看，找出证明从哪一步开始站不住脚。</li><li>把作品留在书架上，也可以导出论文工程。研究告一段落，去窗边听博士讲个故事，换一张喜欢的卡面。</li></ul><h2>开始研究之前</h2><p>本作可离线手动选题、记笔记、阅读和排版。在线聊天、联网抽卡和自动研究需要网络及你自己的可用 ChatGPT 账户，受服务商的额度和费用约束。游戏本身免费。</p><p>自动研究可在后台以当前系统用户权限运行本机命令、访问文件和联网。请备份资料，避免提交敏感信息，独立核验推理、引用与代码。Linux 版只完成了自动化检查，尚未人工验收，欢迎反馈问题。</p>",
+    "about_html": "<h2>你能画出第三片叶子吗？</h2><p>在纸上画一条路，两端就像两片叶子。所有的树都恰好有两片叶子吗？</p><p>先别急着写证明。画一个中心点，向三个方向各连出一条线。第三片叶子出现了。把「恰好」换成「至少」，和莱雯婷博士一起，再试一次。</p><h2>从题卡走到书架</h2><ul><li>从思维池挑张题卡，或者带一个自己的问题来。和博士聊天，追问一个定义，试着推翻一个猜想。</li><li>在研究桌上写笔记、读排版后的 PDF、并排比较两版稿件。顺着节点回看，找出证明从哪一步开始站不住脚。</li><li>把作品留在书架上，也可以导出论文工程。研究告一段落，去窗边听博士讲个故事，换一张喜欢的卡面。</li></ul><h2>开始研究之前</h2><p>界面可切换简体中文和英语。博士会优先用你选择的语言交流。论文、引文与历史对话保留原文，部分技术说明仍为中文。</p><p>本作可离线手动选题、记笔记、阅读和排版。在线聊天、联网抽卡和自动研究需要网络及你自己的可用 ChatGPT 账户，受服务商的额度和费用约束。游戏本身免费。</p><p>自动研究可在后台以当前系统用户权限运行本机命令、访问文件和联网。请备份资料，避免提交敏感信息，独立核验推理、引用与代码。Linux 版只完成了自动化检查，尚未人工验收，欢迎反馈问题。</p>",
     "ai": "本作的部分美术、配乐和文字使用生成式 AI 制作，编程也有 AI 辅助。可选的在线功能通过你授权的 ChatGPT 账户调用 OpenAI Codex，实时生成博士的对话、选题、研究文本和代码。自动研究能以你的系统权限运行本机命令。请备份资料，核验输出，并留意服务商的用量限制和可能费用。"
   },
   "developer": "XenoAmess",
@@ -21,7 +21,8 @@
     "linux-x64"
   ],
   "interface": [
-    "schinese"
+    "schinese",
+    "english"
   ],
   "controls": [
     "mouse",
@@ -44,7 +45,19 @@
     ],
     "menu": [
       "skins"
-    ]
+    ],
+    "bilingual": {
+      "english": [
+        "bilingual/en-pool",
+        "bilingual/en-draft",
+        "bilingual/en-chat"
+      ],
+      "schinese": [
+        "bilingual/zh-CN-pool",
+        "bilingual/zh-CN-draft",
+        "bilingual/zh-CN-chat"
+      ]
+    }
   },
   "trailer": {
     "name": "第三片叶子 · The Third Leaf",

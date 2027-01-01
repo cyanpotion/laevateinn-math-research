@@ -1,13 +1,24 @@
 与莱雯婷博士一起的快乐数学研究时光
 Mathematical Days with Dr. Lævateinn
 
-版本 0.1.2  ·  {platform} x64
+版本 0.1.3  ·  {platform} x64
 本包使用 Eclipse Temurin JDK {java}，无需另装 Java。
 独立原版 Codex App Server　{codex}
 免费完整版。随包提供本机 Git 和 TinyTeX 的 pdfLaTeX，无需另装这两项。
 Linux 版尚未进行人工验收，欢迎在 https://github.com/cyanpotion/laevateinn-math-research/issues 汇报 Bug。
 Linux 需要 glibc、zlib 和 PCRE2 8-bit。
 请先阅读同目录 EULA.md。研究可执行本机命令并向外部服务发送材料。工具来源见 licenses/runtime/tool-sources.md。
+
+Quick start in English
+
+Extract the whole folder to a writable location and run {launcher}.
+Choose English at the opening screen or in Settings. This preference is saved locally.
+You can enter a problem, take notes and read PDFs offline. Java, Git and pdfLaTeX are included.
+Optional online features use your own ChatGPT account and may consume paid usage.
+Automated research can run commands, access files and use the network with your permissions.
+Back up your profile and papers before upgrading. Check all claims and citations yourself.
+With chat history on, press Ctrl+S to save a text draft. Check recovered messages before sending.
+Linux has not been tested manually. Please report issues on GitHub.
 
 启动研究室
 
@@ -24,6 +35,9 @@ Windows 的 Java 无法识别某些安装路径字符。遇到这种路径时，
 
 阅读、写草稿和查看 PDF 可以离线使用。请准备桌面图形环境和中文系统字体。
 开题和保存论文使用随包 Git。
+在序章或研究设置切换简体中文和英语。切换界面语言不会改写已有论文。
+升级前请备份档案和论文。普通聊天开启历史时可按 Ctrl+S 保存纯文字草稿。
+中断的消息可从历史找回，需手动发送。旧版无法读取带恢复草稿的新版聊天记录。
 
 联网前的准备
 

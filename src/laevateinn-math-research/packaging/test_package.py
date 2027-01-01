@@ -20,6 +20,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package
+import game_sources
 import prepare_openal
 
 
@@ -31,6 +32,17 @@ class PackageTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=base)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_binary_and_source_kits_include_all_translation_files(self):
+        actual = {path.relative_to(package.ROOT).as_posix() for path in
+                  (package.ROOT / "resources/i18n").rglob("*.json")}
+        self.assertIn("resources/i18n/en/forms.json", actual)
+        self.assertIn("resources/i18n/zh-CN/forms.json", actual)
+        self.assertEqual(actual, set(game_sources.LANGUAGES))
+        package.stage_languages(self.root)
+        self.assertEqual(actual, {path.relative_to(self.root).as_posix() for path in self.root.rglob("*.json")})
+        for name in actual:
+            self.assertEqual((package.ROOT / name).read_bytes(), (self.root / name).read_bytes())
 
     def test_full_jdk_rejects_substituted_archive_before_extraction(self):
         source = self.root / "jdk.zip"

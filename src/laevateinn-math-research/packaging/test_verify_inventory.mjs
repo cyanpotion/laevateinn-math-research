@@ -179,10 +179,11 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
     const manifest = join(source, 'SHA256SUMS');
-    for (const name of ['languages.json', 'en/game.json', 'zh-CN/game.json']) {
+    for (const name of ['languages.json', 'en/game.json', 'zh-CN/game.json', 'en/forms.json', 'zh-CN/forms.json']) {
       const path = 'resources/i18n/' + name;
       await writeFile(manifest, sums.replace(row(path) + '\n', ''));
       await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: ' + path });
+      await assert.rejects(verifyInventory(source, platform, true), { message: 'Missing required release file: ' + path });
     }
     await writeFile(manifest, sums + row('resources/text/text.x8l') + '\n');
     await assert.rejects(verifyInventory(source, platform, true), /Unexpected release path/);

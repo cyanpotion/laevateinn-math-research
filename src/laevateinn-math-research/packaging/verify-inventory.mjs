@@ -44,6 +44,8 @@ for (const [artifact, record] of Object.entries(JSON.parse(supplementalBytes))) 
   }
 }
 // Only the old side of an upgrade may use one of these previously verified Windows inventories.
+// v0.1.2 shipped the engine catalog before editable forms had their own translations.
+const beforeForms = 'baa7060f6bd60207c8c954216fdbd8d424253ad1c30588d5687039e2b9260e4a';
 const priorWindows = new Set([
   'ff519cb6fa60355eb4e231d8945680648e398d4bbc610cf7f8987a8e34811f19', // v0.1.0
   '17e7235f71c0c8cd7e1ca6755a899512c7a90c66525ea9bdb910baeb5180ebb1', // v0.1.1
@@ -106,7 +108,8 @@ const publicRules = [
 const minimumModules = ['java.base', 'java.desktop', 'java.management', 'java.net.http', 'jdk.httpserver', 'jdk.management'];
 const javaNotices = module => ['LICENSE', 'ASSEMBLY_EXCEPTION', 'ADDITIONAL_LICENSE_INFO']
   .map(name => `runtime/java/legal/${module}/${name}`);
-const languageFiles = ['resources/i18n/languages.json', 'resources/i18n/en/game.json', 'resources/i18n/zh-CN/game.json'];
+const languageFiles = ['resources/i18n/languages.json', 'resources/i18n/en/game.json', 'resources/i18n/zh-CN/game.json',
+  'resources/i18n/en/forms.json', 'resources/i18n/zh-CN/forms.json'];
 const commonFiles = [
   'EULA.md', 'licenses/runtime/tool-sources.md',
   'LICENSE', 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
@@ -214,7 +217,7 @@ export function checkTools(rows, platform) {
   return createHash('sha256').update(files.sort().join('')).digest('hex') === pinned[platform];
 }
 
-function parseInventory(text, platform, legacy) {
+function parseInventory(text, platform, legacy, priorToForms) {
   assert.ok(platform === 'windows' || platform === 'linux', 'Expected windows or linux');
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
@@ -222,6 +225,10 @@ function parseInventory(text, platform, legacy) {
   const fullJdk = checkFullJdk(lines, platform);
   const tools = !legacy && checkTools(lines, platform);
   const required = new Set(platform === 'windows' ? REQUIRED_FILES : LINUX_REQUIRED_FILES);
+  if (priorToForms) {
+    required.delete('resources/i18n/en/forms.json');
+    required.delete('resources/i18n/zh-CN/forms.json');
+  }
   if (legacy) {
     required.delete('EULA.md');
     required.delete('licenses/runtime/tool-sources.md');
@@ -491,9 +498,9 @@ async function inspectRelease(source, platform, previous) {
   const manifest = join(source, 'SHA256SUMS');
   await checkFile(manifest);
   const inventory = await readFile(manifest, 'utf8');
-  const legacy = previous && platform === 'windows'
-    && priorWindows.has(createHash('sha256').update(inventory).digest('hex'));
-  const hashes = parseInventory(inventory, platform, legacy);
+  const prior = previous && platform === 'windows' ? createHash('sha256').update(inventory).digest('hex') : '';
+  const legacy = priorWindows.has(prior);
+  const hashes = parseInventory(inventory, platform, legacy, prior === beforeForms);
   const remaining = new Set(hashes.keys());
   const bytes = await checkContents(source, remaining);
   assert.equal(remaining.size, 0, 'Missing release file or mismatched path spelling');

@@ -14,6 +14,10 @@
 
 </div>
 
+**开发版预览**　[中英文实机对照](docs/store/README.md) · [0.1.3 候选版说明](docs/store/release-0.1.3.md) · [English overview](docs/store/store-copy.en.md)
+
+Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the two drafts side by side. The next update brings bilingual forms and draft recovery to the study. The downloads above are for 0.1.2.
+
 **一款可以和博士一起写论文的数学研究模拟游戏。** 从思维池里挑一道题，或者带着自己的猜想来。找反例、翻文献、改证明，把几次推倒重来的草稿收进自己的论文书架。今天只想读几页书，也可以打开一篇 PDF，让莱雯婷陪你读到看不懂的那一行。
 
 ## 你能画出第三片叶子吗？
@@ -45,7 +49,9 @@
 | :---: | :---: |
 | 点节点，看看这一步还缺什么 | 另开聊天，单独讲一道题或一页稿件 |
 
-**0.1.1 的对话操作**　回复中按 `Enter` 插话，`Ctrl+Enter` 排到下一轮，`Shift+Enter` 换行。普通聊天和单独讲解里还可以按 `Alt+Enter` 停止本轮再发。普通聊天的草稿与未发队列只保留到退出游戏。
+**对话操作**　回复中按 `Enter` 插话，`Ctrl+Enter` 排到下一轮，`Shift+Enter` 换行。普通聊天和单独讲解里还可以按 `Alt+Enter` 停止本轮再发。
+
+**开发版的草稿恢复**　普通聊天与单独讲解开启历史后，按 `Ctrl+S` 保存文字草稿。中断或排队的纯文字消息可从历史找回，核对后手动发送。临时对话、附件和未主动保存的输入不会随草稿恢复。升级前请备份档案和论文库，0.1.2 无法读取带有新恢复草稿的聊天存档。
 
 ## 留下改错的那一页
 

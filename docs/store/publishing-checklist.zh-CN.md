@@ -1,6 +1,10 @@
-# 0.1.2 发行说明与平台配置
+# 桌面版发行说明与平台配置
 
-## 免费桌面版
+[0.1.3 候选版清单与更新说明](release-0.1.3.md) · [中文文案](store-copy.zh-CN.md) · [English copy](store-copy.en.md)
+
+## 0.1.2 已发行内容
+
+### 免费桌面版
 
 两平台直接提供完整游戏。离线手动选题、笔记、版本对照和 PDF 排版无须授权模型。无需独立 Demo。安装包包含 Eclipse Temurin JDK 25、Git、本机 pdfLaTeX、Codex 及字体。Lean、Python 等实验工具按需要另备。Linux x64 尚未人工验收，欢迎在 [Issues](https://github.com/cyanpotion/laevateinn-math-research/issues) 报告问题。
 

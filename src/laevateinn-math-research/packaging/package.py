@@ -256,11 +256,15 @@ def game_license(stage):
         raise ValueError("Unexpected AGPL-3.0-only game license.")
 
 
+def stage_languages(stage):
+    for name in ("languages.json", "en/game.json", "zh-CN/game.json", "en/forms.json", "zh-CN/forms.json"):
+        copy(ROOT / "resources/i18n" / name, stage / "resources/i18n" / name)
+
+
 def public_assets(stage, source_han_font):
     stage_public_rules(stage / "math_research_public")
     stage_source_han(stage, source_han_font)
-    for name in ("languages.json", "en/game.json", "zh-CN/game.json"):
-        copy(ROOT / "resources/i18n" / name, stage / "resources/i18n" / name)
+    stage_languages(stage)
     icon = "resources/www/icon/laevateinn.png"
     copy(ROOT / icon, stage / icon)
     for shader in ("gui.vs", "gui.fs", "shader.vs", "shader.fs"):

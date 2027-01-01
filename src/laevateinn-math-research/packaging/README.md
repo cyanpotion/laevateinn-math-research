@@ -141,6 +141,8 @@ node "$packaging\verify-windows.mjs" $release --headless
 
 在上述测试环境中，将 `$oldRelease` 和 `$release` 分别指向未游玩、可信、游戏 JAR 不同的旧版和新版 Windows 发行目录。只有旧端可使用已核验的 `0ecdfafdd`、`61d8bbdc2`、`f4972d7ce` 或 `66489587d` 原始 Windows 清单，摘要须完全相同。其他旧端和全部新端均按当前规则核验。临时目录应位于两份发行目录之外，并能同时容纳两份副本。
 
+0.1.2 升级时只允许旧端使用已核对的原版 Windows 清单。该版自带双语界面，尚无独立的表单词典。新端和其他清单必须同时包含简体中文与英语的 `forms.json`。聊天历史出现恢复草稿后，回退到 0.1.2 前请还原升级前的档案备份。
+
 ```powershell
 node "$packaging\verify-upgrade.mjs" $oldRelease $release
 ```

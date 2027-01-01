@@ -214,6 +214,32 @@ class GameSourcesTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertFalse(list(self.tmp.glob(".game-sources-*")))
 
+    def test_only_the_original_bilingual_release_can_omit_form_catalogs(self):
+        save(self.engine / "src/i18n/pom.xml", b"<project/>")
+        save(self.engine / "src/i18n/src/main/java/I18n.java", b"class I18n {}")
+        git(self.engine, "add", "src")
+        git(self.engine, "commit", "-qm", "i18n")
+        pin = git(self.engine, "rev-parse", "HEAD")
+        for name in (*kit.BASE_LANGUAGES, "settings/LaevateinnSettings.x8l", "resources/www/icon/icon.png"):
+            save(self.repo / name, b"data")
+        git(self.repo, "add", "settings", "resources")
+        git(self.repo, "update-index", "--cacheinfo", f"160000,{pin},{kit.ENGINE}")
+        git(self.repo, "commit", "-qm", "two languages")
+        commit = git(self.repo, "rev-parse", "HEAD")
+        self.note.write_text(f"游戏提交 {commit}，引擎提交 {pin}。\n", "utf-8")
+        for root in (self.windows, self.linux):
+            save(root / "lib/i18n-1.jar", b"language")
+            with (root / "SHA256SUMS").open("a", encoding="ascii") as manifest:
+                manifest.write(hashlib.sha256(b"language").hexdigest() + "  lib/i18n-1.jar\n")
+        with patch.object(kit, "GAME_FILES", (*kit.GAME_FILES, "settings/LaevateinnSettings.x8l")):
+            with self.assertRaisesRegex(ValueError, "forms.json"):
+                kit.bundle(commit, self.windows, self.linux, self.output)
+            with patch.object(kit, "BEFORE_FORMS", commit):
+                kit.bundle(commit, self.windows, self.linux, self.output)
+        with ZipFile(self.output) as archive:
+            self.assertTrue(set(kit.BASE_LANGUAGES).issubset(archive.namelist()))
+            self.assertNotIn("resources/i18n/en/forms.json", archive.namelist())
+
     def test_i18n_is_required_by_the_pinned_engine(self):
         save(self.engine / "src/i18n/pom.xml", b"<project/>")
         save(self.engine / "src/i18n/src/main/java/I18n.java", b"class I18n {}")

@@ -2,6 +2,20 @@
 
 [Steam 商店物料与新应用迁移](steam-materials.md) · [三渠道发行手册](../release-channels.md)
 
+## 0.1.3 候选版双语实机对照
+
+[更新说明与发行清单](release-0.1.3.md) · [中文商店文案](store-copy.zh-CN.md) · [English store copy](store-copy.en.md)
+
+第 1 排坐 1 人，第 2 排坐 2 人，坐满前 50 排需要几把椅子？先把问题记在卡片上。再画一份倒过来的座位图，看看拼起来的长方形有多大。
+
+| 简体中文 | English |
+| --- | --- |
+| [![在思维池记下三角形座位表](screenshots/bilingual/zh-CN-pool.png)](screenshots/bilingual/zh-CN-pool.png) | [![Add a question about triangular rows to the Idea Pool](screenshots/bilingual/en-pool.png)](screenshots/bilingual/en-pool.png) |
+| [![和博士聊天，离线写下问题](screenshots/bilingual/zh-CN-chat.png)](screenshots/bilingual/zh-CN-chat.png) | [![Draft a message to the doctor offline](screenshots/bilingual/en-chat.png)](screenshots/bilingual/en-chat.png) |
+| [![中文界面下阅读英文笔记](screenshots/bilingual/zh-CN-draft.png)](screenshots/bilingual/zh-CN-draft.png) | [![Read the same second draft in English](screenshots/bilingual/en-draft.png)](screenshots/bilingual/en-draft.png) |
+
+图片为 Windows x64 开发版原生窗口的 1920×1080 PNG。用两份独立档案在引擎中操作并截图，无后期叠字。题卡与笔记为手录示例，论文页是纯文字预览。聊天图展示未登录的草稿界面。以下预告与旧版画廊保留原拍摄版本。
+
 ## 《第三片叶子》实机预告片
 
 **[观看 60 秒主片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[观看 15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)**

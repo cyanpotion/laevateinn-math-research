@@ -45,7 +45,9 @@ GAME_FILES = (
 # Older, already shipped commits predate the fourth ZIP and its instructions.
 OPTIONAL = (f"{GAME}/packaging/game_sources.py", f"{GAME}/packaging/game-sources.md", f"{GAME}/tools/music",
             f"{GAME}/packaging/prepare_tools.py", f"{GAME}/packaging/EULA.md", f"{GAME}/packaging/tool-sources.md")
-LANGUAGES = ("resources/i18n/languages.json", "resources/i18n/en/game.json", "resources/i18n/zh-CN/game.json")
+BASE_LANGUAGES = ("resources/i18n/languages.json", "resources/i18n/en/game.json", "resources/i18n/zh-CN/game.json")
+LANGUAGES = (*BASE_LANGUAGES, "resources/i18n/en/forms.json", "resources/i18n/zh-CN/forms.json")
+BEFORE_FORMS = "1ffd73324f6339139d1aa579ac203959ebb0511b"  # v0.1.2
 I18N_FILES = ("src/i18n/pom.xml", "src/i18n/src/main/java")
 ENGINE_FILES = (
     "LICENSE", "lombok.config", "src/parent/pom.xml", "src/parent/src/site/resources/checkstyle",
@@ -324,6 +326,8 @@ def write(stream, commit, windows, linux):
         translations = ()
         if "settings/LaevateinnSettings.x8l" in GAME_FILES:
             translations = LANGUAGES if i18n else (f"{GAME}/packaging/text.x8l",)
+            if commit == BEFORE_FORMS:
+                translations = BASE_LANGUAGES
             # Historical releases used the demo icon and had no shortcut helper.
             if git(ROOT, "ls-tree", commit, "--", f"{GAME}/packaging/Create-Shortcut.cmd"):
                 icons = ("resources/www/icon/laevateinn.png", "resources/www/icon/laevateinn.ico",
