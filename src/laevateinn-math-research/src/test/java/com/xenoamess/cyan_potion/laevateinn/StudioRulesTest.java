@@ -27,6 +27,7 @@ final class StudioRulesTest {
         Files.writeString(root.resolve("token-private.md"), "private supplement");
         Files.writeString(root.resolve("AGENTS.md"), "目录说明");
         String report = StudioRules.report(home, 1);
+        assertTrue(report.contains("稿件用英文，报告语言可自行指定。"), report);
         assertTrue(report.contains("shared.md  ·  共享入口"), report);
         assertTrue(report.contains("AGENTS.md  ·  目录指令"), report);
         assertTrue(report.contains("iteration.md  ·  第 1、4、5 步入口"), report);

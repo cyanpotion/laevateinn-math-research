@@ -171,7 +171,7 @@ final class StudioRules {
     private static String scope(int step) {
         return switch (step) {
             case 0 -> reportText("卡面 X 表示手录，量表 X 表示冻结。有内容的落选题以 F 废牌一起揭晓，不自动入池。");
-            case 1 -> reportText("先核查前作。核心问题被覆盖时，暂停等待玩家决定。稿件用英文，研究报告用中文。");
+            case 1 -> reportText("先核查前作。核心问题被覆盖时，暂停等待玩家决定。稿件用英文，报告语言可自行指定。");
             case 2 -> reportText("首投推荐还需核对费用、AI 政策和本机在投安排。推荐不触发投稿。");
             case 3 -> reportText("优化目标按本篇设置。主线讲透时可凭依据收束，未达目标仍须注明。");
             case 4 -> reportText("使用本篇锁定的 Lean 版本逐项重放和比较。官方核验未执行，无须公开预印本。");

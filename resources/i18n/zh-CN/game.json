@@ -3823,7 +3823,7 @@
   "report.rules.check": "\n请检查 ",
   "report.rules.checkFeesAIPolicyAndCurrent": "首投推荐还需核对费用、AI 政策和本机在投安排。推荐不触发投稿。",
   "report.rules.checkForMissingDuplicateOrIncomplete": "请检查必读章节是否缺失、重复或不完整。",
-  "report.rules.checkPriorWorkFirstIfIt": "先核查前作。核心问题被覆盖时，暂停等待玩家决定。稿件用英文，研究报告用中文。",
+  "report.rules.checkPriorWorkFirstIfIt": "先核查前作。核心问题被覆盖时，暂停等待玩家决定。稿件用英文，报告语言可自行指定。",
   "report.rules.checkReadAccessTo": "请检查 ",
   "report.rules.checkSections6InRulesJson": "请核对 rules.json 的 sections[\"6\"]。use 与 independent 要分别对应 REFERENCE_AUDIT_PROMPT.md 中唯一且不同的二级标题，分别用于修订和独立只读复核。",
   "report.rules.checkTheGameFolderFor": "请检查游戏目录下的 ",
