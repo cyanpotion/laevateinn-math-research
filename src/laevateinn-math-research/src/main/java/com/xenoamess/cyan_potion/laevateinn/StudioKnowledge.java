@@ -44,12 +44,12 @@ final class StudioKnowledge {
         if (results == null || !s.progress.isEmpty()) return;
         if (reading(s)) {
             if (source != null && source.hasDependencies())
-                c.button("knowledge_links", "查看依赖", X, Y, 206, HEIGHT, false, true);
-            c.button("knowledge_source", history.isEmpty() ? "回到结果" : "回到来源", 492, Y, 166, HEIGHT, false, true);
+                c.button("knowledge_links", c.tr("ui.knowledge.viewDependencies"), X, Y, 206, HEIGHT, false, true);
+            c.button("knowledge_source", history.isEmpty() ? c.tr("ui.knowledge.backToTheResults") : c.tr("ui.knowledge.backToTheSource"), 492, Y, 166, HEIGHT, false, true);
         } else if (current(s) && results.multiplePapers()) {
-            c.button("knowledge_source", "查看来源", X, Y, 192, HEIGHT, false, true);
+            c.button("knowledge_source", c.tr("ui.knowledge.viewSources"), X, Y, 192, HEIGHT, false, true);
             c.button("knowledge_compare", StudioKnowledgeComparison.TITLE, 470, Y, 189, HEIGHT, true, true);
-        } else if (current(s)) c.button("knowledge_source", "查看来源  ·  选择命中位置", X, Y, WIDTH, HEIGHT, false, true);
+        } else if (current(s)) c.button("knowledge_source", c.tr("ui.knowledge.viewSourcesSelectTheLocation"), X, Y, WIDTH, HEIGHT, false, true);
     }
 
     void compare(ResearchSession s) {

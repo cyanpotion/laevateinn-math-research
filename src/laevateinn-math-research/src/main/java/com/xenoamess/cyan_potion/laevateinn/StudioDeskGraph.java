@@ -40,16 +40,16 @@ final class StudioDeskGraph {
             c.g.fillRoundRect(x, y, width, height, 20, 20);
             c.g.setColor(RULE);
             c.g.drawRoundRect(x, y, width - 1, height - 1, 20, 20);
-            c.title("节点图", x + 19, y + 36, 23, INK);
+            c.title(c.tr("ui.deskGraph.steps"), x + 19, y + 36, 23, INK);
             if (!StudioResearch.hasRecord(s)) {
-                c.text("没有可核对的研究记录", x + 19, y + 76, 17, MUTED);
+                c.text(c.tr("ui.deskGraph.thereAreNoResearchRecords"), x + 19, y + 76, 17, MUTED);
                 return;
             }
             int latest = s.paper.versions().size();
             var graph = graph(s.run, latest, !s.question.isBlank(), s.automating() ? s.automationLine() : "");
             int expanded = selected >= 0 && selected < NAMES.length ? selected : s.run.step();
             int count = (int) graph.nodes().stream().filter(n -> n.state() == State.DONE).count();
-            String summary = (latest == 0 ? "初稿前" : "第 " + latest + " 版") + "  ·  已完成 " + count + " / 8";
+            String summary = (latest == 0 ? c.tr("ui.deskGraph.noDraft") : c.tr("caption.accountActions.line") + latest + c.tr("caption.desk.ed")) + c.tr("ui.deskGraph.completed") + count + " / 8";
             c.text(summary, x + width - c.width(summary, 16) - 19, y + 34, 16, MUTED);
             c.g.setColor(RULE);
             c.g.fillRoundRect(x + 19, y + 49, width - 38, 5, 5, 5);
@@ -77,18 +77,18 @@ final class StudioDeskGraph {
                     c.g.setColor(RULE);
                     c.g.drawRoundRect(x + 55, top, width - 87, extra - 4, 12, 12);
                     int available = width - 116;
-                    int size = c.width(node.work(), 16) > available - 6 && c.width(node.work(), 15) <= available - 6 ? 15 : 16;
-                    boolean twoLines = node.work().contains("\n") || c.width(node.work(), size) > available - 6;
-                    boolean shortEvidence = c.width(node.evidence(), 15) <= available - 6;
+                    int size = c.width(c.caption(node.work()), 16) > available - 6 && c.width(c.caption(node.work()), 15) <= available - 6 ? 15 : 16;
+                    boolean twoLines = node.work().contains("\n") || c.width(c.caption(node.work()), size) > available - 6;
+                    boolean shortEvidence = c.width(c.caption(node.evidence()), 15) <= available - 6;
                     int start = top + (!twoLines && shortEvidence ? 30 : 22);
-                    c.lines(node.work(), x + 67, start, available, size, 2, INK);
-                    c.lines(node.evidence(), x + 67, twoLines ? top + 70 : start + 26,
+                    c.lines(c.caption(node.work()), x + 67, start, available, size, 2, INK);
+                    c.lines(c.caption(node.evidence()), x + 67, twoLines ? top + 70 : start + 26,
                             available, 15, twoLines ? 1 : 2, MUTED);
                 }
             }
             returns(c, centers, graph.returnFrom(), x + width - 31);
             boolean back = graph.returnFrom() != 0;
-            c.lines(back ? graph.returnReason() : "点击节点查看对应的对话与证据", x + 20, y + height - 15,
+            c.lines(back ? graph.returnReason() : c.tr("ui.deskGraph.pickAStepToSee"), x + 20, y + height - 15,
                     width - 44, 15, 1, back ? RUST : MUTED);
         } finally {
             c.g.dispose();
@@ -123,9 +123,9 @@ final class StudioDeskGraph {
         c.g.setColor(color);
         c.g.drawOval(x + 8, cy - 16, 32, 32);
         c.text("" + index, x + 24 - c.width("" + index, 18) / 2, cy + 6, 18, done ? Color.WHITE : color);
-        c.text(NAMES[index], x + 52, cy + 7, 19, node.state() == State.FUTURE ? MUTED : INK);
-        int label = x + width - 33 - c.width(node.label(), 16);
-        c.text(node.label(), label, cy + 6, 16, color);
+        c.text(c.caption(NAMES[index]), x + 52, cy + 7, 19, node.state() == State.FUTURE ? MUTED : INK);
+        int label = x + width - 33 - c.width(c.caption(node.label()), 16);
+        c.text(c.caption(node.label()), label, cy + 6, 16, color);
         int cx = label - 15;
         c.g.setStroke(SOLID);
         switch (node.state()) {

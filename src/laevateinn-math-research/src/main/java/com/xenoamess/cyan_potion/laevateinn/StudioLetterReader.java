@@ -33,17 +33,17 @@ final class StudioLetterReader {
         g.drawLine(LEFT + 18, 144, LEFT + 35, 131);
         g.setColor(new Color(0xa14031));
         g.fillOval(LEFT + 14, 139, 8, 8);
-        c.text("私人信箱", 133, 150, 21, BROWN);
+        c.text(c.tr("ui.room.inbox"), 133, 150, 21, BROWN);
         Font body = g.getFont().deriveFont(Map.of(TextAttribute.TRACKING, .025f));
         if (letters.isEmpty()) {
-            c.title("信箱里还没有信。", LEFT, 228, 30, INK);
+            c.title(c.tr("ui.letterReader.thereAreNoLettersIn"), LEFT, 228, 30, INK);
             return;
         }
         int envelope = 0, page = Math.max(0, index);
-        var layout = layout(g, body, letters.getFirst());
+        var layout = layout(c, g, body, letters.getFirst());
         while (page >= layout.sheets().size() && envelope + 1 < letters.size()) {
             page -= layout.sheets().size();
-            layout = layout(g, body, letters.get(++envelope));
+            layout = layout(c, g, body, letters.get(++envelope));
         }
         int sheets = layout.sheets().size();
         page = Math.min(page, sheets - 1);
@@ -69,24 +69,29 @@ final class StudioLetterReader {
         }
 
         if (page > 0 || envelope > 0) {
-            c.button("post_prev", page > 0 ? "上一页" : "上一封", LEFT, 663, 148, 46, false, false);
+            c.button("post_prev", page > 0 ? c.tr("ui.accounts.prev") : c.tr("ui.letterReader.thePreviousLetter"), LEFT, 663, 148, 46, false, false);
         }
         if (page + 1 < sheets || envelope + 1 < letters.size()) {
-            c.button("post_next", page + 1 < sheets ? "下一页" : "下一封", RIGHT - 148, 663, 148, 46, false, false);
+            c.button("post_next", page + 1 < sheets ? c.tr("ui.accounts.next") : c.tr("ui.letterReader.theNextLetter"), RIGHT - 148, 663, 148, 46, false, false);
         }
         g.setColor(BROWN);
         g.setFont(body.deriveFont(19f));
         String position = (envelope + 1) + "  /  " + letters.size();
-        if (sheets > 1) position += " 封   ·   " + (page + 1) + " / " + sheets + " 页";
+        if (sheets > 1) position += c.tr("ui.letterReader.seal") + (page + 1) + " / " + sheets + c.tr("caption.chat.pages");
         g.drawString(position, (LEFT + RIGHT - g.getFontMetrics().stringWidth(position)) / 2, 693);
     }
 
     private record Row(TextLayout text, int y) {}
     private record Layout(String title, String signature, List<List<Row>> sheets) {}
 
-    private static Layout layout(Graphics2D g, Font base, String original) {
-        var lines = original.lines().map(String::strip).filter(s -> !s.isEmpty()).toList();
+    private static Layout layout(StudioCanvas c, Graphics2D g, Font base, String original) {
+        var lines = original.lines().map(String::strip).filter(s -> !s.isEmpty()).map(c::caption).toList();
         String title = lines.isEmpty() ? "一封短信" : lines.getFirst();
+        int stamp = title.indexOf(" · ");
+        if (stamp > 0 && c.language.english()) {
+            String date = title.substring(stamp + 3).replace(" 年 1 月 1 日", "-01-01").replace(" 年 3 月 14 日", "-03-14");
+            title = c.caption(title.substring(0, stamp)) + " · " + date;
+        }
         int end = lines.size();
         String signature = SIGNATURE;
         if (end > 1 && lines.getLast().length() <= 30

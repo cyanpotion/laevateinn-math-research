@@ -287,12 +287,12 @@ final class StudioDiff {
 
     void paint(StudioCanvas c, int page) {
         int current = Math.clamp(page, 0, pages() - 1);
-        c.title("源码对照", 77, 153, 32, INK);
-        c.text("相邻版本   /   只读", 235, 151, 18, GOLD);
-        if (!rows.isEmpty()) c.text("深色底纹标出行内改动范围", 493, 151, 18, INK);
-        c.button("diff_close", "回到研究桌", 1202, 119, 163, 45, true, false);
-        header(c, 76, "上一版", "−  " + removed + " 行", REMOVED);
-        header(c, 730, "本版", "+  " + added + " 行", ADDED);
+        c.title(c.tr("ui.diff.sourceCodeComparison"), 77, 153, 32, INK);
+        c.text(c.tr("ui.diff.neighboringVersionsReadOnly"), 235, 151, 18, GOLD);
+        if (!rows.isEmpty()) c.text(c.tr("ui.diff.theScopeOfChangesWithin"), 493, 151, 18, INK);
+        c.button("diff_close", c.tr("ui.diff.backToTheDesk"), 1202, 119, 163, 45, true, false);
+        header(c, 76, c.tr("ui.desk.previousVersion"), "−  " + removed + c.tr("ui.diff.lines"), REMOVED);
+        header(c, 730, c.tr("ui.diff.thisVersion"), "+  " + added + c.tr("ui.diff.lines"), ADDED);
         int y = 214;
         var g = (Graphics2D) c.g.create();
         try {
@@ -311,9 +311,9 @@ final class StudioDiff {
             c.title(note, 128, 413, 25, INK);
         } else {
             c.text(note, 78, 696, 18, GOLD);
-            c.text("第 " + (current + 1) + " 页  /  共 " + pages() + " 页", 782, 696, 18, INK);
-            if (current > 0) c.button("diff_prev", "上一页", 1066, 669, 140, 46, false, false);
-            if (current + 1 < pages()) c.button("diff_next", "下一页", 1224, 669, 140, 46, false, false);
+            c.text(c.tr("caption.accountActions.line") + (current + 1) + c.tr("ui.diff.pagesTotalPages") + pages() + c.tr("caption.chat.pages"), 782, 696, 18, INK);
+            if (current > 0) c.button("diff_prev", c.tr("ui.accounts.prev"), 1066, 669, 140, 46, false, false);
+            if (current + 1 < pages()) c.button("diff_next", c.tr("ui.accounts.next"), 1224, 669, 140, 46, false, false);
         }
     }
 

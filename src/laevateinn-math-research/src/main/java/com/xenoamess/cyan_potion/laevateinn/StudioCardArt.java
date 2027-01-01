@@ -64,10 +64,14 @@ final class StudioCardArt {
     }
 
     static void face(StudioCanvas c, StudioCardSkin skin, Card card, int x, int y) {
-        face(c.g, skin, card, x, y);
+        face(c.g, skin, card, x, y, c.language);
     }
 
     static void face(Graphics2D parent, StudioCardSkin skin, Card card, int x, int y) {
+        face(parent, skin, card, x, y, null);
+    }
+
+    private static void face(Graphics2D parent, StudioCardSkin skin, Card card, int x, int y, StudioLanguage language) {
         var g = (Graphics2D) parent.create(x, y, StudioSkinAtlas.WIDTH, StudioSkinAtlas.HEIGHT);
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -86,7 +90,7 @@ final class StudioCardArt {
             int grade = palette != null && palette.length() == 1 ? "ABCDX".indexOf(palette) : -1;
             StudioSkinAtlas.draw(g, skin, grade < 0 ? "" : badge, 0, 0);
             if (grade < 0) {
-                frozen(g, card.title());
+                frozen(g, card.title(), language);
                 return;
             }
             var scheme = layout(skin, grade, discard);
@@ -94,6 +98,9 @@ final class StudioCardArt {
             if (portrait != null) portrait(g, skin, portrait, scheme.accent());
             var title = card.title().strip();
             var text = copy(card);
+            if (language != null && (card.manual() || discard)) {
+                text = new Copy(text.question(), text.reason(), language.caption(text.note()));
+            }
             if (!discard && skin == StudioCardSkin.INK && !title.isEmpty()
                     && title.codePoints().allMatch(Character::isIdeographic)) {
                 vertical(g, scheme, title, text);
@@ -304,12 +311,12 @@ final class StudioCardArt {
         }
     }
 
-    private static void frozen(Graphics2D g, String title) {
+    private static void frozen(Graphics2D g, String title, StudioLanguage language) {
         g.setColor(new Color(11, 34, 35, 241));
         g.fillRoundRect(14, 89, 196, 100, 14, 14);
         g.setColor(new Color(0xffdb91));
         g.drawRoundRect(15, 90, 194, 98, 14, 14);
-        line(g, SANS.deriveFont(Font.BOLD, 16f), "冻结 · 待复评", 22, 114, 180, 21, false);
+        line(g, SANS.deriveFont(Font.BOLD, 16f), language == null ? "冻结 · 待复评" : language.texts().get("card.frozen"), 22, 114, 180, 21, false);
         var font = SERIF.deriveFont(Font.BOLD, 15f);
         var lines = StudioReveal.wrap(title, g.getFontMetrics(font), 170, 2).lines();
         int center = lines.size() == 1 ? 151 : 141;

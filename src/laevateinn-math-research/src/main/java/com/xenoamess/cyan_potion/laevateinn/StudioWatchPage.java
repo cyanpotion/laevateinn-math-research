@@ -10,16 +10,16 @@ final class StudioWatchPage {
     private StudioWatchPage() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
-        c.title("文献跟踪", 80, 160, 35, INK);
-        c.button("watch_back", s.watchFromPaper() ? "返回论文工具" : "返回研究设置", 662, 118, 157, 46, false, false);
+        c.title(c.tr("ui.paperTools.literatureWatch"), 80, 160, 35, INK);
+        c.button("watch_back", s.watchFromPaper() ? c.tr("ui.watchPage.returnToPaperTools") : c.tr("ui.watchPage.returnToSettings"), 662, 118, 157, 46, false, false);
         c.text(intro(s), 82, 202, 19, s.progress.isEmpty() ? MUTED : BRASS);
-        section(c, s, 248, "01", "跟踪设置", "选择论文、公开来源和检查周期。", "watch_settings", "设置范围");
-        section(c, s, 360, "02", "检查新动向", "按保存的范围查询。不会上传稿件或私人笔记。", "watch_check", "现在检查");
-        section(c, s, 472, "03", "跟踪记录", "在本机回顾索引线索。请在引用之前核对原文。", "watch_history", "查看记录");
+        section(c, s, 248, "01", c.tr("ui.watchPage.trackingSettings"), c.tr("ui.watchPage.selectThePaperPublicSources"), "watch_settings", c.tr("ui.watchPage.setTheRange"));
+        section(c, s, 360, "02", c.tr("ui.watchPage.examineNewTrends"), c.tr("ui.watchPage.searchByTheScopeOf"), "watch_check", c.tr("ui.watchPage.nowLetSConductThe"));
+        section(c, s, 472, "03", c.tr("ui.watchPage.trackingRecords"), c.tr("ui.watchPage.reviewTheIndexCluesOn"), "watch_history", c.tr("ui.watchPage.viewRecords"));
         c.g.setColor(RULE);
         c.g.drawLine(82, 573, 818, 573);
         c.lines(s.watchNote(), 84, 613, 725, 18, 2, INK);
-        c.lines("检查使用公开索引，不使用 ChatGPT 方案。游戏关闭后暂停检查。", 84, 698, 728, 17, 1, MUTED);
+        c.lines(c.tr("ui.watchPage.checkTheUseOfThe"), 84, 698, 728, 17, 1, MUTED);
     }
 
     static String intro(ResearchSession s) {

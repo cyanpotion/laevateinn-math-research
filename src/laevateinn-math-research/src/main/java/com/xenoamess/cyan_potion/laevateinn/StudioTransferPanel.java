@@ -76,30 +76,30 @@ final class StudioTransferPanel {
         g.setColor(new Color(0xC39A62));
         g.drawRoundRect(42, 98, 838, 638, 20, 20);
         c.title(title, LEFT, 155, 36, INK);
-        c.text("本机预览", 768, 151, 19, GOLD);
+        c.text(c.tr("ui.approvalPanel.localPreview"), 768, 151, 19, GOLD);
         g.setColor(RULE);
         g.drawLine(LEFT + c.width(title, 36) + 22, 144, 746, 144);
         g.fillPolygon(new int[]{741, 746, 751, 746}, new int[]{144, 139, 144, 149}, 4);
 
-        account(c, LEFT, "原账号", from, new Color(0xEEE5CF));
-        account(c, 494, "新账号", to, new Color(0xDDE8D9));
+        account(c, LEFT, c.tr("ui.transferPanel.originalAccount"), from, new Color(0xEEE5CF));
+        account(c, 494, c.tr("ui.transferPanel.newAccount"), to, new Color(0xDDE8D9));
         g.setColor(GOLD);
         g.fillRect(440, 199, 36, 2);
         g.fillPolygon(new int[]{473, 483, 473}, new int[]{194, 200, 206}, 3);
         if (!layout.ready()) {
-            c.text(layout.failed() ? "无法完整显示材料，请取消后重试。" : "正在本机整理完整预览，尚未发送。按 Esc 可取消。",
+            c.text(layout.failed() ? c.tr("ui.approvalPanel.unableToDisplayTheMaterials") : c.tr("ui.approvalPanel.theFullPreviewIsCurrently"),
                     LEFT, 267, TEXT, layout.failed() ? ALERT : INK);
         }
         for (int i = 0; i < notes.size(); i++) {
             c.text(notes.get(i), LEFT, (notes.size() == 1 ? 267 : 254) + i * 26, TEXT, MUTED);
         }
 
-        c.title("交接材料与范围", LEFT, 318, 22, GOLD);
+        c.title(c.tr("ui.transferPanel.transferringMaterialsAndScopeOf"), LEFT, 318, 22, GOLD);
         g.setColor(RULE);
         g.drawLine(withProof == null ? 248 : 472, 310, withProof == null ? LEFT + WIDTH : 600, 310);
         if (withProof != null) {
-            c.text(includeProof ? "已附原账号的证明草稿" : "未附原账号的证明草稿", 266, 316, 18, INK);
-            c.button("transfer_proof", includeProof ? "移除证明草稿" : "附带证明草稿",
+            c.text(includeProof ? c.tr("ui.transferPanel.draftOfTheProofAttached") : c.tr("ui.transferPanel.proofOfTheOriginalAccount"), 266, 316, 18, INK);
+            c.button("transfer_proof", includeProof ? c.tr("ui.transferPanel.proofDraftForRemovalCompleted") : c.tr("ui.transferPanel.attachedIsTheDraftOf"),
                     619, 290, 225, 36, includeProof, true);
         }
         g.setColor(new Color(0xFFFCF2));
@@ -123,21 +123,21 @@ final class StudioTransferPanel {
         int size = 20;
         while (size > 16 && StudioAccounts.aliasWidth(name, c.metrics(size)) > 242) size--;
         name = StudioAccounts.alias(name, c.metrics(size), 242);
-        c.text(name.isBlank() ? "别名已隐藏" : name, x + 94, 207, size, INK);
+        c.text(name.isBlank() ? c.tr("caption.accounts.aliasIsHidden") : name, x + 94, 207, size, INK);
     }
 
     private void footer(StudioCanvas c) {
-        String usage = "交接会消耗新账号的 ChatGPT 方案用量。";
-        String notice = uncertain ? "原请求可能已执行，请先核对结果。" + usage : usage;
+        String usage = c.tr("ui.transferPanel.theTransferProcessWillConsume");
+        String notice = uncertain ? c.tr("ui.transferPanel.theOriginalRequestMayHave") + usage : usage;
         c.text(notice, LEFT, 638, 18, uncertain ? ALERT : GOLD);
 
-        c.button("transfer_cancel", "取消", LEFT, 664, 141, 46, false, true);
-        if (page > 0) c.button("transfer_back", "上一页", 253, 664, 106, 46, false, true);
-        String position = layout.failed() ? "" : !layout.ready() ? "正在分页…" : (page + 1) + "  /  " + pages;
+        c.button("transfer_cancel", c.tr("ui.accountInput.cancel"), LEFT, 664, 141, 46, false, true);
+        if (page > 0) c.button("transfer_back", c.tr("ui.accounts.prev"), 253, 664, 106, 46, false, true);
+        String position = layout.failed() ? "" : !layout.ready() ? c.tr("ui.approvalPanel.loadingPages") : (page + 1) + "  /  " + pages;
         int size = pages > 99999 ? 14 : 18;
         c.text(position, 440 - c.width(position, size) / 2, 694, size, MUTED);
-        if (page + 1 < pages) c.button("transfer_next", "下一页", 521, 664, 106, 46, false, true);
-        String confirm = uncertain ? "已核对，交接" : "确认交接";
+        if (page + 1 < pages) c.button("transfer_next", c.tr("ui.accounts.next"), 521, 664, 106, 46, false, true);
+        String confirm = uncertain ? c.tr("ui.transferPanel.verifiedHandedOver") : c.tr("ui.transferPanel.confirmTheHandover");
         if (layout.ready()) c.button("transfer_confirm", confirm, 663, 664, 181, 46, true, true);
         else c.disabledButton(confirm, 663, 664, 181, 46);
     }

@@ -262,22 +262,22 @@ final class StudioAccountInput {
     void paint(StudioCanvas c) {
         c.accountPanel();
         Graphics2D g = c.g;
-        c.text("ChatGPT  账号管理", LEFT, 233, 19, GOLD);
+        c.text(c.tr("ui.accountInput.chatgptAccountManagement"), LEFT, 233, 19, GOLD);
         g.setColor(RULE);
         g.drawLine(290, 226, LEFT + WIDTH, 226);
         c.title(title, LEFT - 2, 302, 38, INK);
-        c.text(logout ? "只清除此账号的登录，保留本机别名和其他账号的登录。"
-                : "别名只用来区分本机账号，请勿填写邮箱、密码或令牌。", LEFT, 345, 20, MUTED);
-        c.text(logout ? "输入「退出」以确认" : "本机别名", LEFT, 391, 20, logout ? ALERT : INK);
+        c.text(logout ? c.tr("ui.accountInput.onlyTheSignInOf")
+                : c.tr("ui.accountInput.theAliasIsOnlyUsed"), LEFT, 345, 20, MUTED);
+        c.text(logout ? c.tr("ui.accountInput.enterExitToConfirmThe") : c.tr("ui.accountInput.localMachineAlias"), LEFT, 391, 20, logout ? ALERT : INK);
         field(c);
         if (error.isEmpty()) {
-            c.text(logout ? "取消后登录状态保持不变。" : "请使用与其他账号不同的单行名称。", LEFT, 508, 18, MUTED);
+            c.text(logout ? c.tr("ui.accountInput.afterCancellationTheSignIn") : c.tr("ui.accountInput.pleaseUseASingleLine"), LEFT, 508, 18, MUTED);
         } else c.lines(error, LEFT, 508, WIDTH, 18, 2, ALERT);
         g.setColor(RULE);
         g.drawLine(LEFT, 575, LEFT + WIDTH, 575);
-        c.text("Enter 确认    ·    Esc 取消", LEFT, 651, 18, GOLD);
-        c.button("account_alias_cancel", "取消", 476, 616, 166, 54, false, true);
-        c.button("account_alias_save", logout ? "确认退出" : "保存别名", 660, 616, 166, 54, true, true);
+        c.text(c.tr("ui.accountInput.enterConfirmEscCancel"), LEFT, 651, 18, GOLD);
+        c.button("account_alias_cancel", c.tr("ui.accountInput.cancel"), 476, 616, 166, 54, false, true);
+        c.button("account_alias_save", logout ? c.tr("ui.accountInput.confirmToExit") : c.tr("ui.accountInput.saveTheAlias"), 660, 616, 166, 54, true, true);
     }
 
     /** The scene is a single Java2D texture. Share one layout for its selection, caret and pointer. */
@@ -297,7 +297,7 @@ final class StudioAccountInput {
             if (text().isEmpty()) {
                 scroll = 0;
                 g.setColor(new Color(0x83938a));
-                g.drawString(logout ? "请输入确认文字" : "例如：个人研究、实验室", 4, baseline);
+                g.drawString(logout ? c.tr("ui.accountInput.pleaseEnterTheConfirmationText") : c.tr("ui.accountInput.forExampleIndividualResearchLaboratory"), 4, baseline);
             } else {
                 if (layout == null) layout = new TextLayout(text(), FONT, g.getFontRenderContext());
                 x = layout.getCaretInfo(TextHitInfo.afterOffset(box.getNowInsertPos()))[0];

@@ -263,7 +263,7 @@ final class StudioReveal {
             divider(g, 840, 1000, 78);
             double opening = reducedMotion ? 1 : Math.min(1, elapsed / (double) OPENING);
             if (opening < 1) orbit(g, elapsed / 1e9, OPENING / 1e9);
-            if (reducedMotion) c.text("逐行揭晓  ·  已减少动效", 75, 126, 16, CREAM);
+            if (reducedMotion) c.text(c.tr("ui.reveal.stepByStepRevelationThe"), 75, 126, 16, CREAM);
             long sinceGroup = local - settledAt(count - 1, count);
             double trace = reducedMotion ? (sinceGroup >= 0 ? 1 : 0) : ease(sinceGroup / (double) TRACE);
             groupBadges(c, group, sinceGroup >= 0);
@@ -283,7 +283,7 @@ final class StudioReveal {
             c.text(summary, 720 - g.getFontMetrics(summaryFont).stringWidth(summary) / 2, 847, 21, GOLD);
             g.setComposite(AlphaComposite.SrcOver);
             // A second click after dismissal must land in the gap below the pool's toolbar.
-            c.button("reveal_skip", "跳过揭牌", 1218, 90, 142, 49, true, false);
+            c.button("reveal_skip", c.tr("ui.reveal.skipTheUnveiling"), 1218, 90, 142, 49, true, false);
         } finally {
             c.g = base;
             g.dispose();
@@ -309,7 +309,7 @@ final class StudioReveal {
             g.drawOval(x - 13, 111, 26, 26);
             if (i == current) g.drawOval(x - 16, 108, 32, 32);
             if (material == Material.PENDING) {
-                c.text("待核", x - c.width("待核", 11) / 2, 128, 11, material.ink);
+                c.text(c.tr("caption.deck.pending"), x - c.width(c.tr("caption.deck.pending"), 11) / 2, 128, 11, material.ink);
             } else if (done) {
                 c.text(material.name(), x - 6, 130, 16, plain ? CREAM : material.ink);
             } else {
@@ -325,7 +325,7 @@ final class StudioReveal {
         int slots = 0;
         for (Material material : MATERIALS) if (material.showTally(counts[material.ordinal()])) slots++;
         int left = 720 - (60 + slots * 94) / 2;
-        c.text("已揭晓", left, 803, 18, CREAM);
+        c.text(c.tr("ui.reveal.theResultsHaveBeenAnnounced"), left, 803, 18, CREAM);
         int x = left;
         for (Material material : MATERIALS) {
             int count = counts[material.ordinal()];
@@ -335,7 +335,7 @@ final class StudioReveal {
             g.setColor(material.paper);
             if (material == Material.PENDING) {
                 g.fillRoundRect(x - 19, 782, 38, 28, 20, 20);
-                c.text("待核", x - c.width("待核", 15) / 2, 802, 15, material.ink);
+                c.text(c.tr("caption.deck.pending"), x - c.width(c.tr("caption.deck.pending"), 15) / 2, 802, 15, material.ink);
                 c.text("× " + count, x + 24, 803, 18, CREAM);
                 continue;
             }

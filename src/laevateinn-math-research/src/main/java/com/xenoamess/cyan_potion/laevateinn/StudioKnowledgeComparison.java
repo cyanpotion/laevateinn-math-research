@@ -16,11 +16,11 @@ final class StudioKnowledgeComparison {
 
     void paint(StudioCanvas c) {
         c.title(TITLE, 78, 156, 32, INK);
-        c.text("原句与适用前提请逐项核对。两栏可分别翻页。", 258, 153, 19, HONEY);
-        c.button("knowledge_source", "回到结果", 1035, 122, 166, 42, true, true);
-        c.button("report_close", "收起", 1218, 122, 137, 42, false, false);
-        left.paint(c, 64, "knowledge_left", "当前目标", new Color(0xfffaee));
-        right.paint(c, 730, "knowledge_right", "来源原文", new Color(0xeff5ea));
+        c.text(c.tr("ui.knowledgeComparison.pleaseCheckEachItemIn"), 258, 153, 19, HONEY);
+        c.button("knowledge_source", c.tr("ui.knowledge.backToTheResults"), 1035, 122, 166, 42, true, true);
+        c.button("report_close", c.tr("ui.calendarView.close"), 1218, 122, 137, 42, false, false);
+        left.paint(c, 64, "knowledge_left", c.tr("ui.knowledgeComparison.currentTarget"), new Color(0xfffaee));
+        right.paint(c, 730, "knowledge_right", c.tr("ui.knowledgeComparison.sourceTheOriginalText"), new Color(0xeff5ea));
     }
 
     void turn(String id) {
@@ -55,9 +55,9 @@ final class StudioKnowledgeComparison {
                 };
                 c.text(row, x + 24, 255 + i * 25, SIZE, ink);
             }
-            if (page > 0) c.button(id + "_prev", "上一页", x + 24, 653, 136, 42, false, true);
+            if (page > 0) c.button(id + "_prev", c.tr("ui.accounts.prev"), x + 24, 653, 136, 42, false, true);
             if (page + 1 < pages.count())
-                c.button(id + "_next", "下一页", x + WIDTH - 160, 653, 136, 42, false, true);
+                c.button(id + "_next", c.tr("ui.accounts.next"), x + WIDTH - 160, 653, 136, 42, false, true);
             String position = (page + 1) + "  /  " + pages.count();
             c.text(position, x + (WIDTH - c.width(position, 18)) / 2, 681, 18, HONEY);
         }

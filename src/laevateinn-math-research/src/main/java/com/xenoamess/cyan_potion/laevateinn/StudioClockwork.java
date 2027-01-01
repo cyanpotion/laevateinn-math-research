@@ -28,22 +28,22 @@ final class StudioClockwork {
         c.g.fillPolygon(new int[]{end - 7, end, end + 7, end}, new int[]{147, 140, 147, 154}, 4);
         if (!quiet.isEmpty()) c.text(quiet, end + 24, 153, 18, GOLD);
 
-        panel(c, 81, 197, "桌角的信", "只收研究室里的来信。");
+        panel(c, 81, 197, c.tr("ui.clockwork.letters"), c.tr("ui.clockwork.notesFromTheStudy"));
         envelope(c);
-        c.button("post", "私人信箱", 102, 289, 320, 50, true, false);
+        c.button("post", c.tr("ui.room.inbox"), 102, 289, 320, 50, true, false);
 
-        panel(c, 478, 197, DATE.format(today), "查阅月历和返修日程。");
+        panel(c, 478, 197, (c.language.english() ? DateTimeFormatter.ofPattern("EEE, MMM d", Locale.ENGLISH) : DATE).format(today), c.tr("ui.clockwork.datesAndRevisionDeadlines"));
         calendar(c, today);
-        c.button("calendar", "研究日历", 499, 289, 152, 50, false, false);
-        c.button("calendar_edit", "今天加提醒", 667, 289, 152, 50, false, true);
+        c.button("calendar", c.tr("caption.calendarPage.calendar"), 499, 289, 152, 50, false, false);
+        c.button("calendar_edit", c.tr("ui.clockwork.addReminder"), 667, 289, 152, 50, false, true);
 
-        panel(c, 81, 371, "书页之间", "读一段夹在书里的故事。");
+        panel(c, 81, 371, c.tr("ui.clockwork.betweenPages"), c.tr("ui.clockwork.findAStoryTuckedInside"));
         bookmark(c);
-        c.button("moment", "翻一张书签", 102, 463, 320, 50, false, false);
+        c.button("moment", c.tr("ui.clockwork.openBookmark"), 102, 463, 320, 50, false, false);
 
-        panel(c, 478, 371, "研究室偏好", "调整问候、音乐和窗景。");
+        panel(c, 478, 371, c.tr("ui.clockwork.preferences"), c.tr("ui.clockwork.greetingsMusicAndScenery"));
         sliders(c);
-        c.button("room_options", "日常设置", 499, 463, 320, 50, false, true);
+        c.button("room_options", c.tr("ui.clockwork.roomSettings"), 499, 463, 320, 50, false, true);
     }
 
     static String quietStatus(StudioRoomOptions options, LocalTime now) {

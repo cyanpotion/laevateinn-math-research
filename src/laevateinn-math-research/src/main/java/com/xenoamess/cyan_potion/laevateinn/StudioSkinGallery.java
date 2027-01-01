@@ -87,15 +87,15 @@ final class StudioSkinGallery {
         g.drawRoundRect(21, 15, 1398, 870, 30, 30);
         g.drawLine(56, 89, 1384, 89);
         g.drawLine(56, 795, 1384, 795);
-        c.title("卡牌外观", 63, 66, 35, PAPER);
-        c.text("同题预览", 421, 61, 18, MUTED);
+        c.title(c.tr("ui.deckView.cardArt"), 63, 66, 35, PAPER);
+        c.text(c.tr("ui.skinGallery.previewOfTheSameQuestion"), 421, 61, 18, MUTED);
         for (int i = 0; i < VIEWS.size(); i++) {
             boolean back = i == EXAMPLES.size();
-            String label = back ? "牌背" : EXAMPLES.get(i).badge();
+            String label = back ? c.tr("ui.skinGallery.backOfTheCard") : EXAMPLES.get(i).badge();
             c.button("skin_view_" + VIEWS.get(i), label, 515 + i * 63, 32, back ? 89 : 52, 43, i == sample, false);
         }
-        c.text("当前使用", 1156, 61, 18, MUTED);
-        c.title(applied.label(), 1249, 64, 24, GOLD);
+        c.text(c.tr("ui.skinGallery.currentlyInUse"), 1156, 61, 18, MUTED);
+        c.title(c.caption(applied.label()), 1249, 64, 24, GOLD);
         for (var skin : SKINS) {
             int i = skin.ordinal();
             int x = 66 + i % 5 * 271, y = 146 + i / 5 * 345;
@@ -105,7 +105,7 @@ final class StudioSkinGallery {
             g.setColor(selected ? GOLD : MUTED);
             g.setFont(new Font(Font.SERIF, Font.ITALIC, 22));
             g.drawString(i == 9 ? "10" : "0" + (i + 1), x + 1, y - 20);
-            c.title(skin.label(), x + 36, y - 19, 22, selected || over ? GOLD : PAPER);
+            c.title(c.caption(skin.label()), x + 36, y - 19, 22, selected || over ? GOLD : PAPER);
             if (selected) {
                 g.setColor(GOLD);
                 g.fillOval(x + 198, y - 38, 23, 23);
@@ -122,15 +122,20 @@ final class StudioSkinGallery {
                 g.setStroke(new BasicStroke(1f));
             }
             if (sample == EXAMPLES.size()) StudioCardArt.back(c, skin, x, y);
-            else StudioCardArt.face(c, skin, EXAMPLES.get(sample), x, y);
+            else {
+                var example = EXAMPLES.get(sample);
+                var card = sample(example.badge(), c.caption(example.title()), c.caption(example.question()),
+                        c.caption(example.field()));
+                StudioCardArt.face(c, skin, card, x, y);
+            }
         }
-        c.title("已选  ·  " + choice.label(), 64, 846, 24, GOLD);
+        c.title(c.tr("ui.skinGallery.selected") + c.caption(choice.label()), 64, 846, 24, GOLD);
         if (failed) {
-            c.text("外观保存失败，请检查档案目录写入权限，原外观仍有效。", 344, 845, 18, new Color(0xffc4ac));
+            c.text(c.tr("ui.skinGallery.failedToSaveTheAppearance"), 344, 845, 18, new Color(0xffc4ac));
         } else {
-            c.text("方向键选外观     Tab 切换示例     Enter 应用     Esc 取消", 344, 845, 18, MUTED);
+            c.text(c.tr("ui.skinGallery.directionalKeysForSelectingAppearance"), 344, 845, 18, MUTED);
         }
-        c.button("skin_cancel", "取消", 1034, 814, 136, 49, false, false);
-        c.button("skin_apply", "应用外观", 1188, 814, 185, 49, true, false);
+        c.button("skin_cancel", c.tr("ui.accountInput.cancel"), 1034, 814, 136, 49, false, false);
+        c.button("skin_apply", c.tr("ui.skinGallery.applicationAppearance"), 1188, 814, 185, 49, true, false);
     }
 }

@@ -39,6 +39,7 @@ public final class MathematicalDays {
             try (var session = options.openSession()) {
                 if (options.session() == null) session.startLeanReleaseCheck();
                 if (options.headless()) {
+                    session.useSystemLanguage();
                     try (var bridge = new AutomationBridge(session, options.session(), 0)) {
                         while (!session.quitting() && !Thread.currentThread().isInterrupted()) {
                             bridge.drain();

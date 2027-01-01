@@ -139,12 +139,13 @@ public final class StudioPrologue {
         c.g.setPaint(new GradientPaint(320, 0, new Color(5, 28, 28, 144), 730, 0, new Color(5, 28, 28, 0)));
         c.g.fillRect(0, 0, 730, 900);
         // Keep even the right edge clear of the room's season dial on a second click.
-        c.button("prologue_skip", explaining || last() ? "回研究室  Esc" : "跳过序章  Esc", 1213, 152, 146, 48, false, false);
+        c.button("prologue_skip", explaining || last() ? c.tr("ui.prologue.studyEsc") : c.tr("ui.prologue.skipEsc"), 1213, 152, 146, 48, false, false);
+        c.languageButton(1213, 86, 146, 48);
         chapter(c);
         if (invite && !explaining && page == 0) {
-            c.title("我该怎么称呼你？", 85, 355, 30, GOLD);
-            c.text("可以先在「称呼偏好」填个昵称，其他资料以后再补。", 86, 397, 22, PAPER);
-            c.button("identity", "填写身份卡", 86, 427, 222, 54, true, true);
+            c.title(c.tr("ui.prologue.whatShouldICallYou"), 85, 355, 30, GOLD);
+            c.text(c.tr("ui.prologue.aNicknameIsEnoughFor"), 86, 397, 22, PAPER);
+            c.button("identity", c.tr("ui.room.setUpProfile"), 86, 427, 222, 54, true, true);
         }
         dialogue(c);
     }
@@ -154,22 +155,22 @@ public final class StudioPrologue {
         g.setColor(GOLD);
         g.drawOval(85, 75, 25, 25);
         g.drawOval(101, 75, 25, 25);
-        c.text(explaining ? "序章解题" : "序　章", 145, 96, 22, GOLD);
+        c.text(explaining ? c.tr("ui.prologue.solution") : c.tr("ui.prologue.prologue"), 145, 96, 22, GOLD);
         g.drawLine(254, 88, 540, 88);
         g.fillPolygon(new int[]{545, 551, 557, 551}, new int[]{88, 82, 88, 94}, 4);
 
         if (explaining || page >= TREE_APPEARS && !last()) {
-            c.title(explaining ? script.question().title() : "纸角的小树", 82, 163, 37, PAPER);
+            c.title(explaining ? c.caption(script.question().title()) : c.tr("ui.prologue.aLittleTree"), 82, 163, 37, PAPER);
             tree(c, trace());
-            if (explaining && page >= 2) c.text("两路各长　2 条边", 382, 399, 22, PAPER);
+            if (explaining && page >= 2) c.text(c.tr("ui.prologue.2EdgesEach"), 382, 399, 22, PAPER);
             if (explaining && last()) {
-                c.text("共用顶点　只有 O", 382, 438, 22, PAPER);
-                c.text("共同经过　0 条边", 382, 477, 22, PAPER);
-                c.text("你的边　AO、OB", 342, 539, 22, GOLD);
-                c.text("我的边　CO、OD", 342, 577, 22, MINT);
+                c.text(c.tr("ui.prologue.sharedVertexO"), 382, 438, 22, PAPER);
+                c.text(c.tr("ui.prologue.0SharedEdges"), 382, 477, 22, PAPER);
+                c.text(c.tr("ui.prologue.yoursAoOb"), 342, 539, 22, GOLD);
+                c.text(c.tr("ui.prologue.mineCoOd"), 342, 577, 22, MINT);
             }
         } else {
-            c.title("纸和笔都有", 81, 214, 62, PAPER);
+            c.title(c.tr("ui.prologue.paperAndPencil"), 81, 214, 62, PAPER);
             g.setFont(new Font("Serif", Font.ITALIC, 26));
             g.setColor(GOLD);
             g.drawString("Mathematical Days with Dr. Lævateinn", 85, 267);
@@ -226,19 +227,19 @@ public final class StudioPrologue {
         var line = lines().get(page);
         g.setPaint(new GradientPaint(0, 615, new Color(3, 22, 21, 0), 0, 754, new Color(3, 22, 21, 235)));
         g.fillRect(0, 615, 1440, 285);
-        c.title(line.speaker(), 84, 759, 31, GOLD);
-        g.drawLine(211, 750, last() ? explaining ? 909 : 679 : 1151, 750);
+        c.title(c.caption(line.speaker()), 84, 759, 31, GOLD);
+        g.drawLine(258, 750, last() ? explaining ? 909 : 679 : 1151, 750);
         c.text("%02d  /  %02d".formatted(page + 1, lines().size()), 1202, 756, 19, GOLD);
-        c.lines(line.text(), 85, 812, 1070, 27, 2, PAPER);
+        c.lines(c.caption(line.text()), 85, 812, 1070, c.language.english() ? 23 : 27, 2, PAPER);
         if (!last()) {
-            c.button("prologue_next", "下一句", 1198, 785, 161, 56, true, false);
-            c.text("空格或回车继续", 1216, 872, 18, PAPER);
+            c.button("prologue_next", c.tr("ui.prologue.next"), 1198, 785, 161, 56, true, false);
+            c.text(c.tr("ui.prologue.spaceEnter"), 1216, 872, 18, PAPER);
         } else {
             // Both exits sit below the pool controls. A second click must not open the player's
             // existing topic card, and the old next-caption target must not choose a branch.
-            if (!explaining) c.button("prologue_explain", "听莱雯婷讲完", 699, 724, 222, 50, false, false);
-            c.button("prologue_pool", explaining ? "去选题" : "我先去选题", 941, 724, 210, 50, true, false);
-            c.text("Esc 返回研究室", 1216, 872, 18, PAPER);
+            if (!explaining) c.button("prologue_explain", c.tr("ui.prologue.hearTheSolution"), 699, 724, 222, 50, false, false);
+            c.button("prologue_pool", explaining ? c.tr("ui.prologue.chooseATopic") : c.tr("ui.prologue.pickMyOwnTopic"), 941, 724, 210, 50, true, false);
+            c.text(c.tr("ui.prologue.escStudy"), 1216, 872, 18, PAPER);
         }
     }
 }

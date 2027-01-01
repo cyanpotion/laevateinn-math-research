@@ -117,7 +117,7 @@ final class StudioChatTransport {
         if (!approved.codex()) {
             conversation.close();
             return room.advisor.chat(owner, turns, prompt, choice, approved.autoSearch(), delta,
-                    StudioDialogue::safe, verify, materials);
+                    StudioDialogue::safe, verify, materials, room.language.english());
         }
         try {
             return conversation.execute(room, approved, choice, turns, prompt, delta, codex, verify, materials);
@@ -148,7 +148,7 @@ final class StudioChatTransport {
         private record Window(long context, long autoCompact) { }
 
         private record Idle(ResearchAgent agent, Approval grant, Advisor.Choice choice, String route,
-                            Window window, List<Turn> history, Turn last) {
+                            Window window, boolean english, List<Turn> history, Turn last) {
             boolean matches(Approval next, Advisor.Choice model, String network, Window limits, List<Turn> turns) {
                 return grant.thread() == next.thread() && grant.autoSearch() == next.autoSearch()
                         && choice.equals(model) && route.equals(network) && window.equals(limits)
@@ -179,7 +179,11 @@ final class StudioChatTransport {
                     .map(model -> new Window(model.contextWindow(), model.autoCompactTokenLimit()))
                     .orElse(new Window(0, 0));
             var old = idle.getAndSet(null);
-            boolean resume = materials == null && old != null && old.matches(grant, choice, route, window, turns);
+            boolean english = room.language.english();
+            // Codex pins the instructions at thread creation. A language change needs a fresh
+            // thread with the same approved history, never a replay of the preceding request.
+            boolean resume = materials == null && old != null && old.english() == english
+                    && old.matches(grant, choice, route, window, turns);
             if (old != null && !resume) old.agent().close();
             var archive = grant.manuscript();
             UUID request = UUID.randomUUID();
@@ -193,7 +197,7 @@ final class StudioChatTransport {
                     agent.useChatContext(window.context(), window.autoCompact());
                     if (grant.autoSearch()) agent.enableChatCitations();
                 }
-                var message = new ResearchInstructions.Message(Advisor.chatInstructions(grant.autoSearch(), materials != null),
+                var message = new ResearchInstructions.Message(Advisor.chatInstructions(grant.autoSearch(), materials != null, english),
                         question);
                 var active = new Live(grant, agent, () -> {
                     verify.run();
@@ -208,7 +212,7 @@ final class StudioChatTransport {
                     live = null;
                 }
                 if (materials == null && StudioDialogue.safe(reply.text()) && agent.canContinueChat()) {
-                    var next = new Idle(agent, grant, choice, route, window, turns, new Turn(active.question.toString(), reply.text()));
+                    var next = new Idle(agent, grant, choice, route, window, english, turns, new Turn(active.question.toString(), reply.text()));
                     parked = idle.compareAndSet(null, next);
                     if (parked && !room.chat.authorized(grant) && idle.compareAndSet(next, null)) parked = false;
                 }

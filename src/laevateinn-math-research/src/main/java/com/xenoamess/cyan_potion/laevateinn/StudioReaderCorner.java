@@ -17,18 +17,18 @@ final class StudioReaderCorner {
 
     static void paint(StudioCanvas c, ResearchSession s, BufferedImage portrait) {
         boolean busy = !s.progress.isEmpty();
-        String message = busy ? s.progress : s.message;
+        String message = s.displayMessage();
         if (!message.isBlank()) {
             int width = Math.min(840, c.width(message, 21) + 48);
             c.g.setColor(GLASS);
             c.g.fillRoundRect(40, 793, width, 54, 24, 24);
             c.lines(message, 59, 827, width - 38, 21, 1, PAPER);
         }
-        if (busy) c.button("cancel", "取消", 902, 796, 143, 48, false, true);
+        if (busy) c.button("cancel", c.tr("ui.accountInput.cancel"), 902, 796, 143, 48, false, true);
         else if (s.automating() && s.kind == Notebook.Kind.NOTES && s.edition == s.paper.versions().size()
                 && s.run != null && s.run.id().equals(s.paper.id())
                 && (s.run.status() == ResearchRun.Status.READY || s.run.status() == ResearchRun.Status.PENDING))
-            c.button("pause", "暂停研究", 902, 796, 143, 48, false, false);
+            c.button("pause", c.tr("ui.desk.suspendTheResearch"), 902, 796, 143, 48, false, false);
 
         c.area("chat", X, Y, SIZE, SIZE, true);
         boolean hot = c.hovered("chat");
@@ -45,7 +45,7 @@ final class StudioReaderCorner {
         c.g.setPaint(new TexturePaint(head, bounds));
         c.g.fillOval(bounds.x, bounds.y, bounds.width, bounds.height);
 
-        String hint = busy ? "回到对话" : StudioCanvas.chatLabel(s);
+        String hint = busy ? c.tr("ui.room.backToChat") : c.caption(StudioCanvas.chatLabel(s));
         c.g.setColor(INK);
         c.g.fillRoundRect(X, Y + 76, SIZE, 34, 22, 22);
         c.g.setColor(hot ? Color.WHITE : GOLD);

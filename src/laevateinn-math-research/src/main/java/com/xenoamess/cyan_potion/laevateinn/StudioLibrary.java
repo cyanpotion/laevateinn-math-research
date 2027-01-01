@@ -29,18 +29,18 @@ final class StudioLibrary {
 
     static void paint(StudioCanvas c, ResearchSession s) {
         int count = s.papers.size();
-        c.title("论文书架", 90, 146, 27, INK);
-        c.text((s.unavailable == 0 ? "共 " : "可见 ") + count + " 篇", 91, 171, 16, GOLD);
-        if (StudioKnowledge.available(s)) c.button("shelf_knowledge", "数学知识库", 211, 130, 158, 42, false, true);
-        else c.disabledButton("数学知识库", 211, 130, 158, 42);
+        c.title(c.tr("caption.keymap.bookshelf"), 90, 146, 27, INK);
+        c.text(c.format(s.unavailable == 0 ? "library.count" : "library.visible", "count", count), 91, 171, 16, GOLD);
+        if (StudioKnowledge.available(s)) c.button("shelf_knowledge", c.tr("ui.knowledgeFilters.knowledgeBase"), 211, 130, 158, 42, false, true);
+        else c.disabledButton(c.tr("ui.knowledgeFilters.knowledgeBase"), 211, 130, 158, 42);
         if (s.papers.stream().anyMatch(book -> book.versions().stream().anyMatch(v -> v.pdf().isPresent()))) {
-            c.button("last_page", "接着上次读", 383, 130, 158, 42, false, false);
+            c.button("last_page", c.tr("ui.room.continueReading"), 383, 130, 158, 42, false, false);
         } else if (count == 0 && s.progress.isEmpty()) {
             // A recipient with no readable papers cannot reach the desk's paper tools.
-            c.button("verify_zip", "独立复编", 383, 130, 158, 42, false, true);
+            c.button("verify_zip", c.tr("ui.library.rebuildZip"), 383, 130, 158, 42, false, true);
         }
-        c.button("import", "导入文档", 555, 130, 132, 42, true, true);
-        c.button("import_legacy", "导入旧稿", 701, 130, 132, 42, false, true);
+        c.button("import", c.tr("ui.library.importPdf"), 555, 130, 132, 42, true, true);
+        c.button("import_legacy", c.tr("ui.library.importDrafts"), 701, 130, 132, 42, false, true);
 
         Graphics2D g = (Graphics2D) c.g.create();
         try {
@@ -62,7 +62,7 @@ final class StudioLibrary {
                 cover(c, g, x, hover ? y - 5 : y, s.kinds.get(index), paper, title, code, hover);
                 String reading = position(s, paper);
                 if (!reading.isEmpty()) {
-                    position = "研究桌   " + code + "   " + reading;
+                    position = c.tr("caption.library.desk") + code + "   " + reading;
                     int top = hover ? y - 5 : y;
                     g.setColor(new Color(0xD79835));
                     g.fillPolygon(new int[]{x + 137, x + 153, x + 153, x + 145, x + 137},
@@ -70,7 +70,7 @@ final class StudioLibrary {
                 }
                 if (hover) {
                     g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 16));
-                    String hint = reading.isEmpty() ? hint(s.kinds.get(index), paper) : reading;
+                    String hint = reading.isEmpty() ? hint(c.language, s.kinds.get(index), paper) : reading;
                     detail = caption(g.getFontMetrics(), hint.isEmpty() ? code : code + "   " + hint, title);
                 }
                 c.area(id, x, y - 5, WIDTH, HEIGHT + 5, false);
@@ -80,7 +80,7 @@ final class StudioLibrary {
             if (detail.isEmpty() && position.isEmpty()) position = offPagePosition(s, g.getFontMetrics());
             g.drawString(detail.isEmpty() ? position : detail, 92, 718);
             if (s.unavailable > 0 && count > 0) {
-                c.text("暂不可读 " + s.unavailable + " 条", 430, 677, 14, GOLD);
+                c.text(c.tr("ui.library.unavailable") + s.unavailable + c.tr("caption.chat.entries"), 430, 677, 14, GOLD);
             }
             int x = 92;
             for (Kind kind : List.of(Kind.NOTES, Kind.IMPORTED, Kind.COMPLETED)) {
@@ -88,15 +88,15 @@ final class StudioLibrary {
                 g.fillRoundRect(x, 662, 12, 17, 3, 3);
                 g.setColor(FOIL);
                 g.drawLine(x + 2, 666, x + 9, 666);
-                c.text(label(kind), x + 20, 677, 15, INK);
+                c.text(c.caption(label(kind)), x + 20, 677, 15, INK);
                 x += 113;
             }
         } finally {
             g.dispose();
         }
-        if (s.shelf > 0) c.button("previous", "上一页", 552, 651, 92, 38, false, false);
+        if (s.shelf > 0) c.button("previous", c.tr("ui.accounts.prev"), 552, 651, 92, 38, false, false);
         if (count > 6) c.text((s.shelf + 1) + " / " + ((count + 5) / 6), 671, 676, 16, INK);
-        if ((s.shelf + 1) * 6 < count) c.button("next", "下一页", 742, 651, 92, 38, false, false);
+        if ((s.shelf + 1) * 6 < count) c.button("next", c.tr("ui.accounts.next"), 742, 651, 92, 38, false, false);
     }
 
     // Resuming an older draft after a restart leaves the shelf on its first page.
@@ -106,19 +106,24 @@ final class StudioLibrary {
             if (i / 6 == s.shelf) continue;
             String reading = position(s, s.papers.get(i));
             if (reading.isEmpty()) continue;
-            String location = "研究桌   " + shortId(s.papers, i) + "（书架第 " + (i / 6 + 1) + " 页）";
+            String location = s.language.texts().format("library.shelf", "id", shortId(s.papers, i),
+                    "page", i / 6 + 1);
             return caption(metrics, location, reading);
         }
         return "";
     }
 
     static String hint(Kind kind, Paper book) {
+        return hint(new StudioLanguage(), kind, book);
+    }
+
+    private static String hint(StudioLanguage language, Kind kind, Paper book) {
         boolean noPdf = !book.versions().isEmpty() && book.versions().getLast().pdf().isEmpty();
-        if (kind == Kind.IMPORTED && (noPdf || book.versions().isEmpty())) return "无 PDF，点开查看旧稿或检查论文库";
-        String files = noPdf ? "无 PDF，点「打开目录」查看源文件" : "";
+        if (kind == Kind.IMPORTED && (noPdf || book.versions().isEmpty())) return language.caption("无 PDF，点开查看旧稿或检查论文库");
+        String files = noPdf ? language.caption("无 PDF，点「打开目录」查看源文件") : "";
         if (kind != Kind.COMPLETED) return files;
-        if (book.versions().isEmpty()) files = "仅有材料";
-        return (files.isEmpty() ? "" : files + "   ·   ") + "跳过与核验情况见「研究历程」";
+        if (book.versions().isEmpty()) files = language.caption("仅有材料");
+        return (files.isEmpty() ? "" : files + "   ·   ") + language.caption("跳过与核验情况见「研究历程」");
     }
 
     // Only the paper on the desk has a loaded workflow. Other covers must not imply verification.
@@ -126,25 +131,28 @@ final class StudioLibrary {
         if (s.paper == null || !book.id().equals(s.paper.id()) || !book.directory().equals(s.paper.directory())
                 || s.edition < 0 || s.edition > book.versions().size()) return "";
         int latest = book.versions().size();
+        var texts = s.language.texts();
         String reading;
         if (s.edition == 0) {
             if (latest != 0 || s.kind == null) return "";
-            reading = progress(s.kind, 0);
+            reading = s.language.caption(progress(s.kind, 0));
         } else {
             var version = book.versions().get(s.edition - 1);
             if (version.number() != s.edition) return "";
-            reading = "第 " + s.edition + " 版   ·   ";
+            reading = texts.format("library.edition", "edition", s.edition);
             if (version.pdf().isEmpty()) {
-                reading += s.legacyText ? "可查看原稿" : s.kind == Kind.IMPORTED ? "PDF 缺失，请检查论文库" : "无 PDF，请打开目录查看";
+                reading += s.language.caption(s.legacyText ? "可查看原稿"
+                        : s.kind == Kind.IMPORTED ? "PDF 缺失，请检查论文库" : "无 PDF，请打开目录查看");
             } else {
                 if (s.page < 0 || s.page >= s.pages) return "";
-                reading += "第 " + (s.page + 1) + " / " + s.pages + " 页";
+                reading += texts.format("library.page", "page", s.page + 1, "total", s.pages);
             }
-            if (s.edition < latest) reading += "   ·   已有第 " + latest + " 版";
+            if (s.edition < latest) reading += texts.format("library.latest", "edition", latest);
         }
         if (s.run != null && s.run.id().equals(book.id())) {
             var steps = s.run.skipped().stream().sorted().map(String::valueOf).toList();
-            if (!steps.isEmpty()) reading += "   ·   已跳过第 " + String.join("、", steps) + " 步，仍未核验";
+            if (!steps.isEmpty()) reading += texts.format("library.skipped", "steps",
+                    String.join(texts.get("library.separator"), steps));
         }
         return reading;
     }
@@ -218,10 +226,16 @@ final class StudioLibrary {
     }
 
     static String progress(Kind kind, int editions) {
+        return progress(new StudioLanguage(), kind, editions);
+    }
+
+    private static String progress(StudioLanguage language, Kind kind, int editions) {
         return switch (kind) {
-            case NOTES -> editions == 0 ? "开题 · 未存稿" : "草稿 · 第 " + editions + " 版";
-            case IMPORTED -> editions == 0 ? "导入文件缺失" : "导入 · 只读";
-            case COMPLETED -> editions == 0 ? "已上架 · 仅材料" : "已上架 · 第 " + editions + " 版";
+            case NOTES -> editions == 0 ? language.caption("开题 · 未存稿")
+                    : language.texts().format("library.draft", "edition", editions);
+            case IMPORTED -> language.caption(editions == 0 ? "导入文件缺失" : "导入 · 只读");
+            case COMPLETED -> editions == 0 ? language.caption("已上架 · 仅材料")
+                    : language.texts().format("library.completed", "edition", editions);
         };
     }
 
@@ -245,7 +259,7 @@ final class StudioLibrary {
         for (int dx : new int[]{24, 159}) {
             for (int dy : new int[]{10, 168}) diamond(g, x + dx, y + dy, 3);
         }
-        c.title(label(kind), x + 61, y + 36, 15, FOIL);
+        c.title(c.caption(label(kind)), x + 61, y + 36, 15, FOIL);
         g.drawLine(x + 50, y + 47, x + 84, y + 47);
         g.drawLine(x + 100, y + 47, x + 134, y + 47);
         diamond(g, x + 92, y + 47, 4);
@@ -260,7 +274,8 @@ final class StudioLibrary {
         g.setColor(FOIL);
         g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         String progress = paper.versions().isEmpty() || paper.versions().getLast().pdf().isPresent()
-                ? progress(kind, paper.versions().size()) : "第 " + paper.versions().size() + " 版 · 无 PDF";
+                ? progress(c.language, kind, paper.versions().size())
+                : c.format("library.noPdf", "edition", paper.versions().size());
         while (g.getFontMetrics().stringWidth(progress) > 126) {
             g.setFont(g.getFont().deriveFont(g.getFont().getSize2D() - 1));
         }
@@ -349,13 +364,13 @@ final class StudioLibrary {
             }
         }
         if (unavailable > 0) {
-            c.title("论文记录暂不可读", 357, 423, 26, INK);
-            c.text("暂时隐藏 " + unavailable + " 条记录，请保留原件。", 320, 469, 18, INK);
-            c.text("请在「研究设置」中核对当前论文目录。", 307, 501, 17, GOLD);
+            c.title(c.tr("ui.library.papersUnavailable"), 357, 423, 26, INK);
+            c.text(c.tr("ui.library.hideForNow") + unavailable + c.tr("ui.library.thereAreNumberRecordsPlease"), 320, 469, 18, INK);
+            c.text(c.tr("ui.library.pleaseCheckTheCurrentPaper"), 307, 501, 17, GOLD);
         } else {
-            c.title("书架暂无可读论文", 357, 423, 26, INK);
-            String start = "在思维池开题，或点「导入文档」添加一份或多份 PDF。";
-            String legacy = "点「导入旧稿」可从旧工作区收录只读副本。";
+            c.title(c.tr("ui.library.noPapersYet"), 357, 423, 26, INK);
+            String start = c.tr("ui.library.startInTheIdeaPool");
+            String legacy = c.tr("ui.library.importDraftsToKeepRead");
             c.text(start, 461 - c.width(start, 18) / 2, 469, 18, INK);
             c.text(legacy, 461 - c.width(legacy, 17) / 2, 501, 17, GOLD);
         }

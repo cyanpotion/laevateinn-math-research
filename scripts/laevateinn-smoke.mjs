@@ -220,6 +220,22 @@ async function exercise(client, state, tag) {
   const reopened = { ...conversation, kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
   const deck = { screen: 'POOL', deckOpen: true, drawPoolOpen: false, deckTab: 'ALL', deckPage: 1 };
   const single = { screen: 'POOL', deckOpen: false, drawPoolOpen: false, badge: 'X', cards: 1, selected: 0 };
+  if (tag === 'studio') {
+    await click('settings', { screen: 'SETTINGS' });
+    if (state.language === 'en') await press('language', { language: 'zh-CN' });
+    expect({ language: 'zh-CN' });
+    await capture('language-zh-CN');
+    await click('language', { language: 'en', screen: 'SETTINGS' });
+    await capture('language-en');
+    await press('language', { language: 'zh-CN' });
+    await press('language', { language: 'en' });
+    await click('room', { screen: 'ROOM', language: 'en' });
+    await assert.rejects(client.command('press', { id: 'language' }), /Research room action unavailable/);
+    passed(runtime + ' live language changes from Settings');
+  } else if (tag === 'restart') {
+    expect({ language: 'en' });
+    passed(runtime + ' language persisted across restart');
+  }
   // Narrow offline acceptance path. A handwritten topic never requests a draw or a model response.
   if (executionOnly) {
     const desk = { ...reopened, versions: 1, edition: 1, drawing: false, autoResearch: false };

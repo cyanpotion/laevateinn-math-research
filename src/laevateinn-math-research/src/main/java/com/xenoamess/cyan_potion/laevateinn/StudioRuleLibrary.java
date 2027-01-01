@@ -17,21 +17,21 @@ final class StudioRuleLibrary {
     private StudioRuleLibrary() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
-        c.title("研究规范库", 80, 160, 35, INK);
-        c.button("rule_back", "研究设置", 662, 118, 157, 46, false, false);
+        c.title(c.tr("ui.ruleLibrary.researchSpecificationsDatabase"), 80, 160, 35, INK);
+        c.button("rule_back", c.tr("caption.keymap.settings"), 662, 118, 157, 46, false, false);
         boolean idle = !s.researchInProgress();
-        c.text(idle ? "默认使用内置规范。本机玩家的所有论文共用这一选择。" : BUSY, 82, 202, 19, MUTED);
-        row(c, 246, "01", "私人规范目录", "重新选择目录会清除原有核准，即使仍选同一目录。",
-                "rule_choose", "选择目录", idle);
-        row(c, 338, "02", "逐段核准", "按行预览。只有核准的段落才可用于后续研究请求。",
-                "rule_preview", "预览摘录", idle);
-        row(c, 430, "03", "当前设置", "在本机窗口查看来源、已核准的文件与行号。",
-                "rule_status", "查看设置", idle);
-        row(c, 522, "04", "撤销核准", "撤销指定文件的所有核准，保留其余文件的设置。",
-                "rule_revoke", "撤销核准", idle);
-        row(c, 614, "05", "切回内置规范", "清除私人目录选择和全部核准，原文件保留。",
-                "rule_bundled", "恢复内置", idle);
-        c.lines("设置本身不会发送请求。来源文件改动后，需要重新核对摘录。", 84, 707, 733, 17, 1, BRASS);
+        c.text(idle ? c.tr("ui.ruleLibrary.theBuiltInSpecificationsAre") : BUSY, 82, 202, 19, MUTED);
+        row(c, 246, "01", c.tr("caption.form.privateSpecificationDirectory"), c.tr("ui.ruleLibrary.reSelectingTheDirectoryWill"),
+                "rule_choose", c.tr("caption.pathPicker.selectTheDirectory"), idle);
+        row(c, 338, "02", c.tr("ui.ruleLibrary.approvalStepByStep"), c.tr("ui.ruleLibrary.previewByRowOnlyThose"),
+                "rule_preview", c.tr("ui.ruleLibrary.previewExcerpt"), idle);
+        row(c, 430, "03", c.tr("ui.ruleLibrary.currentSettings"), c.tr("ui.ruleLibrary.inTheLocalWindowYou"),
+                "rule_status", c.tr("ui.ruleLibrary.viewSettings"), idle);
+        row(c, 522, "04", c.tr("ui.ruleLibrary.revokeApproval"), c.tr("ui.ruleLibrary.revokedAllApprovalsForThe"),
+                "rule_revoke", c.tr("ui.ruleLibrary.revokeApproval"), idle);
+        row(c, 614, "05", c.tr("ui.ruleLibrary.returnToBuiltInSpecifications"), c.tr("ui.ruleLibrary.clearThePrivateDirectoryOption"),
+                "rule_bundled", c.tr("ui.ruleLibrary.restoreBuiltInSettings"), idle);
+        c.lines(c.tr("ui.ruleLibrary.theSettingItselfDoesNot"), 84, 707, 733, 17, 1, BRASS);
     }
 
     private static void row(StudioCanvas c, int y, String number, String title, String hint,

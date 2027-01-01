@@ -97,18 +97,18 @@ final class StudioConversationDesk implements AutoCloseable {
         boolean live = s.automating() && !StudioResearch.currentActivity(s.run, s.automationLine()).isEmpty();
         boolean references = s.run.awaitingReferenceChoice();
         boolean choice = ResearchPilot.awaitingChoice(s.run);
-        String state = choice ? "等你选择" : StudioResources.status(s.run, live);
-        c.title("第 " + s.run.step() + " 步  ·  " + state, 69, 201, 21, INK);
+        String state = choice ? c.tr("caption.deskEntries.waitForYourChoice") : c.caption(StudioResources.status(s.run, live));
+        c.title(c.format("research.step", "number", s.run.step(), "state", state), 69, 201, 21, INK);
         String info = !v.notice.isBlank() ? v.notice : s.automationLine();
         if (choice && v.notice.isBlank()) info = references
-                ? "离开后仍会等待。跳过不算核验通过。" : "请在下方回答，发送后自动继续。";
+                ? c.tr("ui.conversationDesk.evenAfterLeavingOneWill") : c.tr("ui.conversationDesk.pleaseAnswerBelowAfterSubmission");
         if (info.isBlank()) info = StudioReview.interruptionNotice(s.run);
         if (info.isBlank()) info = StudioResearch.attempts(s.run);
         int width = v.collapsed ? 1306 : 846;
         boolean longNotice = !v.notice.isBlank() && (info.contains("\n") || c.width(info, 16) > width - 415);
         if (longNotice) c.lines(info, 350, 185, width - 409, 14, 2, GOLD);
         else c.lines(info, 350, 200, width - 409, 16, 1, GOLD);
-        c.button("desk_graph", v.collapsed ? "显示节点" : "收起节点", 68 + width - 109, 176, 109, 32, false, false);
+        c.button("desk_graph", v.collapsed ? c.tr("ui.conversationDesk.showSteps") : c.tr("ui.conversationDesk.hideSteps"), 68 + width - 109, 176, 109, 32, false, false);
         if (!v.collapsed) {
             c.g.setColor(RULE);
             c.g.drawLine(929, 187, 929, 851);
@@ -124,29 +124,29 @@ final class StudioConversationDesk implements AutoCloseable {
             boolean canSend = !references || s.progress.isEmpty() && !s.automating();
             if (references) {
                 int half = (width - 14) / 2;
-                referenceButton(c, "desk_reference_retry", "再试一次  ·  重新核对引用", 68, half, true, canSend);
-                referenceButton(c, "desk_reference_next", "跳到第 7 步  ·  保留未核项", 68 + half + 14, half, false, canSend);
+                referenceButton(c, "desk_reference_retry", c.tr("ui.conversationDesk.tryAgainPleaseRecheckThe"), 68, half, true, canSend);
+                referenceButton(c, "desk_reference_next", c.tr("ui.conversationDesk.jumpToStep7Keep"), 68 + half + 14, half, false, canSend);
             }
             if (proposal || queued) {
                 int buttons = (proposal ? 2 : 0) + (queued ? 1 : 0);
                 int part = (width + 14) / buttons;
                 if (proposal) {
-                    referenceButton(c, "desk_change", "查看并确认变更", 68, part - 14, true, true);
-                    referenceButton(c, "desk_decline", "保留原要求", 68 + part, part - 14, false, true);
+                    referenceButton(c, "desk_change", c.tr("ui.conversationDesk.checkAndConfirmTheChanges"), 68, part - 14, true, true);
+                    referenceButton(c, "desk_decline", c.tr("ui.conversationDesk.keepTheOriginalRequirementsIntact"), 68 + part, part - 14, false, true);
                 }
-                if (queued) referenceButton(c, "desk_recall", "撤回末条排队消息",
+                if (queued) referenceButton(c, "desk_recall", c.tr("ui.conversationDesk.recallTheLastMessageIn"),
                         68 + part * (buttons - 1), part - 14, false, true);
             }
-            String hint = v.events.failed() ? "本机进度记录写入失败，离开前请检查存档。"
-                    : references ? "也可以写下其他做法，发送后立即交给 Codex。"
-                    : choice ? "在这里回答，发送后会按你的选择继续研究。"
-                    : !s.automating() ? "插话保存在本篇，研究继续时送达。"
-                    : "对话仅发给本篇主笔，研究变更需确认。";
+            String hint = v.events.failed() ? c.tr("ui.conversationDesk.failedToWriteTheProgress")
+                    : references ? c.tr("ui.conversationDesk.youCanAlsoWriteDown")
+                    : choice ? c.tr("ui.conversationDesk.iWillRespondHereAfter")
+                    : !s.automating() ? c.tr("ui.conversationDesk.theSteerWillBeSaved")
+                    : c.tr("ui.conversationDesk.theConversationIsOnlySent");
             v.composer.paint(c, 68, 715, width, 145, focused, canSend, hint);
         }
         if (!v.collapsed) {
-            c.button("chat", "单独" + StudioCanvas.chatLabel(s), 948, 811, 205, 42, false, true);
-            c.button("research_record", "研究记录", 1167, 811, 205, 42, false, false);
+            c.button("chat", c.tr("ui.conversationDesk.private") + c.caption(StudioCanvas.chatLabel(s)), 948, 811, 205, 42, false, true);
+            c.button("research_record", c.tr("ui.conversationDesk.researchLog"), 1167, 811, 205, 42, false, false);
         }
     }
 

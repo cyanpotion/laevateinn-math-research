@@ -62,10 +62,11 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
     public ResearchScene(GameWindow window) throws IOException {
         super(window);
         init(0, 0, WIDTH, HEIGHT);
-        glfwSetWindowTitle(window.getWindow(), "Mathematical Days with Dr. Lævateinn");
         glfwSetWindowAspectRatio(window.getWindow(), WIDTH, HEIGHT);
         var game = (MathematicalDays.Desktop) getGameManager();
         session = game.session;
+        session.bindLanguage(game.getI18n());
+        window.setTitleKey("laevateinn.title");
         session.readerWindowWidth(window.getRealWindowWidth());
         reopen = game.reopen;
         var callbacks = game.getCallbackManager();

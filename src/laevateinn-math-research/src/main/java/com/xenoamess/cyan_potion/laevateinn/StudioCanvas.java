@@ -13,6 +13,16 @@ import java.util.Objects;
 /** Shared logical coordinates for painting, desktop hit testing and automation. */
 final class StudioCanvas {
     record Control(String id, int x, int y, int w, int h, boolean nativeOnly) {}
+    StudioLanguage language = new StudioLanguage();
+
+    String tr(String key) { return language.texts().get(key); }
+    String format(String key, Object... args) { return language.texts().format(key, args); }
+    String caption(String original) { return language.caption(original); }
+
+    void languageButton(int x, int y, int w, int h) {
+        button("language", tr("settings.switchLanguage"), x, y, w, h, false, false);
+    }
+
     final List<Control> controls = new ArrayList<>();
     final BufferedImage frame = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_ARGB);
     private final BufferedImage studio;
@@ -44,6 +54,7 @@ final class StudioCanvas {
     private StudioOpeningPages readingPages;
     private ResearchSession.Screen readingScreen;
     private final Font serif = family("SimSun", "Noto Serif CJK SC", "Serif");
+    private final Font latin = new Font(Font.SERIF, Font.BOLD, 20);
     private final Font sans = family("Microsoft YaHei", "Noto Sans CJK SC", "Dialog");
 
     StudioCanvas() throws IOException {
@@ -58,6 +69,7 @@ final class StudioCanvas {
 
     StudioCanvas revealBackground(ResearchSession s) {
         var destination = new StudioCanvas(studio);
+        destination.language = language;
         if (backdropSource == portrait(s.expression())) {
             destination.backdropSource = backdropSource;
             destination.backdrop = backdrop;
@@ -141,7 +153,7 @@ final class StudioCanvas {
     FontMetrics metrics(int size) { return g.getFontMetrics(sans.deriveFont((float) size)); }
 
     void title(String text, int x, int y, int size, Color color) {
-        g.setFont(serif.deriveFont(Font.BOLD, (float) size));
+        g.setFont((language.english() ? latin : serif).deriveFont(Font.BOLD, (float) size));
         g.setColor(color);
         g.drawString(text, x, y);
     }
@@ -163,8 +175,23 @@ final class StudioCanvas {
         g.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 14, 14);
         int size = Math.min(22, h / 2);
         while (size > 12 && g.getFontMetrics(sans.deriveFont((float) size)).stringWidth(label) > w - 18) size--;
+        label = fitLabel(label, size, w - 8);
         int dx = (w - g.getFontMetrics(sans.deriveFont((float) size)).stringWidth(label)) / 2;
         text(label, x + dx, y + h / 2 + size * 3 / 8, size, gold ? INK : PAPER);
+    }
+
+    String fitLabel(String label, int size, int width) {
+        if (width(label, size) <= width) return label;
+        var metrics = metrics(size);
+        int used = metrics.stringWidth("…");
+        int i = 0;
+        while (i < label.length()) {
+            int cp = label.codePointAt(i);
+            used += metrics.charWidth(cp);
+            if (used > width) break;
+            i += Character.charCount(cp);
+        }
+        return label.substring(0, i) + "…";
     }
 
     /** Keeps the button footprint and label without a pointer target or automation action. */
@@ -175,6 +202,7 @@ final class StudioCanvas {
         g.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 14, 14);
         int size = Math.min(22, h / 2);
         while (size > 12 && width(label, size) > w - 18) size--;
+        label = fitLabel(label, size, w - 8);
         text(label, x + (w - width(label, size)) / 2, y + h / 2 + size * 3 / 8, size, new Color(0x515953));
     }
 
@@ -188,6 +216,13 @@ final class StudioCanvas {
             i += Character.charCount(cp);
             if (cp == '\r') continue;
             int w = fm.charWidth(cp);
+            if (language.texts().settings().wordWrap() && cp == ' ' && !row.isEmpty()) {
+                int end = i;
+                while (end < value.length() && !Character.isWhitespace(value.charAt(end))
+                        && end - i < width) end++;
+                int word = fm.stringWidth(value.substring(i, end));
+                if (used + w + word > width - 6 && word <= width - 6) cp = '\n';
+            }
             if (cp == '\n' || used + w > width - 6) {
                 if (rows.size() + 1 == count) {
                     rows.add(row + "…");
@@ -237,6 +272,7 @@ final class StudioCanvas {
     }
 
     void paint(ResearchSession s, LocalDateTime now) {
+        language = s.language;
         if (s.screen != readingScreen) readingPages = null;
         g = frame.createGraphics();
         scrollBar.beginFrame();
@@ -315,19 +351,19 @@ final class StudioCanvas {
         StudioSeasons.paint(g, s.tour.view(current), now.toLocalTime(), s.windowFrame);
         s.career.decorate(g);
         if (s.options.lighting()) StudioLight.paint(g, now.getHour());
-        title("与莱雯婷博士一起的", 88, 227, 30, GOLD);
-        title("快乐数学研究时光", 82, 306, 62, PAPER);
+        title(tr("ui.room.mathematicalDays"), 88, 227, 30, GOLD);
+        title(tr("ui.room.withDrLaevateinn"), 82, 306, language.english() ? 50 : 62, PAPER);
         g.setFont(new Font("Serif", Font.ITALIC, 25));
-        g.drawString("Mathematical Days with Dr. Lævateinn", 88, 353);
+        g.drawString(tr("room.subtitle"), 88, 353);
         g.setColor(GOLD);
         g.drawLine(89, 384, 535, 384);
         g.fillPolygon(new int[]{548, 554, 560, 554}, new int[]{384, 378, 384, 390}, 4);
-        button("last_page", "接着上次读", 86, 420, 466, 50, true, false);
-        if (s.inviteIdentity) button("identity", "填写身份卡", 86, 484, 224, 50, true, true);
-        else button("post", "私人信箱", 86, 484, 224, 50, false, false);
-        button("career", "研究成就", 328, 484, 224, 50, false, false);
-        button("story", "莱雯婷的笔记", 86, 548, 224, 50, false, false);
-        button("exit_game", "退出游戏", 328, 548, 224, 50, false, true);
+        button("last_page", tr("ui.room.continueReading"), 86, 420, 466, 50, true, false);
+        if (s.inviteIdentity) button("identity", tr("ui.room.setUpProfile"), 86, 484, 224, 50, true, true);
+        else button("post", tr("ui.room.inbox"), 86, 484, 224, 50, false, false);
+        button("career", tr("caption.keymap.achievements"), 328, 484, 224, 50, false, false);
+        button("story", tr("caption.story.drLaevateinnSNotes"), 86, 548, 224, 50, false, false);
+        button("exit_game", tr("ui.room.quit"), 328, 548, 224, 50, false, true);
         area("books", 120, 699, 211, 60, false);
         area("notebook", 825, 713, 382, 47, false);
         if (s.options.touch()) {
@@ -344,9 +380,9 @@ final class StudioCanvas {
         }
         if (current != StudioRoomOptions.Season.OFF) {
             area("tower", 1371, 167, 68, 127, false);
-            if (hover.equals("tower")) hint("四季窗景", 1246, 192);
+            if (hover.equals("tower")) hint(tr("ui.room.seasons"), 1246, 192);
         }
-        if (hover.equals("books")) hint("论文书架", 364, 711);
+        if (hover.equals("books")) hint(tr("caption.keymap.bookshelf"), 364, 711);
     }
 
     private void hint(String name, int x, int y) {
@@ -359,15 +395,15 @@ final class StudioCanvas {
 
     /** Stable positions even when the desk is closed or a reply arrives. */
     private void navigation(ResearchSession s) {
-        button("room", "研究室", 36, 28, 144, 46, s.screen == ResearchSession.Screen.ROOM, false);
-        button("pool", "思维池", 190, 28, 144, 46, s.screen == ResearchSession.Screen.POOL, false);
-        button("library", "论文书架", 344, 28, 144, 46, s.screen == ResearchSession.Screen.LIBRARY, false);
-        button("settings", "研究设置", 498, 28, 144, 46, s.screen == ResearchSession.Screen.SETTINGS, false);
+        button("room", tr("caption.keymap.study"), 36, 28, 144, 46, s.screen == ResearchSession.Screen.ROOM, false);
+        button("pool", tr("caption.keymap.ideaPool"), 190, 28, 144, 46, s.screen == ResearchSession.Screen.POOL, false);
+        button("library", tr("caption.keymap.bookshelf"), 344, 28, 144, 46, s.screen == ResearchSession.Screen.LIBRARY, false);
+        button("settings", tr("caption.keymap.settings"), 498, 28, 144, 46, s.screen == ResearchSession.Screen.SETTINGS, false);
         if (s.paper != null)
-            button("desk", "研究桌", 652, 28, 144, 46, s.screen == ResearchSession.Screen.DESK, false);
+            button("desk", tr("ui.room.desk"), 652, 28, 144, 46, s.screen == ResearchSession.Screen.DESK, false);
         if (!s.reply.isEmpty() && s.screen != ResearchSession.Screen.REPLY)
-            button("reply", "回信", 809, 28, 93, 46, false, false);
-        button("more", "更多功能", 1256, 28, 144, 46, s.screen == ResearchSession.Screen.MORE, false);
+            button("reply", tr("ui.room.reply"), 809, 28, 93, 46, false, false);
+        button("more", tr("caption.keymap.more"), 1256, 28, 144, 46, s.screen == ResearchSession.Screen.MORE, false);
         if (!s.projectExport.status().isBlank()) exportNotice(s.projectExport);
     }
 
@@ -380,7 +416,7 @@ final class StudioCanvas {
         g.setColor(new Color(0xba873b));
         g.drawRoundRect(x, 12, width, 70, 16, 16);
         lines(export.status(), x + 12, 39, width - 119, 16, 2, new Color(0x143e37));
-        button("project_status", "详情", 1138, 28, 65, 39, false, true);
+        button("project_status", tr("ui.room.details"), 1138, 28, 65, 39, false, true);
         button("project_dismiss", "×", 1208, 28, 30, 39, false, true);
     }
 
@@ -416,7 +452,7 @@ final class StudioCanvas {
             case MORE -> StudioMenu.paint(this, s);
             case POST -> {
                 StudioLetterReader.paint(this, s.letters, s.postPage);
-                text("Esc  更多功能", 689, 148, 18, HONEY);
+                text(tr("ui.room.escMore"), 689, 148, 18, HONEY);
             }
             case GUIDE -> StudioMenu.guide(this);
             case RESOURCES -> StudioResources.paint(this, s);
@@ -445,7 +481,7 @@ final class StudioCanvas {
                 StudioCalendarView.paint(this, s.calendar);
                 return;
             }
-            button("calendar_back", "返回月历", 508, 122, 154, 42, true, false);
+            button("calendar_back", tr("ui.room.calendar"), 508, 122, 154, 42, true, false);
         }
         if (s.preprintOpen()) {
             s.preprint.paint(this);
@@ -459,25 +495,25 @@ final class StudioCanvas {
             s.knowledge.comparison().paint(this);
             return;
         }
-        title(report ? s.reportTitle : "莱雯婷的回信", 78, 156, 32, INK);
+        title(report ? caption(s.reportTitle) : tr("ui.room.aLetterFromLaevateinn"), 78, 156, 32, INK);
         if (report) s.knowledge.paint(this, s);
-        if (s.zoteroControls()) button("zotero_search", "Zotero 检索", 325, 122, 178, 42, false, true);
+        if (s.zoteroControls()) button("zotero_search", tr("ui.room.zoteroRetrieval"), 325, 122, 178, 42, false, true);
         if (s.preprintControls()) {
             boolean latest = s.edition == s.paper.versions().size();
-            if (latest) button("preprint_edit", "填写信息", 289, 122, 112, 42, false, true);
-            button("zenodo_credentials", "配置令牌", 413, 122, 112, 42, false, true);
-            button("zenodo_publish", latest ? "发布核对" : "只读核对", 537, 122, 131, 42, true, true);
-            if (s.hasHelper()) button("excerpt", "摘录", 254, 659, 100, 45, false, true);
-            if (latest) button("preprint_talk", "和莱雯婷商量", 467, 659, 171, 45, true, true);
-        } else if (s.hasHelper()) button("excerpt", "摘录", 518, 122, 148, 42, true, true);
-        button(report ? "report_close" : "back", "收起", 680, 122, 137, 42, false, false);
-        if (!report && s.canAdopt()) button("review_draft", "核对英文草稿", 477, 122, 189, 42, true, true);
+            if (latest) button("preprint_edit", tr("caption.assistants.fillInTheInformation"), 289, 122, 112, 42, false, true);
+            button("zenodo_credentials", tr("ui.room.configureTheToken"), 413, 122, 112, 42, false, true);
+            button("zenodo_publish", latest ? tr("ui.room.releaseVerification") : tr("ui.room.readOnlyVerification"), 537, 122, 131, 42, true, true);
+            if (s.hasHelper()) button("excerpt", tr("ui.room.excerpts"), 254, 659, 100, 45, false, true);
+            if (latest) button("preprint_talk", tr("ui.room.discussedWithLaevateinn"), 467, 659, 171, 45, true, true);
+        } else if (s.hasHelper()) button("excerpt", tr("ui.room.excerpts"), 518, 122, 148, 42, true, true);
+        button(report ? "report_close" : "back", tr("ui.calendarView.close"), 680, 122, 137, 42, false, false);
+        if (!report && s.canAdopt()) button("review_draft", tr("ui.room.verifyingTheEnglishDraft"), 477, 122, 189, 42, true, true);
         boolean transfer = !report && s.handoff.available(s) && s.handoff.discussion(s);
-        if (transfer) button("transfer_open", "交接讨论", 477, 122, 189, 42, true, true);
-        String content = transfer ? "讨论已中止，未自动重发。\n\n点「交接讨论」核对原问题、补充说明和未完成的回复，选择是否让新账号继续。"
+        if (transfer) button("transfer_open", tr("ui.room.discussionOnHandover"), 477, 122, 189, 42, true, true);
+        String content = transfer ? tr("ui.room.theDiscussionHasBeenTerminated")
                 : !report && s.handoff.discussion(s) && s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
                 : report ? s.report : s.reply;
-        if (content.isBlank()) content = report ? "还没有检查结果。" : "稍等，我再想一想……";
+        if (content.isBlank()) content = report ? tr("ui.room.theTestResultsAreStill") : tr("ui.room.pleaseWaitAMomentI");
         int fontSize = report ? 19 : 20;
         // Reports and replies have different fixed widths and fonts. Only index a new text or layout once.
         var fm = metrics(fontSize);
@@ -497,8 +533,8 @@ final class StudioCanvas {
         for (int i = 0; i < rows.size(); i++)
             text(rows.get(i), 80, 201 + i * 28, fontSize, INK);
         text((page + 1) + "  /  " + pages, 415, 691, 18, HONEY);
-        if (page > 0) button(report ? "report_prev" : "previous", "上一页", 80, 659, 155, 45, false, false);
-        if (page + 1 < pages) button(report ? "report_next" : "next", "下一页", 661, 659, 155, 45, false, false);
+        if (page > 0) button(report ? "report_prev" : "previous", tr("ui.accounts.prev"), 80, 659, 155, 45, false, false);
+        if (page + 1 < pages) button(report ? "report_next" : "next", tr("ui.accounts.next"), 661, 659, 155, 45, false, false);
     }
 
     static boolean explainsPaper(ResearchSession s) {
@@ -520,32 +556,34 @@ final class StudioCanvas {
         g.fillRoundRect(38, 762, 1364, 115, 20, 20);
         g.setColor(new Color(0xd6b680));
         g.drawRoundRect(44, 768, 1352, 103, 18, 18);
-        title("莱雯婷", 78, 813, 29, GOLD);
+        title(tr("caption.birthday.laevateinn"), 78, 813, language.english() ? 24 : 29, GOLD);
         g.setFont(new Font("Serif", Font.ITALIC, 17));
-        g.drawString("Lævateinn", 78, 842);
+        g.drawString(tr("room.signature"), 78, 842);
         g.drawLine(213, 793, 213, 847);
         boolean idle = s.progress.isEmpty();
         boolean chatting = idle && s.chat.anyBusy() && !explainsPaper(s);
         int width = s.canQueueConversation() ? 650 : s.canSteer() ? 794 : 860;
+        String message = s.displayMessage();
         if (idle && s.screen == ResearchSession.Screen.POOL) {
-            var rows = wrap(StudioPool.notice(s.message, metrics(21), width - 6), width, 21, 3);
-            int y = 827 - (rows.size() - 1) * 14;
-            for (String row : rows) {
-                text(row, 241, y, 21, PAPER);
-                y += 28;
-            }
-        } else lines(idle ? s.message : s.progress, 241, 827, width, 21, 1, PAPER);
-        if (s.canQueueConversation()) button("next_message", s.hasQueuedConversation() ? "编辑排队" : "排队",
+            message = StudioPool.notice(message, metrics(21), width - 6);
+        }
+        var rows = wrap(message, width, 21, 3);
+        int y = 827 - (rows.size() - 1) * 14;
+        for (String row : rows) {
+            text(row, 241, y, 21, PAPER);
+            y += 28;
+        }
+        if (s.canQueueConversation()) button("next_message", s.hasQueuedConversation() ? tr("ui.room.editTheQueue") : tr("caption.chat.queue"),
                 925, 795, 125, 47, false, true);
-        if (s.canSteer()) button("steer", "插话", 1068, 795, 118, 47, true, true);
-        if (s.committingCollection()) disabledButton("保存中", 1207, 795, 144, 47);
-        else if (!idle) button("cancel", "取消", 1207, 795, 144, 47, false, true);
-        else if (chatting && s.chat.busy()) button("cancel", "停止回复", 1207, 795, 144, 47, false, true);
-        else if (s.preprintOpen()) text("预印本对话", 1210, 827, 20, GOLD);
-        else if (s.submissionOpen()) text("投稿对话", 1220, 827, 20, GOLD);
-        else if (find("chat") == null) button("chat", chatting ? "回到对话" : chatLabel(s), 1194, 795, 158, 47, true,
+        if (s.canSteer()) button("steer", tr("ui.room.steer"), 1068, 795, 118, 47, true, true);
+        if (s.committingCollection()) disabledButton(tr("ui.room.saving"), 1207, 795, 144, 47);
+        else if (!idle) button("cancel", tr("ui.accountInput.cancel"), 1207, 795, 144, 47, false, true);
+        else if (chatting && s.chat.busy()) button("cancel", tr("ui.room.stopReply"), 1207, 795, 144, 47, false, true);
+        else if (s.preprintOpen()) text(tr("ui.room.preprintDialogue"), 1210, 827, 20, GOLD);
+        else if (s.submissionOpen()) text(tr("ui.room.submissionDialogue"), 1220, 827, 20, GOLD);
+        else if (find("chat") == null) button("chat", chatting ? tr("ui.room.backToChat") : caption(chatLabel(s)), 1194, 795, 158, 47, true,
                 s.screen != ResearchSession.Screen.ROOM || s.advisor.signedIn());
-        if (chatting && s.chat.busy()) button("chat", "回到对话", 1044, 795, 146, 47, true, true);
+        if (chatting && s.chat.busy()) button("chat", tr("ui.room.backToChat"), 1044, 795, 146, 47, true, true);
     }
 
     private void dialogue(ResearchSession s) {

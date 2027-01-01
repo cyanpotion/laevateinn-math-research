@@ -75,25 +75,31 @@ final class StudioChat {
     }
 
     StudioChatAttachments attachments() { return dialogue.attachments(); }
-    List<String> examples() {
+    List<String> examples(StudioLanguage language) {
         var files = attachments();
-        if (files.count() == 0) return EXAMPLES;
+        if (files.count() == 0) return EXAMPLES.stream().map(language::caption).toList();
+        var texts = language.texts();
+        String prefix = files.count() > 1 ? texts.get("chat.example.first") : "";
+        if (files.origin() == StudioChatAttachments.Origin.TOPIC) {
+            return List.of(prefix + texts.get("chat.example.topic"),
+                    prefix + texts.get("chat.example.case"), prefix + texts.get("chat.example.counter"));
+        }
         var first = files.automatic() == null ? files.documents().getFirst() : files.automatic();
-        String scope = files.count() > 1 ? "请先看第 1 份附件。" : "";
-        if (files.origin() == StudioChatAttachments.Origin.TOPIC)
-            return List.of(scope + "请用一个例子直观解释题面中的问题和难点。",
-                    scope + "请从题面的条件出发，逐步推导一个简单情形，并指出还需证明什么。",
-                    scope + "请梳理已知条件、研究目标和可能的反例。");
-
         boolean pdf = first.kind() == ChatDocument.Kind.PDF;
         boolean paper = files.origin() == StudioChatAttachments.Origin.MANUSCRIPT;
-        String focus = pdf ? "第 " + first.page() + " 页" : paper ? "这版论文的核心结论" : "这份材料的核心内容";
-        if (pdf && files.passage() != null) focus += "第 " + files.passage().part() + " 段";
-        String source = paper ? "这版论文" : pdf ? "这份 PDF" : "这份材料";
-        return List.of(scope + "请用一个例子直观解释" + focus + "，先讲清概念和动机。",
-                scope + "请围绕" + focus + "逐步推导，说明每一步的依据。"
-                        + (paper ? "若有证明缺口，请指出。" : "若没有推导，请按原文梳理论证。"),
-                scope + "请总结" + source + "的主要观点和论证结构，标出" + (pdf ? "关键页码。" : "相应段落。"));
+        String focus = pdf ? texts.format("chat.example.page", "number", first.page())
+                : texts.get(paper ? "chat.example.claim" : "chat.example.material");
+        if (pdf && files.passage() != null) {
+            focus = texts.format("chat.example.passage", "page", first.page(), "part", files.passage().part());
+        }
+        return List.of(prefix + texts.format("chat.example.explain", "focus", focus),
+                prefix + texts.format(paper ? "chat.example.prove" : "chat.example.derive", "focus", focus),
+                prefix + texts.get(paper ? (pdf ? "chat.example.paperPages" : "chat.example.paperParagraphs")
+                        : (pdf ? "chat.example.pages" : "chat.example.paragraphs")));
+    }
+
+    List<String> examples() {
+        return examples(new StudioLanguage());
     }
 
     void open(ResearchSession s) {
@@ -491,7 +497,7 @@ final class StudioChat {
                         hint = "输入框里还有草稿，请先处理草稿。";
                         return;
                     }
-                    input.replace(examples().get(index));
+                    input.replace(examples(s.language).get(index));
                     edited();
                     dialogue.markExample();
                 }

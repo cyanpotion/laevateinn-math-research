@@ -169,7 +169,7 @@ final class StudioChatActivity {
         layout(c);
         sheet(c);
         var g = c.g;
-        if (rows.isEmpty()) c.text("本轮还没有活动记录。", 70, 181, 20, MUTE);
+        if (rows.isEmpty()) c.text(c.tr("ui.chatActivity.thereAreNoActivitiesRecorded"), 70, 181, 20, MUTE);
         int visible = Math.min(VISIBLE, rows.size() - first);
         for (int i = 0; i < visible; i++) {
             var row = rows.get(first + i);
@@ -188,9 +188,9 @@ final class StudioChatActivity {
         }
         g.setColor(RULE);
         g.drawLine(65, 784, 823, 784);
-        c.text(follow ? "自动跟随最新活动" : "已暂停跟随", 68, 831, 18, follow ? INK : WARM);
-        c.text("滚轮翻阅  ·  Home 到开头  ·  End 到最新", 270, 831, 16, MUTE);
-        if (!follow) c.button("chat_activity_latest", "回到最新", 688, 804, 136, 44, true, true);
+        c.text(follow ? c.tr("ui.chatActivity.automaticallyFollowsTheLatestActivities") : c.tr("ui.chatActivity.stoppedFollowing"), 68, 831, 18, follow ? INK : WARM);
+        c.text(c.tr("ui.chatActivity.scrollWithTheWheelUse"), 270, 831, 16, MUTE);
+        if (!follow) c.button("chat_activity_latest", c.tr("ui.chatActivity.backToTheLatestVersion"), 688, 804, 136, 44, true, true);
     }
 
     private void sheet(StudioCanvas c) {
@@ -214,8 +214,8 @@ final class StudioChatActivity {
         g.drawLine(83, 64, 83, 77);
         g.drawLine(83, 77, 94, 83);
         g.setStroke(stroke);
-        c.title("本轮活动", 123, 77, 29, LIGHT);
-        c.text("本机时间  ·  " + measured + " 条记录", 124, 103, 16, GOLD);
-        c.button("chat_activity_back", "返回对话", 688, 55, 136, 44, false, true);
+        c.title(c.tr("ui.chatActivity.thisRoundOfActivities"), 123, 77, 29, LIGHT);
+        c.text(c.tr("ui.chatActivity.localTime") + measured + c.tr("ui.chatActivity.oneRecord"), 124, 103, 16, GOLD);
+        c.button("chat_activity_back", c.tr("ui.chatActivity.returnToTheConversation"), 688, 55, 136, 44, false, true);
     }
 }

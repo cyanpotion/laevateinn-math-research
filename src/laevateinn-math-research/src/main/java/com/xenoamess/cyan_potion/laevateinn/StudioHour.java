@@ -6,6 +6,13 @@ import java.time.LocalDateTime;
 final class StudioHour {
     private StudioHour() {}
 
+    static String localize(StudioLanguage language, String greeting) {
+        int stop = greeting.indexOf('。') + 1;
+        if (stop <= 0 || stop == greeting.length()) return language.caption(greeting);
+        return language.texts().format("room.greeting", "time", language.caption(greeting.substring(0, stop)),
+                "season", language.caption(greeting.substring(stop)));
+    }
+
     static String greeting(LocalDateTime now, double affection) {
         return greeting(now, affection, new StudioRoomOptions());
     }

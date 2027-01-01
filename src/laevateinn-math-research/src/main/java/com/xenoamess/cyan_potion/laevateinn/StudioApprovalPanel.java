@@ -115,7 +115,7 @@ final class StudioApprovalPanel {
         g.setColor(rebind ? new Color(0xF5DDC4) : new Color(0xE1EADB));
         g.fillRoundRect(LEFT, 181, WIDTH, 66, 14, 14);
         if (!layout.ready()) {
-            c.text(layout.failed() ? "无法完整显示材料，请取消后重试。" : "正在本机整理完整预览，尚未发送。按 Esc 可取消。",
+            c.text(layout.failed() ? c.tr("ui.approvalPanel.unableToDisplayTheMaterials") : c.tr("ui.approvalPanel.theFullPreviewIsCurrently"),
                     LEFT + 16, 221, TEXT, layout.failed() ? ALERT : INK);
         }
         for (int i = 0; i < notes.size(); i++) {
@@ -146,25 +146,25 @@ final class StudioApprovalPanel {
         g.setColor(new Color(0xC39A62));
         g.drawRoundRect(108, 251, 706, 346, 20, 20);
 
-        c.title(heading, 145, 315, 36, INK);
-        c.text(USAGE_DATA, 145, 369, 22, INK);
-        c.text(USAGE_COST, 145, 405, 22, GOLD);
-        c.text(USAGE_REPEAT, 145, 459, 22, INK);
+        c.title(c.caption(heading), 145, 315, 36, INK);
+        c.text(c.caption(USAGE_DATA), 145, 369, 22, INK);
+        c.text(c.caption(USAGE_COST), 145, 405, 22, GOLD);
+        c.text(c.caption(USAGE_REPEAT), 145, 459, 22, INK);
         g.setColor(RULE);
         g.drawLine(145, 493, 777, 493);
-        c.text("此档案只提醒一次。", 145, 549, 18, MUTED);
-        c.button("approval_cancel", "取消", 481, 516, 136, 50, false, true);
-        c.button("approval_confirm", "继续", 633, 516, 144, 50, true, true);
+        c.text(c.tr("ui.approvalPanel.thisFileWillBeReminded"), 145, 549, 18, MUTED);
+        c.button("approval_cancel", c.tr("ui.accountInput.cancel"), 481, 516, 136, 50, false, true);
+        c.button("approval_confirm", c.tr("ui.approvalPanel.continue"), 633, 516, 144, 50, true, true);
     }
 
     private void header(StudioCanvas c) {
-        c.title(heading, LEFT, 155, 36, INK);
+        c.title(c.caption(heading), LEFT, 155, 36, INK);
         int badge = LEFT + c.g.getFontMetrics().stringWidth(heading) + 18;
-        c.text(kind == Kind.REBIND ? "再次确认" : "本机预览", badge, 151, 18, kind == Kind.REBIND ? ALERT : GOLD);
+        c.text(kind == Kind.REBIND ? c.tr("ui.approvalPanel.reconfirmingOnceMore") : c.tr("ui.approvalPanel.localPreview"), badge, 151, 18, kind == Kind.REBIND ? ALERT : GOLD);
 
-        if (page > 0) c.button("approval_back", "上一页", 432, 121, 108, 44, false, true);
-        if (page + 1 < pages) c.button("approval_next", "下一页", 736, 121, 108, 44, false, true);
-        String position = layout.failed() ? "" : !layout.ready() ? "正在分页…" : (page + 1) + "  /  " + pages;
+        if (page > 0) c.button("approval_back", c.tr("ui.accounts.prev"), 432, 121, 108, 44, false, true);
+        if (page + 1 < pages) c.button("approval_next", c.tr("ui.accounts.next"), 736, 121, 108, 44, false, true);
+        String position = layout.failed() ? "" : !layout.ready() ? c.tr("ui.approvalPanel.loadingPages") : (page + 1) + "  /  " + pages;
         int size = 18;
         while (size > 12 && c.width(position, size) > 176) size--;
         int width = c.width(position, size);
@@ -174,32 +174,32 @@ final class StudioApprovalPanel {
     private void footer(StudioCanvas c) {
         // Keep the first approval clear of the desk and queue launch buttons. A repeated
         // click on either approval lands on the other panel's notice, never on an action.
-        c.button("approval_cancel", "取消", LEFT, 659, 138, 50, false, true);
+        c.button("approval_cancel", c.tr("ui.accountInput.cancel"), LEFT, 659, 138, 50, false, true);
         boolean portal = PORTAL_ACTION.equals(heading);
         boolean rebind = kind == Kind.REBIND;
         String confirm, reminder;
         if (SEND_ATTACHMENTS.equals(heading)) {
-            confirm = "确认发送";
-            reminder = "取消后保留草稿和附件，不发送消息。";
+            confirm = c.tr("ui.approvalPanel.confirmSending");
+            reminder = c.tr("ui.approvalPanel.cancelToKeepTheDraft");
         } else if (continuingChat()) {
-            confirm = "确认续聊";
-            reminder = "取消后保留草稿和历史，不发送消息。";
+            confirm = c.tr("ui.approvalPanel.confirmToContinueTheConversation");
+            reminder = c.tr("ui.approvalPanel.afterCancellationTheDraftAnd");
         } else {
-            confirm = portal ? "确认执行这一步" : rebind ? "换号并继续" : "确认授权";
-            reminder = rebind ? "取消将保留原账号关联。" : switch (heading) {
+            confirm = portal ? c.tr("ui.approvalPanel.confirmThatThisStepIs") : rebind ? c.tr("ui.approvalPanel.changeTheNumberAndContinue") : c.tr("ui.approvalPanel.confirmAuthorization");
+            reminder = rebind ? c.tr("ui.approvalPanel.cancelingWillRetainTheOriginal") : switch (heading) {
                 case "委托自动研究", "批量委托" -> RESEARCH_REMINDER;
-                default -> "请核对账号和全部材料。";
+                default -> c.tr("ui.approvalPanel.pleaseVerifyTheAccountAnd");
             };
         }
         if (!layout.ready()) c.disabledButton(confirm, rebind ? 644 : 236, 659, 200, 50);
-        else c.button("approval_confirm", confirm, rebind ? 644 : 236, 659, 200, 50, true, true);
+        else c.button("approval_confirm", c.caption(confirm), rebind ? 644 : 236, 659, 200, 50, true, true);
         int notice = rebind ? 242 : 468;
         if (portal) {
-            c.text("请核对网站、内容和附件。", notice, 677, 17, MUTED);
-            c.text("执行后可能立即向期刊递交材料。", notice, 703, 18, ALERT);
+            c.text(c.tr("ui.approvalPanel.pleaseCheckTheWebsiteContent"), notice, 677, 17, MUTED);
+            c.text(c.tr("ui.approvalPanel.afterExecutionTheMaterialsCan"), notice, 703, 18, ALERT);
             return;
         }
         c.text(reminder, notice, 677, 17, MUTED);
-        c.text("授权后可能消耗 ChatGPT 方案用量。", notice, 703, 18, rebind ? ALERT : GOLD);
+        c.text(c.tr("ui.approvalPanel.afterAuthorizationTheUsageOf"), notice, 703, 18, rebind ? ALERT : GOLD);
     }
 }

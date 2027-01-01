@@ -81,10 +81,10 @@ final class StudioReader {
         boolean visible = s.pdf != null && s.page >= 0 && s.page < s.pages;
         if (desk) StudioDeskPdf.paint(c, s, visible);
         else {
-            c.button("reader_close", "关闭阅读", 1276, 113, 104, 40, true, false);
-            if (s.paper != null) c.button("paper_rename", "改名", 60, 103, 104, 36, false, true);
-            else c.title("论文阅读", 64, 135, 22, INK);
-            if (!visible) c.text("当前没有可阅读的书页。", 610, 426, 20, INK);
+            c.button("reader_close", c.tr("ui.reader.disableReading"), 1276, 113, 104, 40, true, false);
+            if (s.paper != null) c.button("paper_rename", c.tr("ui.accounts.rename"), 60, 103, 104, 36, false, true);
+            else c.title(c.tr("ui.reader.paperReading"), 64, 135, 22, INK);
+            if (!visible) c.text(c.tr("ui.reader.thereAreNoPagesTo"), 610, 426, 20, INK);
         }
         if (!visible) return;
 
@@ -98,24 +98,24 @@ final class StudioReader {
             StudioScrollBar.paint(c, s.pdf, 1265, origin, HEIGHT, Math.max(16, HEIGHT * HEIGHT / page.height()),
                     offset, limit, value -> s.readOffset = (int) Math.round(value), RULE, GOLD);
         }
-        c.text("第 " + s.edition + " 版", 64, 217, 16, INK);
+        c.text(c.format("reader.version", "number", s.edition), 64, 217, 16, INK);
         c.g.setColor(RULE);
         for (int y : new int[]{193, 259, 495, 654}) c.g.drawLine(61, y, 163, y);
         for (int y : new int[]{348, 447, 563}) c.g.drawLine(1277, y, 1379, y);
-        c.title("第 " + (s.page + 1) + " 页", 64, 286, 20, INK);
-        c.text("共 " + s.pages + " 页", 64, 310, 16, GOLD);
-        c.text(position(offset, limit), 64, 336, 16, INK);
-        if (s.page > 0) c.button("previous", "上一页", 60, 354, 104, 38, false, false);
-        if (s.page + 1 < s.pages) c.button("next", "下一页", 1276, 354, 104, 38, false, false);
-        if (offset > 0) c.button("scroll_up", "上移", 1276, 400, 48, 38, false, false);
-        if (offset < limit) c.button("scroll_down", "下移", 1332, 400, 48, 38, false, false);
+        c.title(c.format("reader.page", "number", s.page + 1), 64, 286, 20, INK);
+        c.text(c.format("reader.total", "count", s.pages), 64, 310, 16, GOLD);
+        c.text(offset > 0 && offset < limit && c.language.english() ? (100L * offset / limit) + "%" : c.caption(position(offset, limit)), 64, 336, 16, INK);
+        if (s.page > 0) c.button("previous", c.tr("ui.accounts.prev"), 60, 354, 104, 38, false, false);
+        if (s.page + 1 < s.pages) c.button("next", c.tr("ui.accounts.next"), 1276, 354, 104, 38, false, false);
+        if (offset > 0) c.button("scroll_up", c.tr("ui.accounts.moveUp"), 1276, 400, 48, 38, false, false);
+        if (offset < limit) c.button("scroll_down", c.tr("ui.accounts.moveDown"), 1332, 400, 48, 38, false, false);
         zoomTools(c, s.readZoom, desk ? wholeZoom(s.pdf) : 0);
         if (!desk) editionTools(c, s);
         s.readTools.paint(c, s);
     }
 
     private static void zoomTools(StudioCanvas c, int zoom, int whole) {
-        String label = "缩放 " + zoom + "%";
+        String label = c.tr("ui.reader.scaling") + zoom + "%";
         c.text(label, 1328 - c.width(label, 17) / 2, 467, 17, INK);
         int min = whole > 0 ? Math.min(whole, ZOOM_STEP) : ZOOM_STEP;
         if (zoom > min) c.button("reader_zoom_out", "−", 1276, 474, 48, 36, false, false);
@@ -123,10 +123,10 @@ final class StudioReader {
         if (zoom < FIT) c.button("reader_zoom_in", "+", 1332, 474, 48, 36, false, false);
         else c.disabledButton("+", 1332, 474, 48, 36);
         if (whole > 0) {
-            c.button("reader_fit", "适宽", 1276, 518, 48, 36, zoom == FIT, false);
-            c.button("reader_whole", "整页", 1332, 518, 48, 36, zoom == whole && zoom != FIT, false);
-        } else c.button("reader_fit", "适宽 100%", 1276, 518, 104, 36, zoom == FIT, false);
-        c.text("Ctrl+滚轮缩放", 62, 514, 15, INK);
+            c.button("reader_fit", c.tr("ui.reader.suitableWidth"), 1276, 518, 48, 36, zoom == FIT, false);
+            c.button("reader_whole", c.tr("ui.reader.entirePage"), 1332, 518, 48, 36, zoom == whole && zoom != FIT, false);
+        } else c.button("reader_fit", c.tr("ui.reader.suitableWidth100"), 1276, 518, 104, 36, zoom == FIT, false);
+        c.text(c.tr("ui.reader.ctrlScrollWheelForZooming"), 62, 514, 15, INK);
     }
 
     private static void editionTools(StudioCanvas c, ResearchSession s) {
@@ -144,28 +144,28 @@ final class StudioReader {
         boolean imported = s.kind == Notebook.Kind.IMPORTED;
         boolean older = index > 0;
         boolean newer = index + 1 < versions.size();
-        String status = imported ? "导入副本" : index + 1 < versions.size() ? "历史版只读" : "最新存档";
+        String status = imported ? c.tr("ui.reader.importingReplicas") : index + 1 < versions.size() ? c.tr("caption.assistants.historicalVersionIsReadOnly") : c.tr("ui.deskPdf.latestArchives");
         c.text(status, 64, 241, 16, GOLD);
         if (!older && !newer) {
-            c.text("左右键翻页", 64, 536, 15, INK);
-            c.text("上下键滚动", 64, 564, 15, INK);
-            c.text("Esc 返回", 64, 592, 15, INK);
+            c.text(c.tr("ui.deskPdf.leftAndRightKeysFor"), 64, 536, 15, INK);
+            c.text(c.tr("ui.deskPdf.useTheUpAndDown"), 64, 564, 15, INK);
+            c.text(c.tr("ui.reader.escReturnsToThePrevious"), 64, 592, 15, INK);
         }
         // Switching editions opens the desk, where editions without a PDF remain accessible.
-        if (older) c.button("older", versions.get(index - 1).pdf().isPresent() ? "上一版" : "上一版 · 无 PDF",
+        if (older) c.button("older", versions.get(index - 1).pdf().isPresent() ? c.tr("ui.desk.previousVersion") : c.tr("ui.reader.previousVersionNonePdfAvailable"),
                 60, 524, 104, 38, false, false);
-        if (newer) c.button("newer", versions.get(index + 1).pdf().isPresent() ? "下一版" : "下一版 · 无 PDF",
+        if (newer) c.button("newer", versions.get(index + 1).pdf().isPresent() ? c.tr("ui.desk.nextVersion") : c.tr("ui.reader.nextVersionNoPdfAvailable"),
                 60, older ? 568 : 524, 104, 38, false, false);
-        if (older) c.button("diff", "对比前版", 60, newer ? 612 : 568, 104, 38, false, false);
+        if (older) c.button("diff", c.tr("ui.desk.compareWithThePreviousVersion"), 60, newer ? 612 : 568, 104, 38, false, false);
 
         // The desktop action opens the paper root. Identify the selected archive inside it
         // without showing an absolute path or querying the filesystem during a repaint.
         versions.get(index).pdf().filter(path -> path.startsWith(s.paper.directory())).ifPresent(path -> {
             var relative = s.paper.directory().relativize(path);
-            c.text("本版文件", 62, 676, 16, GOLD);
+            c.text(c.tr("ui.reader.thisVersionOfTheFile"), 62, 676, 16, GOLD);
             c.lines(relative.toString().replace('\\', '/'), 62, 697, 104, 13, 2, INK);
         });
-        c.button("folder", imported ? "副本目录" : "论文目录", 1276, 676, 104, 40, false, true);
+        c.button("folder", imported ? c.tr("ui.reader.replicaDirectory") : c.tr("ui.reader.tableOfContents"), 1276, 676, 104, 40, false, true);
     }
 
     private static void drawPage(Graphics2D canvas, BufferedImage pdf, Page page, int offset, float baseline, int origin) {

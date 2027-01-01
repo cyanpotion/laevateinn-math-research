@@ -67,6 +67,8 @@
 
 选一个平台包，完整解压到可写的新目录。Windows 双击 `windows/Laevateinn.cmd`，Linux 在图形桌面运行 `./linux/Laevateinn.sh`。升级前备份玩家档案与论文库，先退出旧版。Linux 版尚未进行人工验收，欢迎[汇报 Bug](https://github.com/cyanpotion/laevateinn-math-research/issues)。
 
+- **语言 / Language**　序章右上角或「研究设置」页点击 **English** 切换为英语。点击 **简体中文** 切回，选择随本地档案保存。过往对话和论文保留原文。
+- **English**　Select **English** in the top right of the prologue or under **研究设置** (Settings). The game remembers your choice. Existing conversations and papers keep their original text.
 - **离线**　可以体验研究室、手动选题和阅读本地 PDF。游戏内置 Eclipse Temurin JDK 25、原版 Codex 0.180.0、Git、pdfLaTeX、字体和运行库。无需另装 Git 或 LaTeX 就能开题、保存与排版。
 - **联网**　聊天、抽卡和自动研究需登录并授权 ChatGPT，可能消耗方案用量。形式化和实验可能另需 Lean、Python 等工具。
 - **研究前**　阅读[使用与隐私说明](src/laevateinn-math-research/packaging/EULA.md)，核对发送的材料与[本机命令权限](src/laevateinn-math-research/docs/research-command-permissions.md)。请自行复核模型给出的论证和引用。向期刊投稿或公开预印本需另行确认。

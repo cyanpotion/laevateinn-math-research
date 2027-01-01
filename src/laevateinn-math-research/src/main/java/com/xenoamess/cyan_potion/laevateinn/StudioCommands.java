@@ -95,6 +95,7 @@ final class StudioCommands {
                     + "Publication conversations (submit_ask, preprint_talk, preprint_ask, steer), preprint_draft, preprint_path, "
                     + "preprint_report, the local draft export (preprint_export), browser actions and receipts are private. While either conversation is open, "
                     + "screenshots are masked and only quit is available through automation. "
+                    + "In SETTINGS or PROLOGUE press language to switch state.language between en and zh-CN for this profile. "
                     + "In SETTINGS press network to inspect connection modes. Only desktop users "
                     + "may change network routes or run a plan check. Topic and account change approvals "
                     + "are private to the desktop. While pending only quit is available through automation. "

@@ -108,7 +108,7 @@ final class StudioMessageView {
         g.fill(star);
         g.setColor(INK);
         g.fillOval(x - 2, y - 2, 4, 4);
-        c.title("莱雯婷", textX, y + 8, 22, INK);
+        c.title(c.tr("caption.birthday.laevateinn"), textX, y + 8, 22, INK);
     }
 
     static void scroll(StudioCanvas c, Rectangle view, double position, long maximum, String latestId,

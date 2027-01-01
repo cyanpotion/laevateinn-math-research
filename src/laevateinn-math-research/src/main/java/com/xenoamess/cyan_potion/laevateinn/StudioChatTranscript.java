@@ -232,8 +232,8 @@ final class StudioChatTranscript {
                     if (VIEW.contains(TEXT_X, y - 41, REPLY_WIDTH, ACTION_HEIGHT)) {
                         var times = details.times().apply(i);
                         if (times != null) {
-                            timestamp(c, "提问", times.askedAt(), 198, y - 19);
-                            timestamp(c, "首答", times.answeredAt(), 423, y - 19);
+                            timestamp(c, c.tr("ui.chatTranscript.questionsInquiries"), times.askedAt(), 198, y - 19);
+                            timestamp(c, c.tr("ui.chatTranscript.firstReply"), times.answeredAt(), 423, y - 19);
                         }
                         if (done && details.hasActivity().test(i)) activityAction(c, hovered, i, y - 41);
                     }
@@ -248,17 +248,17 @@ final class StudioChatTranscript {
                             var links = details.sources().apply(i);
                             int x = COPY_X + ACTION_WIDTH + 8;
                             if (!links.isEmpty()) sourceAction(c, hovered, i, links.size(), x, footer);
-                            else if (details.searched().test(i)) c.text("已搜索，未收到可核对的链接", x + 9, footer + 22, 17, MUTED);
+                            else if (details.searched().test(i)) c.text(c.tr("ui.chatTranscript.theLinkHasBeenSearched"), x + 9, footer + 22, 17, MUTED);
                         }
                     } else if (busy && reading != null) {
                         // Reuse the footer so page and clock updates never move a reader's scroll position.
-                        String status = pair.answer == null ? reading.page() : "正在回复…  ·  " + reading.page();
+                        String status = pair.answer == null ? reading.page() : c.tr("ui.chatTranscript.responding") + reading.page();
                         c.text(status, TEXT_X, footer + 18, 18, INK);
                         c.text(reading.detail(), TEXT_X, footer + 41, 16, MUTED);
                     } else if (busy) {
-                        c.text(pair.answer == null ? "正在思考…" : "正在回复…", TEXT_X, footer + 21, 18, MUTED);
+                        c.text(pair.answer == null ? c.tr("ui.chatTranscript.stillThinkingAboutIt") : c.tr("ui.chatTranscript.responding2"), TEXT_X, footer + 21, 18, MUTED);
                     } else {
-                        c.text("回复中断，这一轮不会带入后续对话。", TEXT_X, footer + 21, 17, new Color(0x93512b));
+                        c.text(c.tr("ui.chatTranscript.theReplyInterruptWillNot"), TEXT_X, footer + 21, 17, new Color(0x93512b));
                     }
                 }
                 top += pair.height();
@@ -281,7 +281,7 @@ final class StudioChatTranscript {
 
     private static void activityAction(StudioCanvas c, String hovered, int index, int y) {
         int x = RIGHT - 112;
-        if (!actionLabel(c, hovered, "chat_activity_" + index, "本轮活动", x, y, 112)) return;
+        if (!actionLabel(c, hovered, "chat_activity_" + index, c.tr("ui.chatActivity.thisRoundOfActivities"), x, y, 112)) return;
         var g = c.g;
         var previous = g.getStroke();
         g.setStroke(new BasicStroke(1.5f));
@@ -305,7 +305,7 @@ final class StudioChatTranscript {
     }
 
     private static void sourceAction(StudioCanvas c, String hovered, int index, int count, int x, int y) {
-        String label = "来源 " + count;
+        String label = c.tr("ui.chatTranscript.source") + count;
         if (!actionLabel(c, hovered, "chat_sources_" + index, label, x, y, 42 + c.width(label, 17))) return;
         var g = c.g;
         var previous = g.getStroke();
@@ -318,7 +318,7 @@ final class StudioChatTranscript {
 
     private static void action(StudioCanvas c, String hovered, int index, boolean copy, int x, int y) {
         String id = (copy ? "chat_copy_" : "chat_edit_") + index;
-        if (!actionLabel(c, hovered, id, copy ? "复制" : "编辑", x, y, ACTION_WIDTH)) return;
+        if (!actionLabel(c, hovered, id, copy ? c.tr("ui.chatTranscript.copy") : c.tr("ui.calendarView.edit"), x, y, ACTION_WIDTH)) return;
         var g = c.g;
         var previous = g.getStroke();
         g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));

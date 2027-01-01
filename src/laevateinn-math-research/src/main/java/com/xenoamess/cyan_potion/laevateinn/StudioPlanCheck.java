@@ -130,55 +130,55 @@ final class StudioPlanCheck {
 
     void paint(StudioCanvas c) {
         c.accountPanel();
-        c.text("ChatGPT  方案连接", 96, 231, 19, GOLD);
+        c.text(c.tr("ui.planCheck.chatgptPlanConnection"), 96, 231, 19, GOLD);
         c.g.setColor(RULE);
         if (!submitted && canChooseRoute()) {
-            c.text("仅本次", 340, 231, 17, MUTED);
-            method(c, 428, "直连 Responses", "account_test_responses", !codex);
-            method(c, 636, "原版 Codex", "account_test_codex", codex);
+            c.text(c.tr("ui.planCheck.onlyThisTime"), 340, 231, 17, MUTED);
+            method(c, 428, c.tr("ui.planCheck.directlyConnectToResponses"), "account_test_responses", !codex);
+            method(c, 636, c.tr("caption.chat.originalCodex"), "account_test_codex", codex);
         } else {
             c.g.drawLine(290, 224, 581, 224);
-            String route = codex ? "原版 Codex " + CodexAppServer.REQUIRED_VERSION : "直连 Responses";
+            String route = codex ? c.tr("ui.planCheck.originalCodex") + CodexAppServer.REQUIRED_VERSION : c.tr("ui.planCheck.directlyConnectToResponses");
             c.text(route, 826 - c.width(route, 20), 231, 20, GOLD);
         }
         boolean missing = codex && !codexInstalled;
-        c.title(missing ? "未找到原版 Codex" : !submitted ? "用一道例题测试连接"
-                        : pending() ? stopped ? "正在停止…" : "等待完整回复…" : result,
+        c.title(missing ? c.tr("ui.planCheck.theOriginalCodexWasNot") : !submitted ? c.tr("ui.planCheck.useASampleProblemTo")
+                        : pending() ? stopped ? c.tr("ui.planCheck.stoppingNow") : c.tr("ui.planCheck.waitingForACompleteResponse") : result,
                 94, 298, 36, INK);
         String alias = StudioAccounts.accountAlias(owner, c.metrics(21));
-        c.lines("第 " + position + " 位账号" + (alias.isEmpty() ? "" : "    /    " + alias),
+        c.lines(c.tr("caption.accountActions.line") + position + c.tr("caption.accountActions.theAccount") + (alias.isEmpty() ? "" : "    /    " + alias),
                 96, 343, 720, 21, 1, GOLD);
-        c.lines("模型    " + model.slug() + "    ·    " + model.effort(), 96, 380, 720, 19, 1, INK);
+        c.lines(c.tr("ui.planCheck.model") + model.slug() + "    ·    " + model.effort(), 96, 380, 720, 19, 1, INK);
         c.g.setColor(new Color(0xEEE3CB));
         c.g.fillRoundRect(96, 402, 730, 70, 14, 14);
         c.text(Advisor.CHECK_INPUT, 117, 446, 22, INK);
         if (missing) {
-            c.text("请返回「研究设置」点「检查 Codex」。", 96, 516, 20, INK);
-            c.text("尚未发送例题。若文件缺失，请重新解压完整发行包。", 96, 555, 19, MUTED);
-            c.disabledButton("Codex 不可用", 96, 613, 352, 54);
+            c.text(c.tr("ui.planCheck.pleaseReturnToTheSettings"), 96, 516, 20, INK);
+            c.text(c.tr("ui.planCheck.theExampleQuestionsHaveNot"), 96, 555, 19, MUTED);
+            c.disabledButton(c.tr("ui.planCheck.codexIsUnavailable"), 96, 613, 352, 54);
         } else if (!submitted) {
             if (codex) {
-                c.text("附加指令    " + Advisor.CODEX_CHECK_INSTRUCTIONS, 96, 509, 20, INK);
-                c.text("只读会话，不附论文、规范或聊天记录。不开启搜索和 Shell。", 96, 542, 19, MUTED);
-                c.text("游戏只启动一轮。Codex 可能在本轮内重试，额外消耗 ChatGPT 方案用量。", 96, 574, 19, MUTED);
+                c.text(c.tr("ui.planCheck.additionalInstructions") + Advisor.CODEX_CHECK_INSTRUCTIONS, 96, 509, 20, INK);
+                c.text(c.tr("ui.planCheck.itIsAReadOnly"), 96, 542, 19, MUTED);
+                c.text(c.tr("ui.planCheck.theGameWillOnlyRun"), 96, 574, 19, MUTED);
             } else {
-                c.text("仅发送这道例题，不附论文、研究规范或聊天记录。", 96, 516, 20, INK);
-                c.text("本次只调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 96, 555, 19, MUTED);
+                c.text(c.tr("ui.planCheck.onlyThisExampleQuestionWill"), 96, 516, 20, INK);
+                c.text(c.tr("ui.planCheck.thisCallWillOnlyUse"), 96, 555, 19, MUTED);
             }
-            c.button("account_test_send", "测试所选通道", 96, 613, 352, 54, true, true);
+            c.button("account_test_send", c.tr("ui.planCheck.testingTheSelectedChannel"), 96, 613, 352, 54, true, true);
         } else if (pending()) {
-            c.text(codex ? "Codex 本轮可能重试。停止等待后，已发送的请求仍可能计入用量。"
-                    : "不会自动重试。停止等待后，已发送的请求仍可能计入用量。", 96, 516, 20, MUTED);
-            if (!stopped) c.button("account_test_stop", "停止等待", 474, 613, 352, 54, false, true);
+            c.text(codex ? c.tr("ui.planCheck.codexThisRoundMayBe")
+                    : c.tr("ui.planCheck.itWillNotAutomaticallyRetry"), 96, 516, 20, MUTED);
+            if (!stopped) c.button("account_test_stop", c.tr("ui.planCheck.stopAndWait"), 474, 613, 352, 54, false, true);
             return;
         } else {
             c.lines(detail(), 96, 505, 720, 20, 2, INK);
             // Keep both actions clear of the previous send and stop buttons on a double click.
-            c.button("account_usage", "管理用量", 96, 551, 352, 54, false, true);
-            c.text(codex ? "只测试原版 Codex 的一次只读推理。实际用量以官方记录为准。"
-                    : "仅检查 Responses 连接。实际用量以官方记录为准。", 96, 655, 18, MUTED);
+            c.button("account_usage", c.tr("ui.planCheck.usage"), 96, 551, 352, 54, false, true);
+            c.text(codex ? c.tr("ui.planCheck.onlyOneReadOnlyInference")
+                    : c.tr("ui.planCheck.onlyCheckingTheUsageOf"), 96, 655, 18, MUTED);
         }
-        c.button("account_test_back", "返回设置", 474, submitted ? 551 : 613, 352, 54, submitted, true);
+        c.button("account_test_back", c.tr("ui.executionPage.settings"), 474, submitted ? 551 : 613, 352, 54, submitted, true);
     }
 
     private static void method(StudioCanvas c, int x, String name, String id, boolean selected) {

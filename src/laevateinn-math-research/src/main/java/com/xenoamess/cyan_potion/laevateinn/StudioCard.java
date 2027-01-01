@@ -38,7 +38,7 @@ final class StudioCard {
         g.setColor(RULE);
         g.drawLine(339, 129, 339, 707);
         g.drawLine(372, 650, 1353, 650);
-        c.title("选题档案", 121, 164, 36, INK);
+        c.title(c.tr("ui.card.topicSelectionRecord"), 121, 164, 36, INK);
         StudioPool.stack(c, skin, card, 193, 349, 1.0);
         var subject = StudioSubjectArt.subject(card);
         if (subject != null) {
@@ -48,22 +48,22 @@ final class StudioCard {
             c.text(subject.code(), left + c.width(name, 18) + 14, 516, 16, GOLD);
         }
         boolean pending = card.pendingReview();
-        String status = discards ? "未入池" : card.trashed() ? "垃圾桶" : card.started() ? "已开题" : "未开题";
+        String status = discards ? c.tr("caption.deck.notIncludedInThePool") : card.trashed() ? c.tr("caption.deck.trash") : card.started() ? c.tr("caption.deck.researchHasAlreadyStarted") : c.tr("caption.deck.stillHavenTStartedResearch");
         boolean rescued = !discards && "F".equals(card.grade());
-        String origin = !card.manual() ? "抽取" : card.batchId().isBlank() ? "手录" : "手录复评";
-        if (discards && !pending) origin = "废牌";
-        else if (rescued) origin = "捞回废牌";
+        String origin = !card.manual() ? c.tr("ui.card.extract") : card.batchId().isBlank() ? c.tr("ui.card.manual") : c.tr("ui.card.handWrittenFeedbackComments");
+        if (discards && !pending) origin = c.tr("ui.card.invalidCards");
+        else if (rescued) origin = c.tr("ui.card.retrieveDiscardedCards");
         c.text(origin + "    ·    " + status, 103, 542, 20, INK);
-        c.text(pending ? "核查状态    待核" : "研究评级    " + card.grade(), 103, 578, 20,
+        c.text(pending ? c.tr("ui.card.reviewStatusPendingReview") : c.tr("ui.card.researchRating") + c.caption(card.grade()), 103, 578, 20,
                 pending ? StudioCardArt.PENDING_INK : GOLD);
         Font body = g.getFont();
         boolean canStart = !discards && !pending && !card.trashed() && !card.grade().equals("冻结");
-        String hint = discards && !pending ? "捞回后仍保留 F 档风险" : guidance(card);
+        String hint = discards && !pending ? c.tr("ui.card.afterRetrievalTheFRisk") : guidance(card);
         if (pending && recheck != StudioPool.Recheck.READY) hint = recheck.hint;
-        c.lines(hint, 103, 618, 218, 17, 1, INK);
-        c.button("card_close", discards ? "返回未入池列表" : "收起详情", 102, 655, 182, 48, !canStart && !pending, false);
+        c.lines(c.caption(hint), 103, 618, 218, 17, 1, INK);
+        c.button("card_close", discards ? c.tr("ui.card.returnToTheListOf") : c.tr("ui.card.hideDetails"), 102, 655, 182, 48, !canStart && !pending, false);
 
-        var lines = layout(g, body, card);
+        var lines = layout(g, body, card, c.language);
         int pages = Math.ceilDiv(lines.size(), ROWS);
         page = Math.clamp(page, 0, pages - 1);
         int first = page * ROWS;
@@ -75,7 +75,7 @@ final class StudioCard {
                     g.setColor(RULE);
                     g.drawLine(373, y - 25, 1352, y - 25);
                 }
-                c.text(line.label() + (line.first() ? "" : " · 续"), 374, y, 19, GOLD);
+                c.text(c.caption(line.label()) + (line.first() ? "" : c.tr("ui.card.continue")), 374, y, 19, GOLD);
             }
             g.setColor(INK);
             g.setFont(line.font());
@@ -85,15 +85,15 @@ final class StudioCard {
                 g.drawString(styled(line.font(), line.text()).getIterator(), 506, y);
             }
         }
-        if (page > 0) c.button("card_prev", "上一页", 374, 665, 143, 43, false, false);
+        if (page > 0) c.button("card_prev", c.tr("ui.accounts.prev"), 374, 665, 143, 43, false, false);
         c.text((page + 1) + "   /   " + pages, 826, 694, 19, INK);
         if (discards && !card.started() && !card.trashed()) {
             if (pending) recheck.button(c, 987, 665, 176, 43);
-            else if ("F".equals(card.grade())) c.button("discard_rescue", "捞回思维池", 987, 665, 176, 43, false, false);
+            else if ("F".equals(card.grade())) c.button("discard_rescue", c.tr("ui.card.bringBackToTheIdea"), 987, 665, 176, 43, false, false);
         } else if (canStart) {
-            c.button("start", card.started() ? "回到论文" : rescued ? "手动开题" : "写论文", 987, 665, 176, 43, true, false);
+            c.button("start", card.started() ? c.tr("ui.card.backToThePaper") : rescued ? c.tr("ui.card.manualStartOfResearch") : c.tr("ui.card.writePaper"), 987, 665, 176, 43, true, false);
         }
-        if (page + 1 < pages) c.button("card_next", "下一页", 1207, 665, 144, 43, false, false);
+        if (page + 1 < pages) c.button("card_next", c.tr("ui.accounts.next"), 1207, 665, 144, 43, false, false);
         return pages;
     }
 
@@ -130,23 +130,28 @@ final class StudioCard {
     }
 
     static List<Line> layout(Graphics2D g, Font body, Card card) {
+        return layout(g, body, card, new StudioLanguage());
+    }
+
+    private static List<Line> layout(Graphics2D g, Font body, Card card, StudioLanguage language) {
         List<Line> lines = new ArrayList<>();
-        section(lines, g, body.deriveFont(Font.BOLD, 23f), "题名", card.title());
-        section(lines, g, body, "主领域", card.field().isBlank() ? "未指定" : card.field());
+        section(language, lines, g, body.deriveFont(Font.BOLD, 23f), "题名", card.title());
+        section(language, lines, g, body, "主领域", card.field().isBlank() ? language.caption("未指定") : card.field());
         // A long question or citation must not bury a deferral or the evidence needed to lift it.
         boolean deferred = card.pendingReview() || card.grade().equals("D") || card.grade().equals("冻结") || card.grade().equals("F");
         if (deferred) {
-            section(lines, g, body, card.pendingReview() ? "待核原因" : "取舍依据", card.reason());
-            if (card.pendingReview()) section(lines, g, body, "核查要求", pendingRequirement(card));
-            else section(lines, g, body, "复评条件", card.condition());
+            section(language, lines, g, body, card.pendingReview() ? "待核原因" : "取舍依据", card.reason());
+            if (card.pendingReview()) section(language, lines, g, body, "核查要求", pendingRequirement(card));
+            else section(language, lines, g, body, "复评条件", card.condition());
         }
-        section(lines, g, body, "研究问题", card.question());
-        section(lines, g, body, "来源", card.source());
-        if (!deferred) section(lines, g, body, "取舍依据", card.reason());
-        section(lines, g, body, "证据", card.evidence());
-        if (!deferred) section(lines, g, body, "复评条件", card.condition());
-        if (!card.batchId().isBlank()) section(lines, g, body, "审核批次", card.batchId());
-        if (card.started()) section(lines, g, body, "关联论文", card.paperId());
+        section(language, lines, g, body, "研究问题", card.question());
+        section(language, lines, g, body, "来源", card.manual() && "手录".equals(card.source())
+                ? language.texts().get("ui.card.manual") : card.source());
+        if (!deferred) section(language, lines, g, body, "取舍依据", card.reason());
+        section(language, lines, g, body, "证据", card.evidence());
+        if (!deferred) section(language, lines, g, body, "复评条件", card.condition());
+        if (!card.batchId().isBlank()) section(language, lines, g, body, "审核批次", card.batchId());
+        if (card.started()) section(language, lines, g, body, "关联论文", card.paperId());
         return lines;
     }
 
@@ -175,9 +180,9 @@ final class StudioCard {
         return source;
     }
 
-    private static void section(List<Line> lines, Graphics2D g, Font font, String label, String text) {
+    private static void section(StudioLanguage language, List<Line> lines, Graphics2D g, Font font, String label, String text) {
         boolean first = true;
-        String value = text.isBlank() ? "暂无记录" : text.replace("\t", "    ");
+        String value = text.isBlank() ? language.texts().get("card.empty") : text.replace("\t", "    ");
         for (String paragraph : value.split("\\R", -1)) {
             if (paragraph.isEmpty()) {
                 lines.add(new Line(label, "", font, first));

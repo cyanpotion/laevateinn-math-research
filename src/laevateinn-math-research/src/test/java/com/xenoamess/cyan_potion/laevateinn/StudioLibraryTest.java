@@ -248,6 +248,10 @@ final class StudioLibraryTest {
             assertTrue(notice.contains("第 1 版"));
             assertTrue(notice.contains("第 1 / 1 页"));
             assertTrue(notice.contains("已有第 2 版"));
+            s.language.texts().setLanguage("en");
+            assertEquals("v1   ·   Page 1 / 1   ·   Latest v2", StudioLibrary.position(s, book));
+            s.language.texts().setLanguage("zh-CN");
+            assertEquals(notice, StudioLibrary.position(s, book));
             assertEquals("", StudioLibrary.position(s, new Paper(book.id(), book.title(),
                     root.resolve("other-shelf"), book.versions())));
             press(s, "book_0");

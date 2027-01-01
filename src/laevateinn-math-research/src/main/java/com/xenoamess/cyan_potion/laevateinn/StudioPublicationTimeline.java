@@ -174,11 +174,11 @@ final class StudioPublicationTimeline {
         int page = s.reportPage = Math.clamp(s.reportPage, 0, count() - 1);
         shown = page;
         if (log.size() == 0 && live == null && preprint) {
-            c.title("这篇预印本，还需要准备什么？", 133, 295, 32, INK);
-            c.text("我们可以一起推敲英文题名、摘要和关键词。", 134, 355, 22, MUTED);
-            c.text("我也能帮你看预检结果，解释还要核对哪些材料。", 134, 397, 22, MUTED);
-            c.text("保存草稿和公开发布，都要由你确认。", 134, 439, 22, MUTED);
-            c.text("本篇预印本的对话和发布记录会留在本机，重开后可以接着聊。", 134, 547, 19, BRASS);
+            c.title(c.tr("ui.publicationTimeline.whatElseNeedsToBe"), 133, 295, 32, INK);
+            c.text(c.tr("ui.publicationTimeline.weCanWorkTogetherTo"), 134, 355, 22, MUTED);
+            c.text(c.tr("ui.publicationTimeline.iCanAlsoHelpYou"), 134, 397, 22, MUTED);
+            c.text(c.tr("ui.publicationTimeline.bothSavingTheDraftAnd"), 134, 439, 22, MUTED);
+            c.text(c.tr("ui.publicationTimeline.theConversationsAndRecordsRelated"), 134, 547, 19, BRASS);
         } else {
             var rows = viewport(page, metrics);
             for (int i = 0; i < rows.size(); i++) {
@@ -186,8 +186,8 @@ final class StudioPublicationTimeline {
                 c.text(row, 102, 220 + 26 * i, 19, row.contains("    ·    第 ") ? BRASS : INK);
             }
         }
-        if (page > 0) c.button("report_prev", "上一页", 76, 657, 130, 47, false, false);
+        if (page > 0) c.button("report_prev", c.tr("ui.accounts.prev"), 76, 657, 130, 47, false, false);
         c.text((page + 1) + " / " + count(), 224, 688, 18, MUTED);
-        if (page + 1 < count()) c.button("report_next", "下一页", 339, 657, 130, 47, false, false);
+        if (page + 1 < count()) c.button("report_next", c.tr("ui.accounts.next"), 339, 657, 130, 47, false, false);
     }
 }

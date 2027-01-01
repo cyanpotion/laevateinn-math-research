@@ -198,34 +198,34 @@ final class StudioPreprintDesk {
         c.g.fillRoundRect(74, 188, 880, 445, 20, 20);
         var lines = pages.rows(s.report, page, fm);
         for (int i = 0; i < lines.size(); i++) c.text(lines.get(i), 102, 220 + 26 * i, 19, INK);
-        if (page > 0) c.button("report_prev", "上一页", 76, 657, 130, 47, false, false);
+        if (page > 0) c.button("report_prev", c.tr("ui.accounts.prev"), 76, 657, 130, 47, false, false);
         c.text((page + 1) + " / " + pages.count(), 224, 688, 18, MUTED);
-        if (page + 1 < pages.count()) c.button("report_next", "下一页", 339, 657, 130, 47, false, false);
+        if (page + 1 < pages.count()) c.button("report_next", c.tr("ui.accounts.next"), 339, 657, 130, 47, false, false);
     }
 
     void paint(StudioCanvas c) {
-        c.title("发布预印本", 77, 155, 34, INK);
-        c.lines("第 " + edition + " 版   /   " + s.paper.title(), 290, 152, 707, 19, 1, MUTED);
-        c.publicationButton(s, "preprint_path", "历史目录", 1043, 119, 147, 45, false);
-        c.button("report_close", "返回", 1205, 119, 147, 45, false, false);
+        c.title(c.tr("ui.preprintDesk.publishAPreprint"), 77, 155, 34, INK);
+        c.lines(c.tr("caption.accountActions.line") + edition + c.tr("ui.preprintDesk.version") + s.paper.title(), 290, 152, 707, 19, 1, MUTED);
+        c.publicationButton(s, "preprint_path", c.tr("ui.preprintDesk.historicalDirectory"), 1043, 119, 147, 45, false);
+        c.button("report_close", c.tr("ui.form.back"), 1205, 119, 147, 45, false, false);
         var log = thread.history();
         if (showReport) report(c);
         else timeline.paint(c, s, log, s.publicationPartial(), true);
-        c.publicationButton(s, "preprint_report", showReport ? "返回对话" : "查看预检", 510, 657, 166, 47, false);
-        c.publicationButton(s, "preprint_ask", s.publicationTurn != null ? "正在回复…" : log.size() == 0 ? "和莱雯婷商量" : "继续对话", 691, 657, 261, 47, true);
+        c.publicationButton(s, "preprint_report", showReport ? c.tr("ui.chatActivity.returnToTheConversation") : c.tr("ui.preprintDesk.viewPreReviewResults"), 510, 657, 166, 47, false);
+        c.publicationButton(s, "preprint_ask", s.publicationTurn != null ? c.tr("ui.chatTranscript.responding2") : log.size() == 0 ? c.tr("ui.room.discussedWithLaevateinn") : c.tr("ui.preprintDesk.continueTheConversation"), 691, 657, 261, 47, true);
 
         int x = 1014, w = 338;
         c.g.setColor(new Color(0xd8c39a));
         c.g.drawLine(982, 194, 982, 704);
         c.title("Zenodo", x, 221, 28, INK);
-        c.lines("和莱雯婷拟定题名、摘要和关键词。\n站点与署名由你核对。", x, 257, w, 19, 3, MUTED);
-        if (thread.draft() != null) c.publicationButton(s, "preprint_draft", "核对莱雯婷的建议", x, 326, w, 47, true);
-        else c.disabledButton("暂无草稿建议", x, 326, w, 47);
-        c.publicationButton(s, "preprint_edit", "填写信息", x, 385, w, 47, false);
-        c.publicationButton(s, "zenodo_credentials", "配置令牌", x, 444, w, 47, false);
-        c.publicationButton(s, "preprint_export", "预览或导出本机草稿", x, 503, w, 47, false);
-        c.text("本机草稿无需令牌，不会上传。", x, 583, 18, BRASS);
-        c.publicationButton(s, "zenodo_publish", "发布核对", x, 607, w, 47, true);
-        c.text("核对材料并由你确认后才会发布。", x, 695, 18, MUTED);
+        c.lines(c.tr("ui.preprintDesk.iWorkedWithLaevateinnTo"), x, 257, w, 19, 3, MUTED);
+        if (thread.draft() != null) c.publicationButton(s, "preprint_draft", c.tr("ui.preprintDesk.verifiedLaevateinnSSuggestions"), x, 326, w, 47, true);
+        else c.disabledButton(c.tr("ui.preprintDesk.noDraftSuggestionsAvailable"), x, 326, w, 47);
+        c.publicationButton(s, "preprint_edit", c.tr("caption.assistants.fillInTheInformation"), x, 385, w, 47, false);
+        c.publicationButton(s, "zenodo_credentials", c.tr("ui.room.configureTheToken"), x, 444, w, 47, false);
+        c.publicationButton(s, "preprint_export", c.tr("ui.preprintDesk.previewOrExportLocalDrafts"), x, 503, w, 47, false);
+        c.text(c.tr("ui.preprintDesk.localDraftsDoNotRequire"), x, 583, 18, BRASS);
+        c.publicationButton(s, "zenodo_publish", c.tr("ui.room.releaseVerification"), x, 607, w, 47, true);
+        c.text(c.tr("ui.preprintDesk.theMaterialsWillOnlyBe"), x, 695, 18, MUTED);
     }
 }

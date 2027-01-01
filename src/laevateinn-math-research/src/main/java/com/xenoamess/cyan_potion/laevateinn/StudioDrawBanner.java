@@ -61,9 +61,9 @@ final class StudioDrawBanner {
         Color accent = accent(pool);
         scene(c.g, pool, s.drawArtwork.scene(pool), StudioSubjectArt::portrait);
         heading(c, pool, accent);
-        c.button("draw_pool_back", "返回牌库", 62, 125, 131, 43, false, false);
+        c.button("draw_pool_back", c.tr("ui.drawBanner.returnTheDeck"), 62, 125, 131, 43, false, false);
         if (s.canReadDrawTranscript() && !s.drawing() && s.progress.isEmpty()) {
-            c.button("draw_transcript", "回看实录", 205, 125, 131, 43, false, true);
+            c.button("draw_transcript", c.tr("ui.drawBanner.lookingBackAtTheRecording"), 205, 125, 131, 43, false, true);
         }
         arrow(c, true, accent);
         arrow(c, false, accent);
@@ -104,18 +104,18 @@ final class StudioDrawBanner {
         int x = 102;
         star(g, x + 8, 225, 10, accent);
         g.drawLine(x + 25, 225, x + 68, 225);
-        c.text("选题卡池    0" + (pool.ordinal() + 1) + "  /  09", x + 82, 232, 19, accent);
-        c.title(theme(pool), x - 3, 312, 65, IVORY);
+        c.text(c.tr("ui.drawBanner.topicCardPool0") + (pool.ordinal() + 1) + "  /  09", x + 82, 232, 19, accent);
+        c.title(c.caption(theme(pool)), x - 3, 312, c.language.english() ? 41 : 65, IVORY);
 
         boolean mixed = pool == StudioDrawPool.MIXED;
-        c.title(mixed ? "综合池 · " + members(pool).size() + " 个方向" : "优先抽取 · " + pool.label,
+        c.title(mixed ? c.tr("ui.drawBanner.comprehensivePool") + members(pool).size() + c.tr("ui.drawBanner.fields") : c.tr("ui.drawBanner.priorityDrawing") + c.caption(pool.label),
                 x, 368, 26, accent);
         var labels = mixed ? Arrays.stream(StudioDrawPool.values()).filter(p -> p != StudioDrawPool.MIXED)
-                .map(p -> p.label).toList() : members(pool).stream().map(it -> it.label).toList();
+                .map(p -> c.caption(p.label)).toList() : members(pool).stream().map(it -> c.caption(it.label)).toList();
         String line = "";
         int y = 410;
         for (String label : labels) {
-            String joined = line.isEmpty() ? label : line + "、" + label;
+            String joined = line.isEmpty() ? label : line + (c.language.english() ? ", " : "、") + label;
             if (c.width(joined, 19) > 348) {
                 c.text(line, x, y, 19, IVORY);
                 y += 30;
@@ -205,16 +205,16 @@ final class StudioDrawBanner {
     private static void actions(StudioCanvas c, ResearchSession s, Color accent) {
         c.g.setColor(accent);
         c.g.fillRect(63, 609, 1314, 1);
-        c.title("联网抽取论文题目", 88, 656, 26, IVORY);
-        c.text("抽卡会使用 ChatGPT 额度。", 89, 691, 17, GOLD);
+        c.title(c.tr("ui.drawBanner.connectToExtractPaperTitles"), 88, 656, 26, IVORY);
+        c.text(c.tr("ui.drawBanner.drawingCardsWillConsumeChatgpt"), 89, 691, 17, GOLD);
         if (s.drawing() || s.hasDrawResult()) {
-            c.button("draw_view", s.hasDrawResult() ? "查看结果" : "查看进度", 1103, 635, 238, 63, true, true);
+            c.button("draw_view", s.hasDrawResult() ? c.tr("ui.drawBanner.viewResults") : c.tr("ui.drawBanner.checkTheProgress"), 1103, 635, 238, 63, true, true);
         } else if (s.progress.isEmpty()) {
-            c.button("draw_1", "单抽", 424, 635, 168, 63, false, true);
-            c.button("draw_10", "十连", 610, 635, 168, 63, true, true);
-            c.button("draw_30", "三十连", 796, 635, 168, 63, false, true);
-            c.button("draw_100", "一百连", 982, 635, 168, 63, false, true);
-            c.button("draw_custom", "自定张数", 1168, 635, 168, 63, false, true);
+            c.button("draw_1", c.tr("ui.drawBanner.draw1"), 424, 635, 168, 63, false, true);
+            c.button("draw_10", c.tr("ui.drawBanner.draw10"), 610, 635, 168, 63, true, true);
+            c.button("draw_30", c.tr("ui.drawBanner.draw30"), 796, 635, 168, 63, false, true);
+            c.button("draw_100", c.tr("ui.drawBanner.draw100"), 982, 635, 168, 63, false, true);
+            c.button("draw_custom", c.tr("ui.drawBanner.customDraw"), 1168, 635, 168, 63, false, true);
         } else c.lines(s.progress, 583, 669, 730, 19, 1, IVORY);
     }
 

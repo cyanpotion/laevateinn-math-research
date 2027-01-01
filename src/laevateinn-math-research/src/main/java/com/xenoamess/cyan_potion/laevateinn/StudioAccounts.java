@@ -86,12 +86,12 @@ final class StudioAccounts {
         page = Math.clamp(page, 0, pages - 1);
         int start = page * PAGE_SIZE;
         Instant now = Instant.now();
-        c.title("ChatGPT 账号", 79, 159, 34, INK);
+        c.title(c.tr("ui.accounts.chatgptAccount"), 79, 159, 34, INK);
         if (accounts.stream().anyMatch(p -> p.identity().isPresent())) {
-            panelButton(c, "account_limits", "用量详情", 1, 125, false);
+            panelButton(c, "account_limits", c.tr("caption.researchSession.usageDetails"), 1, 125, false);
         }
-        panelButton(c, "account_add", "添加账号", 2, 125, true);
-        c.text(drawing ? drawHint(accounts) : priorityHint(accounts), 81, 195, 17, MUTED);
+        panelButton(c, "account_add", c.tr("caption.accountInput.addAccount"), 2, 125, true);
+        c.text(c.caption(drawing ? drawHint(accounts) : priorityHint(accounts)), 81, 195, 17, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 207, RIGHT, 207);
         c.g.drawLine(LEFT, 612, RIGHT, 612);
@@ -121,30 +121,30 @@ final class StudioAccounts {
         boolean paused = accounts.stream().anyMatch(p -> p.usageLimited() && !p.restoreBusy());
         boolean verifyLogin = count > 1 && accounts.stream().anyMatch(p ->
                 !p.restoreBusy() && p.identity().filter(Account::planEnabled).isEmpty());
-        String hint = paused ? "有账号已暂停。请在「管理用量」核对原账号，再点「核对后恢复」。恢复不会重发请求。"
-                : "可用账号会定期刷新模型，服务可能返回 Codex 用量读数。重置时间按本机时区显示。";
+        String hint = paused ? c.tr("ui.accounts.oneAccountHasBeenSuspended")
+                : c.tr("ui.accounts.theAvailableAccountsWillPeriodically");
         if (hasUsage) {
-            hint = (paused ? "请在「管理用量」核对后恢复，不会重发请求。" : "窗口重置时间按本机时区显示。")
-                    + "聊天和抽卡仅计本次运行中服务回报的 token，不代表余额。";
+            hint = (paused ? c.tr("ui.accounts.pleaseCheckTheUsageManagement") : c.tr("ui.accounts.theWindowResetTimeIs"))
+                    + c.tr("ui.accounts.chatAndDrawCardsOnly");
         }
         c.text(hint, 81, 634, c.width(hint, 17) <= RIGHT - 81 ? 17 : 15, INK);
-        c.text(drawing ? "启用和禁用只影响新任务，本次抽卡沿用原账号。"
-                        : verifyLogin ? LOGIN_REMINDER : count > 1 ? "拖动序号调整优先级，跨页可点「上移」「下移」。"
-                        : "账号到限后会暂停，手动恢复不会重发请求。",
+        c.text(drawing ? c.tr("ui.accounts.whetherToEnableOrDisable")
+                        : verifyLogin ? LOGIN_REMINDER : count > 1 ? c.tr("ui.accounts.dragTheNumbersToAdjust")
+                        : c.tr("ui.accounts.afterTheAccountLimitIs"),
                 81, 658, 16, !drawing && verifyLogin ? ALERT : MUTED);
-        c.text(LOGIN_POLICY, 81, 681, pages > 1 ? 15 : 16, MUTED);
+        c.text(c.caption(LOGIN_POLICY), 81, 681, pages > 1 ? 15 : 16, MUTED);
         if (count > 0) {
-            c.text((ambiguous ? "别名重复或隐藏，请改名。" : "") +
-                            "已绑定题卡只能用原账号批量开题。原账号到限时，可到「研究记录」逐篇交接。",
+            c.text((ambiguous ? c.tr("ui.accounts.theAliasIsDuplicateOr") : "") +
+                            c.tr("ui.accounts.theTopicCardThatHas"),
                     81, 705, 16, ambiguous ? ALERT : INK);
         }
         if (pages > 1) {
-            if (page > 0) panelButton(c, "account_previous", "上一页", 0, 638, false);
+            if (page > 0) panelButton(c, "account_previous", c.tr("ui.accounts.prev"), 0, 638, false);
             String pageLabel = (page + 1) + " / " + pages;
             int size = pages > 99 ? 15 : 17;
             c.text(pageLabel, RIGHT - BUTTON_WIDTH - GAP - (BUTTON_WIDTH + c.width(pageLabel, size)) / 2,
                     664, size, INK);
-            if (page + 1 < pages) panelButton(c, "account_next", "下一页", 2, 638, false);
+            if (page + 1 < pages) panelButton(c, "account_next", c.tr("ui.accounts.next"), 2, 638, false);
         }
     }
 
@@ -199,6 +199,15 @@ final class StudioAccounts {
     }
 
     /** Only the local alias is displayed here. */
+    static String settingsStatus(StudioCanvas c, List<Profile> accounts, FontMetrics metrics) {
+        int preferred = chatPosition(accounts);
+        if (preferred > 0) {
+            String name = display(accountAlias(accounts.get(preferred - 1), metrics));
+            return c.format("accounts.preferred", "alias", name, "number", preferred);
+        }
+        return c.caption(settingsStatus(accounts, metrics));
+    }
+
     static String settingsStatus(List<Profile> accounts, FontMetrics metrics) {
         int preferred = chatPosition(accounts);
         if (preferred > 0) {
@@ -227,14 +236,14 @@ final class StudioAccounts {
 
     private static void preference(StudioCanvas c, int preferred, List<String> names, Map<String, Integer> occurrences) {
         if (preferred == 0) {
-            c.text("暂无可用账号", 376, 152, 17, MUTED);
+            c.text(c.tr("caption.accounts.noAvailableAccountCurrently"), 376, 152, 17, MUTED);
             return;
         }
-        String page = names.size() > PAGE_SIZE ? " · 第 " + ((preferred - 1) / PAGE_SIZE + 1) + " 页" : "";
-        c.lines("首选第 " + preferred + " 位" + page, 301, 138, 211, 16, 1, MUTED);
+        String page = names.size() > PAGE_SIZE ? c.tr("caption.deskEntries.chapter") + ((preferred - 1) / PAGE_SIZE + 1) + c.tr("caption.chat.pages") : "";
+        c.lines(c.tr("caption.resources.firstChoiceIs") + preferred + c.tr("ui.accountDrag.bit") + page, 301, 138, 211, 16, 1, MUTED);
         String label = display(names.get(preferred - 1));
         c.text(label, 301, 164, 18, INK);
-        if (occurrences.get(label.toLowerCase(Locale.ROOT)) > 1) c.text("同名", 472, 164, 15, ALERT);
+        if (occurrences.get(label.toLowerCase(Locale.ROOT)) > 1) c.text(c.tr("ui.accounts.sameName"), 472, 164, 15, ALERT);
     }
 
     private static String visibleAlias(String value) {
@@ -413,8 +422,8 @@ final class StudioAccounts {
         }
         c.title(Integer.toString(index + 1), 109, y + 52, index < 99 ? 21 : 15, GOLD);
         c.text(display(alias), 147, y + 25, 20, INK);
-        if (duplicate) c.text("同名", 312, y + 24, 15, ALERT);
-        c.text(priorityLabel(profile, preferred), 354, y + 24, 16, limited ? ALERT : preferred ? INK : GOLD);
+        if (duplicate) c.text(c.tr("ui.accounts.sameName"), 312, y + 24, 15, ALERT);
+        c.text(c.caption(priorityLabel(profile, preferred)), 354, y + 24, 16, limited ? ALERT : preferred ? INK : GOLD);
         String note = loginNote(profile, remembered);
         if (!note.isEmpty()) c.text(note, 470, y + 24, 15, remembered ? INK : MUTED);
 
@@ -425,24 +434,24 @@ final class StudioAccounts {
             rowText(c, lines.size() == 2 ? lines.getLast() : timestamp(profile), y + 77, MUTED);
             if (!tokens.isEmpty()) {
                 int available = RIGHT - GAP - (470 + c.width(note, 15) + GAP);
-                String label = "聊天和抽卡 token " + tokens;
+                String label = c.tr("ui.accounts.chattingAndDrawingCardsTokens") + tokens;
                 int size = 15;
                 while (size > 12 && c.width(label, size) > available) size--;
-                if (c.width(label, size) > available) label = "聊天和抽卡用量见详情";
+                if (c.width(label, size) > available) label = c.tr("ui.accounts.detailsAboutChattingAndDraw");
                 c.text(label, RIGHT - GAP - c.width(label, size), y + 24, size, INK);
             }
         } else {
             rowText(c, readings.getFirst(), y + 53, INK);
             rowText(c, readings.size() == 2 ? readings.getLast() : timestamp(profile), y + 77,
                     readings.size() == 2 ? INK : MUTED);
-            String source = "Codex 参考 · " + TIME.format(profile.windows().orElseThrow().observedAt()) + " 收到";
+            String source = c.tr("ui.accounts.codexReferences") + TIME.format(profile.windows().orElseThrow().observedAt()) + c.tr("ui.accounts.received");
             c.text(source, RIGHT - GAP - c.width(source, 15), y + 24, 15, MUTED);
             if (plan && !limited && !tokens.isEmpty()) {
                 // Use only the vacant authorization slot. Keep both windows and their source visible.
-                String label = "聊天和抽卡";
+                String label = c.tr("ui.accounts.chattingAndDrawingCards");
                 String amount = "token " + tokens;
                 int size = c.width(amount, 14) <= AUTH_WIDTH ? 14 : 12;
-                if (c.width(amount, size) > AUTH_WIDTH) amount = "见用量详情";
+                if (c.width(amount, size) > AUTH_WIDTH) amount = c.tr("ui.accounts.seeUsageDetails");
                 c.text(label, ACTION_LEFT + (AUTH_WIDTH - c.width(label, 13)) / 2, y + 50, 13, MUTED);
                 c.text(amount, ACTION_LEFT + (AUTH_WIDTH - c.width(amount, size)) / 2, y + 71, size, INK);
             }
@@ -456,18 +465,18 @@ final class StudioAccounts {
             else c.button("account_login_" + index, "Continue with ChatGPT", ACTION_LEFT, top, width, BUTTON_HEIGHT, false, true);
         } else {
             if (!plan) {
-                if (drawing) c.disabledButton("授权方案", ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT);
-                else c.button("account_login_" + index, "授权方案", ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT, true, true);
+                if (drawing) c.disabledButton(c.tr("ui.accounts.authorizationPlan"), ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT);
+                else c.button("account_login_" + index, c.tr("ui.accounts.authorizationPlan"), ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT, true, true);
             } else if (limited) {
-                c.button("account_resume_" + index, "核对后恢复", ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT, true, true);
+                c.button("account_resume_" + index, c.tr("ui.accounts.afterVerificationRestoration"), ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT, true, true);
             }
-            action(c, "account_toggle_" + index, profile.enabled() ? "禁用" : "启用", TOGGLE_LEFT, top, !profile.enabled());
-            if (drawing && profile.selected()) c.disabledButton("退出登录", LOGOUT_LEFT, top, LOGOUT_WIDTH, BUTTON_HEIGHT);
-            else c.button("account_logout_" + index, "退出登录", LOGOUT_LEFT, top, LOGOUT_WIDTH, BUTTON_HEIGHT, false, true);
+            action(c, "account_toggle_" + index, profile.enabled() ? c.tr("ui.accounts.disabling") : c.tr("ui.accounts.enable"), TOGGLE_LEFT, top, !profile.enabled());
+            if (drawing && profile.selected()) c.disabledButton(c.tr("ui.accounts.signOut"), LOGOUT_LEFT, top, LOGOUT_WIDTH, BUTTON_HEIGHT);
+            else c.button("account_logout_" + index, c.tr("ui.accounts.signOut"), LOGOUT_LEFT, top, LOGOUT_WIDTH, BUTTON_HEIGHT, false, true);
         }
-        action(c, "account_rename_" + index, "改名", RENAME_LEFT, top, duplicate || alias.isEmpty());
-        if (!drawing && index > 0) action(c, "account_up_" + index, "上移", RENAME_LEFT + ACTION_WIDTH + GAP, top, false);
-        if (!drawing && index + 1 < count) action(c, "account_down_" + index, "下移", RIGHT - ACTION_WIDTH - GAP, top, false);
+        action(c, "account_rename_" + index, c.tr("ui.accounts.rename"), RENAME_LEFT, top, duplicate || alias.isEmpty());
+        if (!drawing && index > 0) action(c, "account_up_" + index, c.tr("ui.accounts.moveUp"), RENAME_LEFT + ACTION_WIDTH + GAP, top, false);
+        if (!drawing && index + 1 < count) action(c, "account_down_" + index, c.tr("ui.accounts.moveDown"), RIGHT - ACTION_WIDTH - GAP, top, false);
     }
 
     private static void rowText(StudioCanvas c, String text, int y, Color color) {
@@ -490,9 +499,9 @@ final class StudioAccounts {
         g.drawRoundRect(131, 330, 144, 125, 10, 10);
         g.fillOval(185, 351, 36, 36);
         g.fillArc(165, 395, 76, 62, 0, 180);
-        c.title("先给账号取个别名", 332, 334, 29, INK);
-        c.lines("点「添加账号」，用别名区分个人和实验室工作区。在本机浏览器中登录并授权后，即可用于新任务。",
+        c.title(c.tr("ui.accounts.firstGiveTheAccountA"), 332, 334, 29, INK);
+        c.lines(c.tr("ui.accounts.clickAddAccountToDistinguish"),
                 333, 385, 466, 19, 3, MUTED);
-        c.text("暂时跳过，也可以在本机阅读和整理论文。", 333, 492, 17, GOLD);
+        c.text(c.tr("ui.accounts.forNowYouCanSkip"), 333, 492, 17, GOLD);
     }
 }

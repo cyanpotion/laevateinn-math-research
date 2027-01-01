@@ -61,6 +61,18 @@ final class StudioLeanReleases implements AutoCloseable {
         return true;
     }
 
+    String description(StudioCanvas c, Catalog catalog) {
+        if (!c.language.english()) return description(catalog);
+        if (catalog.verified()) {
+            return c.format("lean.latest", "version", catalog.latestStable().orElseThrow())
+                    + (unsaved ? c.tr("lean.unsaved") : "");
+        }
+        String status = c.tr(checking ? "lean.checking" : "lean.unverified");
+        return status + (catalog.versions().isEmpty() ? c.tr("lean.manual")
+                : c.format("lean.cached", "version", catalog.versions().getFirst(),
+                        "time", TIME.format(catalog.checkedAt().atZone(ZoneId.systemDefault()))));
+    }
+
     String description(Catalog catalog) {
         if (catalog.verified()) {
             return "最新正式版 " + catalog.latestStable().orElseThrow() + (unsaved ? " · 未能保存" : "");

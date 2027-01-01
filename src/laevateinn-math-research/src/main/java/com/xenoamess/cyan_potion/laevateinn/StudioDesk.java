@@ -55,8 +55,8 @@ final class StudioDesk {
 
     private static void manualButtons(StudioCanvas c, StudioExecution.Mode mode, int discussionX) {
         String suffix = mode == null ? "" : "·" + mode.label();
-        c.button("discuss", "问莱雯婷" + suffix, 1240, 578, 118, 52, false, true);
-        c.button("codex", "论文讨论" + suffix, discussionX, 643, 179, 45, false, true);
+        c.button("discuss", c.tr("ui.desk.ask") + suffix, 1240, 578, 118, 52, false, true);
+        c.button("codex", c.tr("ui.desk.discuss") + suffix, discussionX, 643, 179, 45, false, true);
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
@@ -73,18 +73,18 @@ final class StudioDesk {
         c.g.drawLine(730, 128, 730, 710);
 
         String category = switch (s.kind) {
-            case NOTES -> "研究笔记";
-            case IMPORTED -> s.legacyText ? "导入的旧稿" : "导入的 PDF";
-            case COMPLETED -> "已上架论文";
+            case NOTES -> c.tr("caption.library.notes");
+            case IMPORTED -> s.legacyText ? c.tr("ui.desk.theImportedOldDrafts") : c.tr("ui.desk.theImportedPdfFiles");
+            case COMPLETED -> c.tr("ui.desk.shelvedPapers");
         };
-        String edition = !latest ? "旧版只读" : !editable ? "只读" : s.formalArticle ? "本机正式稿" : "本机草稿";
+        String edition = !latest ? c.tr("ui.desk.legacyVersionOfReadOnly") : !editable ? c.tr("ui.desk.readOnly") : s.formalArticle ? c.tr("ui.desk.finalDraftOfThisMachine") : c.tr("ui.desk.localDraft");
         c.text(category, 764, 139, 17, GOLD);
         c.text(edition, 764, 163, 16, MUTED);
-        c.button("paper_tools", "工具", s.pages > 0 ? 908 : 1104, 121, 98, 45, false, false);
-        c.button("folder", "打开目录", 1220, 121, 138, 45, false, true);
+        c.button("paper_tools", c.tr("ui.desk.tools"), s.pages > 0 ? 908 : 1104, 121, 98, 45, false, false);
+        c.button("folder", c.tr("ui.desk.openTheDirectory"), 1220, 121, 138, 45, false, true);
         preview(c, s.displayTitle(s.paper), 762, 199, 500, 28, s.edition > 1 ? 1 : 2);
-        c.button("paper_rename", "改名", 1278, 174, 80, 35, false, true);
-        if (s.edition > 1) c.button("diff", "对比前版", 1205, 218, 153, 38, false, false);
+        c.button("paper_rename", c.tr("ui.accounts.rename"), 1278, 174, 80, 35, false, true);
+        if (s.edition > 1) c.button("diff", c.tr("ui.desk.compareWithThePreviousVersion"), 1205, 218, 153, 38, false, false);
         c.g.setColor(RULE);
         c.g.drawLine(764, 266, 1358, 266);
 
@@ -92,36 +92,36 @@ final class StudioDesk {
             imported(c, s);
             return;
         }
-        c.title("研究问题", 764, 303, 23, GOLD);
+        c.title(c.tr("ui.desk.researchQuestion"), 764, 303, 23, GOLD);
         boolean legacy = s.execution.legacy(s.activePaperMode);
         if (s.kind == Notebook.Kind.NOTES) {
-            String channel = legacy ? "旧版研究通道" : paperChannel(s.activePaperMode);
+            String channel = legacy ? c.tr("ui.desk.previousVersionsOfTheResearch") : c.caption(paperChannel(s.activePaperMode));
             c.text(channel, 1358 - c.width(channel, 16), 303, 16, INK);
         }
-        preview(c, s.question.isBlank() ? "本篇没有关联题卡。" : s.question, 764, 342, 594, 20, 3);
+        preview(c, s.question.isBlank() ? c.tr("caption.deskGraph.thisArticleDoesNotHave") : s.question, 764, 342, 594, 20, 3);
         c.g.setColor(RULE);
         c.g.drawLine(764, 421, 1358, 421);
-        c.title("研究进展", 764, 461, 23, GOLD);
+        c.title(c.tr("ui.desk.researchProgress"), 764, 461, 23, GOLD);
         if (!hasRecord) {
-            c.lines("缺少开题记录。请打开论文目录，核对本机文件。", 764, 505, 594, 19, 2, MUTED);
+            c.lines(c.tr("ui.desk.thereIsALackOf"), 764, 505, 594, 19, 2, MUTED);
             return;
         }
-        c.button("research_record", "研究记录", 1048, 428, 154, 45, false, false);
+        c.button("research_record", c.tr("ui.conversationDesk.researchLog"), 1048, 428, 154, 45, false, false);
 
         ResearchRun run = s.run;
         var status = run.status();
         if (s.progress.isEmpty()) {
             if (editable && status == ResearchRun.Status.READY) {
-                c.button("step_rules", "本步规范", 890, 428, 140, 45, false, false);
+                c.button("step_rules", c.tr("ui.desk.thisStepSpecification"), 890, 428, 140, 45, false, false);
             } else {
-                c.button("timeline", "研究历程", 890, 428, 140, 45, false, false);
+                c.button("timeline", c.tr("caption.researchSession.researchProcess"), 890, 428, 140, 45, false, false);
             }
         }
         boolean active = editable && !legacy && run.id().equals(s.paper.id()) && s.automating();
-        String progress = legacy && status == ResearchRun.Status.READY ? "仅限本机操作" : deskStatus(run, active);
-        c.text("第 " + run.step() + " 步   " + STEPS[run.step()] + "   ·   " + progress,
+        String progress = legacy && status == ResearchRun.Status.READY ? c.tr("ui.desk.onlyAvailableForLocalOperations") : c.caption(deskStatus(run, active));
+        c.text(c.tr("caption.accountActions.line") + run.step() + c.tr("ui.desk.step") + c.caption(STEPS[run.step()]) + "   ·   " + progress,
                 764, 501, 21, INK);
-        c.text(StudioResearch.attempts(run) + "      研究要求 " + run.requirementCount() + " 条",
+        c.text(StudioResearch.attempts(run) + c.tr("ui.desk.researchRequirements") + run.requirementCount() + c.tr("caption.chat.entries"),
                 764, 537, 17, MUTED);
         String notice = active && run.step() == 5
                 ? reviewScores(s.notebook, s.profile, run, s.edition).getNow("") : "";
@@ -130,7 +130,7 @@ final class StudioDesk {
         if (!editable) {
             if (latest && status == ResearchRun.Status.SHELVED) {
                 c.lines(StudioResearch.guidance(run, false, false), 764, 595, 594, 19, 2, INK);
-                c.text("上架仅表示流程结束。仍需核对结论和引用。", 764, 673, 17, MUTED);
+                c.text(c.tr("ui.desk.shelvingOnlyIndicatesThatThe"), 764, 673, 17, MUTED);
             } else {
                 c.lines(StudioResearch.guidance(run, !latest, false), 764, 617, 594, 19, 2, MUTED);
             }
@@ -141,21 +141,21 @@ final class StudioDesk {
             return;
         }
         if (run.pending() == null && s.progress.isEmpty()) {
-            c.button("edit", s.formalArticle ? "编辑正式稿" : "快速笔记", 764, 578, 170, 52, true, true);
-            if (!s.formalArticle) c.button("compile_article", "正式排版", 945, 578, 151, 52, false, true);
+            c.button("edit", s.formalArticle ? c.tr("ui.desk.editTheFinalDraft") : c.tr("ui.desk.quickNoteTaking"), 764, 578, 170, 52, true, true);
+            if (!s.formalArticle) c.button("compile_article", c.tr("ui.desk.finalLayoutPreparation"), 945, 578, 151, 52, false, true);
         }
         if (!legacy && status == ResearchRun.Status.READY && s.progress.isEmpty()) {
-            c.button("target_rate", "优化目标", 1108, 578, 120, 52, false, true);
+            c.button("target_rate", c.tr("ui.desk.optimizationObjectives"), 1108, 578, 120, 52, false, true);
             manualButtons(c, s.activePaperMode, 1179);
         }
-        c.button("manuscript_back", "研究对话", 764, 643, 154, 45, true, false);
-        c.text("本机编辑不启动研究。讨论答复只供参考。", 764, 716, 17, MUTED);
+        c.button("manuscript_back", c.tr("ui.desk.researchChat"), 764, 643, 154, 45, true, false);
+        c.text(c.tr("ui.desk.localEditsDoNotStart"), 764, 716, 17, MUTED);
     }
 
     static void activeControls(StudioCanvas c, ResearchRun run, int edition, String activity) {
         if (run.status() == ResearchRun.Status.READY || run.status() == ResearchRun.Status.PENDING)
-            c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
-        c.button("manuscript_back", "返回对话", 764, 578, 180, 52, true, false);
+            c.button("pause", c.tr("ui.desk.suspendTheResearch"), 1220, 428, 138, 45, false, false);
+        c.button("manuscript_back", c.tr("ui.chatActivity.returnToTheConversation"), 764, 578, 180, 52, true, false);
         String previous;
         if (run.step() == 5 || run.step() == 6) {
             activity = reviewActivity(run, activity);
@@ -461,15 +461,15 @@ final class StudioDesk {
                 g.setColor(RULE);
                 for (int line = 402; line < 610; line += 34) g.drawLine(236, line, 540, line);
                 if (s.legacyText) {
-                    c.title("已收录原稿", 236, 266, 29, INK);
-                    c.lines("本版没有 PDF。点右侧「查看原稿」阅读本机保存的源码。", 236, 321, 302, 19, 3, MUTED);
+                    c.title(c.tr("ui.desk.theOriginalManuscriptHasBeen"), 236, 266, 29, INK);
+                    c.lines(c.tr("ui.desk.thisVersionDoesNotInclude"), 236, 321, 302, 19, 3, MUTED);
                 } else if (s.kind == Notebook.Kind.IMPORTED) {
-                    c.title("未找到 PDF 副本", 236, 266, 29, INK);
-                    c.lines("导入时只保存了 PDF，没有可供阅读的论文源码。", 236, 321, 302, 19, 3, MUTED);
+                    c.title(c.tr("ui.desk.noPdfCopyFound"), 236, 266, 29, INK);
+                    c.lines(c.tr("ui.desk.onlyPdfFilesWereSaved"), 236, 321, 302, 19, 3, MUTED);
                 } else {
-                    c.title(s.edition > 0 ? "本版仅有源码" : editable ? "第一份草稿" : "暂无书页", 236, 266, 29, INK);
-                    c.lines(editable && s.edition == 0 ? "可用「快速笔记」写下想法或用「正式排版」编译。首行写标题，换行后写正文。"
-                            : "可打开目录查看本机保存的资料。", 236, 321, 302, 19, 3, MUTED);
+                    c.title(s.edition > 0 ? c.tr("ui.desk.thisVersionOnlyContainsThe") : editable ? c.tr("ui.desk.theFirstDraft") : c.tr("ui.desk.noBookPagesAvailable"), 236, 266, 29, INK);
+                    c.lines(editable && s.edition == 0 ? c.tr("ui.desk.youCanWriteYourIdeas")
+                            : c.tr("ui.desk.youCanOpenTheDirectory"), 236, 321, 302, 19, 3, MUTED);
                 }
             }
         } finally {
@@ -477,56 +477,56 @@ final class StudioDesk {
         }
         if (s.pages > 0) {
             c.area("reader_page", 74, 120, 628, 536, false);
-            c.button("reader", "放大阅读", 1018, 121, 174, 45, true, false);
-            if (s.page > 0) c.button("previous", "上一页", 74, 670, 96, 44, false, false);
-            if (s.page + 1 < s.pages) c.button("next", "下一页", 268, 670, 96, 44, false, false);
+            c.button("reader", c.tr("ui.desk.zoomInForBetterReadability"), 1018, 121, 174, 45, true, false);
+            if (s.page > 0) c.button("previous", c.tr("ui.accounts.prev"), 74, 670, 96, 44, false, false);
+            if (s.page + 1 < s.pages) c.button("next", c.tr("ui.accounts.next"), 268, 670, 96, 44, false, false);
             String page = (s.page + 1) + " / " + s.pages;
             c.text(page, 219 - 4 * page.length(), 698, 16, INK);
         }
         int versions = s.paper.versions().size();
         if (versions > 0) {
-            if (s.edition > 1) c.button("older", "上一版", 412, 670, 96, 44, false, false);
-            if (s.edition < versions) c.button("newer", "下一版", 606, 670, 96, 44, false, false);
-            String version = "第 " + s.edition + " 版";
+            if (s.edition > 1) c.button("older", c.tr("ui.desk.previousVersion"), 412, 670, 96, 44, false, false);
+            if (s.edition < versions) c.button("newer", c.tr("ui.desk.nextVersion"), 606, 670, 96, 44, false, false);
+            String version = c.tr("caption.accountActions.line") + s.edition + c.tr("caption.desk.ed");
             c.text(version, 549 - 4 * version.length(), 698, 16, GOLD);
         }
     }
 
     private static void imported(StudioCanvas c, ResearchSession s) {
-        c.title("本机阅读", 764, 321, 26, INK);
+        c.title(c.tr("ui.desk.readTheTextOnThis"), 764, 321, 26, INK);
         if (s.pages == 0 && s.legacyText) {
-            c.lines("这是旧项目的只读源码，没有归档 PDF。可在本机查看主稿或打开目录。", 764, 377, 594, 20, 3, INK);
-            c.lines("旧资料仅作历史参考。开新题需要重新查重和核验。", 764, 512, 594, 18, 2, MUTED);
+            c.lines(c.tr("ui.desk.thisIsTheReadOnly"), 764, 377, 594, 20, 3, INK);
+            c.lines(c.tr("ui.desk.oldMaterialsAreOnlyFor"), 764, 512, 594, 18, 2, MUTED);
             if (s.progress.isEmpty()) {
-                c.button("legacy_source", "查看原稿", 764, 597, 170, 48, true, true);
-                c.button("legacy_topic", "另拟后续题", 964, 597, 182, 48, false, true);
+                c.button("legacy_source", c.tr("ui.desk.viewTheOriginalText"), 764, 597, 170, 48, true, true);
+                c.button("legacy_topic", c.tr("ui.desk.alsoPlannedForFutureTopics"), 964, 597, 182, 48, false, true);
             }
             return;
         }
         if (s.pages == 0) {
-            c.text("暂时无法阅读。请点右上角的「打开目录」核对存档。", 764, 364, 20, MUTED);
+            c.text(c.tr("ui.desk.unableToReadTheContent"), 764, 364, 20, MUTED);
             String archive = s.edition > 0 ? String.format(Locale.ROOT, "editions/v%03d/main.pdf", s.edition)
-                    : "本篇尚无已保存的版本。";
+                    : c.tr("ui.desk.thereAreNoSavedVersions");
             c.text(archive, 764, 405, 20, INK);
-            if (s.progress.isEmpty()) c.button("check_library", "检查论文库", 764, 458, 176, 46, true, false);
-            c.lines("检查只读取本机资料，不会改写副本或原件。", 764, 546, 594, 18, 2, MUTED);
+            if (s.progress.isEmpty()) c.button("check_library", c.tr("ui.desk.checkThePaperDatabase"), 764, 458, 176, 46, true, false);
+            c.lines(c.tr("ui.desk.thisCheckOnlyReadsThe"), 764, 546, 594, 18, 2, MUTED);
             return;
         }
-        c.text("第 " + (s.page + 1) + " 页，共 " + s.pages + " 页", 764, 364, 20, MUTED);
+        c.text(c.tr("caption.accountActions.line") + (s.page + 1) + c.tr("ui.desk.pageTotalOf") + s.pages + c.tr("caption.chat.pages"), 764, 364, 20, MUTED);
         c.g.setColor(RULE);
         c.g.fillRect(764, 394, 594, 3);
         c.g.setColor(GOLD);
         c.g.fillRect(764, 394, Math.round(594f * (s.page + 1) / s.pages), 3);
-        c.text(s.pages > 1 ? "按左右方向键翻页，点左侧书页放大阅读。" : "点左侧书页放大阅读。", 764, 438, 19, MUTED);
+        c.text(s.pages > 1 ? c.tr("ui.desk.pressTheLeftAndRight") : c.tr("ui.desk.clickOnThePageOn"), 764, 438, 19, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(764, 477, 1358, 477);
-        c.title("和莱雯婷聊聊", 764, 526, 26, INK);
-        c.text("带入当前页，可继续追问。确认发送后，莱雯婷可查阅整份 PDF。", 764, 566, 18, MUTED);
+        c.title(c.tr("ui.desk.chatWithMe"), 764, 526, 26, INK);
+        c.text(c.tr("ui.desk.bringItToTheCurrent"), 764, 566, 18, MUTED);
         if (s.progress.isEmpty()) {
             int width = s.legacyText ? 188 : 289;
             c.button("chat", StudioCanvas.chatLabel(s), 764, 597, width, 52, true, true);
-            c.button("legacy_topic", "另拟后续题", 764 + width + 16, 597, width, 52, false, true);
-            if (s.legacyText) c.button("legacy_source", "查看原稿", 1172, 597, 186, 52, false, true);
+            c.button("legacy_topic", c.tr("ui.desk.alsoPlannedForFutureTopics"), 764 + width + 16, 597, width, 52, false, true);
+            if (s.legacyText) c.button("legacy_source", c.tr("ui.desk.viewTheOriginalText"), 1172, 597, 186, 52, false, true);
         }
     }
 

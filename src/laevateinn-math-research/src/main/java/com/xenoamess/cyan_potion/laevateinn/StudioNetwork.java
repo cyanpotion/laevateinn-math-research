@@ -12,36 +12,36 @@ final class StudioNetwork {
     private String result = "";
 
     void paint(StudioCanvas c, ResearchSession s) {
-        c.title("网络代理", 77, 159, 36, INK);
-        c.button("network_back", "返回设置", 655, 120, 163, 45, false, false);
-        c.text("ChatGPT 登录、模型目录与研究请求", 81, 204, 19, HONEY);
+        c.title(c.tr("ui.network.proxy"), 77, 159, 36, INK);
+        c.button("network_back", c.tr("ui.executionPage.settings"), 655, 120, 163, 45, false, false);
+        c.text(c.tr("ui.network.signInToChatgptAccess"), 81, 204, 19, HONEY);
         var proxy = s.network;
         String setting = proxy.setting();
         boolean system = setting.equals("系统"), direct = setting.equals("直连");
         boolean damaged = proxy.damaged();
         boolean busy = !s.progress.isEmpty();
         if (!busy && !s.researchInProgress()) {
-            c.button("network_system", "跟随系统", 80, 232, 230, 54, system && !damaged, true);
-            c.button("network_direct", "直接连接", 333, 232, 230, 54, direct && !damaged, true);
-            c.button("network_manual", "手动设置", 586, 232, 230, 54, !system && !direct && !damaged, true);
+            c.button("network_system", c.tr("caption.network.system2"), 80, 232, 230, 54, system && !damaged, true);
+            c.button("network_direct", c.tr("caption.network.direct"), 333, 232, 230, 54, direct && !damaged, true);
+            c.button("network_manual", c.tr("ui.network.manual"), 586, 232, 230, 54, !system && !direct && !damaged, true);
         } else {
-            c.text("请求进行中。请等操作结束或暂停研究后再更改连接方式。", 82, 264, 20, INK);
+            c.text(c.tr("ui.network.theRequestIsInProgress"), 82, 264, 20, INK);
         }
-        String active = damaged ? "设置损坏，请重新选择连接方式后再联网。"
-                : system ? "跟随本机的系统代理设置" : direct ? "直接连接，不使用代理"
-                : "手动 HTTP 代理已启用，点「手动设置」查看或修改地址";
-        c.title("当前  ·  " + active, 82, 341, 21, INK);
-        c.lines("手动设置只填主机和端口，例如 " + EXAMPLE
-                + "。请使用可信的 HTTP 代理，支持 HTTPS 隧道。请勿填写用户名、密码或令牌。",
+        String active = damaged ? c.tr("ui.network.connectionIsDamagedPleaseSelect")
+                : system ? c.tr("ui.network.followTheSystemProxySettings") : direct ? c.tr("ui.network.directConnectionNoProxyRequired")
+                : c.tr("ui.network.manualHttpProxyIsEnabled");
+        c.title(c.tr("ui.network.currently") + active, 82, 341, 21, INK);
+        c.lines(c.tr("ui.network.forManualConfigurationOnlyHost") + EXAMPLE
+                + c.tr("ui.network.pleaseUseATrustedHttp"),
                 82, 388, 724, 19, 3, INK);
         c.g.setColor(new Color(0xC8AC78));
         c.g.drawLine(81, 461, 814, 461);
-        c.title("连接检查", 81, 512, 25, INK);
-        if (!busy && !damaged) c.button("network_test", "测试连接", 642, 476, 175, 47, true, true);
-        c.lines("仅读取 OpenAI 的公开登录配置和公钥。不会发送账号、论文或提示词，也不消耗推理额度。",
+        c.title(c.tr("ui.network.connectionCheck"), 81, 512, 25, INK);
+        if (!busy && !damaged) c.button("network_test", c.tr("ui.network.testConnection"), 642, 476, 175, 47, true, true);
+        c.lines(c.tr("ui.network.itOnlyReadsThePublicly"),
                 82, 554, 723, 18, 2, INK);
-        c.lines(checkStatus(s), 82, 620, 720, 19, 2, HONEY);
-        c.text("浏览器使用自己的网络设置。这里的选择只保存在本机玩家档案中。", 82, 698, 17, INK);
+        c.lines(c.caption(checkStatus(s)), 82, 620, 720, 19, 2, HONEY);
+        c.text(c.tr("ui.network.browsersUseTheirOwnNetwork"), 82, 698, 17, INK);
     }
 
     String checkStatus(ResearchSession s) {

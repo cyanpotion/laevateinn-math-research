@@ -203,7 +203,7 @@ final class StudioStory {
             case END -> end(c, hasDesk);
         }
         if (theme != null && !theme.finished()) {
-            c.button("story_music_skip", "跳过音乐", 985, 168, 173, 48, false, false);
+            c.button("story_music_skip", c.tr("ui.story.skipTheMusic"), 985, 168, 173, 48, false, false);
         }
         if (!error.isEmpty()) {
             g.setColor(INK);
@@ -233,50 +233,50 @@ final class StudioStory {
 
     private void index(StudioCanvas c) {
         paper(c);
-        c.title("绿色笔记本", 110, 136, 37, INK);
-        c.text(journal.ended() ? "主线已完结  ·  随时重读" : "两份证明", 330, 134, 20, HONEY);
+        c.title(c.tr("ui.story.notebook"), 110, 136, 37, INK);
+        c.text(journal.ended() ? c.tr("ui.story.mainStorylineCompletedYouCan") : c.tr("caption.storyBook.twoProofs"), 330, 134, 20, HONEY);
         String points = BigDecimal.valueOf(journal.affection()).stripTrailingZeros().toPlainString();
         double score = journal.affection();
-        String stage = score >= 50 ? "心意相通" : score >= 30 ? "倾诉往事"
-                : score >= 10 ? "亲近" : score >= 3 ? "熟悉" : "初见";
-        c.text("好感 " + points + "  ·  " + stage + "  ·  首次上架 " + journal.papers() + " 篇", 112, 181, 20, MUTED);
+        String stage = score >= 50 ? c.tr("ui.story.deepMutualUnderstanding") : score >= 30 ? c.tr("ui.story.sharingPastEvents")
+                : score >= 10 ? c.tr("ui.story.close") : score >= 3 ? c.tr("ui.story.familiar") : c.tr("ui.story.justMet");
+        c.text(c.format("story.progress", "score", points, "stage", stage, "count", journal.papers()), 112, 181, 20, MUTED);
         var chapters = StoryBook.chapters();
         for (int i = 0; i < chapters.size(); i++) {
             int y = 211 + 55 * i;
             var chapter = chapters.get(i);
             c.g.setColor(new Color(0xcfbc94));
             c.g.drawLine(111, y - 7, 667, y - 7);
-            c.text(i == chapters.size() - 1 ? "终" : "%02d".formatted(i + 1), 113, y + 29, 19, HONEY);
+            c.text(i == chapters.size() - 1 ? c.tr("ui.story.end") : "%02d".formatted(i + 1), 113, y + 29, 19, HONEY);
             if (journal.available(i)) {
-                c.title(chapter.title(), 166, y + 29, 23, INK);
-                String label = journal.read(i) ? "重读" : journal.bookmarked(i) ? "接着读"
-                        : chapter.id().equals("ending") ? "今晚看" : "翻开";
+                c.title(c.caption(chapter.title()), 166, y + 29, 23, INK);
+                String label = journal.read(i) ? c.tr("ui.story.reread") : journal.bookmarked(i) ? c.tr("ui.story.resume")
+                        : chapter.id().equals("ending") ? c.tr("ui.story.letSWatchItTonight") : c.tr("ui.story.open");
                 c.button("story_chapter_" + (i + 1), label, 534, y, 130, 40, !journal.read(i), false);
             } else {
-                c.text("尚未翻到", 166, y + 28, 20, MUTED);
-                String hint = !journal.read(i - 1) ? "先读完上一章"
-                        : chapter.threshold() == 100 ? "首次上架满 100 篇" : "好感达到 " + chapter.threshold();
+                c.text(c.tr("ui.story.locked"), 166, y + 28, 20, MUTED);
+                String hint = !journal.read(i - 1) ? c.tr("ui.story.readPrevious")
+                        : chapter.threshold() == 100 ? c.tr("ui.story.100Papers") : c.tr("ui.story.affinity") + chapter.threshold();
                 c.text(hint, 468, y + 28, 19, MUTED);
             }
         }
         c.g.setColor(new Color(0xcfbc94));
         c.g.drawLine(111, 700, 667, 700);
-        c.text("初读时逐句保存。重读和跳过均不增加好感。", 111, 739, 19, INK);
-        c.text("本机故事，不消耗模型用量，不改变论文进度。", 111, 774, 18, MUTED);
+        c.text(c.tr("ui.story.autosavedOnFirstReadReplays"), 111, 739, 19, INK);
+        c.text(c.tr("ui.story.offlineStoryNoAiUse"), 111, 774, 18, MUTED);
         // Repeated clicks must not reach the page's close/skip controls or the room settings.
-        c.button("room", "回研究室  Esc", 1186, 168, 173, 48, false, false);
+        c.button("room", c.tr("ui.prologue.studyEsc"), 1186, 168, 173, 48, false, false);
         int x = 780;
         if (journal.invitation() != null) {
-            c.button("story_moment", "翻开夹页", 780, 612, 177, 50, true, false);
+            c.button("story_moment", c.tr("ui.story.openTheInsertPages"), 780, 612, 177, 50, true, false);
         }
         if (birthdayAvailable) {
-            c.button("story_birthday", "生日夹页 · " + StudioBirthday.PAGE.title(), 976, 612, 306, 50, false, false);
+            c.button("story_birthday", c.tr("ui.story.birthdayPage") + c.caption(StudioBirthday.PAGE.title()), 976, 612, 306, 50, false, false);
         }
         var moments = StoryBook.moments();
         for (int i = 0; i < moments.size(); i++) {
             var moment = moments.get(i);
             if (journal.kept(moment)) {
-                c.button("story_saved_" + (i + 1), moment.title(), x, 677, 190, 48, false, false);
+                c.button("story_saved_" + (i + 1), c.caption(moment.title()), x, 677, 190, 48, false, false);
                 x += 201;
             }
         }
@@ -294,44 +294,44 @@ final class StudioStory {
         if (ending && journal.page() > 0 || chapter.id().equals("bookmarks") && journal.line().choices().isEmpty()) {
             bookshelf(c);
         }
-        c.text(birthday ? "生日夹页" : insert ? "夹　页" : ending ? "终　章" : "绿色笔记本", 87, 105, 23, GOLD);
+        c.text(birthday ? c.tr("ui.story.birthdayInsert") : insert ? c.tr("ui.story.foldedPages") : ending ? c.tr("ui.story.epilogue") : c.tr("ui.story.notebook"), 87, 105, 23, GOLD);
         c.g.drawLine(249, 96, 566, 96);
-        c.title(chapter.title(), 84, 173, 41, PAPER);
-        c.button("story_menu", insert ? "合上夹页" : "以后再听", 1235, 40, 149, 48, false, false);
+        c.title(c.caption(chapter.title()), 84, 173, 41, PAPER);
+        c.button("story_menu", insert ? c.tr("ui.story.closeTheFlapsOfThe") : c.tr("ui.story.later"), 1235, 40, 149, 48, false, false);
         if (!journal.last() && !journal.moment()) {
-            c.button("story_skip", birthday ? "跳过夹页" : "跳过本章", 1235, 102, 149, 48, false, false);
+            c.button("story_skip", birthday ? c.tr("ui.story.skipTheInterleavedPages") : c.tr("ui.story.skipChapter"), 1235, 102, 149, 48, false, false);
         }
         if (showSlips()) {
-            c.button("story_experiment", "试抽纸条", 86, 237, 183, 51, true, false);
-            c.button("story_question", "看看研究提案", 286, 237, 215, 51, false, false);
+            c.button("story_experiment", c.tr("ui.story.tryPullingThePaperStrip"), 86, 237, 183, 51, true, false);
+            c.button("story_question", c.tr("ui.story.letSTakeALook"), 286, 237, 215, 51, false, false);
         }
         var line = journal.line();
         var choices = line.choices();
         for (int i = 0; i < choices.size(); i++) {
-            c.button("story_choose_" + (i + 1), choices.get(i).label(), 84, 363 + 70 * i, 486, 54, false, false);
+            c.button("story_choose_" + (i + 1), c.caption(choices.get(i).label()), 84, 363 + 70 * i, 486, 54, false, false);
         }
         c.g.setPaint(new GradientPaint(0, 570, new Color(3, 22, 21, 0), 0, 717, new Color(3, 22, 21, 240)));
         c.g.fillRect(0, 570, 1440, 330);
-        c.title(line.speaker(), 84, 716, 29, GOLD);
+        c.title(c.caption(line.speaker()), 84, 716, 29, GOLD);
         c.g.drawLine(257, 707, 1130, 707);
         c.text("%02d  /  %02d".formatted(journal.page() + 1, chapter.pages().size()), 1212, 714, 20, GOLD);
-        c.lines(line.text(), 85, 773, 1050, 27, 3, PAPER);
+        c.lines(c.caption(line.text()), 85, 773, 1050, 27, 3, PAPER);
         if (choices.isEmpty()) {
-            String label = !journal.last() ? "下一句" : ending ? "放下铅笔" : insert ? "合上夹页" : "读完本章";
+            String label = !journal.last() ? c.tr("ui.prologue.next") : ending ? c.tr("ui.story.putDownThePencil") : insert ? c.tr("ui.story.closeTheFlapsOfThe") : c.tr("ui.story.finishedReadingThisChapter");
             c.button("story_next", label, 1187, 744, 167, 53, true, false);
             if (journal.last() && journal.moment() && !journal.kept(chapter)) {
-                c.button("story_keep", "夹进本子", 1187, 813, 167, 50, false, false);
-            } else c.text("空格或回车继续", 1208, 839, 18, PAPER);
-        } else c.text("选一句回应", 1219, 778, 19, GOLD);
+                c.button("story_keep", c.tr("ui.story.insertItIntoTheNotebook"), 1187, 813, 167, 50, false, false);
+            } else c.text(c.tr("ui.prologue.spaceEnter"), 1208, 839, 18, PAPER);
+        } else c.text(c.tr("ui.story.chooseASentenceToRespond"), 1219, 778, 19, GOLD);
     }
 
     private void slips(StudioCanvas c) {
         paper(c);
-        c.title("六张纸条", 110, 138, 37, INK);
+        c.title(c.tr("ui.story.sixPiecesOfPaper"), 110, 138, 37, INK);
         var outcomes = PathSlips.outcomes(replace);
         var draw = outcomes.get(pair);
-        c.text(replace ? "放回再抽  ·  按先后计数" : "不放回  ·  每对只记一次", 111, 187, 21, MUTED);
-        c.text("第 " + (pair + 1) + " / " + outcomes.size() + " 对", 504, 187, 18, HONEY);
+        c.text(replace ? c.tr("ui.story.putBackAndDrawAgain") : c.tr("ui.story.notWithdrawalOnlyRecordedOnce"), 111, 187, 21, MUTED);
+        c.text(c.tr("caption.accountActions.line") + (pair + 1) + " / " + outcomes.size() + c.tr("ui.story.pairs"), 504, 187, 18, HONEY);
         var blue = new Color(0x235f89);
         var red = new Color(0x9c3930);
         var both = new Color(0x734580);
@@ -355,32 +355,32 @@ final class StudioStory {
         } finally {
             g.dispose();
         }
-        c.title("第一张   " + draw.first(), 412, 305, 25, blue);
-        c.title("第二张   " + draw.second(), 412, 359, 25, red);
-        c.title("共用 " + draw.sharedEdges() + " 条边", 412, 413, 25, both);
-        c.button("story_pair_prev", "上一对", 111, 506, 142, 46, false, false);
-        c.button("story_pair_next", "下一对", 265, 506, 142, 46, true, false);
-        c.button("story_replace", replace ? "改成不放回" : "改成有放回", 419, 506, 245, 46, false, false);
+        c.title(c.tr("ui.story.theFirstOne") + draw.first(), 412, 305, 25, blue);
+        c.title(c.tr("ui.story.theSecondOne") + draw.second(), 412, 359, 25, red);
+        c.title(c.tr("ui.story.shared") + draw.sharedEdges() + c.tr("ui.story.oneSide"), 412, 413, 25, both);
+        c.button("story_pair_prev", c.tr("ui.story.thePreviousPair"), 111, 506, 142, 46, false, false);
+        c.button("story_pair_next", c.tr("ui.story.theNextPair"), 265, 506, 142, 46, true, false);
+        c.button("story_replace", replace ? c.tr("ui.story.changeItToNotReturn") : c.tr("ui.story.changeToWithReplacement"), 419, 506, 245, 46, false, false);
         long shared = outcomes.stream().filter(p -> p.sharedEdges() > 0).count();
-        c.text("至少共用一条边的概率", 111, 607, 23, INK);
+        c.text(c.tr("ui.story.theProbabilityOfSharingAt"), 111, 607, 23, INK);
         c.title(shared + " / " + outcomes.size() + (replace ? " = 5 / 6" : " = 4 / 5"), 432, 609, 26, HONEY);
-        c.text(replace ? "同一条路可以再抽到，六种这样的抽法都共用两条边。"
-                : "三对只共用中心 O。交换顺序不改变是否共用边。", 111, 652, 19, MUTED);
-        c.button("story_resume", "回到信封  Esc", 111, 704, 235, 51, false, false);
-        c.text("左右方向键也可以翻看", 422, 739, 20, MUTED);
+        c.text(replace ? c.tr("ui.story.theSamePathCanBe")
+                : c.tr("ui.story.theThreePairsOnlyShare"), 111, 652, 19, MUTED);
+        c.button("story_resume", c.tr("ui.story.backToTheEnvelopeEsc"), 111, 704, 235, 51, false, false);
+        c.text(c.tr("ui.story.theLeftAndRightArrow"), 422, 739, 20, MUTED);
     }
 
     private static void question(StudioCanvas c) {
         paper(c);
-        c.title("莱雯婷的笔记里的题", 110, 140, 36, INK);
-        c.text("研究提案  ·  尚未查新", 112, 190, 21, HONEY);
-        c.lines(StoryBook.question(), 112, 251, 548, 23, 9, INK);
+        c.title(c.tr("ui.story.questionsFromLaevateinnSNotes"), 110, 140, 36, INK);
+        c.text(c.tr("ui.story.researchProposalNoUpdatesYet"), 112, 190, 21, HONEY);
+        c.lines(c.caption(StoryBook.question()), 112, 251, 548, 23, 9, INK);
         c.g.setColor(new Color(0xcfbc94));
         c.g.drawLine(112, 550, 660, 550);
-        c.text("点「放进思维池」可添加一张待评的手录卡。", 112, 602, 20, MUTED);
-        c.text("原题保留在这里。开题和联网检索需要另行操作。", 112, 637, 20, MUTED);
-        c.button("story_resume", "回到信封  Esc", 111, 704, 235, 51, false, false);
-        c.button("story_add", "放进思维池", 367, 704, 292, 51, true, false);
+        c.text(c.tr("ui.story.clickAddToIdeaPool"), 112, 602, 20, MUTED);
+        c.text(c.tr("ui.story.theOriginalQuestionIsRetained"), 112, 637, 20, MUTED);
+        c.button("story_resume", c.tr("ui.story.backToTheEnvelopeEsc"), 111, 704, 235, 51, false, false);
+        c.button("story_add", c.tr("ui.story.putIntoTheIdeaPool"), 367, 704, 292, 51, true, false);
     }
 
     /** An anonymous commemorative shelf. No title, author, or publication status is inferred. */
@@ -415,16 +415,16 @@ final class StudioStory {
 
     private static void end(StudioCanvas c, boolean hasDesk) {
         bookshelf(c);
-        c.text("两份证明  ·  主线完结", 86, 102, 24, GOLD);
-        c.title("今天，我们研究什么？", 84, 176, 45, PAPER);
+        c.text(c.tr("ui.story.twoCertificatesMainStorylineCompleted"), 86, 102, 24, GOLD);
+        c.title(c.tr("caption.storyBook.todayWhatDoWeWant"), 84, 176, 45, PAPER);
         c.g.setPaint(new GradientPaint(0, 556, new Color(3, 22, 21, 0), 0, 751, new Color(3, 22, 21, 242)));
         c.g.fillRect(0, 556, 1440, 344);
-        c.title("纸和笔都在。", 84, 699, 31, GOLD);
-        c.text("这一页已经收好。原来的论文和研究进度都还在。", 85, 751, 23, PAPER);
-        c.button("room", "回研究室", 85, 791, 192, 54, !hasDesk, false);
-        c.button("story_menu", "绿色笔记本", 296, 791, 210, 54, false, false);
-        c.button("library", "打开书架", 526, 791, 207, 54, false, false);
-        if (hasDesk) c.button("desk", "继续刚才的研究", 752, 791, 262, 54, true, false);
-        else c.button("last_page", "接着上次读", 752, 791, 262, 54, false, false);
+        c.title(c.tr("ui.story.bothPaperAndPensAre"), 84, 699, 31, GOLD);
+        c.text(c.tr("ui.story.thisPageHasBeenOrganized"), 85, 751, 23, PAPER);
+        c.button("room", c.tr("ui.story.returnToTheStudy"), 85, 791, 192, 54, !hasDesk, false);
+        c.button("story_menu", c.tr("ui.story.notebook"), 296, 791, 210, 54, false, false);
+        c.button("library", c.tr("ui.story.openTheBookshelf"), 526, 791, 207, 54, false, false);
+        if (hasDesk) c.button("desk", c.tr("ui.story.continuingWithOurResearchEarlier"), 752, 791, 262, 54, true, false);
+        else c.button("last_page", c.tr("ui.room.continueReading"), 752, 791, 262, 54, false, false);
     }
 }

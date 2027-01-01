@@ -255,32 +255,32 @@ final class StudioKnowledgeFilters {
         int height = 544 + (custom ? 100 : 0) + (claims() ? 100 : 0);
         int top = (900 - height) / 2;
         panel(c, top, height);
-        input(c, Field.QUERY, "检索词句", claims() ? "可留空，按领域、状态或前提筛选" : "输入词句、定理编号或公式",
+        input(c, Field.QUERY, c.tr("ui.knowledgeFilters.searchForKeywordsAndPhrases"), claims() ? c.tr("ui.knowledgeFilters.canBeLeftEmptyFilter") : c.tr("ui.knowledgeFilters.enterTheSentencePhraseTheorem"),
                 LEFT, top + 126, WIDTH, 82);
         int y = top + 254;
-        menu(c, "knowledge_scope", "检索范围", scopes.get(selection), LEFT, y, 308, true);
-        menu(c, "knowledge_version", "版本", claims() ? "仅最新稿" : VERSIONS.get(version), 408, y, 204, !claims());
-        menu(c, "knowledge_type", "检索类型", TYPES.get(type), 632, y, 216, true);
+        menu(c, "knowledge_scope", c.tr("caption.knowledgeFilters.searchRange"), scopes.get(selection), LEFT, y, 308, true);
+        menu(c, "knowledge_version", c.tr("caption.knowledgeFilters.version"), claims() ? c.tr("ui.knowledgeFilters.onlyTheLatestVersionIs") : VERSIONS.get(version), 408, y, 204, !claims());
+        menu(c, "knowledge_type", c.tr("caption.knowledgeFilters.retrievalType"), TYPES.get(type), 632, y, 216, true);
         y += 100;
-        if (selection == 1) input(c, Field.IDS, "论文编号", "多个编号可用逗号分隔", LEFT, y, range() ? 410 : WIDTH, 50);
-        if (range()) input(c, Field.RANGE, "指定版号", "例如 2 或 1-3", selection == 1 ? 510 : LEFT, y,
+        if (selection == 1) input(c, Field.IDS, c.tr("ui.knowledgeFilters.paperNumber"), c.tr("ui.knowledgeFilters.multipleNumbersCanBeSeparated"), LEFT, y, range() ? 410 : WIDTH, 50);
+        if (range()) input(c, Field.RANGE, c.tr("caption.knowledgeFilters.specifyTheVersionNumber"), c.tr("ui.knowledgeFilters.forExample2Or1"), selection == 1 ? 510 : LEFT, y,
                 selection == 1 ? 338 : WIDTH, 50);
         if (custom) y += 100;
         if (claims()) {
-            input(c, Field.DOMAIN, "领域", "填写领域全名，留空不限", LEFT, y, 330, 50);
-            menu(c, "knowledge_status", "证明状态  ·  可多选",
-                    statuses.isEmpty() ? "不限状态" : String.join("、", statuses), 430, y, 418, true);
-            input(c, Field.PREMISE, "适用前提", "输入前提中的词句，留空不限", LEFT, y + 100, WIDTH, 50);
+            input(c, Field.DOMAIN, c.tr("ui.knowledgeFilters.fieldDomain"), c.tr("ui.knowledgeFilters.enterTheFullDomainName"), LEFT, y, 330, 50);
+            menu(c, "knowledge_status", c.tr("ui.knowledgeFilters.proofStatusMultipleSelectionsAre"),
+                    statuses.isEmpty() ? c.tr("caption.knowledgeFilters.regardlessOfTheStatus") : String.join("、", statuses), 430, y, 418, true);
+            input(c, Field.PREMISE, c.tr("ui.knowledgeFilters.applicablePrerequisites"), c.tr("ui.knowledgeFilters.enterTheWordsOrPhrases"), LEFT, y + 100, WIDTH, 50);
         } else {
-            input(c, Field.SECTION, "章节", "输入章节标题中的词语，包含下级章节，留空查全部", LEFT, y, WIDTH, 50);
+            input(c, Field.SECTION, c.tr("ui.knowledgeFilters.chapters"), c.tr("ui.knowledgeFilters.enterTheWordsInThe"), LEFT, y, WIDTH, 50);
         }
         int bottom = top + height;
-        String help = claims() ? "结论卡只查最新稿。选中多个状态时，匹配任一即可。" : "中英文可混排。公式按文字匹配，不推断等价关系。";
+        String help = claims() ? c.tr("ui.knowledgeFilters.theConclusionCardOnlyChecks") : c.tr("ui.knowledgeFilters.chineseAndEnglishCanBe");
         c.text(warning.isEmpty() ? help : warning, LEFT, bottom - 102, 17, warning.isEmpty() ? MUTED : new Color(0x9A3826));
-        c.button("knowledge_reset", "重置筛选", LEFT, bottom - 77, 132, 46, false, true);
-        c.text("Enter 检索    Esc 取消", 240, bottom - 46, 16, MUTED);
-        c.button("form_cancel", "取消", 546, bottom - 77, 128, 46, false, true);
-        c.button("form_confirm", "开始检索", 690, bottom - 77, 158, 46, true, true);
+        c.button("knowledge_reset", c.tr("ui.knowledgeFilters.resetFilteringRules"), LEFT, bottom - 77, 132, 46, false, true);
+        c.text(c.tr("ui.knowledgeFilters.enterSearchEscCancel"), 240, bottom - 46, 16, MUTED);
+        c.button("form_cancel", c.tr("ui.accountInput.cancel"), 546, bottom - 77, 128, 46, false, true);
+        c.button("form_confirm", c.tr("ui.knowledgeFilters.startingTheSearchProcess"), 690, bottom - 77, 158, 46, true, true);
     }
 
     private static void panel(StudioCanvas c, int top, int height) {
@@ -303,8 +303,8 @@ final class StudioKnowledgeFilters {
         g.drawOval(LEFT, top + 25, 19, 19);
         g.drawLine(LEFT + 17, top + 42, LEFT + 26, top + 51);
         g.setStroke(stroke);
-        c.title("数学知识库", LEFT + 42, top + 49, 29, PAPER);
-        String privacy = "仅查本机书架  ·  不保存检索词";
+        c.title(c.tr("ui.knowledgeFilters.knowledgeBase"), LEFT + 42, top + 49, 29, PAPER);
+        String privacy = c.tr("ui.knowledgeFilters.onlyTheLocalBookshelfIs");
         c.text(privacy, LEFT + WIDTH - c.width(privacy, 17), top + 46, 17, GOLD);
     }
 

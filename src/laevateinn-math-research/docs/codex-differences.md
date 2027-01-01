@@ -38,6 +38,8 @@
 
 ## 一、聊天与上下文
 
+**界面语言和普通聊天。** 玩家可在序章和研究设置中切换简体中文与英语。普通聊天的示例提问及下一轮博士回复的默认语言随之切换。Codex 在线程创建时固定指令，`StudioChatTransport` 在语言改变后用已授权的对话历史新建线程，保留既有原文，不重新发送上一轮任务。切换不会打断正在生成的回复，也不会变更附件权限、论文要求或中文伴读的目标语言。见 `StudioLanguageTest` 和 `StudioChatTransportTest`。
+
 原版允许在同一线程反复发起新轮次，重开持久会话时可恢复线程。达到模型上下文阈值时可以压缩历史。玩家能回看的原文、下一轮收到的内容和压缩摘要需要分开管理。见 [App Server 协议](https://developers.openai.com/codex/app-server)、[上下文判断](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/context_window.rs) 和 [模型参数](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/openai_models.rs#L573-L594)。
 
 | 编号 | 游戏基线里的决定 | 影响与应对 | 代码 |

@@ -147,7 +147,7 @@ final class StudioDeskFeed {
         // Leave the model's public explanations visible, including the last line of a long summary.
         boolean foldable = preview != null && !block.model();
         if (foldable) {
-            int button = c.width("展开", 17) + 30;
+            int button = c.width(c.tr("ui.deskFeed.expand"), 17) + 30;
             block = StudioActivityStyle.layout(c, open ? entry.text() : preview, Math.max(1, available - button));
         } else if (preview != null) {
             block = StudioActivityStyle.layout(c, entry.text(), Math.max(1, available));
@@ -217,10 +217,10 @@ final class StudioDeskFeed {
         }
         if (row.activity != null) {
             if (index == 0 || rows.get(index - 1).entry.step() != entry.step()) {
-                c.text("第" + entry.step() + "步", x + 3, y + 21, 15, GOLD);
+                c.text(c.tr("ui.deskFeed.line") + entry.step() + c.tr("ui.deskFeed.step"), x + 3, y + 21, 15, GOLD);
             }
             c.text(entry.time(), right - c.width(entry.time(), 15), y + 21, 15, MUTED);
-            if (row.foldable) action(c, "desk_toggle_" + index, row.open ? "收起" : "展开",
+            if (row.foldable) action(c, "desk_toggle_" + index, row.open ? c.tr("ui.calendarView.close") : c.tr("ui.deskFeed.expand"),
                     right - timeColumn(c, entry), y);
             row.activity.paint(c, left, y);
             return;
@@ -236,14 +236,14 @@ final class StudioDeskFeed {
             c.g.fillRoundRect(x + 22, y + 9, 3, 20, 3, 3);
         }
         if (row.foldable) {
-            right = action(c, "desk_toggle_" + index, row.open ? "收起" : "展开", right, y + 4);
+            right = action(c, "desk_toggle_" + index, row.open ? c.tr("ui.calendarView.close") : c.tr("ui.deskFeed.expand"), right, y + 4);
         }
         // Several adjacent receipts may refer to one PDF. Keep its first fully visible link.
         if (entry.version() > 0 && c.find("desk_version_" + entry.version()) == null) {
-            right = action(c, "desk_version_" + entry.version(), "第 " + entry.version() + " 版 PDF", right, y + 4);
+            right = action(c, "desk_version_" + entry.version(), c.tr("caption.accountActions.line") + entry.version() + c.tr("ui.deskFeed.pdfVersion"), right, y + 4);
         }
         if (!entry.replyId().isEmpty()) {
-            right = action(c, "desk_reply_" + index, "看回应", right, y + 4);
+            right = action(c, "desk_reply_" + index, c.tr("ui.deskFeed.lookingAtTheResponses"), right, y + 4);
         }
         int time = right - c.width(entry.time(), 15);
         c.text(entry.time(), time, y + 25, 15, MUTED);

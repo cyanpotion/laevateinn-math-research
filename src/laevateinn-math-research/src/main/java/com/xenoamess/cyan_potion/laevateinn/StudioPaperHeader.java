@@ -25,12 +25,12 @@ final class StudioPaperHeader {
             } finally {
                 c.g.setClip(clip);
             }
-            c.button("paper_rename", "改名", 446, Y, 80, HEIGHT, false, true);
-            c.button("project_zip", "导出论文工程", 540, Y, 184, HEIGHT, false, true);
-        } else c.title("论文工具", 67, 142, 25, INK);
-        if (research) tab(c, "reader_close", "研究对话", 740, selected == Tab.CONVERSATION);
-        if (research || s.pdf != null && s.pages > 0) tab(c, "reader", "论文 PDF", 895, selected == Tab.PDF);
-        tab(c, "paper_tools", "版本与工具", 1050, selected == Tab.TOOLS);
+            c.button("paper_rename", c.tr("ui.accounts.rename"), 446, Y, 80, HEIGHT, false, true);
+            c.button("project_zip", c.tr("ui.paperHeader.exportProject"), 540, Y, 184, HEIGHT, false, true);
+        } else c.title(c.tr("ui.paperHeader.paperTools"), 67, 142, 25, INK);
+        if (research) tab(c, "reader_close", c.tr("ui.desk.researchChat"), 740, selected == Tab.CONVERSATION);
+        if (research || s.pdf != null && s.pages > 0) tab(c, "reader", c.tr("ui.paperHeader.paperPdf"), 895, selected == Tab.PDF);
+        tab(c, "paper_tools", c.tr("ui.paperHeader.tools"), 1050, selected == Tab.TOOLS);
         if (research) primary(c, s);
         c.g.setColor(RULE);
         c.g.drawLine(66, 167, 1375, 167);
@@ -56,23 +56,23 @@ final class StudioPaperHeader {
         String id, text;
         if (status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED) {
             id = "desk_resume";
-            text = "继续";
+            text = c.tr("ui.approvalPanel.continue");
         } else if (s.automating() || s.awaitingOpening()) {
             id = "pause";
-            text = "暂停";
+            text = c.tr("ui.paperHeader.pause");
         } else if (StudioReview.awaitingReceipt(run)) {
             id = "desk_receipt";
-            text = "核对原请求";
+            text = c.tr("ui.paperHeader.verifyTheOriginalRequest");
         } else if (status == ResearchRun.Status.LIMIT || status == ResearchRun.Status.COLLISION) {
             id = "desk_decide";
             text = StudioResearch.decisionLabel(run);
         } else if (status == ResearchRun.Status.BLOCKED) {
             if (ResearchPilot.awaitingChoice(run)) return;
             id = "desk_retry";
-            text = "重试本轮";
+            text = c.tr("ui.paperHeader.retryThisRound");
         } else if (status == ResearchRun.Status.READY) {
             id = "auto_start";
-            text = run.history().isEmpty() ? "开始研究" : "继续研究";
+            text = run.history().isEmpty() ? c.tr("ui.paperHeader.startResearch") : c.tr("ui.paperHeader.continueToStudy");
         } else return;
         c.publicationButton(s, id, text, 1210, Y, 165, HEIGHT, !s.automating());
     }

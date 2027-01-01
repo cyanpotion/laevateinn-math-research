@@ -108,7 +108,7 @@ final class StudioAccountDrag {
         // Beside the centre of a handle, keep this row's and the next row's aliases readable.
         int top = Math.clamp((long) y - 10, 10, c.frame.getHeight() - CARD_HEIGHT - 14);
         boolean outside = hover < 0;
-        String hint = outside ? "松开取消" : to < 0 ? "拖到目标行" : "松开移到第 " + (to + 1) + " 位";
+        String hint = outside ? c.tr("ui.accountDrag.releaseToCancel") : to < 0 ? c.tr("ui.accountDrag.dragToTheTargetRow") : c.tr("ui.accountDrag.releaseAndMoveToThe") + (to + 1) + c.tr("ui.accountDrag.bit");
         g.setColor(new Color(18, 10, 6, 35));
         for (int spread = 6; spread >= 0; spread -= 2) {
             g.fillRoundRect(left - spread, top + 6 - spread, CARD_WIDTH + spread * 2,
@@ -124,7 +124,7 @@ final class StudioAccountDrag {
             for (int dy : new int[]{20, 27, 34}) g.fillOval(left + dx, top + dy, 4, 4);
         }
         String name = accountAlias(rows.get(source), c.metrics(20));
-        c.text(name.isEmpty() ? "别名已隐藏" : name, left + 39, top + 24, 20, PAPER);
+        c.text(name.isEmpty() ? c.tr("caption.accounts.aliasIsHidden") : name, left + 39, top + 24, 20, PAPER);
         c.text(hint, left + 39, top + 46, 16, GOLD);
     }
 }

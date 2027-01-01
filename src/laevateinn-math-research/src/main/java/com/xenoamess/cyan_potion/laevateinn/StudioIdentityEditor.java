@@ -359,11 +359,11 @@ final class StudioIdentityEditor {
         g.drawRoundRect(47, 53, 1346, 786, 23, 23);
         g.drawLine(48, 127, 1392, 127);
         crest(c);
-        c.title("我的身份卡", 138, 99, 34, PAPER);
-        c.text(fields.dirty() ? "尚未保存" : fields.alias().isEmpty() ? "新卡片" : "本机档案", 339, 96, 18, FOIL);
-        if (!fields.aliases().isEmpty()) control(c, "form_switch", "切换卡片", 945, 66, 150, 41, false);
-        control(c, "form_new", "新建", 1110, 66, 113, 41, false);
-        if (!fields.alias().isEmpty()) control(c, "form_delete", "删除", 1238, 66, 113, 41, false);
+        c.title(c.tr("ui.identityEditor.myProfile"), 138, 99, 34, PAPER);
+        c.text(fields.dirty() ? c.tr("ui.identityEditor.nothingHasBeenSavedYet") : fields.alias().isEmpty() ? c.tr("ui.identityEditor.newCards") : c.tr("ui.identityEditor.localProfile"), 339, 96, 18, FOIL);
+        if (!fields.aliases().isEmpty()) control(c, "form_switch", c.tr("ui.identityEditor.switchCards"), 945, 66, 150, 41, false);
+        control(c, "form_new", c.tr("ui.identityEditor.createNew"), 1110, 66, 113, 41, false);
+        if (!fields.alias().isEmpty()) control(c, "form_delete", c.tr("ui.identityEditor.delete"), 1238, 66, 113, 41, false);
         g.setColor(RULE);
         g.drawLine(790, 155, 790, 732);
         g.drawLine(83, 750, 1355, 750);
@@ -371,15 +371,15 @@ final class StudioIdentityEditor {
             segment(c, "form_tab_" + i, TABS[i], 84 + i * 168, 155, 160, 46, page == i);
         for (var f : FIELDS) if (f.page == page) drawField(c, f);
         String hint = page == 0 ? orcid.hint() : page == 1 && fields.independent()
-                ? "独立研究者无需填写机构与职务。保存后将清除这六栏的内容。" : HINTS[page];
+                ? c.tr("ui.identityEditor.independentResearchersDoNotNeed") : HINTS[page];
         c.lines(hint, 86, 717, 662, 17, 1, MUTED);
         preview(c);
         if (!note.isEmpty()) c.lines(note, 85, 790, 875, 17, 2, GOLD);
         else if (page == 0 && !fields.alias().isEmpty() && !fields.alias().equals(fields.get("别名")))
             c.text(HINTS[0], 85, 801, 18, GOLD);
-        else c.text("Tab 切换输入栏      Ctrl + Enter 保存      Esc 返回", 85, 801, 18, MUTED);
-        control(c, "form_cancel", "取消", 989, 770, 146, 50, false);
-        control(c, "form_confirm", "保存身份卡", 1150, 770, 202, 50, true);
+        else c.text(c.tr("ui.identityEditor.tabToSwitchTheInput"), 85, 801, 18, MUTED);
+        control(c, "form_cancel", c.tr("ui.accountInput.cancel"), 989, 770, 146, 50, false);
+        control(c, "form_confirm", c.tr("ui.identityEditor.saveTheIdentityCard"), 1150, 770, 202, 50, true);
         if (view != View.EDIT) dialog(c);
     }
 
@@ -409,7 +409,7 @@ final class StudioIdentityEditor {
             c.g.fillRoundRect(x, y + 10, w, 45, 12, 12);
             c.g.setColor(new Color(0xCDD1CB));
             c.g.drawRoundRect(x, y + 10, w, 45, 12, 12);
-            c.text("不适用", x + 16, y + 39, 18, new Color(0x727B75));
+            c.text(c.tr("ui.identityEditor.notApplicable"), x + 16, y + 39, 18, new Color(0x727B75));
             return;
         }
         boolean active = field == f && view == View.EDIT;
@@ -418,7 +418,7 @@ final class StudioIdentityEditor {
         if (f.choice()) {
             for (int i = 0; i < 3; i++) {
                 String option = OPTIONS.get(i);
-                segment(c, f.control() + "_" + i, i == 0 ? "未填写" : option,
+                segment(c, f.control() + "_" + i, i == 0 ? c.tr("ui.identityEditor.notFilledIn") : option,
                         x + i * 108, y, 104, 45, option.equals(fields.get(f.key)));
             }
             return;
@@ -499,7 +499,7 @@ final class StudioIdentityEditor {
         g.fillRoundRect(380, y, 680, h, 29, 29);
         g.setColor(RULE);
         g.drawRoundRect(388, y + 8, 664, h - 16, 22, 22);
-        c.title(picker ? "切换身份卡" : view == View.DELETE ? "删除本机身份卡" : "有尚未保存的修改",
+        c.title(picker ? c.tr("ui.identityEditor.switchingIdentityCard") : view == View.DELETE ? c.tr("ui.identityEditor.deleteTheLocalIdentityCard") : c.tr("ui.identityEditor.thereAreSomeChangesThat"),
                 426, y + 60, 29, INK);
         if (picker) {
             for (int i = first; i < Math.min(first + 6, fields.aliases().size()); i++) {
@@ -510,20 +510,20 @@ final class StudioIdentityEditor {
                 g.setColor(c.hovered(id) ? new Color(0xE7F0E8) : new Color(0xF3EBD9));
                 g.fillRoundRect(425, top, 590, 51, 10, 10);
                 c.lines(alias, 442, top + 33, 461, 20, 1, INK);
-                if (alias.equals(fields.alias())) c.text("当前", 940, top + 33, 18, GOLD);
+                if (alias.equals(fields.alias())) c.text(c.tr("ui.chatPage.current"), 940, top + 33, 18, GOLD);
             }
-            if (first > 0) control(c, "form_prev", "上一页", 425, y + 460, 125, 46, false);
-            if (first + 6 < fields.aliases().size()) control(c, "form_next", "下一页", 562, y + 460, 125, 46, false);
-            control(c, "form_back", "返回", 846, y + 460, 165, 46, false);
+            if (first > 0) control(c, "form_prev", c.tr("ui.accounts.prev"), 425, y + 460, 125, 46, false);
+            if (first + 6 < fields.aliases().size()) control(c, "form_next", c.tr("ui.accounts.next"), 562, y + 460, 125, 46, false);
+            control(c, "form_back", c.tr("ui.form.back"), 846, y + 460, 165, 46, false);
         } else {
             boolean delete = view == View.DELETE;
             if (delete) {
-                c.lines("将删除「" + fields.alias() + "」及其未保存的修改。", 426, y + 106, 580, 19, 2, RED);
-                c.lines(fallback().isEmpty() ? "删除后不再有身份卡。已导出文件保持不变。"
-                        : "删除后切换到「" + fallback() + "」。", 426, y + 164, 580, 19, 2, MUTED);
-            } else c.lines("放弃后，刚才在这张卡上填写的内容将丢失。", 426, y + 124, 580, 20, 2, MUTED);
-            control(c, "form_back", "继续编辑", 606, y + 211, 184, 48, true);
-            control(c, delete ? "form_proceed" : "form_discard", delete ? "确认删除" : "放弃修改",
+                c.lines(c.tr("ui.identityEditor.deletingTheWillBePerformed") + fields.alias() + c.tr("ui.identityEditor.andAllThoseUnsavedChanges"), 426, y + 106, 580, 19, 2, RED);
+                c.lines(fallback().isEmpty() ? c.tr("ui.identityEditor.afterDeletionThereWillBe")
+                        : c.tr("ui.identityEditor.afterDeletionSwitchTo") + fallback() + "」。", 426, y + 164, 580, 19, 2, MUTED);
+            } else c.lines(c.tr("ui.identityEditor.onceYouGiveUpAll"), 426, y + 124, 580, 20, 2, MUTED);
+            control(c, "form_back", c.tr("ui.identityEditor.continueEditing"), 606, y + 211, 184, 48, true);
+            control(c, delete ? "form_proceed" : "form_discard", delete ? c.tr("ui.chatPage.confirmDeletion") : c.tr("ui.form.giveUpModifying"),
                     805, y + 211, 203, 48, false);
         }
     }

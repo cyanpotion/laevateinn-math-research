@@ -44,7 +44,7 @@ final class StudioDeskComposer {
     void paint(StudioCanvas c, int x, int y, int width, int height, boolean focus, boolean enabled, String hint) {
         var composer = new StudioMessageComposer(c, x, y, width);
         String reference = excerpt.isEmpty() ? citation : citation + "　" + StudioPool.preview(excerpt);
-        String placeholder = attachments.size() == 0 ? "给莱雯婷发消息…" : "可直接发送附件，或补充说明…";
+        String placeholder = attachments.size() == 0 ? c.tr("ui.chatPage.messageLaevateinn") : c.tr("ui.deskComposer.sendFilesOrAddA");
         composer.editor("desk_input", input, true, focus, focus, placeholder, reference);
         composer.attachments("desk_attach", attachments.size(), attachments.busy(), true);
         composer.send("desk_send", enabled && !attachments.busy() && hasContent());
@@ -52,7 +52,7 @@ final class StudioDeskComposer {
         String notice = attachments.notice();
         String files = notice.isBlank() ? attachments.summary() : notice;
         // Keep the paper's delivery and save status visible even while the attachment list changes.
-        String right = files.isBlank() ? SHORTCUTS : hint;
+        String right = files.isBlank() ? c.caption(SHORTCUTS) : hint;
         int rightX = x + width - 8 - c.width(right, 16);
         int baseline = y + height - 9;
         c.lines(files.isBlank() ? hint : files, x + 8, baseline, rightX - x - 28, 16, 1,

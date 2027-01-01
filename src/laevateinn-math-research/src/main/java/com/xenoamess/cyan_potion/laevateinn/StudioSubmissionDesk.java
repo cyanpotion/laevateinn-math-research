@@ -285,45 +285,45 @@ final class StudioSubmissionDesk implements AutoCloseable {
         String copy = thread.copyLabel();
         boolean selected = !copy.isBlank();
         int width = selected ? 377 : 548;
-        c.lines("第 " + s.edition + " 版   /   " + s.paper.title(), 259, 137, width, 19, 1, INK);
-        c.lines(selected ? StudioPublicationTimeline.copySummary(copy) : "当前用稿  ·  书架归档原稿",
+        c.lines(c.tr("caption.accountActions.line") + s.edition + c.tr("ui.preprintDesk.version") + s.paper.title(), 259, 137, width, 19, 1, INK);
+        c.lines(selected ? StudioPublicationTimeline.copySummary(copy) : c.tr("ui.submissionDesk.currentManuscriptOriginalManuscriptsArchived"),
                 259, 166, width, 17, 1, selected ? BRASS : MUTED);
         if (!pending) {
-            c.publicationButton(s, "submit_copy", selected ? "更换投稿副本" : "选择投稿副本",
+            c.publicationButton(s, "submit_copy", selected ? c.tr("ui.submissionDesk.replaceTheSubmissionCopy") : c.tr("ui.submissionDesk.selectTheSubmissionCopy"),
                     selected ? 657 : 823, 119, 205, 45, false);
-            if (selected) c.publicationButton(s, "submit_original", "切回原稿", 877, 119, 151, 45, false);
+            if (selected) c.publicationButton(s, "submit_original", c.tr("ui.submissionDesk.returnToTheOriginalManuscript"), 877, 119, 151, 45, false);
         }
-        c.publicationButton(s, "submit_path", "历史目录", 1043, 119, 147, 45, false);
-        c.button("report_close", "返回", 1205, 119, 147, 45, false, false);
+        c.publicationButton(s, "submit_path", c.tr("ui.preprintDesk.historicalDirectory"), 1043, 119, 147, 45, false);
+        c.button("report_close", c.tr("ui.form.back"), 1205, 119, 147, 45, false, false);
         timeline.paint(c, s, log, s.publicationPartial(), false);
         if (log.size() == 0) {
-            c.title("我们准备投哪一本期刊？", 133, 295, 32, INK);
-            c.text("告诉我目标期刊，或者先一起过一遍投稿要求。", 134, 355, 22, MUTED);
-            c.text("打开期刊官网后，你可以让我核对表单、填写资料、上传主稿。", 134, 397, 22, MUTED);
-            c.text("期刊另有版式或匿名要求时，可在上方选择排好的投稿副本。", 134, 439, 22, MUTED);
-            c.text("登录由你完成。每次操作前你都能看到具体内容。", 134, 481, 22, MUTED);
-            c.text("这篇论文的对话和网页操作会留在本机，重开后可以接着聊。", 134, 547, 19, BRASS);
+            c.title(c.tr("ui.submissionDesk.whichJournalShouldWeSubmit"), 133, 295, 32, INK);
+            c.text(c.tr("ui.submissionDesk.pleaseTellMeTheTarget"), 134, 355, 22, MUTED);
+            c.text(c.tr("ui.submissionDesk.afterOpeningTheJournalS"), 134, 397, 22, MUTED);
+            c.text(c.tr("ui.submissionDesk.ifTheJournalHasDifferent"), 134, 439, 22, MUTED);
+            c.text(c.tr("ui.submissionDesk.signingInIsUpTo"), 134, 481, 22, MUTED);
+            c.text(c.tr("ui.submissionDesk.theConversationsAndWebOperations"), 134, 547, 19, BRASS);
         }
-        c.publicationButton(s, "submit_reload", "同步记录", 510, 657, 166, 47, false);
-        c.publicationButton(s, "submit_ask", s.publicationTurn != null ? "正在回复…" : log.size() == 0 ? "和莱雯婷商量投稿" : "继续对话", 691, 657, 261, 47, true);
+        c.publicationButton(s, "submit_reload", c.tr("ui.submissionDesk.synchronousRecording"), 510, 657, 166, 47, false);
+        c.publicationButton(s, "submit_ask", s.publicationTurn != null ? c.tr("ui.chatTranscript.responding2") : log.size() == 0 ? c.tr("ui.submissionDesk.discussedWithLaevateinnAboutThe") : c.tr("ui.preprintDesk.continueTheConversation"), 691, 657, 261, 47, true);
 
         c.g.setColor(new Color(0xd8c39a));
         c.g.drawLine(982, 194, 982, 704);
         int x = 1014, w = 338;
-        c.title("期刊网站", x, 220, 26, INK);
-        c.lines(linked() ? browser.origin().getAuthority() : "尚未连接 · 可先讨论投稿安排", x, 261, w, 18, 1, MUTED);
-        c.publicationButton(s, "submit_browser", linked() ? "断开网站" : "打开投稿网站", x, 282, w, 47, false);
-        c.title(pending ? "请核对上次操作" : plan == null ? "下一步" : "待你确认", x, 388, 25, INK);
-        String hint = pending ? "请先查看期刊网站。若已收稿，登记稿号和回执。未递交时记录核对结果后再继续。"
+        c.title(c.tr("ui.submissionDesk.journalWebsites"), x, 220, 26, INK);
+        c.lines(linked() ? browser.origin().getAuthority() : c.tr("ui.submissionDesk.notYetConnectedYouCan"), x, 261, w, 18, 1, MUTED);
+        c.publicationButton(s, "submit_browser", linked() ? c.tr("ui.submissionDesk.disconnectTheWebsite") : c.tr("ui.submissionDesk.openTheSubmissionWebsite"), x, 282, w, 47, false);
+        c.title(pending ? c.tr("ui.submissionDesk.pleaseCheckThePreviousOperations") : plan == null ? c.tr("ui.submissionDesk.nextStep") : c.tr("ui.submissionDesk.waitForYourConfirmation"), x, 388, 25, INK);
+        String hint = pending ? c.tr("ui.submissionDesk.pleaseCheckTheJournalWebsite")
                 : plan != null && linked() ? plan.summary() : linked()
-                ? "登录后打开投稿表单，点「继续对话」告诉莱雯婷接下来做什么。"
-                : "从官网复制投稿入口。离开本页会关闭独立浏览器，请先在网站保存草稿。";
+                ? c.tr("ui.submissionDesk.afterSigningInOpenThe")
+                : c.tr("ui.submissionDesk.copyTheSubmissionLinkFrom");
         c.lines(hint, x, 427, w, 18, 5, pending ? BRASS : MUTED);
-        if (waiting) c.disabledButton("处理中…", x, 555, w, 47);
-        else if (pending) c.publicationButton(s, "submit_check", "记录核对结果", x, 555, w, 47, true);
-        else if (plan != null && linked()) c.publicationButton(s, "submit_review", "核对并授权这一步", x, 555, w, 47, true);
-        else c.publicationButton(s, "submit_note", "记录手动进展", x, 555, w, 47, false);
-        c.publicationButton(s, "submit_receipt", "登记回执", x, 618, w, 47, false);
-        c.text("仅凭点击不会记为投稿成功。", x, 700, 17, MUTED);
+        if (waiting) c.disabledButton(c.tr("ui.submissionDesk.processing"), x, 555, w, 47);
+        else if (pending) c.publicationButton(s, "submit_check", c.tr("ui.submissionDesk.recordTheVerificationResults"), x, 555, w, 47, true);
+        else if (plan != null && linked()) c.publicationButton(s, "submit_review", c.tr("ui.submissionDesk.thisStepInvolvesVerificationAnd"), x, 555, w, 47, true);
+        else c.publicationButton(s, "submit_note", c.tr("ui.submissionDesk.recordTheManualProgress"), x, 555, w, 47, false);
+        c.publicationButton(s, "submit_receipt", c.tr("ui.submissionDesk.registrationReceipt"), x, 618, w, 47, false);
+        c.text(c.tr("ui.submissionDesk.simplyClickingOnTheButton"), x, 700, 17, MUTED);
     }
 }

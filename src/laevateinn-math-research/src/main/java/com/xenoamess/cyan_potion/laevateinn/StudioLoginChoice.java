@@ -104,31 +104,31 @@ final class StudioLoginChoice {
 
     void paint(StudioCanvas c, String progress) {
         c.accountPanel();
-        c.text("ChatGPT  账号管理", 96, 233, 19, GOLD);
+        c.text(c.tr("ui.accountInput.chatgptAccountManagement"), 96, 233, 19, GOLD);
         c.g.setColor(RULE);
         c.g.drawLine(290, 226, 826, 226);
-        c.title(waiting ? copied ? "登录链接已复制" : link == null ? "请在浏览器中授权" : "正在准备登录链接"
-                : "选择登录方式", 94, 302, 38, INK);
+        c.title(waiting ? copied ? c.tr("ui.loginChoice.theSignInLinkHas") : link == null ? c.tr("ui.loginChoice.pleaseAuthorizeTheAuthorizationIn") : c.tr("ui.loginChoice.preparingTheLoginLink")
+                : c.tr("ui.loginChoice.chooseTheLoginMethod"), 94, 302, 38, INK);
         String label = StudioAccounts.accountAlias(row, c.metrics(21));
-        c.lines("第 " + (index + 1) + " 位账号" + (label.isBlank() ? "" : "    /    " + label), 96, 347, 720, 21, 1, GOLD);
+        c.lines(c.tr("caption.accountActions.line") + (index + 1) + c.tr("caption.accountActions.theAccount") + (label.isBlank() ? "" : "    /    " + label), 96, 347, 720, 21, 1, GOLD);
         c.text(StudioAccounts.LOGIN_REMINDER, 96, 390, 20, INK);
         if (!waiting) {
-            c.button("account_login_copy", "复制登录链接", 96, 426, 352, 54, true, true);
-            c.button("account_login_default", "用默认浏览器打开", 474, 426, 352, 54, false, true);
-            c.text("可在本机任意浏览器或用户档案中粘贴。", 96, 517, 17, MUTED);
-            c.text("直接在本机默认浏览器中完成授权。", 474, 517, 17, MUTED);
+            c.button("account_login_copy", c.tr("ui.loginChoice.copyTheSignInLink"), 96, 426, 352, 54, true, true);
+            c.button("account_login_default", c.tr("ui.loginChoice.openItUsingTheDefault"), 474, 426, 352, 54, false, true);
+            c.text(c.tr("ui.loginChoice.youCanPasteItInto"), 96, 517, 17, MUTED);
+            c.text(c.tr("ui.loginChoice.authorizationCanBeCompletedDirectly"), 474, 517, 17, MUTED);
         } else {
-            c.text(link == null ? "请在本机默认浏览器中完成登录，授权后回到游戏。"
-                    : copied ? "请在已登录目标账号的本机浏览器中粘贴链接，授权后回到游戏。"
-                    : "请稍候，生成后会自动复制到剪贴板。", 96, 459, 20, INK);
+            c.text(link == null ? c.tr("ui.loginChoice.pleaseCompleteTheSignIn")
+                    : copied ? c.tr("ui.loginChoice.pleasePasteTheLinkIn")
+                    : c.tr("ui.loginChoice.pleaseWaitItWillBe"), 96, 459, 20, INK);
             c.text(progress.contains("取消") ? progress : status, 96, 517, 18, MUTED);
             if (copied && !progress.contains("取消")) {
-                c.button("account_login_again", "重新复制", 474, 616, 166, 54, true, true);
+                c.button("account_login_again", c.tr("ui.loginChoice.replicateAgain"), 474, 616, 166, 54, true, true);
             }
         }
         c.g.setColor(RULE);
         c.g.drawLine(96, 575, 826, 575);
-        c.text("链接仅限本机本次登录，请勿转发。", 96, 649, 18, GOLD);
-        c.button(waiting ? "cancel" : "account_login_cancel", "取消", 660, 616, 166, 54, false, true);
+        c.text(c.tr("ui.loginChoice.theLinkIsOnlyValid"), 96, 649, 18, GOLD);
+        c.button(waiting ? "cancel" : "account_login_cancel", c.tr("ui.accountInput.cancel"), 660, 616, 166, 54, false, true);
     }
 }

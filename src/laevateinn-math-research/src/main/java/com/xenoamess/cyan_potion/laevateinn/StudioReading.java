@@ -169,7 +169,7 @@ final class StudioReading {
         page.paint(c, current(), entries[index], mode, index, parts.size(), completed,
                 document.unreadablePages(), s.progress.isEmpty());
         if (current().scan() != null)
-            c.text("本机识别，公式待核对", 245, 207, 16, new java.awt.Color(0x963F2A));
+            c.text(c.tr("ui.reading.thisMachineRecognizesItThe"), 245, 207, 16, new java.awt.Color(0x963F2A));
     }
 
     void scroll(double delta) { page.turn(delta > 0 ? -1 : 1); }

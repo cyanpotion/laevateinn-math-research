@@ -52,10 +52,10 @@ final class StudioResearch {
 
     static void paint(StudioCanvas c, ResearchSession s, boolean automating, String automationLine) {
         if (!hasRecord(s)) {
-            c.text("请从书架打开本机研究稿，或在思维池选题。", 83, 208, 20, MUTED);
+            c.text(c.tr("ui.research.pleaseOpenTheResearchPaper"), 83, 208, 20, MUTED);
             return;
         }
-        c.title("研究记录", 78, 159, 36, INK);
+        c.title(c.tr("ui.conversationDesk.researchLog"), 78, 159, 36, INK);
         var editions = s.paper.versions();
         boolean saved = s.edition > 0 && s.edition <= editions.size()
                 && editions.get(s.edition - 1).number() == s.edition;
@@ -66,14 +66,15 @@ final class StudioResearch {
                     case FAILED, SHELVED, POOL -> false;
                     default -> true;
                 };
-        String version = saved ? "第 " + s.edition + " 版   ·   " + (latest ? "最新版" : "历史版本，只读")
-                : opening ? "尚未保存第一版" : "未选中有效版本";
-        c.lines(version, 256, 140, 217, 18, 1, GOLD);
+        String version = saved ? c.format("library.edition", "edition", s.edition) + (latest ? c.tr("ui.assistants.latestVersion") : c.tr("ui.research.historicalVersionsReadOnly"))
+                : opening ? c.tr("ui.research.theFirstVersionHasNot") : c.tr("ui.research.noValidVersionIsSelected");
+        int metadataX = c.language.english() ? 275 : 256;
+        c.lines(version, metadataX, 140, 473 - metadataX, 18, 1, GOLD);
         boolean legacy = s.execution.legacy(s.activePaperMode);
-        String channel = legacy ? "旧版研究通道" : s.activePaperMode == null ? "本篇通道待核对"
-                : "本篇通道  ·  " + s.activePaperMode.label();
-        c.text(channel, 256, 165, 17, INK);
-        if (saved) c.button("assistants", "研究助手", 652, 123, 180, 48, false, false);
+        String channel = legacy ? c.tr("ui.desk.previousVersionsOfTheResearch") : s.activePaperMode == null ? c.tr("caption.desk.thisChannelStillNeedsTo")
+                : c.tr("ui.research.backend") + s.activePaperMode.label();
+        c.text(channel, metadataX, 165, 17, INK);
+        if (saved) c.button("assistants", c.tr("ui.assistants.researchAssistant"), 652, 123, 180, 48, false, false);
         boundedLines(c, s.paper.title(), 81, 194, 738, 19);
 
         boolean current = editable && s.run.step() > 0;
@@ -89,86 +90,86 @@ final class StudioResearch {
             // A completion notice can carry additional usage details, unlike the last live activity.
             if (reconcile && !automationLine.startsWith("第 ")) progress = automationLine;
             if (progress.isBlank()) progress = StudioReview.interruptionNotice(s.run);
-            if (progress.isEmpty()) progress = "没有收到本轮结束回执。已保留原请求和本轮名额。";
+            if (progress.isEmpty()) progress = c.tr("ui.research.noReceiptHasBeenReceived");
         } else if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
-            progress = "自动研究中  ·  " + (live ? automationLine : "等待调度");
+            progress = c.tr("ui.research.inAutoResearch") + (live ? automationLine : c.tr("caption.desk.waitingForScheduling"));
         } else if (s.awaitingOpening()) {
             progress = automationLine;
         } else if (discussionTransfer) {
-            progress = "上次论文讨论已中止。可交接讨论，或点「继续研究」接着写。";
+            progress = c.tr("ui.research.thePreviousPaperDiscussionHas");
         } else if (transfer) {
-            progress = "本轮已中止，等待你选择是否交接";
+            progress = c.tr("ui.research.thisRoundHasBeenAborted");
         } else if (canStart) {
-            progress = "点「继续研究」，莱雯婷会从当前步骤接着写。你可以随时暂停。";
+            progress = c.tr("ui.research.clickContinueResearchAndLaevateinn");
         }
         if (current && latest && (automating || canStart)) {
             String caption = proofCaption(s.run, s.edition);
             if (!caption.isEmpty()) progress = caption + "  " + progress;
         }
-        section(c, "研究进展", 259, progress);
+        section(c, c.tr("ui.desk.researchProgress"), 259, progress);
         progressTools(c, s.run, live);
 
-        section(c, "研究决策", 412, notice(s.run),
+        section(c, c.tr("ui.research.researchAndDecisionMaking"), 412, notice(s.run),
                 transfer && canStart ? 478 : canStart || reconcile || transfer ? 625 : 833);
         if (!legacy && idle && s.advisor.planEnabled() && !s.advisor.listModels().isEmpty()) {
-            c.button("paper_models", "本篇模型", 479, 123, 158, 48, false, true);
+            c.button("paper_models", c.tr("ui.research.thisModel"), 479, 123, 158, 48, false, true);
         }
-        if (transfer) c.button("transfer_open", discussionTransfer ? "交接讨论" : "交接研究",
+        if (transfer) c.button("transfer_open", discussionTransfer ? c.tr("ui.room.discussionOnHandover") : c.tr("ui.research.transferringResearchResponsibilities"),
                 652, 375, 180, 48, true, true);
-        if (canStart) c.button("auto_start", "继续研究", transfer ? 500 : 652, 375, transfer ? 138 : 180, 48, true, true);
-        if (reconcile) c.button("reconcile", "核对请求", 652, 375, 180, 48, true, true);
+        if (canStart) c.button("auto_start", c.tr("ui.paperHeader.continueToStudy"), transfer ? 500 : 652, 375, transfer ? 138 : 180, 48, true, true);
+        if (reconcile) c.button("reconcile", c.tr("ui.research.verifyTheRequest"), 652, 375, 180, 48, true, true);
         boolean heldReceipt = legacy && idle && s.run.pending() != null && s.run.hold() != ResearchRun.Hold.NONE;
         if (heldReceipt) {
             // Only release the local hold so the original reservation can be reconciled.
-            c.button("resume", "准备核对", 343, 438, 228, 48, true, false);
+            c.button("resume", c.tr("ui.research.preparationForVerification"), 343, 438, 228, 48, true, false);
         }
         if (editable && !legacy) {
-            c.button("target_rate", "优化目标", 82, 438, 228, 48, false, true);
+            c.button("target_rate", c.tr("ui.desk.optimizationObjectives"), 82, 438, 228, 48, false, true);
             if (ready && idle && s.run.canReaudit()) {
-                c.button("manual_review", "重核引用", 604, 438, 228, 48, false, true);
-            } else c.button("pin_lean", "固定 Lean", 604, 438, 228, 48, false, true);
+                c.button("manual_review", c.tr("ui.research.recheckCitations"), 604, 438, 228, 48, false, true);
+            } else c.button("pin_lean", c.tr("ui.research.fixedLean"), 604, 438, 228, 48, false, true);
             switch (s.run.status()) {
-                case READY, PENDING, UNKNOWN -> c.button("pause", "暂停研究", 343, 438, 228, 48, false, false);
-                case PAUSED, STOPPED -> c.button("resume", "恢复研究", 343, 438, 228, 48, true, false);
+                case READY, PENDING, UNKNOWN -> c.button("pause", c.tr("ui.desk.suspendTheResearch"), 343, 438, 228, 48, false, false);
+                case PAUSED, STOPPED -> c.button("resume", c.tr("ui.research.restorationResearch"), 343, 438, 228, 48, true, false);
                 default -> { }
             }
         }
         if (s.run.awaitingReferenceChoice()) {
-            c.button("reader_close", "回到研究对话", 343, 438, 228, 48, true, false);
+            c.button("reader_close", c.tr("ui.research.backToTheResearchDiscussion"), 343, 438, 228, 48, true, false);
         } else if (editable && (!legacy || idle)) {
             String decision = decisionLabel(s.run);
             if (!decision.isEmpty()) c.button("manual_review", decision, 343, 438, 228, 48, true, true);
         }
-        String hint = transfer ? "可先核对用量，或预览交接给首选账号的内容。确认前不发送。"
+        String hint = transfer ? c.tr("ui.research.youCanFirstCheckThe")
                 : !legacy && s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
                 : reconcile ? receiptGuidance(s.run)
-                : heldReceipt ? "点「准备核对」解除暂停，再核对原请求。只更新本机记录，不会重发。"
+                : heldReceipt ? c.tr("ui.research.clickPrepareForVerificationTo")
                 : legacy && editable ? StudioExecution.LEGACY_CHANNEL_NOTICE
-                : guidance(s.run, saved && !latest, editable);
+                : c.caption(guidance(s.run, saved && !latest, editable));
         var hintColor = c.find("manual_review") == null ? MUTED : GOLD;
         if (editable && s.run.status() == ResearchRun.Status.LIMIT) {
             c.lines(hint, 83, 504, 743, 15, 3, hintColor);
         } else c.lines(hint, 83, editable ? 512 : 462, 743, 18, 2, hintColor);
 
-        section(c, "投稿与预印本", 574);
+        section(c, c.tr("ui.research.submissionAndPreprint"), 574);
         if (saved) {
             boolean signed = s.articleArchive && !automating && s.progress.isEmpty();
             int width = latest && signed ? 174 : 228;
             int stride = latest && signed ? 192 : 261;
-            c.button("submissions", "投稿记录", 82, 600, width, 48, false, false);
+            c.button("submissions", c.tr("ui.research.submissionRecords"), 82, 600, width, 48, false, false);
             if (latest) {
-                c.button("record_submission", "登记投稿", 82 + stride, 600, width, 48, false, true);
-                c.button("prepare_submission", "准备投稿包", 82 + 2 * stride, 600, width, 48, true, true);
+                c.button("record_submission", c.tr("ui.research.registerForSubmission"), 82 + stride, 600, width, 48, false, true);
+                c.button("prepare_submission", c.tr("ui.research.prepareTheSubmissionPackage"), 82 + 2 * stride, 600, width, 48, true, true);
             }
-            if (signed) c.button("signed_copy", "导出署名稿", 832 - width, 600, width, 48, false, true);
+            if (signed) c.button("signed_copy", c.tr("ui.research.exportTheBylineDraft"), 832 - width, 600, width, 48, false, true);
             if (latest) {
                 if (editions.getLast().pdf().isPresent())
-                    c.button("preprint_open", "发布预印本", 343, 662, 228, 48, false, true);
-                c.button("help_submit", "帮我投稿", 82, 662, 228, 48, true, true);
-                c.text("核对后再向外递交", 639, 693, 18, MUTED);
-            } else c.text("历史版本可查阅记录。登记投稿请打开最新版本。", 84, 685, 18, MUTED);
+                    c.button("preprint_open", c.tr("ui.preprintDesk.publishAPreprint"), 343, 662, 228, 48, false, true);
+                c.button("help_submit", c.tr("ui.research.helpMeSubmitTheSubmission"), 82, 662, 228, 48, true, true);
+                c.text(c.tr("ui.research.verifyBeforeSubmittingToOthers"), 639, 693, 18, MUTED);
+            } else c.text(c.tr("ui.research.historicalVersionsCanBeViewed"), 84, 685, 18, MUTED);
         } else {
-            c.text("保存稿件后可准备投稿包、查阅或登记投稿记录。", 83, 637, 19, MUTED);
+            c.text(c.tr("ui.research.afterSavingTheSubmissionYou"), 83, 637, 19, MUTED);
         }
     }
 
@@ -182,20 +183,26 @@ final class StudioResearch {
     }
 
     private static void progressTools(StudioCanvas c, ResearchRun run, boolean live) {
-        String status = StudioResources.status(run, live);
-        c.lines("第 " + run.step() + " 步  ·  " + status, 83, 293, 318, 18, 1, INK);
-        c.lines(attempts(run), 405, 293, 430, 16, 1, GOLD);
+        String status = c.caption(StudioResources.status(run, live));
+        c.lines(c.format("research.step", "number", run.step(), "state", status), 83, 293, 318, 18, 1, INK);
+        c.lines(attempts(c, run), 405, 293, 430, 16, 1, GOLD);
         boolean draft = StudioOpeningDraft.available(run);
         boolean journal = StudioJournalDraft.available(run);
         int count = 3 + (draft ? 1 : 0) + (journal ? 1 : 0);
         int width = count == 5 ? 138 : count == 4 ? 174 : 228;
         int stride = (750 - width) / (count - 1);
         int last = 832 - width;
-        c.button("timeline", "研究历程", 82, 311, width, 48, false, false);
-        if (draft) c.button("opening_draft", "阶段稿 · 只读", 82 + stride, 311, width, 48, false, true);
-        if (journal) c.button("journal_draft", "选刊草案", last - 2 * stride, 311, width, 48, false, true);
-        c.button("step_rules", "本步规范", last - stride, 311, width, 48, false, false);
-        c.button("proof_status", "形式化准备", last, 311, width, 48, false, false);
+        c.button("timeline", c.tr("caption.researchSession.researchProcess"), 82, 311, width, 48, false, false);
+        if (draft) c.button("opening_draft", c.tr("ui.research.draftVersionReadOnly"), 82 + stride, 311, width, 48, false, true);
+        if (journal) c.button("journal_draft", c.tr("ui.research.draftOfTheSelectedPublications"), last - 2 * stride, 311, width, 48, false, true);
+        c.button("step_rules", c.tr("ui.desk.thisStepSpecification"), last - stride, 311, width, 48, false, false);
+        c.button("proof_status", c.tr("ui.research.formalPreparation"), last, 311, width, 48, false, false);
+    }
+
+    static String attempts(StudioCanvas c, ResearchRun run) {
+        String rounds = run.unlimited() ? c.format("research.unlimited", "count", run.used())
+                : c.format("research.capped", "count", run.used(), "limit", run.groupLimitText());
+        return c.format("research.group", "number", run.group(), "rounds", rounds);
     }
 
     static String attempts(ResearchRun run) {
@@ -361,9 +368,10 @@ final class StudioResearch {
 
     private static void section(StudioCanvas c, String label, int y, String notice, int end) {
         c.title(label, 82, y, 23, GOLD);
-        if (!notice.isEmpty()) boundedLines(c, notice, 210, y - 12, end - 225, 16);
+        int start = Math.max(210, 102 + c.g.getFontMetrics().stringWidth(label));
+        if (!notice.isEmpty()) boundedLines(c, c.caption(notice), start, y - 12, end - start - 15, 16);
         c.g.setColor(RULE);
-        if (notice.isEmpty()) c.g.drawLine(209, y - 8, end - 2, y - 8);
+        if (notice.isEmpty()) c.g.drawLine(start, y - 8, end - 2, y - 8);
         c.g.fillPolygon(new int[]{end - 6, end, end + 6, end}, new int[]{y - 8, y - 14, y - 8, y - 2}, 4);
     }
 

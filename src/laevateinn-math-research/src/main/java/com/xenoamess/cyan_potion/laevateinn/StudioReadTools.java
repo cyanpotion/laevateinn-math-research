@@ -84,30 +84,30 @@ final class StudioReadTools {
 
     void paint(StudioCanvas c, ResearchSession s) {
         if (!reading(s)) return;
-        c.button("reader_jump", "跳至页码", 60, 400, 104, 38, false, true);
-        if (s.progress.isEmpty()) c.button("reading_open", "中文伴读", 60, 446, 104, 38, false, true);
-        if (s.progress.isEmpty()) c.button("reader_find", "本篇查找", RIGHT, 172, 104, 38, false, true);
-        else c.text("请稍候", RIGHT + 3, 197, 16, GOLD);
+        c.button("reader_jump", c.tr("ui.readTools.jumpToPageNumber"), 60, 400, 104, 38, false, true);
+        if (s.progress.isEmpty()) c.button("reading_open", c.tr("ui.readingPage.guidedReadingInChinese"), 60, 446, 104, 38, false, true);
+        if (s.progress.isEmpty()) c.button("reader_find", c.tr("ui.readTools.thisArticleWasSearchedFor"), RIGHT, 172, 104, 38, false, true);
+        else c.text(c.tr("caption.assistants.pleaseWaitForAMoment"), RIGHT + 3, 197, 16, GOLD);
         if (result == null) {
-            c.text("仅查本版文字", RIGHT + 3, 235, 15, INK);
-            c.text("忽略大小写", RIGHT + 3, 258, 14, GOLD);
-            c.text("不识别图像", RIGHT + 3, 281, 14, GOLD);
+            c.text(c.tr("ui.readTools.onlyThisVersionOfThe"), RIGHT + 3, 235, 15, INK);
+            c.text(c.tr("ui.readTools.ignoreCase"), RIGHT + 3, 258, 14, GOLD);
+            c.text(c.tr("ui.readTools.unableToRecognizeImages"), RIGHT + 3, 281, 14, GOLD);
         } else {
             int at = Collections.binarySearch(result.pages(), s.page);
-            String count = !result.hasText() ? "无可读文字" : hitCount() == 0 ? "未匹配"
-                    : at < 0 ? "匹配 " + hitCount() + " 页" : "匹配 " + (at + 1) + "/" + hitCount();
+            String count = !result.hasText() ? c.tr("ui.readTools.noReadableTextAvailable") : hitCount() == 0 ? c.tr("ui.readTools.unmatched")
+                    : at < 0 ? c.tr("ui.pool.matching") + hitCount() + c.tr("caption.chat.pages") : c.tr("ui.pool.matching") + (at + 1) + "/" + hitCount();
             c.text(count, RIGHT + 3, 232, 15, INK);
-            if (result.partial()) c.text(result.hasText() ? "部分可查" : "未识别图像", RIGHT + 3, 250, 13, GOLD);
+            if (result.partial()) c.text(result.hasText() ? c.tr("ui.readTools.someAreAvailableForReference") : c.tr("ui.readTools.unidentifiedImages"), RIGHT + 3, 250, 13, GOLD);
             if (hitCount() > 0) {
-                c.button("reader_hit_prev", "上一匹配", RIGHT, 259, 104, 36, false, false);
-                c.button("reader_hit_next", "下一匹配", RIGHT, 304, 104, 36, false, false);
+                c.button("reader_hit_prev", c.tr("ui.readTools.previousMatches"), RIGHT, 259, 104, 36, false, false);
+                c.button("reader_hit_next", c.tr("ui.readTools.nextMatchup"), RIGHT, 304, 104, 36, false, false);
             }
         }
-        c.text(marksReady ? "书签 " + markCount() + " 枚" : "书签未载入", RIGHT + 3, 582, 16, GOLD);
+        c.text(marksReady ? c.tr("ui.readTools.bookmarks") + markCount() + c.tr("ui.readTools.pieces") : c.tr("ui.readTools.theBookmarkHasNotBeen"), RIGHT + 3, 582, 16, GOLD);
         boolean selected = marked(s.page);
-        c.button("reader_mark", !marksReady ? "重读书签" : selected ? "移除书签" : "加入书签",
+        c.button("reader_mark", !marksReady ? c.tr("ui.readTools.readTheBookletsCarefully") : selected ? c.tr("ui.readTools.removeBookmarks") : c.tr("ui.readTools.addToFavorites"),
                 RIGHT, 590, 104, 34, selected, true);
-        if (!marks.isEmpty()) c.button("reader_mark_next", "下一书签", RIGHT, 632, 104, 34, false, false);
+        if (!marks.isEmpty()) c.button("reader_mark_next", c.tr("ui.readTools.nextBookmark"), RIGHT, 632, 104, 34, false, false);
     }
 
     void press(ResearchSession s, String id) throws IOException {

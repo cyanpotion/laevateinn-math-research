@@ -214,6 +214,8 @@ final class StudioQueue implements AutoCloseable {
         if (before < list.size()) setSnapshot(store.replace(snapshot, list));
         room.message = "已加入 " + (list.size() - before) + " 张，队列共 " + size() + " 张。"
                 + (manualOnly == 0 ? "未创建论文或发送请求。" : "已跳过 " + manualOnly + " 张 F 档废牌，仅可手动开题。");
+        room.localizeNotice(manualOnly == 0 ? "queue.added" : "queue.skipped",
+                "added", list.size() - before, "total", size(), "skipped", manualOnly);
     }
 
     private void edit() throws IOException {

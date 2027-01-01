@@ -24,7 +24,7 @@ record StudioMessageComposer(StudioCanvas canvas, int x, int y, int width) {
         int shift = reference.isEmpty() ? 0 : 31;
         if (!reference.isEmpty()) {
             canvas.lines(reference, x + 26, y + 26, width - 286, 17, 1, INK);
-            chip(canvas, "desk_uncite", "移除引用", actionX() - 116, y + 5, 104, 27, false, true);
+            chip(canvas, "desk_uncite", canvas.tr("ui.messageComposer.uncite"), actionX() - 116, y + 5, 104, 27, false, true);
         }
         canvas.area(id, x + 10, y + 8 + shift, width - 151, 99 - shift, local);
         if (input.text().isEmpty()) canvas.text(placeholder, x + 30, y + 39 + shift, 20, MUTE);
@@ -32,7 +32,7 @@ record StudioMessageComposer(StudioCanvas canvas, int x, int y, int width) {
     }
 
     void attachments(String id, int count, boolean reading, boolean enabled) {
-        String entry = count > 0 ? "附件 · " + count : reading ? "读取中…" : "＋ 附件";
+        String entry = count > 0 ? canvas.tr("ui.messageComposer.files") + count : reading ? canvas.tr("ui.messageComposer.reading") : canvas.tr("ui.messageComposer.attach");
         if (enabled) chip(canvas, id, entry, actionX(), y + 5, 104, 27, false, true);
         else canvas.text(entry, actionX() + 52 - canvas.width(entry, 16) / 2, y + 26, 16, MUTE);
     }
@@ -42,7 +42,7 @@ record StudioMessageComposer(StudioCanvas canvas, int x, int y, int width) {
         if (enabled) canvas.area(id, left, top, 104, 46, true);
         canvas.g.setColor(enabled ? canvas.hovered(id) ? new Color(0x286458) : INK : MINT);
         canvas.g.fillRoundRect(left, top, 104, 46, 28, 28);
-        canvas.text("发送 ↑", left + 22, top + 30, 20, enabled ? LIGHT : MUTE);
+        canvas.text(canvas.tr("ui.chatPage.send"), left + 22, top + 30, 20, enabled ? LIGHT : MUTE);
     }
 
     static void chip(StudioCanvas c, String id, String label, int x, int y, int w, int h, boolean dark, boolean local) {
@@ -55,6 +55,7 @@ record StudioMessageComposer(StudioCanvas canvas, int x, int y, int width) {
         g.drawRoundRect(x, y, w, h, 20, 20);
         int size = h >= 42 ? 20 : 17;
         while (size > 12 && c.width(label, size) > w - 12) size--;
+        label = c.fitLabel(label, size, w - 8);
         c.text(label, x + (w - c.width(label, size)) / 2, y + h / 2 + size * 3 / 8,
                 size, dark ? LIGHT : INK);
     }

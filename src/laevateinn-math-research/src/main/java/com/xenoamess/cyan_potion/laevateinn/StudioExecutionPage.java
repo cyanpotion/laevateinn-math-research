@@ -25,10 +25,10 @@ final class StudioExecutionPage {
 
     static void paint(StudioCanvas c, ResearchSession s) {
         c.accountPanel();
-        c.title("推理通道", LEFT, 225, 36, INK);
-        c.text("默认使用 Codex  ·  金色为当前选择", LEFT + 175, 222, 17, GOLD);
-        c.button("execution_back", "返回设置", RIGHT - WIDTH, 191, WIDTH, 42, false, true);
-        c.text("发行包自带原版 Codex。直连由游戏发送请求。通道不可用时不会自动切换。", LEFT, 263, 18, MUTED);
+        c.title(c.tr("ui.executionPage.backend"), LEFT, 225, 36, INK);
+        c.text(c.tr("ui.executionPage.byDefaultCodexGoldenIs"), LEFT + 175, 222, 17, GOLD);
+        c.button("execution_back", c.tr("ui.executionPage.settings"), RIGHT - WIDTH, 191, WIDTH, 42, false, true);
+        c.text(c.tr("ui.executionPage.theDistributionPackageComesWith"), LEFT, 263, 18, MUTED);
         for (int i = 0; i < ROWS.size(); i++) {
             Row row = ROWS.get(i);
             int y = 296 + i * 70;
@@ -41,9 +41,9 @@ final class StudioExecutionPage {
             choices(c, y, row.feature.name(), s.execution.mode(row.feature));
         }
         rule(c, 562);
-        c.title("统一设置", LEFT, 608, 23, GOLD);
+        c.title(c.tr("ui.executionPage.setEverythingTogether"), LEFT, 608, 23, GOLD);
         choices(c, 578, "all", null);
-        c.text("已开题论文沿用原通道。独立审稿只读本版证据，不能改稿。", LEFT, 661, 19, INK);
+        c.text(c.tr("ui.executionPage.thePapersThatHaveAlready"), LEFT, 661, 19, INK);
         c.lines(s.message, LEFT, 698, RIGHT - LEFT, 17, 1, GOLD);
     }
 
@@ -55,7 +55,7 @@ final class StudioExecutionPage {
     private static void choices(StudioCanvas c, int y, String key, Mode selected) {
         for (Mode mode : Mode.values()) {
             int x = mode == Mode.DIRECT ? RIGHT - 2 * WIDTH - 14 : RIGHT - WIDTH;
-            String label = selected != null ? mode.label() : mode == Mode.DIRECT ? "全部直连" : "全部 Codex";
+            String label = selected != null ? mode.label() : mode == Mode.DIRECT ? c.tr("ui.executionPage.allAreDirectlyConnected") : c.tr("ui.executionPage.allCodex");
             c.button(buttonId(key, mode), label, x, y, WIDTH, HEIGHT, selected == mode, true);
         }
     }

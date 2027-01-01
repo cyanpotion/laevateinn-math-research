@@ -16,14 +16,14 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioPrologueTest {
-    private static final Set<String> READING = Set.of("prologue_skip", "prologue_next");
-    private static final Set<String> CHOICE = Set.of("prologue_skip", "prologue_pool", "prologue_explain");
+    private static final Set<String> READING = Set.of("language", "prologue_skip", "prologue_next");
+    private static final Set<String> CHOICE = Set.of("language", "prologue_skip", "prologue_pool", "prologue_explain");
 
     @Test void onlyTheOpeningCaptionOffersAnOptionalLocalIdentityCard() throws IOException {
         var c = new StudioCanvas();
         var story = new StudioPrologue();
         assertEquals(READING, paint(c, story, false));
-        assertEquals(Set.of("identity", "prologue_skip", "prologue_next"), paint(c, story, true));
+        assertEquals(Set.of("identity", "language", "prologue_skip", "prologue_next"), paint(c, story, true));
         var card = c.find("identity");
         assertTrue(card.w() >= 150 && card.h() >= 44);
         for (int i = 1; i < 12; i++) {
@@ -58,7 +58,7 @@ final class StudioPrologueTest {
         story.explain();
         var frames = new HashSet<Integer>();
         for (int i = 1; i <= 4; i++) {
-            assertEquals(i < 4 ? READING : Set.of("prologue_pool", "prologue_skip"), paint(c, story));
+            assertEquals(i < 4 ? READING : Set.of("language", "prologue_pool", "prologue_skip"), paint(c, story));
             assertTrue(frames.add(frameHash(c)));
             story.next();
         }

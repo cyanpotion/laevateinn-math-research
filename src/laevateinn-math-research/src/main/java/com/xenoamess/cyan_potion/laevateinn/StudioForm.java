@@ -360,7 +360,7 @@ final class StudioForm implements ResearchSession.Prompt {
         if (identity != null) { identity.paint(c); return; }
         if (!showing()) return;
         c.controls.clear();
-        if (notes == null) notes = StudioTransferPanel.wrap(c.metrics(18), instructions);
+        if (notes == null) notes = StudioTransferPanel.wrap(c.metrics(18), c.caption(instructions));
         // Grow once when a short answer becomes a draft. Deleting a selection must not move its controls.
         expanded |= body.text().length() > 90 || body.lineCount() > 3;
         int rows = expanded ? 12 : 3;
@@ -387,25 +387,25 @@ final class StudioForm implements ResearchSession.Prompt {
 
     private void header(StudioCanvas c, int top) {
         int inset = pdfPicker == null && articleLine == 0 && declaration == null ? 0 : 146;
-        c.title(heading, LEFT, top + 54, inset > 0 && pages() > 1 ? 24 : 32, INK);
+        c.title(c.caption(heading), LEFT, top + 54, inset > 0 && pages() > 1 ? 24 : 32, INK);
         if (articleLine > 0) {
-            c.button("form_article_error", "定位错误", 710, top + 21, 134, 40, false, true);
+            c.button("form_article_error", c.tr("ui.form.incorrectPositioning"), 710, top + 21, 134, 40, false, true);
         } else if (pdfPicker != null) {
             String id = pathKind == null ? "form_choose_pdf" : switch (pathKind) {
                 case DIRECTORY, COPY_DIRECTORY, PACKAGE_DIRECTORY -> "form_choose_directory";
                 case SOURCE_PDF -> "form_choose_pdf";
                 default -> "form_choose_file";
             };
-            String label = pathKind == null ? "选择文件" : StudioPathPicker.label(pathKind);
+            String label = pathKind == null ? c.tr("ui.form.selectTheFile") : StudioPathPicker.label(pathKind);
             if (pendingPick == 0) c.button(id, label, 710, top + 21, 134, 40, true, true);
-            else c.disabledButton("选择中…", 710, top + 21, 134, 40);
+            else c.disabledButton(c.tr("ui.form.selected"), 710, top + 21, 134, 40);
         } else if (declaration != null)
-            checkbox(c, "form_declaration", "修改声明", 710, top + 21, 134, declaration.enabled);
+            checkbox(c, "form_declaration", c.tr("ui.form.modificationStatement"), 710, top + 21, 134, declaration.enabled);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, top + 69, LEFT + WIDTH, top + 69);
         if (pages() > 1) {
-            if (page > 0) c.button("form_back", "上页", 566 - inset, top + 23, 80, 36, false, true);
-            if (page + 1 < pages()) c.button("form_next", "下页", 764 - inset, top + 23, 80, 36, false, true);
+            if (page > 0) c.button("form_back", c.tr("ui.form.prev"), 566 - inset, top + 23, 80, 36, false, true);
+            if (page + 1 < pages()) c.button("form_next", c.tr("ui.form.next"), 764 - inset, top + 23, 80, 36, false, true);
             String count = (page + 1) + " / " + pages();
             int size = 17;
             while (size > 10 && c.width(count, size) > 112) size--;
@@ -436,25 +436,25 @@ final class StudioForm implements ResearchSession.Prompt {
 
     private void tools(StudioCanvas c, int y) {
         int line = body.lineNumber() - offset();
-        String position = line == 0 ? "首行" : (skip ? "正文 " : "第 ") + line + " / " + (body.lineCount() - offset()) + " 行";
+        String position = line == 0 ? c.tr("ui.form.firstLine") : (skip ? c.tr("ui.form.mainText") : c.tr("caption.accountActions.line")) + line + " / " + (body.lineCount() - offset()) + c.tr("ui.diff.lines");
         if (jumping) {
-            c.text("行号", LEFT, y + 26, 18, MUTED);
+            c.text(c.tr("ui.form.rowNumber"), LEFT, y + 26, 18, MUTED);
             c.g.setColor(Color.WHITE);
             c.g.fillRoundRect(128, y, 158, 38, 9, 9);
             c.area("form_line", 128, y, 158, 38, true);
             number.paint(c, 137, y + 4, 140, 30, true, true);
-            c.button("form_go", "跳转", 297, y, 86, 38, true, true);
-            c.button("form_return", "返回", 392, y, 86, 38, false, true);
+            c.button("form_go", c.tr("ui.form.jump"), 297, y, 86, 38, true, true);
+            c.button("form_return", c.tr("ui.form.back"), 392, y, 86, 38, false, true);
             c.text(position, 501, y + 26, 15, MUTED);
         } else {
             c.text(position, LEFT, y + 26, 18, MUTED);
-            if (body.canUndo()) c.button("form_undo", "撤销", 328, y, 90, 38, false, true);
-            else c.disabledButton("撤销", 328, y, 90, 38);
-            if (body.canRedo()) c.button("form_redo", "重做", 430, y, 90, 38, false, true);
-            else c.disabledButton("重做", 430, y, 90, 38);
-            c.button("form_jump", "跳行 Ctrl+G", 532, y, 140, 38, false, true);
+            if (body.canUndo()) c.button("form_undo", c.tr("ui.form.revoke"), 328, y, 90, 38, false, true);
+            else c.disabledButton(c.tr("ui.form.revoke"), 328, y, 90, 38);
+            if (body.canRedo()) c.button("form_redo", c.tr("ui.form.redo"), 430, y, 90, 38, false, true);
+            else c.disabledButton(c.tr("ui.form.redo"), 430, y, 90, 38);
+            c.button("form_jump", c.tr("ui.form.jumpToTheNextLine"), 532, y, 140, 38, false, true);
         }
-        checkbox(c, "form_skip", "行号跳过首行", 684, y, 160, skip);
+        checkbox(c, "form_skip", c.tr("ui.form.skipTheFirstLineIn"), 684, y, 160, skip);
     }
 
     private static void checkbox(StudioCanvas c, String id, String label, int x, int y, int width, boolean checked) {
@@ -466,16 +466,16 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     private void footer(StudioCanvas c, int y) {
-        String warning = body.overflowed() ? "文本超出编辑器的可用空间，本次未插入。" : hint;
-        String guide = jumping ? "Enter 跳转　Esc 返回正文"
-                : enqueue != null ? "Enter 发送　Ctrl+Enter 排队　Shift+Enter 换行"
-                : "Enter 换行　Ctrl+Enter 确认　Esc 取消";
-        c.text(warning.isEmpty() ? guide : warning, LEFT, y + 30, 17, warning.isEmpty() ? MUTED : ALERT);
-        c.button("form_cancel", discard ? "放弃修改" : "取消", 554, y, 134, 46, false, true);
+        String warning = body.overflowed() ? c.tr("ui.form.theTextExceedsTheAvailable") : hint;
+        String guide = jumping ? c.tr("ui.form.enterNavigateToTheNext")
+                : enqueue != null ? c.tr("ui.form.enterSendMessagesCtrlEnter")
+                : c.tr("ui.form.enterNewlineCtrlEnterConfirm");
+        c.text(c.caption(warning.isEmpty() ? guide : warning), LEFT, y + 30, 17, warning.isEmpty() ? MUTED : ALERT);
+        c.button("form_cancel", discard ? c.tr("ui.form.giveUpModifying") : c.tr("ui.accountInput.cancel"), 554, y, 134, 46, false, true);
         if (jumping || pendingPick != 0 || body.overflowed() || body.text().isEmpty() && original.isEmpty()) {
-            c.disabledButton("确认", 704, y, 140, 46);
+            c.disabledButton(c.tr("ui.form.confirm"), 704, y, 140, 46);
         } else {
-            c.button("form_confirm", body.text().isEmpty() ? "确认清空" : "确认", 704, y, 140, 46, true, true);
+            c.button("form_confirm", body.text().isEmpty() ? c.tr("ui.form.confirmToClearTheCache") : c.tr("ui.form.confirm"), 704, y, 140, 46, true, true);
         }
     }
 }

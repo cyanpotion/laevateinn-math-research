@@ -52,7 +52,9 @@ public final class ProfileFiles {
         /** Folder containing local paper repositories. */
         COLLECTION("collection.txt"),
         /** Default Lean version for new papers. */
-        LEAN("lean.txt");
+        LEAN("lean.txt"),
+        /** Explicit UI language for this player, independent of the paper collection. */
+        LANGUAGE("language.txt");
 
         private final String name;
 

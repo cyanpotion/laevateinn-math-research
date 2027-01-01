@@ -45,46 +45,46 @@ record StudioCareerReview(int index, FailureReviews.Pending selected, List<Strin
     boolean canConfirm() { return !lines.isEmpty(); }
 
     void paint(StudioCanvas c, int count) {
-        c.title("一起复盘", 86, 164, 33, INK);
+        c.title(c.tr("ui.careerReview.letSReviewTogether"), 86, 164, 33, INK);
         boolean refuted = selected instanceof FailureReviews.Refutation;
-        String label = refuted ? "猜想簿中的反例" : "撞题后选 C 结束的研究";
+        String label = refuted ? c.tr("ui.careerReview.contradictionsFoundInTheConjecture") : c.tr("ui.careerReview.researchThatEndsByChoosing");
         c.text(label + "    " + (index + 1) + " / " + count, 256, 162, 19, GOLD);
-        c.button("career_review_back", "回学术生涯", 679, 125, 155, 45, false, false);
+        c.button("career_review_back", c.tr("ui.careerReview.returnToAcademicCareer"), 679, 125, 155, 45, false, false);
         if (!canConfirm()) {
-            String source = refuted ? "「猜想簿」核对本版反例和复核记录" : "「研究历程」核对开题依据";
-            c.lines("未能核对本机存档，或内容须隐藏。请在" + source + "，再刷新档案。本次没有计分。",
+            String source = refuted ? c.tr("ui.careerReview.reviewCounterexamplesInConjectures") : c.tr("ui.careerReview.researchProcessVerificationOfThe");
+            c.lines(c.tr("ui.careerReview.failedToVerifyTheLocal") + source + c.tr("ui.careerReview.pleaseRefreshTheFileAgain"),
                     87, 240, 738, 21, 4, MUTED);
         } else {
             if (selected instanceof FailureReviews.Refutation example) paintExample(c, example);
             else paintOverlap(c);
-            c.lines("同一目标只记一次好感，增加 0.25 点。不上架，不增加完成篇数。", 87, 609, 737, 18, 1, MUTED);
-            c.button("career_review_done", refuted ? "已核对，原目标无法继续" : "已核对原文，一起记下",
+            c.lines(c.tr("ui.careerReview.theSameTargetCanOnly"), 87, 609, 737, 18, 1, MUTED);
+            c.button("career_review_done", refuted ? c.tr("ui.careerReview.verifiedTheOriginalTargetCannot") : c.tr("ui.careerReview.theOriginalTextHasBeen"),
                     556, 649, 276, 48, true, false);
         }
-        if (index > 0) c.button("career_review_prev", "上一项", 87, 649, 144, 48, false, false);
-        if (index + 1 < count) c.button("career_review_next", "下一项", 249, 649, 144, 48, false, false);
+        if (index > 0) c.button("career_review_prev", c.tr("ui.careerReview.previousItem"), 87, 649, 144, 48, false, false);
+        if (index + 1 < count) c.button("career_review_next", c.tr("ui.careerReview.nextStep"), 249, 649, 144, 48, false, false);
     }
 
     private void paintExample(StudioCanvas c, FailureReviews.Refutation example) {
-        c.lines("莱雯婷　这条反例推翻的是原目标吗？如果还能从别处继续，就先留着这页。", 87, 211, 737, 20, 2, INK);
-        c.text("第 " + example.edition() + " 版    ·    猜想 " + example.pageId().toString().substring(0, 8)
-                + "    ·    证据 " + example.evidenceId().toString().substring(0, 8), 87, 261, 18, GOLD);
+        c.lines(c.tr("ui.careerReview.laevateinnIsThisCounterexampleRefuting"), 87, 211, 737, 20, 2, INK);
+        c.text(c.tr("caption.accountActions.line") + example.edition() + c.tr("ui.careerReview.editorSpeculations") + example.pageId().toString().substring(0, 8)
+                + c.tr("ui.careerReview.evidence") + example.evidenceId().toString().substring(0, 8), 87, 261, 18, GOLD);
         for (int i = 0; i < FIELDS.size(); i++) {
             int y = 294 + 46 * i;
             c.text(FIELDS.get(i), 87, y, 17, GOLD);
             c.lines(lines.get(i), 183, y, 642, 17, 2, INK);
         }
-        c.lines("请在猜想簿核对全文。只有原目标已被推翻且没有可继续的成果时才确认。", 87, 577, 737, 18, 1, MUTED);
+        c.lines(c.tr("ui.careerReview.pleaseCheckTheEntireText"), 87, 577, 737, 18, 1, MUTED);
     }
 
     private void paintOverlap(StudioCanvas c) {
-        c.lines("莱雯婷　我们把前作的条件和结论并排看一遍。下次换题前，先找出哪一条假设真的变了。",
+        c.lines(c.tr("ui.careerReview.laevateinnLetSTakeA"),
                 87, 211, 737, 21, 2, INK);
         c.lines(lines.get(0), 87, 282, 737, 20, 1, GOLD);
         c.lines(lines.get(3), 87, 313, 737, 19, 1, MUTED);
         c.lines(lines.get(4), 87, 353, 737, 19, 2, INK);
         c.lines(lines.get(5), 87, 415, 737, 19, 2, INK);
         c.lines(lines.get(7), 87, 478, 737, 19, 3, INK);
-        c.lines("以上节选自模型的前作对照，完整内容见「研究历程」。请自行核对原文。", 87, 577, 737, 18, 1, MUTED);
+        c.lines(c.tr("ui.careerReview.theAboveExcerptIsTaken"), 87, 577, 737, 18, 1, MUTED);
     }
 }

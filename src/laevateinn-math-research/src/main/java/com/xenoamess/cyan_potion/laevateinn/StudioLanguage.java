@@ -1,0 +1,97 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.i18n.Catalog;
+import com.xenoamess.cyan_potion.i18n.I18n;
+import com.xenoamess.cyan_potion.i18n.JsonPacks;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/** One selection per room. The native window and Java2D surface share the engine service. */
+final class StudioLanguage {
+    private I18n texts;
+    private String preference = "zh-CN"; // Standalone controls have no profile.
+
+    void read(Path profile) {
+        try {
+            preference = Preference.LANGUAGE.read(profile)
+                    .filter(tag -> "en".equals(tag) || "zh-CN".equals(tag)).orElse("");
+        } catch (IOException damaged) {
+            preference = "";
+        }
+    }
+
+    void bind(I18n engine) {
+        texts = engine;
+        if (!preference.isEmpty()) texts.setLanguage(preference);
+    }
+
+    I18n texts() {
+        if (texts == null) {
+            var standalone = new I18n(Pack.CATALOG);
+            standalone.setLanguage("zh-CN");
+            bind(standalone);
+        }
+        return texts;
+    }
+
+    void useSystemLocale() {
+        if (preference.isEmpty() && !texts().setLanguage(Locale.getDefault().toLanguageTag())) {
+            texts().setLanguage(texts().catalog().defaultLanguage());
+        }
+    }
+
+    boolean english() {
+        return "en".equals(texts().language());
+    }
+
+    void switchLanguage(Path profile) throws IOException {
+        String next = english() ? "zh-CN" : "en";
+        if (!texts().catalog().languages().containsKey(next)) throw new IOException("Missing language " + next);
+        Preference.LANGUAGE.save(profile, next);
+        preference = next;
+        texts.setLanguage(next);
+    }
+
+    // Only for built-in scripts and system labels that the game also uses as data.
+    // Keep canonical values in the model. Never pass manuscript text or chat turns here.
+    String caption(String original) {
+        if (original == null || original.isEmpty()) return original;
+        String key = Pack.CAPTIONS.get(original);
+        return key == null ? original : texts().get(key);
+    }
+
+    private static final class Pack {
+        static final Catalog CATALOG = read();
+        static final Map<String, String> CAPTIONS = captions();
+
+        private static Catalog read() {
+            Path root = Path.of("resources/i18n");
+            // Surefire starts in the game module, two levels below the distribution root.
+            if (!Files.exists(root) && Files.isRegularFile(Path.of("../../resources/i18n/languages.json"))) {
+                root = Path.of("../..").resolve(root);
+            }
+            try {
+                var builder = new Catalog.Builder();
+                JsonPacks.read(builder, root, false, null);
+                return builder.build();
+            } catch (IOException error) {
+                throw new UncheckedIOException(error);
+            }
+        }
+
+        private static Map<String, String> captions() {
+            var index = new HashMap<String, String>();
+            CATALOG.entries("zh-CN").forEach((key, value) -> {
+                if (key.startsWith("caption.")) index.put(value.text(), key);
+            });
+            return Map.copyOf(index);
+        }
+    }
+}

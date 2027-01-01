@@ -48,14 +48,14 @@ final class StudioReadingPage {
             layout(c);
             reset();
         }
-        c.title("中文伴读", LEFT, 145, 32, INK);
-        c.text("PDF 第 " + p.page() + " 页  ·  第 " + p.part() + " 段", 216, 143, 18, GOLD);
-        c.text("全文 " + (index + 1) + " / " + count + " 段", 487, 143, 18, INK);
-        c.text("已译 " + completed + " / " + count + " 段", 693, 143, 18, INK);
-        button(c, "source", "原文", 900, 115, 110, idle);
-        button(c, "chinese", "中文", 1022, 115, 110, idle);
-        button(c, "parallel", "对照", 1144, 115, 110, idle);
-        button(c, "notes", "批注", 1266, 115, 110, idle);
+        c.title(c.tr("ui.readingPage.guidedReadingInChinese"), LEFT, 145, 32, INK);
+        c.text(c.tr("ui.readingPage.pdfPage") + p.page() + c.tr("ui.readingPage.pageNumber") + p.part() + c.tr("caption.chat.chats"), 216, 143, 18, GOLD);
+        c.text(c.tr("ui.readingPage.entireText") + (index + 1) + " / " + count + c.tr("caption.chat.chats"), 487, 143, 18, INK);
+        c.text(c.tr("ui.readingPage.alreadyTranslated") + completed + " / " + count + c.tr("caption.chat.chats"), 693, 143, 18, INK);
+        button(c, "source", c.tr("ui.readingPage.originalText"), 900, 115, 110, idle);
+        button(c, "chinese", c.tr("ui.readingPage.chinese"), 1022, 115, 110, idle);
+        button(c, "parallel", c.tr("ui.readingPage.comparison"), 1144, 115, 110, idle);
+        button(c, "notes", c.tr("ui.readingPage.annotation"), 1266, 115, 110, idle);
 
         int height = stacked() ? (HEIGHT - GAP) / 2 : HEIGHT;
         draw(c, first, LEFT, TOP, height);
@@ -64,17 +64,17 @@ final class StudioReadingPage {
             else draw(c, second, LEFT + width() + GAP, TOP, height);
         }
         notices(c, unreadable);
-        button(c, "prev", "上一段", LEFT, 672, 108, idle && index > 0);
-        button(c, "next", "下一段", 184, 672, 108, idle && index + 1 < count);
-        button(c, "jump", "跳页", 304, 672, 90, idle);
-        button(c, "up", "上屏", 446, 672, 90, idle && screen > 0);
+        button(c, "prev", c.tr("ui.readingPage.thePreviousParagraph"), LEFT, 672, 108, idle && index > 0);
+        button(c, "next", c.tr("ui.readingPage.theNextParagraph"), 184, 672, 108, idle && index + 1 < count);
+        button(c, "jump", c.tr("ui.readingPage.pageSkipping"), 304, 672, 90, idle);
+        button(c, "up", c.tr("ui.readingPage.displayOnScreen"), 446, 672, 90, idle && screen > 0);
         String position = (screen + 1) + " / " + screens;
         c.text(position, 601 - c.width(position, 18) / 2, 700, 18, MUTED);
-        button(c, "down", "下屏", 666, 672, 90, idle && screen + 1 < screens);
-        button(c, "edit", "修订译文", 808, 672, 125, idle);
-        button(c, "translate", "翻译本段", 945, 672, 133, idle);
-        button(c, "all", "翻译全文", 1090, 672, 133, idle);
-        button(c, "pdf", "返回原页", 1235, 672, 141, idle);
+        button(c, "down", c.tr("ui.readingPage.bottomScreen"), 666, 672, 90, idle && screen + 1 < screens);
+        button(c, "edit", c.tr("ui.readingPage.revisingTheTranslationText"), 808, 672, 125, idle);
+        button(c, "translate", c.tr("ui.readingPage.translateThisParagraph"), 945, 672, 133, idle);
+        button(c, "all", c.tr("ui.readingPage.translateTheEntireText"), 1090, 672, 133, idle);
+        button(c, "pdf", c.tr("ui.readingPage.backToTheOriginalPage"), 1235, 672, 141, idle);
     }
 
     private void button(StudioCanvas c, String id, String label, int x, int y, int width, boolean enabled) {
@@ -96,24 +96,24 @@ final class StudioReadingPage {
         String mine = entry == null ? "" : entry.revision();
         String note = entry == null ? "" : entry.note();
         boolean revised = !mine.isBlank(), both = revised && !auto.isBlank();
-        String title = revised ? "我的译文" : auto.isBlank() ? "中文译文" : "自动译文";
+        String title = revised ? c.tr("ui.readingPage.myTranslation") : auto.isBlank() ? c.tr("ui.readingPage.chineseTranslation") : c.tr("ui.readingPage.automaticTranslation");
         String text = revised ? mine : auto.isBlank() ? EMPTY : auto;
         boolean pair = mode.equals("parallel") || mode.equals("chinese") && both;
         int extent = (pair && !compact ? (WIDTH - GAP) / 2 : WIDTH) - 48;
         var metrics = c.metrics(font());
         second = null;
         switch (mode) {
-            case "source" -> first = new Pane("原文", StudioTransferPanel.wrap(metrics, passage.text(), extent));
-            case "notes" -> first = new Pane("莱雯婷的批注", StudioTransferPanel.wrap(metrics,
-                    note.isBlank() ? "本段还没有批注。翻译本段时，莱雯婷会同时写下讲解。" : note, extent));
+            case "source" -> first = new Pane(c.tr("ui.readingPage.originalText"), StudioTransferPanel.wrap(metrics, passage.text(), extent));
+            case "notes" -> first = new Pane(c.tr("ui.readingPage.laevateinnSAnnotations"), StudioTransferPanel.wrap(metrics,
+                    note.isBlank() ? c.tr("ui.readingPage.thisParagraphHasNotYet") : note, extent));
             case "parallel" -> {
-                first = new Pane("原文", StudioTransferPanel.wrap(metrics, passage.text(), extent));
-                if (both) title += "  ·  点「中文」可对照自动译文";
+                first = new Pane(c.tr("ui.readingPage.originalText"), StudioTransferPanel.wrap(metrics, passage.text(), extent));
+                if (both) title += c.tr("ui.readingPage.clickOnChineseToView");
                 second = new Pane(title, StudioTransferPanel.wrap(metrics, text, extent));
             }
             case "chinese" -> {
                 first = new Pane(title, StudioTransferPanel.wrap(metrics, text, extent));
-                if (both) second = new Pane("自动译文", StudioTransferPanel.wrap(metrics, auto, extent));
+                if (both) second = new Pane(c.tr("ui.readingPage.automaticTranslation"), StudioTransferPanel.wrap(metrics, auto, extent));
             }
             default -> throw new IllegalArgumentException("未知伴读模式");
         }
@@ -157,19 +157,19 @@ final class StudioReadingPage {
     }
 
     private void notices(StudioCanvas c, List<Integer> unreadable) {
-        String hint = warning.isEmpty() ? "译注仅供参考。请对照 PDF 原页核对公式、符号与数学含义。" : warning;
+        String hint = warning.isEmpty() ? c.tr("ui.readingPage.theTranslationProvidedIsFor") : warning;
         c.text(hint, LEFT, 605, 18, warning.isEmpty() ? MUTED : ALERT);
         if (!moreWarnings.isEmpty()) c.text(moreWarnings, LEFT, 636, 18, ALERT);
         if (unreadable.isEmpty() && moreWarnings.isEmpty()) {
-            c.text("左右键换段，上下键翻屏。修订保存在本机，翻译前可预览要发送的原文。", LEFT, 636, 18, MUTED);
+            c.text(c.tr("ui.readingPage.leftAndRightKeysSwitch"), LEFT, 636, 18, MUTED);
         } else if (!unreadable.isEmpty()) {
             int limit = moreWarnings.isEmpty() ? 6 : 2;
             String numbers = unreadable.stream().limit(limit).map(Object::toString).collect(Collectors.joining("、"));
-            String pages = "第 " + numbers + " 页" + (unreadable.size() > limit ? "等 " + unreadable.size() + " 页" : "");
+            String pages = c.tr("caption.accountActions.line") + numbers + c.tr("caption.chat.pages") + (unreadable.size() > limit ? c.tr("ui.readingPage.wait") + unreadable.size() + c.tr("caption.chat.pages") : "");
             if (moreWarnings.isEmpty()) {
-                c.text(pages + "未提取到文字，可能是空白页或图片页。请查看原页。", LEFT, 636, 18, GOLD);
+                c.text(pages + c.tr("ui.readingPage.noTextWasExtractedIt"), LEFT, 636, 18, GOLD);
             } else {
-                String notice = "空白或图片页待查  ·  " + pages;
+                String notice = c.tr("ui.readingPage.blankOrImagePagesNeed") + pages;
                 c.text(notice, LEFT + WIDTH - c.width(notice, 16), 636, 16, GOLD);
             }
         }

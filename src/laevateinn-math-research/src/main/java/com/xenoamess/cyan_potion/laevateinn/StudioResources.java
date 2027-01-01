@@ -155,61 +155,68 @@ final class StudioResources {
 
     static void paint(StudioCanvas c, ResearchSession s) {
         var sample = Vitals.sample();
-        c.title("研究状态", 80, 160, 36, INK);
-        c.text("本机采样    " + TIME.format(LocalTime.now()), 273, 155, 18, MUTED);
-        if (s.drawing()) c.disabledButton("研究调度", 514, 122, 147, 46);
-        else if (s.progress.isEmpty()) c.button("schedule", "研究调度", 514, 122, 147, 46, false, true);
-        c.button("resource_refresh", "刷新本机读数", 682, 122, 147, 46, true, false);
+        c.title(c.tr("caption.keymap.researchStatus"), 80, 160, 36, INK);
+        c.text(c.tr("ui.resources.localSampling") + TIME.format(LocalTime.now()), 273, 155, 18, MUTED);
+        if (s.drawing()) c.disabledButton(c.tr("ui.resources.scheduling"), 514, 122, 147, 46);
+        else if (s.progress.isEmpty()) c.button("schedule", c.tr("ui.resources.scheduling"), 514, 122, 147, 46, false, true);
+        c.button("resource_refresh", c.tr("ui.resources.updateTheLocalReadings"), 682, 122, 147, 46, true, false);
 
         c.g.setColor(new Color(0xeee3cb));
         c.g.fillRoundRect(80, 193, 749, 90, 16, 16);
         c.g.setColor(RULE);
         c.g.drawLine(315, 208, 315, 268);
         c.g.drawLine(572, 208, 572, 268);
-        metric(c, 107, "进程平均 CPU", sample.cpu());
-        metric(c, 346, "已用堆内存", sample.heap());
-        metric(c, 605, "JVM 运行时长", sample.uptime());
-        c.text("CPU 为游戏启动至今占可用逻辑核的平均比例，未计入外部进程。", 83, 305, 17, MUTED);
-        c.lines("系统内存（空闲 / 总量）    " + Vitals.systemMemory(), 83, 331, 740, 17, 1, MUTED);
+        metric(c, 107, c.tr("ui.resources.averageCpuUsageOfProcesses"), sample.cpu());
+        metric(c, 346, c.tr("ui.resources.usedHeapMemory"), sample.heap());
+        metric(c, 605, c.tr("ui.resources.theDurationOfJvmRuntime"), sample.uptime());
+        c.text(c.tr("ui.resources.theCpuRepresentsTheAverage"), 83, 305, 17, MUTED);
+        c.lines(c.tr("ui.resources.systemMemoryFreeTotal") + Vitals.systemMemory(), 83, 331, 740, 17, 1, MUTED);
 
         var ai = s.advisor;
         var profiles = ai.profiles();
         String usage = profiles.isEmpty() ? subscription(ai.signedIn(), ai.planEnabled(), ai.usageLimited())
                 : subscription(profiles, Instant.now(), s.accounts.refresh::status);
-        c.title("研究室任务", 81, 367, 24, INK);
+        c.title(c.tr("ui.resources.studyTasks"), 81, 367, 24, INK);
+        usage = c.caption(usage);
         c.lines(usage, 224, 365, 477, usageSize(c, usage), 1, PAUSED.equals(usage) ? GOLD : MUTED);
         if (profiles.stream().anyMatch(p -> p.identity().isPresent())) {
-            c.button("account_limits", "用量详情", 706, 340, 123, 36, false, true);
+            c.button("account_limits", c.tr("caption.researchSession.usageDetails"), 706, 340, 123, 36, false, true);
         }
-        c.lines(runtime(s.codex.installed()), 83, 397, 740, 17, 1, MUTED);
-        row(c, 430, "模型偏好", ai.model() + "    ·    推理强度 " + ai.effort());
-        row(c, 464, s.canSteer() ? "可插话" : "当前操作", !s.progress.isBlank() ? s.progress
-                : s.drawing() ? "正在后台抽卡，结束后可调整研究调度。" : "暂无前台操作");
-        row(c, 498, "自动研究", queue(s.delegatedPapers(), s.runningPapers()));
-        row(c, 532, "调度设置", limits(s.schedule));
+        c.lines(c.format(s.codex.installed() ? "runtime.found" : "runtime.missing", "version", CodexAppServer.REQUIRED_VERSION), 83, 397, 740, 17, 1, MUTED);
+        row(c, 430, c.tr("ui.resources.modelPreferences"), c.caption(ai.model()) + c.tr("ui.resources.reasoningIntensity") + ai.effort());
+        row(c, 464, s.canSteer() ? c.tr("ui.resources.canBeUsedAsA") : c.tr("ui.resources.currentOperation"), !s.progress.isBlank() ? s.progress
+                : s.drawing() ? c.tr("ui.resources.theDrawCardsProcessIs") : c.tr("ui.resources.noFrontEndOperationsAvailable"));
+        int delegated = s.delegatedPapers();
+        int executing = Math.min(delegated, s.runningPapers());
+        row(c, 498, c.tr("ui.resources.autoResearch"), c.format("runtime.queue",
+                "count", delegated, "running", executing, "waiting", delegated - executing));
+        row(c, 532, c.tr("ui.resources.schedulingSettings"), c.language.english()
+                ? c.format("runtime.limits", "parallel", s.schedule.parallel() > 0 ? s.schedule.parallelText() : "∞",
+                        "attempts", s.schedule.attempts() > 0 ? s.schedule.attemptsText() : "∞")
+                : limits(s.schedule));
 
         c.g.setColor(RULE);
         c.g.drawLine(80, 550, 829, 550);
-        c.title("研究桌上的论文", 81, 592, 24, INK);
+        c.title(c.tr("ui.resources.thePaperOnTheDesk"), 81, 592, 24, INK);
         boolean hasRecord = StudioResearch.hasRecord(s);
         if (s.progress.isEmpty()) {
-            c.button("budget_settings", "研究预算", hasRecord ? 348 : 514, 560, 147, 43, false, true);
-            c.button("budget_history", "用量记录", hasRecord ? 514 : 682, 560, 147, 43, false, true);
+            c.button("budget_settings", c.tr("ui.resources.researchBudget"), hasRecord ? 348 : 514, 560, 147, 43, false, true);
+            c.button("budget_history", c.tr("caption.researchSession.usageRecord"), hasRecord ? 514 : 682, 560, 147, 43, false, true);
         }
         if (s.paper == null) {
-            c.text("尚未打开论文。可以从书架打开已有稿件，或从思维池开题。", 83, 634, 20, MUTED);
+            c.text(c.tr("ui.resources.thePaperHasNotBeen"), 83, 634, 20, MUTED);
             return;
         }
         if (!hasRecord) {
-            c.text(s.kind == Notebook.Kind.IMPORTED ? "只读导入，未建立研究任务。" : "暂无可核对的研究进度。",
+            c.text(s.kind == Notebook.Kind.IMPORTED ? c.tr("ui.resources.itIsAReadOnly") : c.tr("ui.resources.currentlyThereIsNoVerified"),
                     83, 634, 19, MUTED);
             return;
         }
-        c.button("research_record", "研究记录", 682, 560, 147, 43, false, false);
+        c.button("research_record", c.tr("ui.conversationDesk.researchLog"), 682, 560, 147, 43, false, false);
         boolean live = s.automating() && !StudioResearch.currentActivity(s.run, s.automationLine()).isEmpty();
-        row(c, 630, "当前阶段", "第 " + s.run.step() + " 步    ·    " + status(s.run, live));
-        row(c, 662, "研究轮次", attempts(s.run));
-        if (s.run.pending() != null) row(c, 694, "预留名额", reservation(s.run, live));
+        row(c, 630, c.tr("ui.resources.currentStage"), c.tr("caption.accountActions.line") + s.run.step() + c.tr("ui.resources.step") + c.caption(status(s.run, live)));
+        row(c, 662, c.tr("ui.resources.researchRounds"), StudioResearch.attempts(c, s.run));
+        if (s.run.pending() != null) row(c, 694, c.tr("ui.resources.reservedSeats"), reservation(s.run, live));
     }
 
     private static void metric(StudioCanvas c, int x, String label, String value) {

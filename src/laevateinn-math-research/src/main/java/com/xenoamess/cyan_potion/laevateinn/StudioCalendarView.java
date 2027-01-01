@@ -24,33 +24,33 @@ final class StudioCalendarView {
 
     static void paint(StudioCanvas c, StudioCalendarPage calendar) {
         var selected = calendar.selected();
-        c.title("研究日历", LEFT, 155, 32, INK);
-        c.text(MONTH.format(selected), 232, 154, 26, HONEY);
+        c.title(c.tr("caption.calendarPage.calendar"), LEFT, 155, 32, INK);
+        c.text((c.language.english() ? DateTimeFormatter.ofPattern("MMM uuuu", Locale.ENGLISH) : MONTH).format(selected), 232, 154, 26, HONEY);
         if (StudioCalendarPage.selectable(selected.minusMonths(1))) {
-            c.button("calendar_prev", "上个月", 422, 120, 96, 44, false, false);
+            c.button("calendar_prev", c.tr("ui.calendarView.lastMonth"), 422, 120, 96, 44, false, false);
         }
-        c.button("calendar_today", "回今天", 529, 120, 96, 44, true, false);
+        c.button("calendar_today", c.tr("ui.calendarView.today"), 529, 120, 96, 44, true, false);
         if (StudioCalendarPage.selectable(selected.plusMonths(1))) {
-            c.button("calendar_next", "下个月", 636, 120, 96, 44, false, false);
+            c.button("calendar_next", c.tr("ui.calendarView.nextMonth"), 636, 120, 96, 44, false, false);
         }
-        c.button("report_close", "收起", 757, 120, 96, 44, false, false);
+        c.button("report_close", c.tr("ui.calendarView.close"), 757, 120, 96, 44, false, false);
 
         c.g.setColor(INK);
         c.g.fillRoundRect(LEFT, 184, 7 * STEP, 41, 16, 16);
         for (int i = 0; i < 7; i++) {
-            centered(c, "周" + WEEK[i], LEFT + STEP * i + STEP / 2, 212, 20, i > 4 ? GOLD : PAPER);
+            centered(c, c.language.english() ? java.time.DayOfWeek.of(i + 1).getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH) : c.tr("ui.calendarView.week") + WEEK[i], LEFT + STEP * i + STEP / 2, 212, 20, i > 4 ? GOLD : PAPER);
         }
         LocalDate today = calendar.today();
         for (int i = 0; i < 42; i++) cell(c, calendar, i, today);
         c.g.setColor(EDGE);
         c.g.drawLine(LEFT, 659, 853, 659);
-        legend(c, 92, Kind.TODO, "个人提醒");
-        legend(c, 248, Kind.DONE, "已完成");
-        legend(c, 384, Kind.REVISION, "返修截止");
-        legend(c, 543, Kind.BIRTHDAY, "莱雯婷生日");
+        legend(c, 92, Kind.TODO, c.tr("ui.calendarView.personalReminders"));
+        legend(c, 248, Kind.DONE, c.tr("ui.calendarView.complete"));
+        legend(c, 384, Kind.REVISION, c.tr("ui.calendarView.returnDeadline"));
+        legend(c, 543, Kind.BIRTHDAY, c.tr("ui.calendarView.laevateinnSBirthday"));
         c.g.setColor(HONEY);
         c.g.drawRoundRect(733, 681, 25, 24, 7, 7);
-        c.text("今天", 771, 700, 19, HONEY);
+        c.text(c.tr("caption.clockwork.today"), 771, 700, 19, HONEY);
         agenda(c, calendar, today);
     }
 
@@ -69,7 +69,7 @@ final class StudioCalendarView {
         if (current) {
             c.g.setColor(selected ? GOLD : HONEY);
             c.g.drawRoundRect(x + 5, y + 5, STEP - 11, 59, 10, 10);
-            c.text("今", x + 76, y + 26, 15, selected ? GOLD : HONEY);
+            c.text(c.tr("ui.calendarView.today2"), x + 76, y + 26, 15, selected ? GOLD : HONEY);
         }
         Color numbers = selected ? PAPER : outside ? MUTED : weekend ? HONEY : INK;
         centered(c, Integer.toString(date.getDayOfMonth()), x + STEP / 2, y + 35, 24, numbers);
@@ -113,16 +113,16 @@ final class StudioCalendarView {
         c.g.fillRoundRect(902, 91, 503, 652, 25, 25);
         c.g.setColor(EDGE);
         c.g.drawRoundRect(909, 98, 489, 638, 20, 20);
-        c.title(DAY.format(calendar.selected()), 936, 153, 26, INK);
-        if (calendar.editable()) c.button("calendar_add", "＋ 添加提醒", 1220, 120, 150, 44, true, true);
-        else c.disabledButton("添加提醒", 1220, 120, 150, 44);
-        c.button("calendar_day", "当日议程", 935, 182, 131, 40, !calendar.all(), false);
-        c.button("calendar_all", "全部日程", 1078, 182, 131, 40, calendar.all(), false);
-        c.button("calendar_summary", "日程摘要", 1221, 182, 149, 40, false, false);
+        c.title((c.language.english() ? DateTimeFormatter.ofPattern("EEE, MMM d", Locale.ENGLISH) : DAY).format(calendar.selected()), 936, 153, 26, INK);
+        if (calendar.editable()) c.button("calendar_add", c.tr("ui.calendarView.addReminders"), 1220, 120, 150, 44, true, true);
+        else c.disabledButton(c.tr("caption.calendarPage.addReminders"), 1220, 120, 150, 44);
+        c.button("calendar_day", c.tr("ui.calendarView.agendaForTheDay"), 935, 182, 131, 40, !calendar.all(), false);
+        c.button("calendar_all", c.tr("ui.calendarView.allSchedules"), 1078, 182, 131, 40, calendar.all(), false);
+        c.button("calendar_summary", c.tr("ui.calendarView.scheduleSummary"), 1221, 182, 149, 40, false, false);
         var entries = calendar.entries();
         if (entries.isEmpty()) {
-            centered(c, calendar.editable() ? "还没有安排" : "个人提醒未能读取", 1153, 390, 25, INK);
-            centered(c, calendar.editable() ? "点「添加提醒」记下这一天的计划。" : "请核对本机日历档案，原文件已保留。",
+            centered(c, calendar.editable() ? c.tr("ui.calendarView.itHasnTBeenArranged") : c.tr("ui.calendarView.failedToReadThePersonal"), 1153, 390, 25, INK);
+            centered(c, calendar.editable() ? c.tr("ui.calendarView.clickAddReminderToRecord") : c.tr("ui.calendarView.pleaseCheckTheLocalCalendar"),
                     1153, 436, 18, HONEY);
         }
         for (int row = 0; row < StudioCalendarPage.ROWS; row++) {
@@ -131,16 +131,16 @@ final class StudioCalendarView {
             entry(c, entries.get(index), row, calendar.all(), today);
         }
 
-        String hint = calendar.all() ? "点日期跳到当天。摘要可核对期刊时区。" : "按本地时间显示。返修截止时间为只读。";
-        if (calendar.unknown()) hint = "有待核对的返修截止日，见「全部日程」首项。";
-        if (!calendar.editable()) hint = "个人提醒未能读取，请核对本机日历档案。";
-        if (calendar.missingLedger()) hint = "返修截止未能读取，请核对投稿档案。";
+        String hint = calendar.all() ? c.tr("ui.calendarView.clickToJumpToThe") : c.tr("ui.calendarView.displayedInLocalTimeThe");
+        if (calendar.unknown()) hint = c.tr("ui.calendarView.checkDeadline");
+        if (!calendar.editable()) hint = c.tr("ui.calendarView.thePersonalReminderCannotBe");
+        if (calendar.missingLedger()) hint = c.tr("ui.calendarView.revisionReadError");
         c.lines(hint, 936, 636, 437, 18, 1, HONEY);
-        if (calendar.page() > 0) c.button("calendar_up", "上一页", 936, 659, 110, 44, false, false);
-        centered(c, (calendar.page() + 1) + " / " + calendar.pages() + "  ·  " + entries.size() + " 项",
+        if (calendar.page() > 0) c.button("calendar_up", c.tr("ui.accounts.prev"), 936, 659, 110, 44, false, false);
+        centered(c, (calendar.page() + 1) + " / " + calendar.pages() + "  ·  " + c.format("calendar.count", "count", entries.size()),
                 1153, 688, 19, INK);
         if (calendar.page() + 1 < calendar.pages()) {
-            c.button("calendar_down", "下一页", 1260, 659, 110, 44, false, false);
+            c.button("calendar_down", c.tr("ui.accounts.next"), 1260, 659, 110, 44, false, false);
         }
     }
 
@@ -153,19 +153,19 @@ final class StudioCalendarView {
         marker(c, 952, y + 23, entry.kind(), false);
         boolean overdue = entry.date() != null && entry.date().isBefore(today)
                 && (entry.kind() == Kind.TODO || entry.kind() == Kind.REVISION);
-        String when = entry.time().isEmpty() ? "全天" : entry.time();
-        if (entry.date() == null) when = "截止日待核对";
+        String when = entry.time().isEmpty() ? c.tr("ui.calendarView.allDayLong") : entry.time();
+        if (entry.date() == null) when = c.tr("ui.calendarView.theDeadlineStillNeedsTo");
         else if (all) when = entry.date() + "   " + when + "  ›";
         else when += switch (entry.kind()) {
-            case TODO -> "    个人提醒";
-            case DONE -> "    已完成";
-            case REVISION -> "    返修截止";
-            case BIRTHDAY -> "    生日";
+            case TODO -> c.tr("ui.calendarView.personalReminders2");
+            case DONE -> c.tr("ui.calendarView.complete2");
+            case REVISION -> c.tr("ui.calendarView.returnDeadline2");
+            case BIRTHDAY -> c.tr("ui.calendarView.birthday");
         };
-        c.text(when + (overdue ? "   已过期" : ""), 970, y + 30, 17, overdue ? RED : HONEY);
+        c.text(when + (overdue ? c.tr("ui.calendarView.hasExpired") : ""), 970, y + 30, 17, overdue ? RED : HONEY);
         if (entry.reminder() != null) {
-            c.button("calendar_note_" + row, "编辑", 1213, y + 6, 70, 34, false, true);
-            c.button("calendar_toggle_" + row, entry.reminder().done() ? "恢复" : "完成",
+            c.button("calendar_note_" + row, c.tr("ui.calendarView.edit"), 1213, y + 6, 70, 34, false, true);
+            c.button("calendar_toggle_" + row, entry.reminder().done() ? c.tr("ui.calendarView.recovery") : c.tr("caption.dialogue.done"),
                     1291, y + 6, 74, 34, !entry.reminder().done(), true);
         }
         if (jump) {

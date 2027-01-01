@@ -52,64 +52,64 @@ final class StudioAssistants {
 
     static void paint(StudioCanvas c, ResearchSession s, int page) {
         int current = Math.clamp(page, 0, PAGES - 1);
-        c.title("研究助手", 78, 159, 36, INK);
-        c.text("第 " + (current + 1) + " / " + PAGES + " 页", 733, 155, 19, GOLD);
+        c.title(c.tr("ui.assistants.researchAssistant"), 78, 159, 36, INK);
+        c.text(c.tr("caption.accountActions.line") + (current + 1) + " / " + PAGES + c.tr("caption.chat.pages"), 733, 155, 19, GOLD);
         if (s.paper == null) {
-            c.text("请先从书架打开一篇论文。", 82, 204, 20, MUTED);
+            c.text(c.tr("ui.assistants.pleaseOpenAPaperFrom"), 82, 204, 20, MUTED);
             return;
         }
         c.lines(s.paper.title(), 81, 201, 743, 21, 1, INK);
         var editions = s.paper.versions();
         if (s.edition < 1 || s.edition > editions.size() || editions.get(s.edition - 1).number() != s.edition) {
-            c.text(editions.isEmpty() ? "保存第一版稿件后即可使用研究助手。" : "请先选择已保存的稿件版本。",
+            c.text(editions.isEmpty() ? c.tr("ui.assistants.afterSavingTheFirstVersion") : c.tr("ui.assistants.pleaseFirstSelectTheSaved"),
                     82, 256, 19, MUTED);
             return;
         }
         boolean latest = s.edition == editions.size();
         boolean ready = s.progress.isEmpty();
-        if (ready) c.button("excerpt_index", "摘录索引", 552, 122, 152, 44, false, false);
-        c.text("第 " + s.edition + " 版   ·   " + (latest ? "最新版" : "历史版本"), 256, 156, 18, GOLD);
-        c.title("浏览报告", 82, 249, 22, GOLD);
-        c.title("用途", 294, 249, 22, GOLD);
-        c.title("本机操作", 679, 249, 22, GOLD);
+        if (ready) c.button("excerpt_index", c.tr("caption.researchSession.excerptIndex"), 552, 122, 152, 44, false, false);
+        c.text(c.format("library.edition", "edition", s.edition) + (latest ? c.tr("ui.assistants.latestVersion") : c.tr("ui.assistants.historicalVersions")), 256, 156, 18, GOLD);
+        c.title(c.tr("ui.assistants.browseReports"), 82, 249, 22, GOLD);
+        c.title(c.tr("ui.assistants.uses"), 294, 249, 22, GOLD);
+        c.title(c.tr("ui.assistants.localOperations"), 679, 249, 22, GOLD);
         int first = current * PER_PAGE;
         for (int i = 0; i < PER_PAGE && first + i < ENTRIES.size(); i++) {
             var item = ENTRIES.get(first + i);
             int y = 283 + i * 84;
             c.g.setColor(RULE);
             c.g.drawLine(82, y - 17, 833, y - 17);
-            if (ready) c.button("helper_" + item.key(), item.name(), 82, y, 184, 49, false, false);
-            else c.text(item.name(), 83, y + 32, 20, MUTED);
+            if (ready) c.button("helper_" + item.key(), c.caption(item.name()), 82, y, 184, 49, false, false);
+            else c.text(c.caption(item.name()), 83, y + 32, 20, MUTED);
             String reason = restriction(s, item.key());
             if (!latest && item.key().equals("ideas") && reason == null) {
-                c.lines("查找本版猜想，回看证据和复核理由。", 294, y + 31, 368, 18, 1, INK);
-                c.button("edit_" + StudioAssistantActions.IDEA_HISTORY, "检索与回顾", 677, y, 156, 49, false, true);
+                c.lines(c.tr("ui.assistants.searchForPredictionsInThis"), 294, y + 31, 368, 18, 1, INK);
+                c.button("edit_" + StudioAssistantActions.IDEA_HISTORY, c.tr("ui.assistants.searchingAndReviewing"), 677, y, 156, 49, false, true);
                 continue;
             }
             if (item.key().equals("claims") && StudioProofCorrection.available(s)) {
-                c.lines("核对\n证明", 294, y + 17, 58, 17, 2, INK);
-                c.button(StudioProofCorrection.TRIAL, "试编暂存", 361, y, 144, 49, false, true);
-                c.button(StudioProofCorrection.BUTTON, "校对暂存", 519, y, 144, 49, false, true);
+                c.lines(c.tr("ui.assistants.verification"), 294, y + 17, 58, 17, 2, INK);
+                c.button(StudioProofCorrection.TRIAL, c.tr("ui.assistants.trialCompilationInTemporaryStorage"), 361, y, 144, 49, false, true);
+                c.button(StudioProofCorrection.BUTTON, c.tr("ui.assistants.proofreadingTemporaryStorage"), 519, y, 144, 49, false, true);
             } else if (item.key().equals("auditdesk") && reason == null && s.edition > 1 && s.editor != null) {
-                c.lines("当前审稿  第 " + s.edition + " 版\n重评对象  第 " + (s.edition - 1) + " 版",
+                c.lines(c.tr("ui.assistants.currentlyUnderReview") + s.edition + c.tr("ui.assistants.objectOfReEvaluationThe") + (s.edition - 1) + c.tr("caption.desk.ed"),
                         294, y + 17, 216, 17, 2, INK);
-                c.button("edit_" + StudioAssistantActions.PREVIOUS_REVIEW, "前版重评", 519, y, 144, 49, false, true);
-            } else c.lines(item.description(), 294, y + 31, 368, 18, 1, INK);
-            if (reason == null) c.button("edit_" + item.key(), item.action(), 677, y, 156, 49, true, true);
-            else c.text(reason, 680, y + 31, 18, MUTED);
+                c.button("edit_" + StudioAssistantActions.PREVIOUS_REVIEW, c.tr("caption.researchSession.reEvaluationOfPreviousVersions"), 519, y, 144, 49, false, true);
+            } else c.lines(c.caption(item.description()), 294, y + 31, 368, 18, 1, INK);
+            if (reason == null) c.button("edit_" + item.key(), c.caption(item.action()), 677, y, 156, 49, true, true);
+            else c.text(c.caption(reason), 680, y + 31, 18, MUTED);
         }
         c.g.setColor(RULE);
         c.g.drawLine(82, 603, 833, 603);
         if (!ready) {
-            c.text("正在处理任务，结束后即可继续使用研究助手。", 83, 663, 18, MUTED);
+            c.text(c.tr("ui.assistants.theTaskIsCurrentlyBeing"), 83, 663, 18, MUTED);
             return;
         }
-        String hint = !latest ? "历史版本仅供查阅。填写资料请打开最新版。"
-                : s.kind == Notebook.Kind.IMPORTED ? "导入 PDF 只读。可用表单单独保存资料，原件不变。"
-                : s.kind == Notebook.Kind.COMPLETED ? "已上架。可补充资料，原稿只读。"
-                : "点击左侧查看报告，右侧打开本机表单。";
-        c.text(hint, 83, 663, 18, MUTED);
-        if (current > 0) c.button("help_prev", "上一页", 572, 630, 122, 48, false, false);
-        if (current + 1 < PAGES) c.button("help_next", "下一页", 711, 630, 122, 48, false, false);
+        String hint = !latest ? c.tr("ui.assistants.theseHistoricalVersionsAreFor")
+                : s.kind == Notebook.Kind.IMPORTED ? c.tr("ui.assistants.importingPdfsIsOnlyAvailable")
+                : s.kind == Notebook.Kind.COMPLETED ? c.tr("ui.assistants.shelvedAdditionalInformationIsAvailable")
+                : c.tr("ui.assistants.clickOnTheLeftSide");
+        c.lines(c.caption(hint), 83, 654, 476, 17, 2, MUTED);
+        if (current > 0) c.button("help_prev", c.tr("ui.accounts.prev"), 572, 630, 122, 48, false, false);
+        if (current + 1 < PAGES) c.button("help_next", c.tr("ui.accounts.next"), 711, 630, 122, 48, false, false);
     }
 }

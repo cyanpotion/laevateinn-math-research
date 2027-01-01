@@ -123,6 +123,28 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         soundtrack();
     }
     private final StudioCanvas canvas = new StudioCanvas();
+    final StudioLanguage language = canvas.language;
+    private long translationRevision = -1;
+
+    /** Bind the native engine catalog before the first frame. */
+    public void bindLanguage(com.xenoamess.cyan_potion.i18n.I18n texts) {
+        language.bind(texts);
+        translationRevision = -1;
+        refreshLanguage();
+    }
+
+    /** No GameManager is created by the headless launcher. */
+    public void useSystemLanguage() {
+        language.useSystemLocale();
+        refreshLanguage();
+    }
+
+    private void refreshLanguage() {
+        long next = language.texts().revision();
+        if (next == translationRevision) return;
+        translationRevision = next;
+        revision++;
+    }
     private final Path home;
 
     Path installation() { return home; }
@@ -451,6 +473,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     ZenodoCredentials credentials) throws IOException {
         this.home = home.toAbsolutePath().normalize();
         this.profile = Files.createDirectories(profile).toAbsolutePath().normalize();
+        language.read(this.profile);
         chat.dialogue.attach(this.profile);
         try {
             inviteIdentity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(this.profile)
@@ -569,6 +592,21 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private long minute = Math.floorDiv(System.currentTimeMillis(), 60_000L);
     private java.time.LocalDate lastWelcome;
     private String lastGreeting;
+
+    private record Notice(String original, String key, Object[] args) {}
+    private Notice notice;
+
+    void localizeNotice(String key, Object... args) {
+        notice = new Notice(message, key, args);
+    }
+
+    String displayMessage() {
+        if (!progress.isEmpty()) return language.caption(progress);
+        if (notice != null && notice.original().equals(message)) {
+            return language.texts().format(notice.key(), notice.args());
+        }
+        return message.equals(lastGreeting) ? StudioHour.localize(language, message) : language.caption(message);
+    }
 
     private String welcome() {
         var now = java.time.LocalDateTime.now();
@@ -1146,6 +1184,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Called on the game thread after input events or async requests. */
     public void tick() {
+        refreshLanguage();
         if (drawPoolOpen() && drawArtwork.changed()) revision++;
         if ((screen == Screen.POOL || screen == Screen.CARD) && StudioSubjectArt.changed()) {
             if (reveal != null) reveal.refreshPortraits();
@@ -1227,6 +1266,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** The frame belongs to the controller until the next visual change. */
     public BufferedImage render() {
+        refreshLanguage();
         if (rendered != revision) {
             canvas.paint(this);
             rendered = revision;
@@ -1456,7 +1496,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @Override public JsonNode state() {
         render();
         var result = JSON.createObjectNode().put("runtime", nativeMode ? "native" : "headless")
-                .put("screen", screen.name()).put("revision", revision).put("trash", trash).put("discards", discards)
+                .put("language", language.texts().language()).put("screen", screen.name())
+                .put("revision", revision).put("trash", trash).put("discards", discards)
                 .put("revealing", reveal != null).put("cardSkin", cardSkin.key())
                 .put("poolQueueSize", queue.size()).put("poolQueueActive", queue.active())
                 .put("poolQueueOpen", queue.showing()).put("deckOpen", deckOpen()).put("drawPoolOpen", drawPoolOpen())
@@ -1872,6 +1913,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
+        if (id.equals("language") && (screen == Screen.SETTINGS || screen == Screen.PROLOGUE)) {
+            language.switchLanguage(profile);
+            refreshLanguage();
+            return;
+        }
         if (savingCorrection() && !id.equals("cancel") && !id.equals("exit_game")) return;
         if (executionOpen || id.equals("execution_settings")) {
             if (!execution.debugEnabled() || !local || screen != Screen.SETTINGS

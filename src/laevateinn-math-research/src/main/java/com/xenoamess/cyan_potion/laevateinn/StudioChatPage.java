@@ -70,27 +70,27 @@ final class StudioChatPage {
         g.drawOval(59, 53, 48, 48);
         star(83, 77, 16);
         star(97, 63, 5);
-        c.title("莱雯婷", 123, 77, 29, LIGHT);
+        c.title(c.tr("caption.birthday.laevateinn"), 123, 77, c.language.english() ? 23 : 29, LIGHT);
         g.setColor(GOLD);
         g.setFont(new Font("Serif", Font.ITALIC, 17));
-        g.drawString("Lævateinn", 124, 102);
+        g.drawString(c.tr("room.signature"), 124, 102);
         var attachments = chat.attachments();
         if (attachments.open()) {
             g.drawLine(258, 53, 258, 102);
-            c.title("聊天附件", 285, 88, 28, LIGHT);
-            String status = (attachments.busy() ? "正在读取…  ·  " : "") + "已选 " + attachments.count() + " 项";
+            c.title(c.tr("ui.chatPage.attachments"), 285, 88, 28, LIGHT);
+            String status = (attachments.busy() ? c.tr("ui.chatPage.reading") : "") + c.format("chat.filesSelected", "count", attachments.count());
             c.text(status, 812 - c.width(status, 19), 85, 19, GOLD);
             return;
         }
         if (!chat.history) {
-            String mode = historyMode(chat.dialogue.temporary());
+            String mode = c.caption(historyMode(chat.dialogue.temporary()));
             if (!chat.busy() && chat.dialogue.turns().isEmpty()) {
                 chip("chat_temporary", mode, 256, HEADER_BUTTON_Y, 106, 44, true, true);
             } else c.text(mode, 309 - c.width(mode, 20) / 2, 74, 20, GOLD);
         }
-        chip("chat_history", chat.history ? "回到对话" : "历史对话", 488, HEADER_BUTTON_Y, 106, 44, true, false);
-        chip("chat_new", "＋ 新对话", 604, HEADER_BUTTON_Y, 119, 44, true, false);
-        chip("chat_close", "收起", 733, HEADER_BUTTON_Y, 93, 44, true, false);
+        chip("chat_history", chat.history ? c.tr("ui.room.backToChat") : c.tr("ui.chatPage.history"), 488, HEADER_BUTTON_Y, 106, 44, true, false);
+        chip("chat_new", c.tr("ui.chatPage.new"), 604, HEADER_BUTTON_Y, 119, 44, true, false);
+        chip("chat_close", c.tr("ui.calendarView.close"), 733, HEADER_BUTTON_Y, 93, 44, true, false);
     }
 
     private void star(int x, int y, int r) {
@@ -136,17 +136,18 @@ final class StudioChatPage {
     }
 
     private void welcome(boolean codex) {
-        var examples = chat.examples();
+        var examples = chat.examples(c.language);
         boolean reading = examples.size() > 2;
         emblem(reading ? 214 : 252);
         String greeting = switch (chat.attachments().origin()) {
-            case TOPIC -> "我们从题目的哪一步聊起？";
-            case MANUSCRIPT -> "这版论文，想先看哪里？";
-            case IMPORTED -> "想怎么读这份 PDF？";
-            default -> reading ? "想从附件的哪一部分聊起？" : "今天，我们从哪里开始？";
+            case TOPIC -> c.tr("ui.chatPage.whereAreYouStuck");
+            case MANUSCRIPT -> c.tr("ui.chatPage.whereShallWeStartIn");
+            case IMPORTED -> c.tr("ui.chatPage.howShallWeReadThis");
+            default -> reading ? c.tr("ui.chatPage.whichPartShallWeDiscuss") : c.tr("ui.chatPage.whereShallWeStartToday");
         };
-        c.title(greeting, 444 - greeting.length() * 17, reading ? 315 : 370, 34, INK);
-        String sub = reading ? "点选后可修改问题，确认发送后才会交给模型。" : "写下一个猜想，或是刚才没想通的那一步。";
+        var face = new Font(Font.SERIF, Font.BOLD, 34);
+        c.title(greeting, 444 - g.getFontMetrics(face).stringWidth(greeting) / 2, reading ? 315 : 370, 34, INK);
+        String sub = reading ? c.tr("ui.chatPage.editAQuestionBeforeSending") : c.tr("ui.chatPage.tellMeAConjectureOr");
         c.text(sub, 444 - c.width(sub, 20) / 2, reading ? 354 : 413, 20, MUTE);
         for (int i = 0; i < examples.size(); i++) {
             int y = (reading ? 388 : 463) + i * 70;
@@ -160,9 +161,9 @@ final class StudioChatPage {
             star(180, y + 28, 8);
             if (reading) {
                 String mode = switch (i) {
-                    case 0 -> "直观解释";
-                    case 1 -> "逐步推导";
-                    default -> "梳理要点";
+                    case 0 -> c.tr("ui.chatPage.intuition");
+                    case 1 -> c.tr("ui.chatPage.steps");
+                    default -> c.tr("ui.chatPage.outline");
                 };
                 c.text(mode, 202, y + 35, 20, WARM);
                 g.setColor(RULE);
@@ -171,25 +172,25 @@ final class StudioChatPage {
             } else StudioPool.excerpt(g, examples.get(i), 202, y + 36, 480, 20, 1, INK, true);
             c.text("↗", 693, y + 35, 23, MUTE);
         }
-        String storage = historyHint(chat.dialogue.temporary(), codex);
+        String storage = c.caption(historyHint(chat.dialogue.temporary(), false)) + (codex ? c.caption(CODEX_STORAGE) : "");
         c.text(storage, 444 - c.width(storage, 17) / 2, 624, 17, WARM);
     }
 
     private void attachments(boolean codex) {
         var files = chat.attachments();
         boolean shelf = files.shelf(), busy = files.busy();
-        attachmentTab("chat_selected", "已选附件", 75, !shelf, busy);
-        attachmentTab("chat_shelf", "论文书架", 227, shelf, busy);
-        if (busy) c.disabledButton("正在读取…", 604, 153, 207, 48);
-        else c.button("chat_files", "＋ 选择本机文件", 604, 153, 207, 48, true, true);
-        c.text(shelf ? "勾选论文后点「完成」。翻页时会保留选择。"
-                : "本机文件可多选，按添加顺序排列。同名文件可按短号核对，移除不会删除原件。", 80, 239, 18, MUTE);
+        attachmentTab("chat_selected", c.tr("ui.chatPage.selectedAttachments"), 75, !shelf, busy);
+        attachmentTab("chat_shelf", c.tr("caption.keymap.bookshelf"), 227, shelf, busy);
+        if (busy) c.disabledButton(c.tr("ui.chatPage.reading2"), 604, 153, 207, 48);
+        else c.button("chat_files", c.tr("ui.chatPage.selectLocalFiles"), 604, 153, 207, 48, true, true);
+        c.text(shelf ? c.tr("ui.chatPage.selectThePaperAndThen")
+                : c.tr("ui.chatPage.theLocalFilesCanBe"), 80, 239, 18, MUTE);
         var rows = files.rows();
         if (rows.isEmpty()) {
             emblem(395);
-            String title = busy ? "正在读取附件…" : shelf ? "书架里暂无论文" : "还没选择附件";
+            String title = busy ? c.tr("ui.chatPage.readingTheAttachment") : shelf ? c.tr("ui.chatPage.thePaperIsTemporarilyPlaced") : c.tr("ui.chatPage.havenTChosenTheAttachments");
             c.title(title, 444 - title.length() * 15, 508, 30, INK);
-            String hint = busy ? "读完就会显示在这里。" : shelf ? "也可以从本机选择文件。" : "从本机添加文件，或到论文书架勾选。";
+            String hint = busy ? c.tr("ui.chatPage.onceItIsReadThe") : shelf ? c.tr("ui.chatPage.youCanAlsoSelectThe") : c.tr("ui.chatPage.addFilesFromThisMachine");
             c.text(hint, 444 - c.width(hint, 19) / 2, 550, 19, MUTE);
         }
         for (int row = 0; row < rows.size(); row++) {
@@ -197,18 +198,18 @@ final class StudioChatPage {
         }
         if (files.pages() > 1) {
             int page = files.page();
-            if (!busy && page > 0) chip("chat_attach_prev", "上一页", 251, 673, 91, 38, false, true);
+            if (!busy && page > 0) chip("chat_attach_prev", c.tr("ui.accounts.prev"), 251, 673, 91, 38, false, true);
             String counter = (page + 1) + " / " + files.pages();
             c.text(counter, 444 - c.width(counter, 16) / 2, 698, 16, MUTE);
-            if (!busy && page + 1 < files.pages()) chip("chat_attach_next", "下一页", 546, 673, 91, 38, false, true);
+            if (!busy && page + 1 < files.pages()) chip("chat_attach_next", c.tr("ui.accounts.next"), 546, 673, 91, 38, false, true);
         }
         StudioPool.excerpt(g, files.notice(), 80, 731, 732, 16, 2, WARM, false);
         g.setColor(RULE);
         g.drawLine(77, 766, 811, 766);
-        c.text("重开游戏后需重选附件。" + (codex ? "已发送的内容可能留在 Codex 记录中。" : ""), 80, 802, 18, INK);
-        c.text("发送后，模型可以读取所选附件的内容和页面。", 80, 836, 18, MUTE);
+        c.text(c.tr("ui.chatPage.afterResumingTheGameIt") + (codex ? c.tr("ui.chatPage.theSentContentMayBe") : ""), 80, 802, 18, INK);
+        c.text(c.tr("ui.chatPage.sendingLetsTheModelRead"), 80, 836, 18, MUTE);
         // A second click on Done must miss both the send button and the attachment entry.
-        c.button("chat_attach_done", "完成", 697, 790, 114, 52, false, true);
+        c.button("chat_attach_done", c.tr("caption.dialogue.done"), 697, 790, 114, 52, false, true);
     }
 
     private void attachmentTab(String id, String label, int x, boolean active, boolean busy) {
@@ -239,44 +240,44 @@ final class StudioChatPage {
                 g.drawPolyline(new int[]{100, 105, 114}, new int[]{y + 28, y + 33, y + 23}, 3);
                 g.setStroke(stroke);
             } else g.drawRoundRect(95, y + 17, 23, 23, 7, 7);
-            String action = checked ? "已勾选" : "勾选";
+            String action = checked ? c.tr("ui.chatPage.selected2") : c.tr("ui.chatPage.select");
             c.text(action, 777 - c.width(action, 17), y + 35, 17, checked ? INK : MUTE);
         } else {
             g.setColor(WARM);
             star(106, y + 29, 9);
-            if (busy) c.disabledButton("移除", 715, y + 10, 80, 37);
-            else chip(id, "移除", 715, y + 10, 80, 37, false, true);
+            if (busy) c.disabledButton(c.tr("ui.chatPage.remove"), 715, y + 10, 80, 37);
+            else chip(id, c.tr("ui.chatPage.remove"), 715, y + 10, 80, 37, false, true);
         }
         StudioPool.excerpt(g, title, 137, y + 36, 559, 19, 1, INK, true);
     }
 
     private void history() {
-        c.text(HISTORY_SCOPE, 826 - c.width(HISTORY_SCOPE, 16), 113, 16, GOLD);
-        c.title("历史对话", 80, 194, 29, INK);
+        c.text(c.caption(HISTORY_SCOPE), 826 - c.width(c.caption(HISTORY_SCOPE), 16), 113, 16, GOLD);
+        c.title(c.tr("ui.chatPage.history"), 80, 194, 29, INK);
         String notice = chat.storageNotice();
-        c.text(notice.isEmpty() ? "重开游戏后，列表不再显示草稿和已关闭历史的对话。" : notice,
+        c.text(notice.isEmpty() ? c.tr("ui.chatPage.draftsAndTemporaryChatsDisappear") : notice,
                 80, 842, 18, WARM);
         var rows = chat.dialogue.threads();
         if (rows.isEmpty()) {
             emblem(350);
-            String title = "还没有历史对话";
+            String title = c.tr("ui.chatPage.noConversationsYet");
             c.title(title, 444 - title.length() * 15, 468, 30, INK);
-            String hint = "写下草稿或聊过一轮后，对话会显示在这里。";
+            String hint = c.tr("ui.chatPage.draftsAndConversationsWillAppear");
             c.text(hint, 444 - c.width(hint, 20) / 2, 515, 20, MUTE);
-            String back = "点「回到对话」或按 Esc 开始聊天。";
+            String back = c.tr("ui.chatPage.selectBackToChatOr");
             c.text(back, 444 - c.width(back, 18) / 2, 558, 18, WARM);
             return;
         }
-        c.text("共 " + rows.size() + " 段  ·  本机时间", 223, 192, 17, MUTE);
+        c.text(c.tr("caption.readTools.total") + rows.size() + c.tr("ui.chatPage.segmentLocalTime"), 223, 192, 17, MUTE);
         int current = chat.dialogue.current();
         int focus = chat.historyKeys.index(rows, current);
         int page = focus / PAGE_SIZE;
         int pages = Math.ceilDiv(rows.size(), PAGE_SIZE);
         if (pages > 1) {
-            if (page > 0) chip("chat_history_prev", "上一页", 460, 162, 80, 38, false, true);
+            if (page > 0) chip("chat_history_prev", c.tr("ui.accounts.prev"), 460, 162, 80, 38, false, true);
             String counter = (page + 1) + " / " + pages;
             c.text(counter, 635 - c.width(counter, 16) / 2, 188, 16, MUTE);
-            if (page + 1 < pages) chip("chat_history_next", "下一页", 731, 162, 80, 38, false, true);
+            if (page + 1 < pages) chip("chat_history_next", c.tr("ui.accounts.next"), 731, 162, 80, 38, false, true);
         }
         int start = page * PAGE_SIZE;
         int badge = Math.max(34, c.width(Integer.toString(rows.size()), 16) + 14);
@@ -308,32 +309,32 @@ final class StudioChatPage {
                 g.fillRoundRect(641, y + 5, 78, 23, 18, 18);
                 g.setColor(GOLD);
                 g.fillOval(651, y + 13, 7, 7);
-                c.text(running ? "运行中" : "已中断", 664, y + 22, 15, LIGHT);
+                c.text(running ? c.tr("caption.budget.inOperation") : c.tr("ui.chatPage.interrupted"), 664, y + 22, 15, LIGHT);
             }
-            c.text("开始   " + CLOCK.format(item.startedAt()), x, y + 45, 15, MUTE);
-            c.text("最近   " + CLOCK.format(item.updatedAt()), x + 244, y + 45, 15, MUTE);
-            if (selected) c.text("当前", 756, y + 23, 17, INK);
-            String mode = item.draftOnly() && !item.temporary() ? "草稿仅本次" : historyMode(item.temporary());
+            c.text(c.tr("ui.chatPage.start") + CLOCK.format(item.startedAt()), x, y + 45, 15, MUTE);
+            c.text(c.tr("ui.chatPage.latest") + CLOCK.format(item.updatedAt()), x + 244, y + 45, 15, MUTE);
+            if (selected) c.text(c.tr("ui.chatPage.current"), 756, y + 23, 17, INK);
+            String mode = item.draftOnly() && !item.temporary() ? c.tr("ui.chatPage.theDraftIsOnlyFor") : c.caption(historyMode(item.temporary()));
             c.text(mode, 790 - c.width(mode, 15), y + 45, 15, WARM);
         }
         if (chat.dialogue.running(rows.get(focus).id())) {
-            c.text("这段对话正在运行，可以打开查看。回复结束后才能删除。", 80, 757, 19, MUTE);
+            c.text(c.tr("ui.chatPage.thisConversationIsCurrentlyIn"), 80, 757, 19, MUTE);
         } else if (!chat.historyKeys.canDelete(chat.dialogue)) {
-            c.text("选择一段对话即可继续。只有当前对话可以删除。", 80, 757, 19, MUTE);
+            c.text(c.tr("ui.chatPage.selectAChatToContinue"), 80, 757, 19, MUTE);
         } else if (chat.confirm) {
             // Keep confirmation clear of both the initial click and the send button that reappears.
-            chip("chat_delete", "确认删除", 80, 727, 193, 46, false, true);
-            c.text("删除第 " + (focus + 1) + " 段及草稿，保留 Codex 原生记录。", 301, 757, 18, MUTE);
+            chip("chat_delete", c.tr("ui.chatPage.confirmDeletion"), 80, 727, 193, 46, false, true);
+            c.text(c.tr("ui.chatPage.deleteTheItemNumber") + (focus + 1) + c.tr("ui.chatPage.keepTheDraftsAndOriginal"), 301, 757, 18, MUTE);
         } else {
-            c.text("选择一段对话，接着上次的内容聊。", 80, 757, 19, MUTE);
-            chip("chat_delete", "从历史中删除", 613, 727, 193, 46, false, true);
+            c.text(c.tr("ui.chatPage.chooseAConversationToContinue"), 80, 757, 19, MUTE);
+            chip("chat_delete", c.tr("ui.chatPage.deleteFromHistory"), 613, 727, 193, 46, false, true);
         }
-        c.text("↑ ↓ 选择    滚轮或 PgUp / PgDn 翻页    Home / End 首尾    Enter 打开    Esc 返回", 80, 807, 18, MUTE);
+        c.text(c.tr("ui.chatPage.selectPgupPgdnPageHome"), 80, 807, 18, MUTE);
     }
 
     private void searchMode(boolean enabled) {
         if (chat.busy()) {
-            String status = chat.searching ? "正在搜索公开资料…" : enabled ? "本轮自动搜索" : "本轮关闭搜索";
+            String status = chat.searching ? c.tr("ui.chatPage.searchingForPublicInformation") : enabled ? c.tr("ui.chatPage.thisRoundOfAutomaticSearch") : c.tr("ui.chatPage.closeTheSearchForThis");
             c.text(status, 244, 671, 17, chat.searching ? WARM : INK);
             return;
         }
@@ -343,34 +344,34 @@ final class StudioChatPage {
         g.fillRoundRect(240, 647, 156, 36, 20, 20);
         g.setColor(hot ? INK : enabled ? new Color(0x98ab96) : RULE);
         g.drawRoundRect(240, 647, 156, 36, 20, 20);
-        c.text("自动搜索", 252, 671, 17, INK);
+        c.text(c.tr("ui.chatPage.search"), 252, 671, 17, INK);
         g.setColor(enabled ? INK : MUTE);
         g.fillRoundRect(333, 654, 50, 22, 22, 22);
         g.setColor(LIGHT);
         g.fillOval(enabled ? 363 : 335, 656, 18, 18);
-        c.text(enabled ? "开" : "关", enabled ? 341 : 361, 670, 14, LIGHT);
+        c.text(enabled ? c.tr("caption.roomOptions.on") : c.tr("caption.roomOptions.off"), enabled ? 341 : 361, 670, 14, LIGHT);
     }
 
     private void composerNotice(boolean autoSearch, int width) {
         var files = chat.attachments();
         String note = files.notice();
-        if (files.busy() && note.isEmpty()) note = "正在读取附件，读完后即可发送";
+        if (files.busy() && note.isEmpty()) note = c.tr("ui.chatPage.readingTheAttachmentOnceIt");
         if (!note.isEmpty() && !chat.hint.isEmpty()) {
             StudioPool.excerpt(g, note, 409, 659, width, 16, 1, WARM, false);
-            StudioPool.excerpt(g, chat.hint, 409, 683, width, 16, 1, WARM, false);
+            StudioPool.excerpt(g, c.caption(chat.hint), 409, 683, width, 16, 1, WARM, false);
             return;
         }
-        if (note.isEmpty()) note = chat.hint;
+        if (note.isEmpty()) note = c.caption(chat.hint);
         Color color = note.isEmpty() ? MUTE : WARM;
         if (note.isEmpty()) {
-            if (chat.transcript.hasSelection()) note = "按 Ctrl+C 复制所选回复";
-            else if (hover.equals("chat_temporary")) note = "仅影响游戏历史，首轮问答完成后无法更改";
+            if (chat.transcript.hasSelection()) note = c.tr("ui.chatPage.pressCtrlCToCopy");
+            else if (hover.equals("chat_temporary")) note = c.tr("ui.chatPage.itOnlyAffectsTheGame");
             else if (!chat.busy() && hover.equals("chat_search")) {
-                note = autoSearch ? "关闭搜索，仅影响本段对话" : "开启后按需搜索公开资料";
+                note = autoSearch ? c.tr("ui.chatPage.closeTheSearchThisOnly") : c.tr("ui.chatPage.afterOpeningSearchForPublic");
             } else if (files.count() > 0) {
                 StudioPool.excerpt(g, files.summary(), 409, 671, width, 17, 1, INK, true);
                 return;
-            } else note = "不会自动附上论文，模型不能操作本机";
+            } else note = c.tr("ui.chatPage.noPapersAttachedByDefault");
         }
         if (c.width(note, 17) <= width) c.text(note, 409, 671, 17, color);
         else StudioPool.excerpt(g, note, 409, 659, width, 16, 2, color, false);
@@ -378,11 +379,11 @@ final class StudioChatPage {
 
     private void composer(ResearchSession s) {
         int count = chat.dialogue.context().size();
-        String label = chat.dialogue.includeHistory() && count > 0 ? "带上前文 · " + count + " 轮" : "仅发本条";
+        String label = chat.dialogue.includeHistory() && count > 0 ? c.tr("ui.chatPage.bringAlongThePreviousText") + count + c.tr("caption.deskEntries.turns") : c.tr("ui.chatPage.thisTurnOnly");
         if (count > 0 && !chat.busy()) chip("chat_context", label, 63, 647, 165, 36, false, true);
         else if (chat.busy() && chat.queued() > 0)
-            chip("chat_recall", "撤回排队 · " + chat.queued(), 63, 647, 165, 36, false, true);
-        else c.text(chat.busy() ? "可继续发消息" : label, 77, 672, 18, MUTE);
+            chip("chat_recall", c.tr("ui.chatPage.recallTheQueue") + chat.queued(), 63, 647, 165, 36, false, true);
+        else c.text(chat.busy() ? c.tr("ui.chatPage.youCanContinueSendingMessages") : label, 77, 672, 18, MUTE);
         boolean autoSearch = chat.dialogue.autoSearch();
         searchMode(autoSearch);
         boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.blankDraft();
@@ -394,15 +395,15 @@ final class StudioChatPage {
             boolean single = c.width(excerpt, 16) <= 284 && chat.hint.isEmpty();
             StudioPool.excerpt(g, excerpt, 409, single ? 671 : 659, 288, 16,
                     single || !chat.hint.isEmpty() ? 1 : 2, INK, false);
-            if (!chat.hint.isEmpty()) StudioPool.excerpt(g, chat.hint, 409, 683, 288, 16, 1, WARM, false);
-            chip("chat_activity_" + pending, "本轮活动", 711, 647, 112, 36, false, true);
+            if (!chat.hint.isEmpty()) StudioPool.excerpt(g, c.caption(chat.hint), 409, 683, 288, 16, 1, WARM, false);
+            chip("chat_activity_" + pending, c.tr("ui.chatActivity.thisRoundOfActivities"), 711, 647, 112, 36, false, true);
         } else composerNotice(autoSearch, retry ? 288 : 414);
         if (retry) {
-            chip("chat_retry", "取回问题", 711, 647, 112, 36, false, true);
+            chip("chat_retry", c.tr("ui.chatPage.retrieveTheIssue"), 711, 647, 112, 36, false, true);
         }
         var composer = new StudioMessageComposer(c, 61, 698, 766);
         composer.editor("chat_input", chat.input, false, true, chat.caret,
-                chat.busy() ? "可以先写下一个问题…" : "给莱雯婷发消息…", "");
+                chat.busy() ? c.tr("ui.chatPage.weCanStartByWriting") : c.tr("ui.chatPage.messageLaevateinn"), "");
         var files = chat.attachments();
         if (!chat.busy() || chat.blankDraft())
             composer.attachments("chat_attachments", files.count(), files.busy(), !chat.busy());
@@ -410,33 +411,33 @@ final class StudioChatPage {
         boolean anyBusy = chat.anyBusy();
         int x = composer.actionX(), y = composer.actionY();
         if (chat.busy()) {
-            chip("chat_stop", "停止", x, y, 104, 46, false, true);
+            chip("chat_stop", c.tr("caption.chat.stop"), x, y, 104, 46, false, true);
             if (!chat.blankDraft()) chip("chat_send", chat.approved != null && chat.approved.codex()
-                    ? "插话 ↑" : "排队 ↑", x, y - 36, 104, 32, false, true);
+                    ? c.tr("ui.chatPage.steer") : c.tr("ui.chatPage.queue"), x, y - 36, 104, 32, false, true);
         }
-        else if (s.execution.damaged() || anyBusy && !block.isEmpty()) c.disabledButton("发送 ↑", x, y, 104, 46);
-        else if (!block.isEmpty()) c.button("chat_login", "账号管理", x - 6, y, 110, 46, true, true);
+        else if (s.execution.damaged() || anyBusy && !block.isEmpty()) c.disabledButton(c.tr("ui.chatPage.send"), x, y, 104, 46);
+        else if (!block.isEmpty()) c.button("chat_login", c.tr("ui.chatPage.accounts"), x - 6, y, 110, 46, true, true);
         else composer.send("chat_send", !files.busy() && !chat.blankDraft());
         if (anyBusy) {
-            String status = chat.busy() ? "本轮运行中" : "后台运行中";
+            String status = chat.busy() ? c.tr("ui.chatPage.duringThisRoundOfOperations") : c.tr("ui.chatPage.runningInTheBackground");
             c.text(status, 425 - c.width(status, 17) / 2, 73, 17, GOLD);
-        } else if (block.isEmpty()) chip("chat_login", "切换账号", 372, HEADER_BUTTON_Y, 106, 44, true, true);
-        else chip("chat_settings", "研究设置", 372, HEADER_BUTTON_Y, 106, 44, true, true);
+        } else if (block.isEmpty()) chip("chat_login", c.tr("ui.chatPage.switchAccount"), 372, HEADER_BUTTON_Y, 106, 44, true, true);
+        else chip("chat_settings", c.tr("caption.keymap.settings"), 372, HEADER_BUTTON_Y, 106, 44, true, true);
         boolean viaPlan = block.isEmpty() || chat.busy();
-        String route = !viaPlan ? "本机预览  ·  可编辑草稿，暂不能发送"
-                : "ChatGPT 方案  ·  " + (chat.viaCodex(s) ? "原版 Codex  ·  会话保存在本机" : "调试  ·  Responses 直连")
-                + "  ·  " + (autoSearch ? "按需搜索公开资料" : "已关闭搜索");
+        String route = !viaPlan ? c.tr("ui.chatPage.offlinePreviewYouCanDraft")
+                : c.tr("ui.chatPage.chatgptPlan") + (chat.viaCodex(s) ? c.tr("ui.chatPage.codexLocalSessions") : c.tr("ui.chatPage.debuggingDirectConnectionToResponses"))
+                + "  ·  " + (autoSearch ? c.tr("ui.chatPage.searchForPublicInformationAs") : c.tr("ui.chatPage.searchHasBeenClosed"));
         c.text(route, 564 - c.width(route, 16) / 2, 113, 16, GOLD);
         if (viaPlan) {
-            choice("chat_model", "模型", chat.modelLabel(s), 62, 279);
-            choice("chat_effort", "推理", chat.effortLabel(s), 352, 191);
-        } else c.lines(block, 75, 850, 464, 17, 1, WARM);
+            choice("chat_model", c.tr("ui.chatPage.model"), chat.modelLabel(s), 62, 279);
+            choice("chat_effort", c.tr("ui.chatPage.effort"), chat.effortLabel(s), 352, 191);
+        } else c.lines(c.caption(block), 75, 850, 464, 17, 1, WARM);
         String notice = chat.storageNotice();
         if (!chat.busy() && !files.busy() && files.count() > 0 && !chat.dialogue.turns().isEmpty()) {
             // Keep both actions in place while the archive writer updates its status.
             if (!notice.isEmpty()) c.text(notice, 444 - c.width(notice, 14) / 2, 141, 14, WARM);
-            chip("chat_example_0", "直观解释", 555, 823, 128, 40, false, true);
-            chip("chat_example_1", "逐步推导", 695, 823, 128, 40, false, true);
+            chip("chat_example_0", c.tr("ui.chatPage.intuition"), 555, 823, 128, 40, false, true);
+            chip("chat_example_1", c.tr("ui.chatPage.steps"), 695, 823, 128, 40, false, true);
             return;
         }
         if (!notice.isEmpty()) {
@@ -445,7 +446,7 @@ final class StudioChatPage {
             else StudioPool.excerpt(g, notice, 555, 837, 268, 16, 2, WARM, false);
             return;
         }
-        String hint = chat.busy() ? "Ctrl+Enter 排队   Alt+Enter 停止再发" : "Enter 发送   Shift+Enter 换行   Esc 收起";
+        String hint = chat.busy() ? c.tr("ui.chatPage.ctrlEnterQueueUpAlt") : c.tr("ui.chatPage.enterSendShiftEnterNew");
         int size = 15;
         while (size > 12 && c.width(hint, size) > 268) size--;
         c.text(hint, 823 - c.width(hint, size), 849, size, MUTE);

@@ -60,8 +60,8 @@ enum StudioTouchHints {
             if (keyboard) {
                 g.setColor(INK);
                 g.fillRoundRect(371, 667, 397, 38, 19, 19);
-                String action = c.find(focus) == null ? "此处稍歇" : "回车轻触";
-                c.text("← → 选择星标    " + action + "    Esc 取消", 390, 693, 18, PAPER);
+                String action = c.find(focus) == null ? c.tr("ui.touchHints.letSTakeAShort") : c.tr("ui.touchHints.pressEnterToContinue");
+                c.text(c.tr("ui.touchHints.selectTheStarIcon") + action + c.tr("ui.touchHints.escCancel"), 390, 693, 18, PAPER);
             }
             for (var hint : ALL) {
                 if (c.find(hint.id) == null) continue;
@@ -94,7 +94,7 @@ enum StudioTouchHints {
         g.setColor(GOLD);
         g.drawRoundRect(left + 1, top + 1, WIDTH - 2, HEIGHT - 2, 20, 20);
         icon(g, left + 24, top + HEIGHT / 2);
-        c.text(label, left + 45, top + 30, 21, PAPER);
+        c.text(c.caption(label), left + 45, top + 30, 21, PAPER);
     }
 
     private void icon(Graphics2D g, int cx, int cy) {

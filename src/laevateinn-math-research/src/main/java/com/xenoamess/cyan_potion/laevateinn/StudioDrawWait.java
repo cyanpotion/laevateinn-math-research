@@ -496,8 +496,8 @@ final class StudioDrawWait {
             int y = 267;
             Row bottom = bottom();
             Row top = reading == null ? bottom : reading;
-            if (reading != null) c.button("draw_latest", "回到底部", 198, 218, 83, 32, false, true);
-            else c.text("跟随最新", 206, 242, 17, GOLD);
+            if (reading != null) c.button("draw_latest", c.tr("ui.drawWait.scrollBackToTheBottom"), 198, 218, 83, 32, false, true);
+            else c.text(c.tr("ui.drawWait.followTheLatestTrends"), 206, 242, 17, GOLD);
             var g = c.g;
             var clip = g.getClip();
             try {
@@ -548,13 +548,13 @@ final class StudioDrawWait {
         g.setColor(RULE);
         g.drawRoundRect(42, 98, 838, 638, 20, 20);
         boolean stalled = phase == Phase.STALLED && !cancelling;
-        String heading = recheck ? "原题复核" : "正在抽卡，请稍候";
-        if (cancelling) heading = recheck ? "正在取消核查" : "正在取消抽卡";
-        else if (stalled) heading = "接收超时";
+        String heading = recheck ? c.tr("ui.drawWait.originalQuestionReview") : c.tr("ui.drawWait.currentlyDrawingCardsPleaseWait");
+        if (cancelling) heading = recheck ? c.tr("ui.drawWait.cancelingTheVerificationProcess") : c.tr("ui.drawWait.theDrawCardsProcessIs");
+        else if (stalled) heading = c.tr("ui.drawWait.receivingTimeout");
         c.title(heading, 74, 150, 36, INK);
         if (elapsed / SECOND != second) {
             second = elapsed / SECOND;
-            timing = target + "    ·    已用时 " + clock(second);
+            timing = target + c.tr("ui.drawWait.usedUp") + clock(second);
         }
         c.text(timing, 844 - c.width(timing, 20), 148, 20, GOLD);
         c.lines(progress, 76, 187, 768, 19, 1, MUTED);
@@ -628,19 +628,19 @@ final class StudioDrawWait {
         g.setColor(RULE);
         g.drawRoundRect(74, 211, 770, 349, 16, 16);
         g.drawLine(96, 255, 821, 255);
-        c.title("灵感实录", 96, 243, 23, INK);
-        String scope = "完整实录  ·  按接收顺序";
-        if (view == View.ANSWER) scope = "本次正文";
+        c.title(c.tr("ui.drawWait.inspiredRealities"), 96, 243, 23, INK);
+        String scope = c.tr("ui.drawWait.fullTranscriptArrangedInThe");
+        if (view == View.ANSWER) scope = c.tr("ui.drawWait.thisTextSection");
         else if (!model.empty() || waitingForText() && acceptedAt != null) scope = transcriptHeader(now);
         c.text(scope, 821 - c.width(scope, 17), 242, 17, MUTED);
         if (!model.empty()) {
             boolean active = view == View.MODEL;
-            c.button(active ? "draw_events" : "draw_progress", active ? "看全部" : "模型进度",
+            c.button(active ? "draw_events" : "draw_progress", active ? c.tr("ui.drawWait.viewAll") : c.tr("ui.drawWait.modelProgress"),
                     287, 218, 84, 32, active, true);
         }
         if (textAt != null && !transcript.empty()) {
             boolean active = view == View.ANSWER;
-            c.button(active ? "draw_events" : "draw_text", active ? "看全部" : "仅正文",
+            c.button(active ? "draw_events" : "draw_text", active ? c.tr("ui.drawWait.viewAll") : c.tr("ui.drawWait.onlyTheMainText"),
                     377, 218, 70, 32, active, true);
         }
         if (!current().empty()) {
@@ -661,24 +661,24 @@ final class StudioDrawWait {
         c.g.drawLine(722, 636, 844, 636);
         if (cancelling) {
             c.disabledButton(backgroundAction(), 200, 615, 110, 42);
-            c.disabledButton("取消中…", 420, 615, 104, 42);
+            c.disabledButton(c.tr("ui.drawWait.canceling"), 420, 615, 104, 42);
         } else {
             c.button("draw_background", backgroundAction(), 200, 615, 110, 42, false, true);
-            c.button("cancel", recheck ? "取消核查" : "取消抽卡", 420, 615, 104, 42, false, true);
+            c.button("cancel", recheck ? c.tr("ui.drawWait.cancelTheVerificationProcess") : c.tr("ui.drawWait.cancelTheDrawCards"), 420, 615, 104, 42, false, true);
         }
-        c.button(observing ? "draw_animation" : "draw_live", observing ? "返回动画" : "灵感实录",
+        c.button(observing ? "draw_animation" : "draw_live", observing ? c.tr("ui.drawWait.returnTheAnimation") : c.tr("ui.drawWait.inspiredRealities"),
                 590, 615, 110, 42, true, true);
         boolean empty = observing && current().empty();
         if (empty) {
-            centered(c, "按 Esc 返回动画。取消无法撤回已发出的请求。", 699, 17, GOLD);
+            centered(c, c.tr("ui.drawWait.pressEscToReturnTo"), 699, 17, GOLD);
             return;
         }
         String detail = activityDetail(now);
-        if (detail.isEmpty()) detail = observing ? "题卡以本机审核结果为准。"
-                : "动画中的牌背仅作示意。打开「灵感实录」可查看公开进度和正文。";
+        if (detail.isEmpty()) detail = observing ? c.tr("ui.drawWait.theTopicCardIsBased")
+                : c.tr("ui.drawWait.theCardBacksInThe");
         centered(c, detail, 687, 17, MUTED);
-        String help = observing ? "滚轮翻阅，Home 到开头，End 回到底部，Esc 返回动画。" : backgroundHint(now);
-        centered(c, help + "取消无法撤回已发出的请求。", 716, 17, GOLD);
+        String help = observing ? c.tr("ui.drawWait.useTheScrollWheelTo") : backgroundHint(now);
+        centered(c, help + c.tr("ui.drawWait.theRequestThatHasBeen"), 716, 17, GOLD);
     }
 
     private static void centered(StudioCanvas c, String text, int y, int size, Color color) {

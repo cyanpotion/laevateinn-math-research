@@ -154,7 +154,8 @@ final class StudioCareer {
     }
 
     // A first decision can be a request for revision. Only a terminal decision affects the acceptance rate.
-    record Decisions(String rate, String elapsed) {}
+    record Decisions(String rate, String elapsed, String fraction, int pending, int withdrawn, int unknown,
+                     String days, int samples, int missing) {}
 
     static Decisions decisions(List<Timeline> timelines, Instant now) {
         return decisions(Career.submittedAsOf(timelines, now));
@@ -199,7 +200,8 @@ final class StudioCareer {
                 : accepted + "/" + known + "（" + rounded(100.0 * accepted / known) + "%）";
         String days = samples == 0 ? "暂无数据" : rounded(seconds / samples / 86400.0) + " 天";
         return new Decisions("按投稿次数  ·  录用率 " + fraction + "    待审 " + pending + "    撤回 " + withdrawn
-                + "    待核 " + unknown, "首次决定平均 " + days + "  ·  " + samples + " 次，缺 " + missing + " 次");
+                + "    待核 " + unknown, "首次决定平均 " + days + "  ·  " + samples + " 次，缺 " + missing + " 次",
+                fraction, pending, withdrawn, unknown, days, samples, missing);
     }
 
     private static String rounded(double value) {
@@ -230,12 +232,12 @@ final class StudioCareer {
             review.paint(c, current.reviews().size());
             return;
         }
-        c.title("学术生涯", 86, 157, 34, INK);
-        c.text("本机档案  ·  本地时间", 246, 154, 17, GOLD);
+        c.title(c.tr("ui.career.career"), 86, 157, 34, INK);
+        c.text(c.tr("ui.career.localProfileLocalTime"), 246, 154, 17, GOLD);
         if (current != null && !current.reviews.isEmpty()) {
-            c.button("career_review", "失败复盘 · " + current.reviews.size(), 502, 121, 167, 44, true, false);
+            c.button("career_review", c.tr("ui.career.failureAnalysis") + current.reviews.size(), 502, 121, 167, 44, true, false);
         }
-        c.button("career_refresh", "刷新档案", 687, 121, 147, 44, true, false);
+        c.button("career_refresh", c.tr("ui.career.refreshTheFileInformation"), 687, 121, 147, 44, true, false);
 
         var g = c.g;
         g.setPaint(new GradientPaint(87, 179, new Color(0x265A4F), 834, 265, INK));
@@ -243,15 +245,15 @@ final class StudioCareer {
         g.setColor(new Color(0xB69B62));
         g.drawRoundRect(92, 184, 737, 76, 12, 12);
         for (int i = 1; i <= 3; i++) g.drawLine(87 + i * 187, 198, 87 + i * 187, 246);
-        String affection = current != null && current.milestone > 0 ? "好感度 · 已达 " + current.milestone : "好感度";
+        String affection = current != null && current.milestone > 0 ? c.tr("ui.career.affinity") + current.milestone : c.tr("ui.career.affinity2");
         metric(c, 114, affection, current == null ? "—" : current.affection);
-        metric(c, 301, "首次上架", current == null ? "—" : current.completed + " 篇");
-        metric(c, 488, "含人工跳过", current == null ? "—" : current.skipped + " 篇");
-        metric(c, 675, "已解锁成就", current == null ? "—" : count(current.badges));
+        metric(c, 301, c.tr("ui.career.papersShelved"), current == null ? "—" : current.completed + c.tr("caption.career.papers"));
+        metric(c, 488, c.tr("ui.career.withSkips"), current == null ? "—" : current.skipped + c.tr("caption.career.papers"));
+        metric(c, 675, c.tr("ui.career.unlocked"), current == null ? "—" : count(current.badges));
 
         var all = current == null ? EMPTY : current.badges;
         for (var group : Tab.values()) {
-            String label = group.title + (current == null ? "" : "    " + count(group.badges(all)));
+            String label = c.caption(group.title) + (current == null ? "" : "    " + count(group.badges(all)));
             c.button(group.id, label, 87 + 253 * group.ordinal(), 278, 241, 42, group == tab, false);
         }
         g.setColor(RULE);
@@ -263,19 +265,24 @@ final class StudioCareer {
             badge(c, x, 371 + i / 2 * 92, visible.get(i), current);
         }
         if (current == null) {
-            c.text("刷新档案后，可查看本机上架记录与成就。", 88, 648, 18, GOLD);
+            c.text(c.tr("ui.career.afterRefreshingTheFilesYou"), 88, 648, 18, GOLD);
             return;
         }
 
         var journal = current.journal;
-        c.text("玩家登记  ·  不计入成就", 88, 629, 17, GOLD);
-        c.lines("已核对录用 " + journal.accepted + " 篇    ·    正式发表 "
-                + journal.published + " 篇    ·    其中一区 " + journal.zoneOne + " 篇",
+        c.text(c.tr("ui.career.playersCanRegisterThisDoes"), 88, 629, 17, GOLD);
+        c.lines(c.tr("ui.career.accepted") + journal.accepted + c.tr("ui.career.chapterOfficialPublication")
+                + journal.published + c.tr("ui.career.chapterOneOfTheRegions") + journal.zoneOne + c.tr("caption.career.papers"),
                 307, 629, 527, 17, 1, INK);
-        c.lines(journal.decisions.rate, 88, 655, 745, 17, 1, INK);
-        c.lines(journal.decisions.elapsed, 88, 680, 745, 16, 1, MUTED);
-        String note = current.unreadable > 0 ? "有 " + current.unreadable + " 篇论文暂时无法读取，请核对工作区后再刷新。"
-                : "每篇论文首次上架增加 1 点好感。人工跳过仍计入，导入阅读不计。";
+        var d = journal.decisions;
+        String rate = c.format("career.rate", "fraction", c.caption(d.fraction), "pending", d.pending,
+                "withdrawn", d.withdrawn, "unknown", d.unknown);
+        String elapsed = c.format("career.elapsed", "days", c.caption(d.days).replace(" 天", c.tr("career.days")),
+                "samples", d.samples, "missing", d.missing);
+        c.lines(rate, 88, 655, 745, 17, 1, INK);
+        c.lines(elapsed, 88, 680, 745, 16, 1, MUTED);
+        String note = current.unreadable > 0 ? c.tr("ui.career.thereIs") + current.unreadable + c.tr("ui.career.thePaperCannotBeRead")
+                : c.tr("ui.career.eachPaperGetsAnAdditional");
         c.lines(note, 88, 705, 745, 16, 1, current.unreadable > 0 ? GOLD : MUTED);
     }
 
@@ -298,8 +305,8 @@ final class StudioCareer {
 
     private static void badge(StudioCanvas c, int x, int y, Badge badge, View current) {
         emblem(c.g, x + 31, y, badge.award, badge.unlocked);
-        String status = current == null ? "待刷新" : badge.unlocked ? "已解锁" : "未解锁";
-        c.title(badge.award.label(), x + 75, y - 10, 22, INK);
+        String status = current == null ? c.tr("ui.career.toBeRefreshedLater") : badge.unlocked ? c.tr("ui.career.unlockedNow") : c.tr("ui.career.notUnlockedYet");
+        c.title(c.caption(badge.award.label()), x + 75, y - 10, 22, INK);
         c.text(status, x + 297, y - 11, 16, badge.unlocked ? GOLD : MUTED);
         int goal = switch (badge.award) {
             case TEN_PAPERS -> 10;
@@ -308,9 +315,9 @@ final class StudioCareer {
         };
         boolean progress = goal > 0 && current != null && !badge.unlocked;
         int size = 17;
-        while (size > 14 && c.width(badge.detail, size) > 275) size--;
-        boolean wrap = c.width(badge.detail, size) > 275;
-        c.lines(badge.detail, x + 75, y + (progress || wrap ? 11 : 18), 281, size, 2, MUTED);
+        while (size > 14 && c.width(c.caption(badge.detail), size) > 275) size--;
+        boolean wrap = c.width(c.caption(badge.detail), size) > 275;
+        c.lines(c.caption(badge.detail), x + 75, y + (progress || wrap ? 11 : 18), 281, size, 2, MUTED);
         if (progress && !wrap) {
             String label = goal == 100 ? shelfProgress(current.completed) : remaining(current.completed, goal);
             int width = 268 - c.width(label, 14);

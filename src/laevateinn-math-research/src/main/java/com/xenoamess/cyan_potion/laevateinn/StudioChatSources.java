@@ -114,13 +114,13 @@ final class StudioChatSources {
     void paint(StudioCanvas c) {
         if (!open()) return;
         sheet(c);
-        c.text(notice.isEmpty() ? "「已打开」仅指工具访问过网页。请核对原文。「打开网页」会使用系统浏览器。" : notice,
+        c.text(notice.isEmpty() ? c.tr("ui.chatSources.openedMeansAToolVisited") : notice,
                 72, 163, 18, notice.isEmpty() ? MUTE : WARM);
         for (int i = page * ROWS; i < Math.min(links.size(), (page + 1) * ROWS); i++) row(c, i);
         c.g.setColor(RULE);
         c.g.drawLine(65, 784, 823, 784);
-        if (page > 0) button(c, "chat_sources_prev", "上一页", 64, 805, 114, false);
-        if (page + 1 < count()) button(c, "chat_sources_next", "下一页", 710, 805, 114, false);
+        if (page > 0) button(c, "chat_sources_prev", c.tr("ui.accounts.prev"), 64, 805, 114, false);
+        if (page + 1 < count()) button(c, "chat_sources_next", c.tr("ui.accounts.next"), 710, 805, 114, false);
         String position = (page + 1) + "  /  " + count();
         c.text(position, 444 - c.width(position, 18) / 2, 832, 18, MUTE);
         painted = true;
@@ -149,9 +149,9 @@ final class StudioChatSources {
         g.drawLine(66, 65, 100, 65);
         g.drawLine(66, 89, 100, 89);
         g.setStroke(stroke);
-        c.title("网页来源", 123, 77, 29, LIGHT);
-        c.text("本条回复  ·  " + links.size() + " 个网址", 124, 103, 16, GOLD);
-        button(c, "chat_sources_back", "返回对话", 690, 56, 136, false);
+        c.title(c.tr("ui.chatSources.sourceOfTheWebPage"), 123, 77, 29, LIGHT);
+        c.text(c.tr("ui.chatSources.thisReplyBelongsToThis") + links.size() + c.tr("ui.chatSources.thatWebsiteAddress"), 124, 103, 16, GOLD);
+        button(c, "chat_sources_back", c.tr("ui.chatActivity.returnToTheConversation"), 690, 56, 136, false);
     }
 
     private void row(StudioCanvas c, int index) {
@@ -173,11 +173,11 @@ final class StudioChatSources {
         boolean visited = opened.contains(link.toASCIIString());
         g.setColor(visited ? MINT : new Color(0xf5e9d1));
         g.fillRoundRect(130, y + 44, 80, 26, 12, 12);
-        String label = visited ? "已打开" : "检索线索";
+        String label = visited ? c.tr("ui.chatSources.opened") : c.tr("ui.chatSources.retrieveClues");
         c.text(label, 170 - c.width(label, 16) / 2, y + 63, 16, visited ? INK : WARM);
         StudioPool.excerpt(g, path.isEmpty() ? "/" : path, 220, y + 63, 362, 17, 1, MUTE, true);
-        button(c, COPY + index, "复制链接", 594, y + 22, 103, false);
-        button(c, OPEN + index, "打开网页", 707, y + 22, 103, true);
+        button(c, COPY + index, c.tr("ui.chatSources.copyLink"), 594, y + 22, 103, false);
+        button(c, OPEN + index, c.tr("ui.chatSources.openTheWebPage"), 707, y + 22, 103, true);
     }
 
     private static void button(StudioCanvas c, String id, String label, int x, int y, int width, boolean primary) {
