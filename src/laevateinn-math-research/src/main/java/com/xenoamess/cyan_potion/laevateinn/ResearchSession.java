@@ -152,6 +152,28 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private int proofSaveTask;
     private volatile ResearchAgent running;
     private boolean canSteer, steering;
+    private Consumer<String> discussionFollowUp;
+    private String queuedDiscussion = "";
+
+    boolean canQueueConversation() {
+        return worker != null && (publicationTurn != null || discussionFollowUp != null);
+    }
+
+    boolean hasQueuedConversation() {
+        return publicationTurn != null ? publicationTurn.queued() : !queuedDiscussion.isEmpty();
+    }
+
+    private void queueDiscussion(Consumer<String> next, String value) {
+        if (next == null || value == null) return;
+        if (!value.isBlank() && !StudioDialogue.safe(value)) {
+            message = "未排队，请移除私人信息和凭据。";
+            return;
+        }
+        if (next == discussionFollowUp) {
+            queuedDiscussion = value;
+            progress = value.isBlank() ? "已撤回下一轮消息。" : "已排队，本轮结束后核对下一轮发送内容。";
+        } else if (worker == null && !value.isBlank()) next.accept(value);
+    }
     final CodexRuntime codex;
     final StudioAccountActions accounts = new StudioAccountActions();
     boolean inviteIdentity;
@@ -2993,14 +3015,31 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     return () -> message = "Codex " + CodexAppServer.REQUIRED_VERSION + " 已就绪。仅验证本机握手，未请求模型。";
                 });
             }
+            case "next_message" -> {
+                if (!canQueueConversation()) return;
+                if (publicationTurn != null) publicationTurn.editQueue();
+                else {
+                    var next = discussionFollowUp;
+                    edit("下一轮消息  ·  清空后确认可撤回", queuedDiscussion, value -> queueDiscussion(next, value));
+                }
+            }
             case "steer" -> {
                 if (publicationTurn != null) {
                     publicationTurn.edit();
                     return;
                 }
                 ResearchAgent agent = running;
-                edit("发送给当前 Codex 研究会话  ·  使用 ChatGPT 方案", "",
-                        value -> steer(agent, value));
+                var next = discussionFollowUp;
+                edit("发送给当前 Codex 研究会话  ·  使用 ChatGPT 方案", "", value -> {
+                    if (!StudioDialogue.safe(value)) {
+                        message = "未发送，请移除私人信息和凭据。";
+                        return;
+                    }
+                    if (agent == running && agent != null && agent.running()) steer(agent, value);
+                    else queueDiscussion(next, value);
+                });
+                form.conversation(checkedInput(value -> queueDiscussion(next,
+                        queuedDiscussion.isBlank() ? value : queuedDiscussion + "\n\n" + value)));
             }
             case "codex", "discuss" -> {
                 boolean embedded = id.equals("codex");
@@ -3029,7 +3068,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     return;
                 }
                 String draft = snapshot.map(d -> d.title() + "\n" + d.body()).orElse("");
-                String notes = String.join("\n", run.instructions().stream().map(ResearchRun.Instruction::text).toList());
+                String notes = String.join("\n", run.instructions().stream().filter(ResearchRun.Instruction::requirement)
+                        .map(ResearchRun.Instruction::text).toList());
                 var rulesAtPreview = AdviceRules.read(notebook.rules(), run.step());
                 String channel = StudioDesk.manualPreview(mode, embedded, run.step());
                 // Check before accepting the edit so a stale preview cannot bind the paper to this account.
@@ -3859,6 +3899,21 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         String paperId = paper.id();
         handoff.startingDiscussion(this);
         supplements.setLength(0);
+        queuedDiscussion = "";
+        discussionFollowUp = text -> {
+            if (sourceNotebook != notebook || !sourcePaper.equals(paper) || !sourceRun.equals(run)
+                    || !advisor.selectedAccount().filter(owner::equals).isPresent() || worker != null) {
+                message = "账号或稿件已变更，未自动发送下一轮。";
+                return;
+            }
+            String preview = content + "\n\n上次讨论的玩家补充\n" + supplements
+                    + "\n\n上次答复（仅作参考）\n" + reply + "\n\n玩家新消息\n" + text;
+            edit("核对下一轮讨论  ·  将发送框内内容和本步规范。", preview, value -> {
+                if (!sourceRun.equals(run) || !advisor.selectedAccount().filter(owner::equals).isPresent()
+                        || embedded && unresolved()) throw new IOException();
+                discuss(value, embedded, digest);
+            });
+        };
         async("正在使用 ChatGPT 方案 · " + mode.label() + (embedded ? " 讨论" : " 问莱雯婷"), () -> {
             var approvedRules = sourceNotebook.rules().requiringDigest(digest);
             int token = task;
@@ -3934,8 +3989,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 UUID request = UUID.randomUUID();
                 try (var agent = advisor.codex(owner, codex.verified(), archive.directory(), request, null, search)) {
                     agent.useNetwork(network);
+                    running = agent;
                     result = StudioAdvice.viaCodex(prompt, content, search, agent, delta);
                 } finally {
+                    running = null;
                     archive.archive(request);
                 }
             } else result = advisor.research(owner, step, content, delta, digest);
@@ -4025,9 +4082,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 if (ticket != task) return;
                 worker = null;
                 publicationTurn = null;
+                var next = discussionFollowUp;
+                String queued = queuedDiscussion;
+                discussionFollowUp = null;
+                queuedDiscussion = "";
                 openingReading = false;
                 progress = "";
                 done.run();
+                if (next != null && !queued.isBlank()) next.accept(queued);
                 if (screen == Screen.REPLY && reply.isEmpty()) reply = message;
                 revision++;
             });

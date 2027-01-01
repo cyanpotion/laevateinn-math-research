@@ -32,6 +32,7 @@ final class StudioPublicationTurn implements ResponseActivity {
     private boolean sending;
     // A late edit is only a draft for a fresh preview until the steering worker claims it.
     private volatile String unsent;
+    private String queued = "";
     private String partial = "";
 
     StudioPublicationTurn(ResearchSession s, Channel channel, BooleanSupplier active, Note note,
@@ -49,8 +50,10 @@ final class StudioPublicationTurn implements ResponseActivity {
         int edition = s.edition;
         s.async(status, () -> {
             String message;
+            boolean completed = false;
             try {
                 message = exchange.answer(this::send, this);
+                completed = true;
             } catch (InterruptedException cancelled) {
                 // Finish on the UI thread even on cancellation. A late correction may
                 // still arrive before that thread has consumed this completion.
@@ -67,11 +70,18 @@ final class StudioPublicationTurn implements ResponseActivity {
                 message = unconfirmed ? "插话未确认，未采用本轮建议。请核对历史后继续。"
                         : "未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。";
             }
+            boolean success = completed;
             String result = message;
             return () -> {
                 if (!active.getAsBoolean()) return;
                 s.message = result;
-                if (unsent != null) followUp.accept(unsent);
+                String next = queued;
+                if (unsent != null) next += (next.isEmpty() ? "" : "\n\n") + unsent;
+                if (!next.isEmpty()) {
+                    if (!success || unconfirmed) {
+                        s.edit("未发的后续问题  ·  核对后再发", next, followUp::accept);
+                    } else followUp.accept(next);
+                }
             };
         });
         s.publicationTurn = this;
@@ -121,6 +131,27 @@ final class StudioPublicationTurn implements ResponseActivity {
                 && !unconfirmed && channel.running.getAsBoolean();
     }
 
+    void editQueue() {
+        if (!active.getAsBoolean()) return;
+        s.edit("下一轮消息  ·  确认后排队。清空后确认可撤回，不会操作网站。", queued, this::queue);
+    }
+
+    private void queue(String value) {
+        if (value == null || !active.getAsBoolean()) return;
+        if (!value.isBlank() && !StudioSubmissionModel.safe(value)) {
+            notice("未排队，请移除凭据和本机路径。");
+            return;
+        }
+        if (s.publicationTurn != this) {
+            if (s.progress.isEmpty() && !value.isBlank()) followUp.accept(value);
+            return;
+        }
+        queued = value;
+        notice(value.isBlank() ? "已撤回下一轮消息。" : "已排队，当前回复完成后继续核对。");
+    }
+
+    boolean queued() { return !queued.isBlank(); }
+
     void edit() {
         if (!canSteer()) return;
         s.edit("插话  ·  确认只发给本轮 Codex，不授权网页操作或发布。请勿填写凭据。", "", value -> {
@@ -149,6 +180,7 @@ final class StudioPublicationTurn implements ResponseActivity {
                 });
             });
         });
+        s.form.conversation(value -> queue(queued.isBlank() ? value : queued + "\n\n" + value));
     }
 
     private void notice(String text) {
