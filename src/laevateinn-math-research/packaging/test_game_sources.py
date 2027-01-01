@@ -214,12 +214,41 @@ class GameSourcesTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertFalse(list(self.tmp.glob(".game-sources-*")))
 
+    def test_i18n_is_required_by_the_pinned_engine(self):
+        save(self.engine / "src/i18n/pom.xml", b"<project/>")
+        save(self.engine / "src/i18n/src/main/java/I18n.java", b"class I18n {}")
+        git(self.engine, "add", "src")
+        git(self.engine, "commit", "-qm", "i18n")
+        pin = git(self.engine, "rev-parse", "HEAD")
+        git(self.repo, "update-index", "--cacheinfo", f"160000,{pin},{kit.ENGINE}")
+        git(self.repo, "commit", "-qm", "upgrade")
+        commit = git(self.repo, "rev-parse", "HEAD")
+        self.note.write_text(f"游戏提交 {commit}，引擎提交 {pin}。\n", "utf-8")
+        args = commit, self.windows, self.linux, self.output
+        with self.assertRaisesRegex(ValueError, "Expected one i18n"):
+            kit.bundle(*args)
+        for root in (self.windows, self.linux):
+            save(root / "lib/i18n-1.jar", b"language")
+            manifest = root / "SHA256SUMS"
+            line = hashlib.sha256(b"language").hexdigest() + "  lib/i18n-1.jar\n"
+            old = manifest.read_text("ascii")
+            manifest.write_text(old + line.replace("i18n-1", "i18n-2"), "ascii")
+            with self.assertRaisesRegex(ValueError, "Mixed engine"):
+                kit.runtime(root, (*kit.ENGINE_MODULES, "i18n"))
+            manifest.write_text(old + line, "ascii")
+        kit.bundle(*args)
+        with ZipFile(self.output) as archive:
+            self.assertIn(f"{kit.ENGINE}/src/i18n/src/main/java/I18n.java", archive.namelist())
+            self.assertIn(b"src/i18n</module>", archive.read("pom.xml"))
+            self.assertIn(b"lib/i18n-1.jar", archive.read("RUNTIME.sha256"))
+            self.assertIn(b'"i18n"', archive.read("verify_rebuild.py"))
+
     def test_rebuild_check_compares_each_maven_jar(self):
         save(self.tmp / "RUNTIME.sha256", kit.runtime(self.windows))
         save(self.tmp / kit.GAME / "target/laevateinn-math-research-1.jar", game_jar())
         for module, data in (("base", b"base"), ("engine-mcp", b"mcp")):
             save(self.tmp / kit.ENGINE / f"src/{module}/target/{module}-1.jar", data)
-        cmd = [sys.executable, "-I", "-B", "-c", kit.VERIFY_REBUILD.decode()]
+        cmd = [sys.executable, "-I", "-B", "-c", kit.verify_rebuild(kit.ENGINE_MODULES).decode()]
         subprocess.run(cmd, cwd=self.tmp, check=True, capture_output=True)
         save(self.tmp / kit.ENGINE / "src/engine-mcp/target/engine-mcp-1.jar", b"changed")
         result = subprocess.run(cmd, cwd=self.tmp, capture_output=True)

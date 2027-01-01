@@ -654,17 +654,23 @@ class PackageTest(unittest.TestCase):
             jar.writestr(package.MAIN.replace(".", "/") + ".class", b"")
         with patch.object(sys, "argv", ["package.py", "--output", str(output), "--platform", "windows",
                                         "--game-jar", str(old), "--codex-archive", str(archive)]):
-            with self.assertRaisesRegex(ValueError, "six WAV files"):
+            with self.assertRaisesRegex(ValueError, "Missing music in game jar"):
                 package.main()
         self.assertCountEqual([old, archive], list(self.root.iterdir()))
 
     def test_missing_evening_bells_rejected_even_with_the_complete_score(self):
-        legacy = self.root / "legacy.jar"
-        with ZipFile(legacy, "w") as jar:
-            for name in ("theme", "question", "study", "draw", "gold"):
-                jar.writestr(f"laevateinn/music/{name}.wav", b"")
-        with self.assertRaisesRegex(ValueError, "six WAV files"):
+        legacy = self.game_jar(omit="laevateinn/music/bells.wav")
+        with self.assertRaisesRegex(ValueError, "Missing music in game jar: laevateinn/music/bells.wav"):
             package.game_jar(legacy, self.root / "stage", "windows")
+
+    def test_missing_or_truncated_long_score_is_rejected(self):
+        track = "laevateinn/music/reading.ogg"
+        missing = self.game_jar(omit=track)
+        with self.assertRaisesRegex(ValueError, "Missing music in game jar: " + track):
+            package.game_jar(missing, self.root / "stage", "windows")
+        score = (package.GAME / "src/main/resources" / track).read_bytes()
+        with self.assertRaisesRegex(ValueError, "Changed Vorbis score: " + track):
+            package.check_music(io.BytesIO(score[:-1]), track)
 
     @staticmethod
     def silent_wav(frames):
@@ -695,7 +701,8 @@ class PackageTest(unittest.TestCase):
                  metadata + "/pom.properties": b"version=1",
                  metadata + "/pom.xml": b"", "story/prologue.json": b"{}", "log4j.properties": b"",
                  package.PINS: (resources / package.PINS).read_bytes()}
-        files.update(dict.fromkeys(package.MUSIC, self.silent_wav(1)))
+        files.update(dict.fromkeys(package.CUES, self.silent_wav(1)))
+        files.update({name: (resources / name).read_bytes() for name in package.SCORES})
         files.update(dict.fromkeys(package.DRAW_PORTRAITS | package.DRAW_SCENES, self.draw_png()))
         for image in {"art/studio.png", *package.EXPRESSIONS, *package.TOPIC_CARDS, *package.DISCARD_CARDS}:
             files[image] = (resources / image).read_bytes()
@@ -721,7 +728,7 @@ class PackageTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, entry):
                         package.game_jar(source, Path(stage), "windows")
 
-    def test_checks_all_six_builtin_wav_files(self):
+    def test_checks_all_builtin_scores_and_cues(self):
         for track in package.MUSIC:
             with self.subTest(track=track), (package.GAME / "src/main/resources" / track).open("rb") as stream:
                 package.check_music(stream, track)
@@ -907,7 +914,7 @@ class PackageTest(unittest.TestCase):
                          set(catalog))
         prefix = "licenses/supplemental/"
         expected = {prefix + "SOURCES.json": package.SUPPLEMENTAL_SHA256}
-        siblings = ("pdfbox-io-3.0.8.jar", "groovy-jsr223-4.0.33.jar")
+        siblings = ("pdfbox-io-3.0.8.jar", "groovy-jsr223-6.0.2.jar")
         embedded = ["META-INF/LICENSE", "META-INF/NOTICE"]
         locations = {jar: package.license_locations(Path(jar), embedded) for jar in siblings}
         for artifact, record in catalog.items():

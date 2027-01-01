@@ -132,6 +132,17 @@ final class StudioChatTransport {
     /** Only an idle, previously approved thread may be borrowed. Never share it across conversations. */
     static final class Conversation {
         private final AtomicReference<Idle> idle = new AtomicReference<>();
+        private record Live(Approval grant, ResearchAgent agent, Runnable check, StringBuilder question) { }
+        private volatile Live live;
+
+        boolean steer(Approval expected, String text, Runnable acknowledged) throws IOException {
+            var active = live;
+            if (active == null || active.grant != expected || !StudioDialogue.safe(text)) return false;
+            return active.agent.steerChat(active.check, text, () -> {
+                active.question.append("\n\n").append(text);
+                acknowledged.run();
+            });
+        }
 
         // Codex fixes these limits at thread/start. The catalog can change them without renaming the model.
         private record Window(long context, long autoCompact) { }
@@ -184,12 +195,20 @@ final class StudioChatTransport {
                 }
                 var message = new ResearchInstructions.Message(Advisor.chatInstructions(grant.autoSearch(), materials != null),
                         question);
-                var reply = agent.executeChatTurn(message, ResearchAgent.UNTIL_COMPLETION, delta, () -> {
+                var active = new Live(grant, agent, () -> {
                     verify.run();
                     if (!route.equals(room.network.setting()) || room.network.damaged()) throw new CancellationException();
-                }, resume ? List.of() : turns, materials);
+                }, new StringBuilder(question));
+                MeteredRound reply;
+                live = active;
+                try {
+                    reply = agent.executeChatTurn(message, ResearchAgent.UNTIL_COMPLETION, delta, active.check,
+                            resume ? List.of() : turns, materials);
+                } finally {
+                    live = null;
+                }
                 if (materials == null && StudioDialogue.safe(reply.text()) && agent.canContinueChat()) {
-                    var next = new Idle(agent, grant, choice, route, window, turns, new Turn(question, reply.text()));
+                    var next = new Idle(agent, grant, choice, route, window, turns, new Turn(active.question.toString(), reply.text()));
                     parked = idle.compareAndSet(null, next);
                     if (parked && !room.chat.authorized(grant) && idle.compareAndSet(next, null)) parked = false;
                 }

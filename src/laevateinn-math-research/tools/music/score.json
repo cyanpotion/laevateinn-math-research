@@ -1,0 +1,259 @@
+{
+  "office": {
+    "title": "午后答疑",
+    "segments": {
+      "01a": {
+        "seconds": 66,
+        "caption": {
+          "description": "An original instrumental background cue for a quiet slice-of-life game set in a sunny mathematics department. Warm wood, open windows, a professor and a student thinking together over handwritten notes. Low-key, gently optimistic, light and very human. A soft acoustic chamber miniature at an easy 64 bpm, a relaxed unaccented four. The main sound is a muted upright acoustic piano, soft felt hammers, intimate and rounded, an unhurried pattern of very quiet broken chords with a few small, tender answering notes. Delicate fingerstyle nylon-string guitar at a distance plays occasional velvety low notes and sustained gentle chords softly under the piano. Simple luminous major-key harmonies with the warmth of a sixth or a major seventh. Slightly different voicings every few bars, small variations with generous rests, a steady gentle sound that leaves room for thought. The middle remains as small as the beginning. End with an unforced open voicing and a few seconds of natural decay. No drums, no tapping or ticking, no plucky accents or bright upper-register runs, no emotional swell, no soloist, no dramatic cadence, no voice or sound effects. A clean recording with soft, even dynamics throughout.",
+          "genres": [
+            "acoustic instrumental",
+            "chamber music",
+            "slice of life soundtrack"
+          ],
+          "instruments": [
+            "soft upright piano",
+            "nylon-string guitar"
+          ],
+          "keywords": [
+            "quiet",
+            "scholarly",
+            "warm",
+            "unhurried",
+            "everyday"
+          ]
+        },
+        "pcm_sha256": "871fd0b3cbea632ee3af8c996dba51fa63b2c6b685c8ae60a59e780e482ba1c6"
+      },
+      "01b": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue the preceding intimate, sparse piano and nylon string guitar underscore for a slice-of-life mathematics game, same recording and muted soft touch. A warm university office with afternoon light, gentle and encouraging. 64 bpm, a resting pulse, broken chords in a soft major tonality, occasional suspended fourths and added sixths, linger then change the voicings in the inner register. Two instruments respectfully giving each other space with plenty of natural air and decays. No percussion, drums, click track, sharp accents, solos, crescendo or dramatic changes. Quiet instrumental background for reading all the way through. Let the music breathe towards the end."
+        },
+        "pcm_sha256": "39599dc43d122f89d1cae9c378b9f40f650b47d2d1a9197455306e791e8499e8"
+      },
+      "01c": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. Continue the preceding intimate, sparse piano and nylon string guitar underscore for a slice-of-life mathematics game, same recording and muted soft touch. A warm university office with afternoon light, gentle and encouraging. 64 bpm, a resting pulse, broken chords in a soft major tonality, occasional suspended fourths and added sixths, linger then change the voicings in the inner register. Two instruments respectfully giving each other space with plenty of natural air and decays. No percussion, drums, click track, sharp accents, solos, crescendo or dramatic changes. Quiet instrumental background for reading all the way through. Let the music breathe towards the end. A gentle reprise, then gradually leave the instrument notes further apart. Release the last quiet chord naturally in the final six seconds with a very soft tail."
+        },
+        "pcm_sha256": "e279a49dbfbe51c2ff8f04fa0c6ba328fb7b2cc2ac1db4241135700e5ebc3234"
+      }
+    }
+  },
+  "morning": {
+    "title": "窗帘拉开一半",
+    "segments": {
+      "02a": {
+        "seconds": 90,
+        "caption": {
+          "description": "An instrumental for a sunlit morning on a peaceful campus. Warm, gently optimistic chamber music at 62 bpm. A close, rounded felt upright piano plays slow voicings, with a very quiet mellow fingerstyle classical guitar answering two or three notes at a time. Lightly rocking phrases with a luminous added-sixth harmony, unaccented bass notes, space between phrases. Curious and domestic. Never a solo or a catchy theme. Even pianissimo, no drama, percussion or voices; let the background music drift with small changes for the entire passage."
+        },
+        "pcm_sha256": "4957c6e59edb7c45d70080a0961ab4d7da32c710afd11d2d3d292d75d8fff420"
+      },
+      "02b": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. An instrumental for a sunlit morning on a peaceful campus. Warm, gently optimistic chamber music at 62 bpm. A close, rounded felt upright piano plays slow voicings, with a very quiet mellow fingerstyle classical guitar answering two or three notes at a time. Lightly rocking phrases with a luminous added-sixth harmony, unaccented bass notes, space between phrases. Curious and domestic. Never a solo or a catchy theme. Even pianissimo, no drama, percussion or voices; let the background music drift with small changes for the entire passage. Middle passage with little variations in the inner voices, let everything keep quietly flowing at exactly the same volume, no ending yet."
+        },
+        "pcm_sha256": "b5ee9241454f3b90208f60722d60ef29d1aee4e4f3c14e35cc362998a1f658d6"
+      },
+      "02c": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. An instrumental for a sunlit morning on a peaceful campus. Warm, gently optimistic chamber music at 62 bpm. A close, rounded felt upright piano plays slow voicings, with a very quiet mellow fingerstyle classical guitar answering two or three notes at a time. Lightly rocking phrases with a luminous added-sixth harmony, unaccented bass notes, space between phrases. Curious and domestic. Never a solo or a catchy theme. Even pianissimo, no drama, percussion or voices; let the background music drift with small changes for the entire passage. A gentle reprise, then gradually leave the instrument notes further apart. Release the last quiet chord naturally in the final six seconds with a very soft tail."
+        },
+        "pcm_sha256": "446eba327c4636a657f74f431137d0bf34d1f99c4c1ba2e2d03efb2de6046efe"
+      }
+    }
+  },
+  "shelf": {
+    "title": "两枚书签",
+    "segments": {
+      "03a": {
+        "seconds": 90,
+        "caption": {
+          "description": "Quiet, companionable afternoon in an old university bookshop. Muted nylon string acoustic guitar at 60 bpm, with a gentle felt piano playing a few sustained soft chords in the background, mellow natural room tone. A simple swaying three-feel, a guitar thumb note then a softly broken interval, small variations with sparse responses. Airy, warmly major, dappled sunlight, warm and content, no urgency. Restrained delicate touch, rounded soft attacks, no accented beat, squeak or percussion, no vocal. Keep the music very even, gentle and unobtrusive."
+        },
+        "pcm_sha256": "f95272e98ebab00c8ca5b85c43cd3d4414298571d37221f4612a29ce0b525209"
+      },
+      "03b": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. Quiet, companionable afternoon in an old university bookshop. Muted nylon string acoustic guitar at 60 bpm, with a gentle felt piano playing a few sustained soft chords in the background, mellow natural room tone. A simple swaying three-feel, a guitar thumb note then a softly broken interval, small variations with sparse responses. Airy, warmly major, dappled sunlight, warm and content, no urgency. Restrained delicate touch, rounded soft attacks, no accented beat, squeak or percussion, no vocal. Keep the music very even, gentle and unobtrusive. Middle passage with little variations in the inner voices, let everything keep quietly flowing at exactly the same volume, no ending yet."
+        },
+        "pcm_sha256": "ccca9f5645de76229118d3bf1313eeb81685c01941c4a14befdd41dfe59a80ea"
+      },
+      "03c": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. Quiet, companionable afternoon in an old university bookshop. Muted nylon string acoustic guitar at 60 bpm, with a gentle felt piano playing a few sustained soft chords in the background, mellow natural room tone. A simple swaying three-feel, a guitar thumb note then a softly broken interval, small variations with sparse responses. Airy, warmly major, dappled sunlight, warm and content, no urgency. Restrained delicate touch, rounded soft attacks, no accented beat, squeak or percussion, no vocal. Keep the music very even, gentle and unobtrusive. A gentle reprise, then gradually leave the instrument notes further apart. Release the last quiet chord naturally in the final six seconds with a very soft tail."
+        },
+        "pcm_sha256": "3612e02683ebbc4d6ebfd5670c24e8b89306679614a0a72710acc164201654f5"
+      }
+    }
+  },
+  "tea": {
+    "title": "茶还温着",
+    "segments": {
+      "04a": {
+        "seconds": 90,
+        "caption": {
+          "description": "Soft, modest acoustic background music for everyday conversation in a professor's office at late afternoon, 61 bpm, barely felt pulse. Two people working quietly together. Muted acoustic piano with a small cushion of warm con sordino strings, economical mid-register piano figures in two and three notes pass through gentle major-ninth chords. Sparse mellow harmonies with effortless natural breaths, no bright attacks, high notes, drums, solos or voices. Calm and reassuring; steady dynamics throughout."
+        },
+        "pcm_sha256": "5411c85029988cc4c405236050420623f99d50c0a28bfe544cafa4796d0d5f85"
+      },
+      "04b": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. Soft, modest acoustic background music for everyday conversation in a professor's office at late afternoon, 61 bpm, barely felt pulse. Two people working quietly together. Muted acoustic piano with a small cushion of warm con sordino strings, economical mid-register piano figures in two and three notes pass through gentle major-ninth chords. Sparse mellow harmonies with effortless natural breaths, no bright attacks, high notes, drums, solos or voices. Calm and reassuring; steady dynamics throughout. Middle passage with little variations in the inner voices, let everything keep quietly flowing at exactly the same volume, no ending yet."
+        },
+        "pcm_sha256": "18ed881850b3e456221da25e2d86ffce905c09e38dda8a7caf2f6575e622a9fe"
+      },
+      "04c": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. Soft, modest acoustic background music for everyday conversation in a professor's office at late afternoon, 61 bpm, barely felt pulse. Two people working quietly together. Muted acoustic piano with a small cushion of warm con sordino strings, economical mid-register piano figures in two and three notes pass through gentle major-ninth chords. Sparse mellow harmonies with effortless natural breaths, no bright attacks, high notes, drums, solos or voices. Calm and reassuring; steady dynamics throughout. A gentle reprise, then gradually leave the instrument notes further apart. Release the last quiet chord naturally in the final six seconds with a very soft tail."
+        },
+        "pcm_sha256": "5908e8a3abcda971af6ca243deed686f08536ec5c3b4223a1a0b0f32935e5345"
+      }
+    }
+  },
+  "reading": {
+    "title": "阅览室",
+    "segments": {
+      "05a": {
+        "seconds": 72,
+        "caption": {
+          "description": "An original quiet instrumental underscore for lingering over a mathematical proof in a sunlit university reading room. Gentle warmth, matter-of-fact and curious, a peaceful companionable weekday afternoon. Unhurried 58 BPM, so soft and free the pulse is almost invisible. A softly felted upright piano in its warm middle register, rounded attacks and long natural decays. A nearly imperceptible cushion of low muted bowed viola blends into the piano sustain, never takes a solo. One sparse chord, a long breath, two quiet inner notes, space for your own thoughts. Slow changes of luminous major sixth and added-ninth harmonies, smooth voice leading, a common tone held between changes, a tiny color shift halfway through, then back to the opening warmth. Restrained dynamics and a constant texture throughout. Very gentle room reverberation. No foreground tune or motif, drum beat, ticking, plucked ostinato, high chimes, dramatic swells, melancholy, sung voices or speech. At the end let an open soft chord naturally recede for several seconds. The first and final harmonies blend well in a soft crossfade.",
+          "genres": [
+            "minimal chamber music",
+            "ambient",
+            "instrumental game soundtrack"
+          ],
+          "instruments": [
+            "felt piano",
+            "muted viola"
+          ],
+          "keywords": [
+            "quiet",
+            "gentle",
+            "warm",
+            "contemplative",
+            "everyday"
+          ]
+        },
+        "pcm_sha256": "ee3c888c5460361132f6070ade523d3768846cde3c0725f5aff5a1468374c2f2"
+      },
+      "05b": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. A warm low felt upright piano and barely audible muted string resonance in a hushed university reading room. Warm solitary focus without sadness. Slow floating 58 bpm with a very soft attack, sustained luminous major-sixth and suspended harmonies changing every few seconds, natural decay, tiny fragments of inner notes moving smoothly with lots of space. Keep the upper register very quiet and the playing unobtrusive. No rhythm section, no big dynamics, no dramatic developments, no speech. Middle passage with little variations in the inner voices, let everything keep quietly flowing at exactly the same volume, no ending yet."
+        },
+        "pcm_sha256": "1f03511479c809d58fc1e40e7b363b4ec691d641aaef08864954d01fccc2baf5"
+      },
+      "05c": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. A warm low felt upright piano and barely audible muted string resonance in a hushed university reading room. Warm solitary focus without sadness. Slow floating 58 bpm with a very soft attack, sustained luminous major-sixth and suspended harmonies changing every few seconds, natural decay, tiny fragments of inner notes moving smoothly with lots of space. Keep the upper register very quiet and the playing unobtrusive. No rhythm section, no big dynamics, no dramatic developments, no speech. A gentle reprise, then gradually leave the instrument notes further apart. Release the last quiet chord naturally in the final six seconds with a very soft tail."
+        },
+        "pcm_sha256": "674a9445f480d8d47389b270cd33f702515039c697f1bad029f2b3d12e81e84b"
+      }
+    }
+  },
+  "margin": {
+    "title": "页边的空白",
+    "segments": {
+      "06a": {
+        "seconds": 90,
+        "caption": {
+          "description": "Minimal very soft chamber underscore for quiet reading in a university library, around 56 bpm. Muted grand piano in the middle register, played una corda. Three soft almost simultaneous notes make an open, luminous suspended harmony, a quieter note moves in the middle voice after a few beats, then a long breath. Subtle variations, neither sad nor dramatic. Gentle felt hammer attacks, air and lingering natural decay, soft and warm like wool. No sharp notes, high treble runs, catchy tune, pulsing bass, beat, percussion or vocals."
+        },
+        "pcm_sha256": "c703df8b9ee825e337871bdfcd423c219be60241806cf8a3ed6e12b058088a1d"
+      },
+      "06b": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. Minimal very soft chamber underscore for quiet reading in a university library, around 56 bpm. Muted grand piano in the middle register, played una corda. Three soft almost simultaneous notes make an open, luminous suspended harmony, a quieter note moves in the middle voice after a few beats, then a long breath. Subtle variations, neither sad nor dramatic. Gentle felt hammer attacks, air and lingering natural decay, soft and warm like wool. No sharp notes, high treble runs, catchy tune, pulsing bass, beat, percussion or vocals. Middle passage with little variations in the inner voices, let everything keep quietly flowing at exactly the same volume, no ending yet."
+        },
+        "pcm_sha256": "8effb9ae25afa64e3fd9e04b46f91030eaf09dc3bb110268627118d06c3fb7a3"
+      },
+      "06c": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. Minimal very soft chamber underscore for quiet reading in a university library, around 56 bpm. Muted grand piano in the middle register, played una corda. Three soft almost simultaneous notes make an open, luminous suspended harmony, a quieter note moves in the middle voice after a few beats, then a long breath. Subtle variations, neither sad nor dramatic. Gentle felt hammer attacks, air and lingering natural decay, soft and warm like wool. No sharp notes, high treble runs, catchy tune, pulsing bass, beat, percussion or vocals. A gentle reprise, then gradually leave the instrument notes further apart. Release the last quiet chord naturally in the final six seconds with a very soft tail."
+        },
+        "pcm_sha256": "8f8321ebfd1394135c401eaed06a1f7859e4300e8764d4f2f7cb4ca819528c16"
+      }
+    }
+  },
+  "proof": {
+    "title": "再想一行",
+    "segments": {
+      "07a": {
+        "seconds": 90,
+        "caption": {
+          "description": "A quiet, completely relaxed instrumental solo felt piano miniature at 58 bpm for a contemplative mathematics reading room. The sound of gentle felted keys under the fingers up close, natural and warm. Friendly major harmony with open fifths and occasional added seconds, long soft decays and ample space between notes. One delicate falling two-note shape varies slowly in the middle register, harmony changes under it with unforced ease. A little rounded lower note now and then, very even warm dynamics. Peaceful, optimistic, no eerie sounds, strings, singing, percussion, ticking, ostinato or swell. Just the piano in a small room."
+        },
+        "pcm_sha256": "949fc6241cb6c48f42aa950cc6968f5d1cf50c777fc7bc9914578f20b6cc9b6e"
+      },
+      "07b": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. A quiet, completely relaxed instrumental solo felt piano miniature at 58 bpm for a contemplative mathematics reading room. The sound of gentle felted keys under the fingers up close, natural and warm. Friendly major harmony with open fifths and occasional added seconds, long soft decays and ample space between notes. One delicate falling two-note shape varies slowly in the middle register, harmony changes under it with unforced ease. A little rounded lower note now and then, very even warm dynamics. Peaceful, optimistic, no eerie sounds, strings, singing, percussion, ticking, ostinato or swell. Just the piano in a small room. Middle passage with little variations in the inner voices, let everything keep quietly flowing at exactly the same volume, no ending yet."
+        },
+        "pcm_sha256": "34c7d0dcb7aa660dd1211df55089879470d7d76d4a0d3610ab4d2cc657040dec"
+      },
+      "07c": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. A quiet, completely relaxed instrumental solo felt piano miniature at 58 bpm for a contemplative mathematics reading room. The sound of gentle felted keys under the fingers up close, natural and warm. Friendly major harmony with open fifths and occasional added seconds, long soft decays and ample space between notes. One delicate falling two-note shape varies slowly in the middle register, harmony changes under it with unforced ease. A little rounded lower note now and then, very even warm dynamics. Peaceful, optimistic, no eerie sounds, strings, singing, percussion, ticking, ostinato or swell. Just the piano in a small room. A gentle reprise, then gradually leave the instrument notes further apart. Release the last quiet chord naturally in the final six seconds with a very soft tail."
+        },
+        "pcm_sha256": "8f646f1af8c79e5f9440adab08a62a049d12be5998f01c8f5d3f396d7ed8b98c"
+      }
+    }
+  },
+  "lamp": {
+    "title": "桌灯下",
+    "segments": {
+      "08a": {
+        "seconds": 90,
+        "caption": {
+          "description": "Peaceful late night at a wooden desk, reading in warm light. A very soft intimate solo acoustic piano instrumental, 56 bpm, without a beat. A few quiet notes in the piano's lower middle register, gentle open sixths and ninths; the natural room resonance hangs between voicings, a floating upper chord tone changes very slowly. Patient spaces, a sense of being in good company. Comforting and clear, never dramatic or melancholic. Avoid hard attacks, repeated ostinato, high notes, deep bass, large dynamic shifts, other instruments, speech and singing."
+        },
+        "pcm_sha256": "dc00c0d1d34242711e710c91e7b5c4a52353f9f6528e8d17fc0bb5a760075e75"
+      },
+      "08b": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. Peaceful late night at a wooden desk, reading in warm light. A very soft intimate solo acoustic piano instrumental, 56 bpm, without a beat. A few quiet notes in the piano's lower middle register, gentle open sixths and ninths; the natural room resonance hangs between voicings, a floating upper chord tone changes very slowly. Patient spaces, a sense of being in good company. Comforting and clear, never dramatic or melancholic. Avoid hard attacks, repeated ostinato, high notes, deep bass, large dynamic shifts, other instruments, speech and singing. Middle passage with little variations in the inner voices, let everything keep quietly flowing at exactly the same volume, no ending yet."
+        },
+        "pcm_sha256": "cb2878452f0c64e297987c7e2ceb11d98687a864fdfb21e34bc43aa460a865bc"
+      },
+      "08c": {
+        "seconds": 90,
+        "caption": {
+          "description": "Continue this same very soft instrumental recording seamlessly with unchanged room, colors and tempo. Peaceful late night at a wooden desk, reading in warm light. A very soft intimate solo acoustic piano instrumental, 56 bpm, without a beat. A few quiet notes in the piano's lower middle register, gentle open sixths and ninths; the natural room resonance hangs between voicings, a floating upper chord tone changes very slowly. Patient spaces, a sense of being in good company. Comforting and clear, never dramatic or melancholic. Avoid hard attacks, repeated ostinato, high notes, deep bass, large dynamic shifts, other instruments, speech and singing. A gentle reprise, then gradually leave the instrument notes further apart. Release the last quiet chord naturally in the final six seconds with a very soft tail."
+        },
+        "pcm_sha256": "656468cb96c4b661cc184f166e237ff6db97340c280395b142d4db975a19a3e4"
+      }
+    }
+  },
+  "theme": {
+    "title": "纸和笔都有",
+    "segments": {
+      "09a": {
+        "seconds": 34,
+        "caption": {
+          "description": "A very gentle, complete instrumental miniature for a mathematical slice of life game, two friends finishing their first notebook in a sunlit university office. The full piece is calm and close, 64 bpm. Begin with a soft felt piano alone making a very simple curious ascending little question then wait and repeat it with one small change, leaving generous space in between for the first 12 seconds. In the second half a very soft nylon string guitar and warm piano quietly answer in harmony, a modest major sixth resolution like a shared smile, last chord recedes naturally to silence. Play legato and pianissimo, friendly warmth. No percussion, beat, ticking, orchestral swell, big ending, high chimes, fanfare, voice or speech."
+        },
+        "pcm_sha256": "164677d51177191969ba0f29aa64808f0fc63d836da3a80c05476466cea22878"
+      }
+    }
+  },
+  "bells": {
+    "title": "暮钟",
+    "source": "576e5fc5",
+    "pcm_sha256": "6b6708581469fe503fa54f0226cad6fb9648606cff2a7572289c8ca23650c63a"
+  }
+}

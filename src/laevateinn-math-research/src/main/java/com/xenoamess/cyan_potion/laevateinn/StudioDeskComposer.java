@@ -5,7 +5,7 @@ import java.awt.Color;
 /** One per paper. Changing the PDF reference leaves the draft and its undo history intact. */
 final class StudioDeskComposer {
     private static final Color MUTED = new Color(0x546c61), WARM = new Color(0x94602a);
-    private static final String SHORTCUTS = "Ctrl+V 粘贴　Enter 发送　Shift+Enter 换行";
+    private static final String SHORTCUTS = "Enter 插话　Ctrl+Enter 排队　Shift+Enter 换行";
 
     final StudioChatInput input = new StudioChatInput();
     final StudioDeskAttachments attachments = new StudioDeskAttachments();

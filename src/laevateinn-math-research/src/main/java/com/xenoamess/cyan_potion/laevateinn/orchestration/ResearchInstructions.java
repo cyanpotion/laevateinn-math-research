@@ -388,7 +388,9 @@ public final class ResearchInstructions {
 
     /** The approval preview and coordinator share the instructions since the last change of research target. */
     public static List<String> currentTargetInstructions(ResearchRun run) {
-        return currentTargetNotes(run).text();
+        var result = new java.util.ArrayList<>(currentTargetNotes(run).text());
+        for (var message : run.openMessages()) result.add(message.text());
+        return List.copyOf(result);
     }
 
     private record Notes(List<String> text, List<Integer> steps) {
@@ -398,7 +400,7 @@ public final class ResearchInstructions {
     private static Notes currentTargetNotes(ResearchRun run) {
         var events = run.history().reversed().stream()
                 .takeWhile(event -> event.action() != ResearchRun.Action.DERIVE)
-                .filter(event -> event.action() == ResearchRun.Action.INSTRUCT)
+                .filter(event -> event.action() == ResearchRun.Action.INSTRUCT && !event.conversation())
                 .toList().reversed();
         return new Notes(events.stream().map(event -> event.instruction().text()).toList(),
                 events.stream().map(ResearchRun.Event::step).toList());
@@ -408,6 +410,7 @@ public final class ResearchInstructions {
     public static Optional<String> openingFindings(ResearchRun run, String revision, String rulesDigest) {
         if (run.step() != 1 || run.pending() != null) return Optional.empty();
         for (var event : run.history().reversed()) {
+            if (event.conversation()) continue;
             if (event.step() != 1) return Optional.empty();
             // A refused dispatch has no answer. A changed target, interrupted or quarantined turn
             // must never fall back to older findings, even when the paper ID is unchanged.
@@ -422,7 +425,7 @@ public final class ResearchInstructions {
                     || !attempt.id().startsWith(run.id() + "-attempt-")
                     || !attempt.revision().equals(revision) || !report.revision().equals(revision)
                     || !attempt.rulesVersion().equals(rulesDigest)
-                    || attempt.instructionCount() != run.instructions().size()
+                    || attempt.instructionCount() != run.requirementCount()
                     || report.meaning() != StepReport.Meaning.INCOMPLETE && report.meaning() != StepReport.Meaning.COMPLETE) {
                 return Optional.empty();
             }
@@ -503,6 +506,14 @@ public final class ResearchInstructions {
             data.put(lastResult == null ? "上轮判定" : "最近派发未受理", outcome(rejected, material.revision()));
         }
         for (String instruction : notes.text()) OutboundMaterial.check(instruction, false);
+        if (!run.openMessages().isEmpty()) {
+            var messages = new java.util.ArrayList<java.util.Map<String, String>>();
+            for (var message : run.openMessages()) {
+                OutboundMaterial.check(message.text(), false);
+                messages.add(java.util.Map.of("message_id", message.id(), "text", message.text()));
+            }
+            data.put("玩家对话（待答复，不自动改变研究要求）", messages);
+        }
         data.put("玩家补充指令", notes.text());
         data.put("玩家补充指令原始步骤号", notes.steps());
         data.put("人工跳过步骤与缺口", skipped);

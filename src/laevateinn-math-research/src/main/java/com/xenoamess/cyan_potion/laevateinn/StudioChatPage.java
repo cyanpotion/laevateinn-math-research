@@ -42,7 +42,7 @@ final class StudioChatPage {
         else if (chat.history) page.history();
         else {
             if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty()) page.welcome(chat.viaCodex(s));
-            else chat.transcript.paint(c, chat.dialogue.turns(), chat.question, chat.partial.toString(),
+            else chat.transcript.paint(c, chat.dialogue.turns(), chat.displayQuestion(), chat.partial.toString(),
                     chat.busy(), hover, new StudioChatTranscript.Details(chat.dialogue::sources, chat.dialogue::searched,
                             chat.dialogue::times, i -> !chat.activitySummary(i).isBlank(), chat.readingProgress()));
             page.composer(s);
@@ -380,7 +380,9 @@ final class StudioChatPage {
         int count = chat.dialogue.context().size();
         String label = chat.dialogue.includeHistory() && count > 0 ? "带上前文 · " + count + " 轮" : "仅发本条";
         if (count > 0 && !chat.busy()) chip("chat_context", label, 63, 647, 165, 36, false, true);
-        else c.text(chat.busy() ? "可先写下一问" : label, 77, 672, 18, MUTE);
+        else if (chat.busy() && chat.queued() > 0)
+            chip("chat_recall", "撤回排队 · " + chat.queued(), 63, 647, 165, 36, false, true);
+        else c.text(chat.busy() ? "可继续发消息" : label, 77, 672, 18, MUTE);
         boolean autoSearch = chat.dialogue.autoSearch();
         searchMode(autoSearch);
         boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.blankDraft();
@@ -402,11 +404,16 @@ final class StudioChatPage {
         composer.editor("chat_input", chat.input, false, true, chat.caret,
                 chat.busy() ? "可以先写下一个问题…" : "给莱雯婷发消息…", "");
         var files = chat.attachments();
-        composer.attachments("chat_attachments", files.count(), files.busy(), !chat.busy());
+        if (!chat.busy() || chat.blankDraft())
+            composer.attachments("chat_attachments", files.count(), files.busy(), !chat.busy());
         String block = StudioChat.sendBlock(s);
         boolean anyBusy = chat.anyBusy();
         int x = composer.actionX(), y = composer.actionY();
-        if (chat.busy()) chip("chat_stop", "停止", x, y, 104, 46, false, true);
+        if (chat.busy()) {
+            chip("chat_stop", "停止", x, y, 104, 46, false, true);
+            if (!chat.blankDraft()) chip("chat_send", chat.approved != null && chat.approved.codex()
+                    ? "插话 ↑" : "排队 ↑", x, y - 36, 104, 32, false, true);
+        }
         else if (s.execution.damaged() || anyBusy && !block.isEmpty()) c.disabledButton("发送 ↑", x, y, 104, 46);
         else if (!block.isEmpty()) c.button("chat_login", "账号管理", x - 6, y, 110, 46, true, true);
         else composer.send("chat_send", !files.busy() && !chat.blankDraft());
@@ -438,7 +445,7 @@ final class StudioChatPage {
             else StudioPool.excerpt(g, notice, 555, 837, 268, 16, 2, WARM, false);
             return;
         }
-        String hint = chat.busy() ? "所选模型和推理强度用于下一条消息" : "Enter 发送   Shift+Enter 换行   Esc 收起";
+        String hint = chat.busy() ? "Ctrl+Enter 排队   Alt+Enter 停止再发" : "Enter 发送   Shift+Enter 换行   Esc 收起";
         int size = 15;
         while (size > 12 && c.width(hint, size) > 268) size--;
         c.text(hint, 823 - c.width(hint, size), 849, size, MUTE);

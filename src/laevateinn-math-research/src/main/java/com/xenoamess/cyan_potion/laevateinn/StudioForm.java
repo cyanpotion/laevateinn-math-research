@@ -22,7 +22,12 @@ final class StudioForm implements ResearchSession.Prompt {
     private StudioIdentityEditor identity;
     private StudioChatInput body;
     private StudioChatInput dragging;
-    private Consumer<String> submit;
+    private Consumer<String> submit, enqueue;
+
+    // Scope the conversation shortcuts to message inputs. Document editors keep their own keys.
+    void conversation(Consumer<String> nextTurn) {
+        if (submit != null) enqueue = nextTurn;
+    }
     private Consumer<PdfFilePicker.FilesReply> pdfPicker;
     private StudioPathPicker.Kind pathKind;
     private DeclarationChoice declaration;
@@ -175,7 +180,7 @@ final class StudioForm implements ResearchSession.Prompt {
     void clear() {
         if (identity != null) identity.close();
         identity = null;
-        submit = null;
+        submit = enqueue = null;
         articleLine = 0;
         pdfPicker = null;
         pathKind = null;
@@ -199,7 +204,9 @@ final class StudioForm implements ResearchSession.Prompt {
         } else clear();
     }
 
-    private void confirm() {
+    private void confirm() { confirm(false); }
+
+    private void confirm(boolean queue) {
         if (pendingPick != 0 || body.overflowed()) return;
         String value = body.text();
         boolean blank = true;
@@ -219,7 +226,7 @@ final class StudioForm implements ResearchSession.Prompt {
             return;
         }
         // A successful answer can open another form synchronously.
-        var accepted = submit;
+        var accepted = queue ? enqueue : submit;
         clear();
         accepted.accept(value);
     }
@@ -269,6 +276,11 @@ final class StudioForm implements ResearchSession.Prompt {
         boolean ctrl = (mods & GLFW_MOD_CONTROL) != 0;
         if (ctrl && key == GLFW_KEY_G) {
             startJump();
+            return;
+        }
+        if (enqueue != null && !jumping && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)
+                && (mods & GLFW_MOD_SHIFT) == 0) {
+            confirm(ctrl);
             return;
         }
         if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) && (jumping || ctrl)) {
@@ -455,7 +467,9 @@ final class StudioForm implements ResearchSession.Prompt {
 
     private void footer(StudioCanvas c, int y) {
         String warning = body.overflowed() ? "文本超出编辑器的可用空间，本次未插入。" : hint;
-        String guide = jumping ? "Enter 跳转　Esc 返回正文" : "Enter 换行　Ctrl+Enter 确认　Esc 取消";
+        String guide = jumping ? "Enter 跳转　Esc 返回正文"
+                : enqueue != null ? "Enter 发送　Ctrl+Enter 排队　Shift+Enter 换行"
+                : "Enter 换行　Ctrl+Enter 确认　Esc 取消";
         c.text(warning.isEmpty() ? guide : warning, LEFT, y + 30, 17, warning.isEmpty() ? MUTED : ALERT);
         c.button("form_cancel", discard ? "放弃修改" : "取消", 554, y, 134, 46, false, true);
         if (jumping || pendingPick != 0 || body.overflowed() || body.text().isEmpty() && original.isEmpty()) {

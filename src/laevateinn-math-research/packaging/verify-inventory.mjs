@@ -23,14 +23,14 @@ for (const group of Object.values(lwjgl.notices)) {
   for (const [path, record] of Object.entries(group)) lwjglFiles.set(path, record.sha256);
 }
 const supplementalIndex = 'licenses/supplemental/SOURCES.json';
-const supplementalSha256 = '3815263dabf24ea898cc2e34a5c416a609c48924a08237cc2f9118c1c1f2b1d3';
+const supplementalSha256 = 'aca2d0e599b5a87a7bf7b5db1566dc7b0d09cf62ecaec28f1cf4b51ad41ff7b9';
 const supplementalBytes = await readFile(new URL('supplemental-licenses/SOURCES.json', import.meta.url));
 assert.equal(createHash('sha256').update(supplementalBytes).digest('hex'), supplementalSha256,
   'Unexpected supplemental license catalog');
 const supplementalFiles = new Map([[supplementalIndex, supplementalSha256]]);
 const supplementalJars = new Map();
 const supplementalPrefixes = [];
-const siblings = new Set(['lib/pdfbox-io-3.0.8.jar', 'lib/groovy-jsr223-4.0.33.jar']);
+const siblings = new Set(['lib/pdfbox-io-3.0.8.jar', 'lib/groovy-jsr223-6.0.2.jar']);
 for (const [artifact, record] of Object.entries(JSON.parse(supplementalBytes))) {
   const notices = [...record.existing, supplementalIndex];
   for (const [name, hash] of Object.entries(record.files)) {
@@ -45,6 +45,8 @@ for (const [artifact, record] of Object.entries(JSON.parse(supplementalBytes))) 
 }
 // Only the old side of an upgrade may use one of these previously verified Windows inventories.
 const priorWindows = new Set([
+  'ff519cb6fa60355eb4e231d8945680648e398d4bbc610cf7f8987a8e34811f19', // v0.1.0
+  '17e7235f71c0c8cd7e1ca6755a899512c7a90c66525ea9bdb910baeb5180ebb1', // v0.1.1
   'daef8f668d0be421be20d782557e5cec8e378e28ee9048e81dcd967f2185f687', // 00e3aa39e
   '8f45466cd8c517b6777f5dff8cee7a80a6802fb37b84dc542514d3be2bdbfb55', // 02e70306e
   'f384c1bd69d2b1b3e28d835a0fdfa66a2772c6df157c7b0794b4c57609f0c6fc', // 3fd281e06
@@ -104,6 +106,7 @@ const publicRules = [
 const minimumModules = ['java.base', 'java.desktop', 'java.management', 'java.net.http', 'jdk.httpserver', 'jdk.management'];
 const javaNotices = module => ['LICENSE', 'ASSEMBLY_EXCEPTION', 'ADDITIONAL_LICENSE_INFO']
   .map(name => `runtime/java/legal/${module}/${name}`);
+const languageFiles = ['resources/i18n/languages.json', 'resources/i18n/en/game.json', 'resources/i18n/zh-CN/game.json'];
 const commonFiles = [
   'LICENSE', 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
   ...steamNotices, ...supplementalFiles.keys(),
@@ -117,7 +120,7 @@ const commonFiles = [
   ...voiceLicenses.map(name => `${voiceRoot}/licenses/${name}`),
   ...publicRules.map(name => 'math_research_public/' + name),
   ...['gui.vs', 'gui.fs', 'shader.vs', 'shader.fs'].map(name => 'resources/shaders/' + name),
-  'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
+  'settings/LaevateinnSettings.x8l', ...languageFiles,
   'resources/www/icon/laevateinn.png', sourceHan,
   'runtime/java/lib/modules', `${codexRoot}/codex-package.json`,
 ];
@@ -206,6 +209,10 @@ function parseInventory(text, platform, legacy) {
   const hashes = new Map(), seen = new Set();
   const fullJdk = checkFullJdk(lines, platform);
   const required = new Set(platform === 'windows' ? REQUIRED_FILES : LINUX_REQUIRED_FILES);
+  if (legacy) {
+    for (const file of languageFiles) required.delete(file);
+    required.add('resources/text/text.x8l');
+  }
   for (const [index, line] of lines.entries()) {
     const row = /^([a-f0-9]{64})  ([\w.+/-]+)$/.exec(line);
     assert.ok(row, 'Malformed SHA256SUMS line ' + (index + 1));
@@ -223,7 +230,17 @@ function parseInventory(text, platform, legacy) {
     assert.ok(!seen.has(key), 'Duplicate release path');
     seen.add(key);
     // GameManager links the client callbacks even with runWithSteam=0. Pin the class-only jar independently.
-    if (name.startsWith('lib/base-')) required.add(steamJava);
+    if (name.startsWith('lib/base-')) {
+      required.add(steamJava);
+      if (!legacy) {
+        const version = name.slice('lib/base-'.length);
+        required.add('lib/i18n-' + version);
+        required.add('lib/engine-mcp-' + version);
+        required.add('lib/icu4j-79.1.jar');
+        required.add('licenses/dependencies/icu4j-LICENSE.txt');
+        required.add('licenses/dependencies/icu4j-79.1-sources.jar');
+      }
+    }
     if (!legacy && (key.startsWith('lib/base-') || zxingFiles.has(name))) {
       for (const path of zxingFiles.keys()) required.add(path);
     }

@@ -170,7 +170,10 @@ class DiscussionLedgerProcessTest {
                 "--enable-native-access=ALL-UNNAMED", "-cp", cp, Worker.class.getName(), profile.toString(),
                 owner.toString());
         for (String name : new String[]{"TEMP", "TMP", "TMPDIR"}) command.environment().put(name, tmp.toString());
-        return new Window(command.directory(tmp.toFile()).redirectError(ProcessBuilder.Redirect.INHERIT).start());
+        // Windows can retain a process current-directory handle briefly after exit.
+        // The worker receives absolute ledger paths and still owns a private home and temp.
+        command.directory(Path.of(System.getProperty("java.io.tmpdir")).toFile());
+        return new Window(command.redirectError(ProcessBuilder.Redirect.INHERIT).start());
     }
 
     private static final class Window implements AutoCloseable {

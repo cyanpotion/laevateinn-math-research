@@ -1,0 +1,43 @@
+# 《与莱雯婷博士一起的快乐数学研究时光》宣传资料
+
+## 《第三片叶子》实机预告片
+
+**[观看 60 秒主片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[观看 15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)**
+
+[主片字幕](video/third-leaf-60s.zh-CN.srt) · [短片字幕](video/third-leaf-15s.zh-CN.srt)
+
+「每棵树，都恰好有两片叶子吗？」从一道手录题出发，看看第三片叶子怎样改变了一篇稿子。
+
+- 在 Windows 版 0.1.1 的独立演示档案中录制。题卡、输入、原稿对照、单独讲解、书架和选笔均为游戏窗口画面。采用导演稿中的离线剪法，玩家手写两版笔记，问题停留在草稿。未向模型发送问题。
+- 镜头推近、剪辑指针、下划线和树形示意是后期讲解标注。画面中出现的英文稿件是笔记预览。
+- 玩家独白采用 [Kokoro 中文模型](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)的 [zf_044](https://huggingface.co/onnx-community/Kokoro-82M-v1.1-zh-ONNX/blob/6cc0f0d2ebe369a68b0df87c2b65c1af8c0ac3e3/voices/zf_044.bin) 声线，在本机合成。预告片保留 [0.1.1 的原配乐](https://github.com/cyanpotion/laevateinn-math-research/tree/576e5fc5/src/laevateinn-math-research/src/main/resources/laevateinn/music)。[新版配乐与场景切换](../../src/laevateinn-math-research/docs/music.md)已在开发版接入。画面里博士的台词留给玩家阅读。[查看桌面端语音性能测试](../benchmarks/kokoro-zh/README.md)。
+- 两支预览均为 1920×1080、30 fps、H.264、AAC 立体声，已内嵌简体中文字幕。下方的导演稿和原始字幕保留拍摄前的设计，配合成片使用请选上方字幕。
+
+## 制作资料
+
+[itch.io 与 Steam 上架清单](publishing-checklist.zh-CN.md)
+
+[主视觉原图](key-art.png) · [中文商店文案](store-copy.zh-CN.md) · [导演稿 PDF](trailer.zh-CN.pdf) · [分镜文字稿](trailer.zh-CN.md) · [60 秒字幕](trailer-60.zh-CN.srt) · [15 秒字幕](trailer-15.zh-CN.srt)
+
+## 实机画廊
+
+以下均来自 Windows x64 0.1.1 的独立演示档案。点击图片打开 1920×1080 PNG 原图。
+
+| [![思维池里的手录题卡「树上的叶子」](screenshots/tree.png)](screenshots/tree.png) | [![组合灯会，离散数学方向的主题卡池](screenshots/combinatorics.png)](screenshots/combinatorics.png) |
+| :---: | :---: |
+| 01　从一张手录题卡开始 | 02　组合灯会，选择下一道题的方向 |
+| [![研究桌的选题与节点图](screenshots/desk.png)](screenshots/desk.png) | [![红绿逐行对照两版原稿](screenshots/diff.png)](screenshots/diff.png) |
+| 03　研究桌上的第一步 | 04　把「恰好」换成「至少」 |
+| [![在游戏中读第二版的英文证明](screenshots/proof.png)](screenshots/proof.png) | [![放着四篇研究笔记的论文书架](screenshots/shelf.png)](screenshots/shelf.png) |
+| 05　翻开第二版笔记 | 06　每道题留在自己的书里 |
+| [![十套卡牌外观的预览](screenshots/skins.png)](screenshots/skins.png) | [![莱雯婷的笔记中，选择蓝笔或红笔](screenshots/story.png)](screenshots/story.png) |
+| 07　给题卡挑一套外观 | 08　两支笔，两条路 |
+| [![未登录时的普通聊天草稿页](screenshots/chat.png)](screenshots/chat.png) | [![在研究室轻触莱雯婷后的表情与台词](screenshots/doctor.png)](screenshots/doctor.png) |
+| 09　和博士聊聊，离线草稿界面 | 10　研究室里的一句问候 |
+
+## 素材使用说明
+
+- 建议商店首组按 **01、02、03、04、05、06、08** 排列。07 可替换进卡牌主题的宣传。09 为未登录预览，10 带主界面标题，留作开发日志和片尾取景参考。
+- 采集版本为 [9e1ada87](https://github.com/cyanpotion/laevateinn-math-research/commit/9e1ada8718ea80629c6758531f9b36f922606609)。使用随包 JDK 和游戏 JAR 启动真实引擎窗口，调节窗口大小后经引擎 MCP 操作并直接保存截图。保留完整界面，没有在截图中叠加宣传文字。题卡与英文笔记为手录样例。预览没有调用真实账号，未在游戏中投稿或发表。
+- 顶部主视觉单独以[游戏研究室原画](../../src/laevateinn-math-research/src/main/resources/art/studio.png)为参考，使用 OpenAI 图像生成工具制作，供仓库横幅及宣传排版。它与实机图分开存放。商店图形资产需要按各自版位重新排版。
+- 提交商店前复查[商店图像规格](https://partner.steamgames.com/doc/store/assets/standard?l=schinese)、[描述要求](https://partner.steamgames.com/doc/store/page/description?l=schinese)及[预告片指南](https://partner.steamgames.com/doc/store/trailer?l=schinese)。在后台单独填写联网账号要求和适用的 AI 使用披露。此目录为制作资料，未在 Steam 提交页面。

@@ -41,7 +41,7 @@ async function launch(directory, tag, test, { home = resolve(directory, 'game'),
   // DesktopPaths requires both the game and the private profile below the session's parent.
   // Shared writers use separate descriptors at the shared run root, never in each other's profile.
   const session = resolve(dirname(home), basename(directory) + '-' + tag + '-session.json');
-  const classPath = runtimeClassPath(moduleName, 'engine-mcp', 'base');
+  const classPath = runtimeClassPath(moduleName, 'engine-mcp', 'base', 'i18n');
   const engine = spawnRuntimeJava([...jvm, '-cp', classPath, 'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays',
     '--headless', '--session', session, '--home', home, '--profile', profile],
     { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });

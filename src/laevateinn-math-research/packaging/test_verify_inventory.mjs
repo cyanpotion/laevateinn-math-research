@@ -167,6 +167,22 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     }
   });
 
+  test(platform + ' requires complete language packs and the native engine version of i18n', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    const manifest = join(source, 'SHA256SUMS');
+    for (const name of ['languages.json', 'en/game.json', 'zh-CN/game.json']) {
+      const path = 'resources/i18n/' + name;
+      await writeFile(manifest, sums.replace(row(path) + '\n', ''));
+      await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: ' + path });
+    }
+    await writeFile(manifest, sums + row('resources/text/text.x8l') + '\n');
+    await assert.rejects(verifyInventory(source, platform, true), /Unexpected release path/);
+    const steam = '7e90601c974cf84b664461f75a6b4662e85f6a5b116c7183c0a2fdfaedbda9fd  lib/steamworks4j-1.10.0-java.jar\n';
+    await writeFile(manifest, sums + steam + row('lib/base-1.jar') + '\n' + row('lib/i18n-2.jar') + '\n');
+    await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: lib/i18n-1.jar' });
+  });
+
   test(platform + ' checks supplemental licenses, provenance and their original dependency entries', async t => {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
@@ -176,7 +192,7 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     assert.deepEqual(Object.keys(supplemental.unicode.jars).sort(), ['fontbox-3.0.8.jar', 'pdfbox-3.0.8.jar']);
     const records = Object.entries(supplemental).flatMap(([name, group]) =>
       Object.entries(group.jars).map(([jar, sha256]) => [name, { ...group, jar, sha256 }]));
-    const manifest = sums + row('lib/pdfbox-io-3.0.8.jar') + '\n' + row('lib/groovy-jsr223-4.0.33.jar') + '\n'
+    const manifest = sums + row('lib/pdfbox-io-3.0.8.jar') + '\n' + row('lib/groovy-jsr223-6.0.2.jar') + '\n'
       + externalRows(autolinkFiles)
       + records.map(([, { jar, sha256 }]) => sha256 + '  lib/' + jar + '\n').join('');
     const reject = async (text, error) => {

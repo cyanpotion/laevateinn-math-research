@@ -38,7 +38,7 @@ public interface Stage {
 
         public void ensureCurrent() throws IOException {
             var saved = checkedRun();
-            if (run.equals(saved)) return;
+            if (run.acceptsConversation(saved)) return;
             if (saved.pausedSince(run)) throw new Paused();
             throw changed();
         }
@@ -46,7 +46,7 @@ public interface Stage {
         /** Only for recording a received conclusion. Sending and applying still require ensureCurrent. */
         boolean heldReplyOnly() throws IOException {
             var saved = checkedRun();
-            if (run.equals(saved)) return false;
+            if (run.acceptsConversation(saved)) return false;
             int start = run.history().size();
             if (run.pending() == null || !run.pending().equals(saved.pending()) || saved.history().size() <= start) {
                 throw changed();
@@ -54,6 +54,10 @@ public interface Stage {
             // A rapid pause/resume withdraws permission even if the current hold is already clear.
             var replay = run;
             for (var event : saved.history().subList(start, saved.history().size())) {
+                if (event.conversation()) {
+                    replay = replay.post(event.instruction());
+                    continue;
+                }
                 replay = switch (event.action()) {
                     case PAUSE -> replay.pause();
                     case STOP -> replay.stop();

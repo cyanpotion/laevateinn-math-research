@@ -130,9 +130,12 @@ final class StudioDrawFrameTest {
         var controls = room.state().path("controls");
         assertTrue(controls.valueStream().anyMatch(c -> "draw_10".equals(c.path("id").textValue())));
         assertFalse(controls.valueStream().anyMatch(c -> "draw_animation".equals(c.path("id").textValue())));
-        long before = room.revision();
         room.tick();
         assertNull(room.drawWait);
-        assertEquals(before, room.revision());
+        // Artwork can finish on any general tick. Measure just the retired draw
+        // clock and prove a late delta cannot restart the panel or redraw it.
+        output.accept("取消后到达的残余输出");
+        assertEquals(0, frames(7, 2));
+        assertNull(room.drawWait);
     }
 }

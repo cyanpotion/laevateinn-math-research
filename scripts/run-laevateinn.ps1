@@ -131,7 +131,7 @@ try {
         throw '启动文件不完整。请去掉 -SkipBuild 重新运行，或先执行 .\scripts\build-laevateinn.ps1。'
     }
     try {
-        $classPath = Get-RuntimeClassPath -Module 'laevateinn-math-research' -LocalModules @('engine-mcp', 'base')
+        $classPath = Get-RuntimeClassPath -Module 'laevateinn-math-research' -LocalModules @('engine-mcp', 'base', 'i18n')
     } catch {
         throw "加载运行依赖失败，请去掉 -SkipBuild 重新构建。$($_.Exception.Message)"
     }

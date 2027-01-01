@@ -75,6 +75,8 @@ final class StudioDeskEntries {
             replies[i] = summary(history.get(i).report());
         }
         var notes = StudioInstructions.notes(run, i -> !replies[i].isEmpty());
+        var decisions = new java.util.HashMap<String, ResearchRun.Instruction>();
+        for (var item : run.instructions()) if (item.reference() != null) decisions.put(item.reference(), item);
         int instruction = 0;
         for (int i = 0; i < history.size(); i++) {
             var event = history.get(i);
@@ -85,11 +87,40 @@ final class StudioDeskEntries {
                 var message = event.instruction();
                 if (message == null) continue;
                 Instant stamp = times.get(message.id());
+                if (message.kind() == ResearchRun.MessageKind.ANSWER) {
+                    String body = message.text();
+                    var change = message.proposal();
+                    if (change != null) {
+                        var choice = decisions.get(message.id());
+                        String label = choice == null ? "变更建议" : choice.kind() == ResearchRun.MessageKind.ACCEPT
+                                ? "已确认变更" : "已保留原要求";
+                        body += "\n\n" + label + " · " + change.scope() + "\n原话　" + change.quote()
+                                + "\n" + change.before() + " → " + change.after();
+                    }
+                    entries.add(new Entry(message.id(), event.step(), version, "莱雯婷 · " + step + " · 对话回复",
+                            "", visible(body), false));
+                    continue;
+                }
+                if (message.kind() != null && !message.message()) {
+                    entries.add(new Entry(message.id(), event.step(), version, "研究记录 · " + step,
+                            "", visible(message.text()), false));
+                    continue;
+                }
                 // Earlier targets are retained for reading, but their instructions won't be resent.
                 boolean canWait = i >= target && (run.pending() == null || run.pending().equals(event.attempt()));
                 String status = note.delivery(canWait ? waiting : "", canWait ? confirmed : Set.of());
                 String link = "";
-                if (note.replyIndex() >= 0) {
+                if (message.message()) {
+                    var response = decisions.get(message.id());
+                    if (response != null && response.kind() == ResearchRun.MessageKind.ANSWER) {
+                        status = "已回应";
+                        link = response.id();
+                    } else if (response != null) status = "已撤回";
+                    else if (message.kind() == ResearchRun.MessageKind.QUEUED && canWait)
+                        status = "已排队 · 等待下一轮主笔";
+                    else if (status.contains("已送达")) status += " · 等待答复";
+                    else if (!waiting.isEmpty() && canWait) status = "已记录 · " + waiting + "，等待主笔";
+                } else if (note.replyIndex() >= 0) {
                     status += " · 已回应";
                     link = "reply:" + note.replyIndex();
                 }

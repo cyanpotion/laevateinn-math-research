@@ -51,7 +51,8 @@ final class StudioReadingOcrTest {
         }
     }
 
-    @Test @Timeout(60)
+    // Both the fixture check and the real reader start Windows OCR on a cold runner.
+    @Test @Timeout(240)
     void translationKeepsPagePixelsLocalAndReturnsToTheRecognizedRows(@TempDir Path home) throws Exception {
         var bytes = LocalPageOcrTest.book(null, "There are two paths. x + y = 23.");
         var passages = ReadingPassages.companion(bytes).passages();

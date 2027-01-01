@@ -11,7 +11,6 @@ import javax.sound.sampled.SourceDataLine;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -48,7 +47,7 @@ final class StudioMusicTest {
             music.cue("gold");
             music.scene("study", 50);
             assertEquals(2000, sink.blocks(8));
-            assertEquals(List.of(ROOT + "study.wav"), sink.opened);
+            assertEquals(List.of(ROOT + "office.ogg"), sink.opened);
         }
         sink.awaitClose();
         assertEquals(0, sink.streams.get());
@@ -67,7 +66,7 @@ final class StudioMusicTest {
             music.tower(true, true);
             music.tower(false, false);
             assertEquals(30_000, sink.blocks(26));
-            assertEquals(List.of(ROOT + "study.wav", ROOT + "bells.wav", ROOT + "theme.wav"), sink.opened);
+            assertEquals(List.of(ROOT + "office.ogg", ROOT + "bells.wav", ROOT + "theme.wav"), sink.opened);
         }
         sink.awaitClose();
     }
@@ -103,7 +102,7 @@ final class StudioMusicTest {
             assertTrue(music.story(ending));
             assertTrue(ending.finished());
             assertFalse(music.story(ending));
-            assertEquals(List.of(ROOT + "study.wav", ROOT + "theme.wav", ROOT + "theme.wav"), sink.opened);
+            assertEquals(List.of(ROOT + "office.ogg", ROOT + "theme.wav", ROOT + "theme.wav"), sink.opened);
         }
         sink.awaitClose();
     }
@@ -132,7 +131,7 @@ final class StudioMusicTest {
             music.scene("study", 50);
             assertFalse(music.story(replay));
             assertEquals(2000, sink.blocks(8));
-            assertEquals(List.of(ROOT + "study.wav", ROOT + "theme.wav", ROOT + "theme.wav"), sink.opened);
+            assertEquals(List.of(ROOT + "office.ogg", ROOT + "theme.wav", ROOT + "theme.wav"), sink.opened);
         }
         sink.awaitClose();
     }
@@ -149,9 +148,9 @@ final class StudioMusicTest {
             assertEquals(24_000, sink.blocks(23));
             music.cue("../study");
             assertEquals(12_000, sink.blocks(44));
-            assertEquals(List.of(ROOT + "study.wav", ROOT + "draw.wav", ROOT + "gold.wav",
+            assertEquals(List.of(ROOT + "office.ogg", ROOT + "draw.wav", ROOT + "gold.wav",
                     ROOT + "question.wav"), sink.opened);
-            assertEquals(1, sink.streams.get());
+            assertEquals(2, sink.streams.get()); // Intro is playing. The room is parked.
         }
         sink.awaitClose();
         assertEquals(0, sink.streams.get());
@@ -171,7 +170,7 @@ final class StudioMusicTest {
             sink.awaitClose();
             music.scene("question", 100);
             assertEquals(12_000, sink.blocks(14));
-            assertEquals(List.of(ROOT + "study.wav", ROOT + "theme.wav", ROOT + "question.wav"), sink.opened);
+            assertEquals(List.of(ROOT + "office.ogg", ROOT + "theme.wav", ROOT + "question.wav"), sink.opened);
         }
         sink.awaitClose();
     }
@@ -184,7 +183,7 @@ final class StudioMusicTest {
             assertEquals(0, sink.blocks(40));
             sink.awaitClose();
             assertEquals(4000, sink.blocks(11));
-            assertEquals(List.of(ROOT + "study.wav", ROOT + "study.wav"), sink.opened);
+            assertEquals(List.of(ROOT + "office.ogg", ROOT + "morning.ogg"), sink.opened);
         }
         sink.awaitClose();
     }
@@ -195,9 +194,9 @@ final class StudioMusicTest {
         var unavailable = new CountDownLatch(1);
         var attempts = new AtomicInteger();
         try (var music = new StudioMusic(path -> {
-            if (path.endsWith("study.wav")) {
+            if (path.endsWith("office.ogg")) {
                 malformed.countDown();
-                return new ByteArrayInputStream(new byte[5]);
+                return StudioMusic.wav(new ByteArrayInputStream(new byte[5]));
             }
             return sink.open(path);
         }, format -> {
@@ -237,7 +236,7 @@ final class StudioMusicTest {
             music.scene("study", 50);
             assertEquals(2_000, sink.blocks(8));
             assertEquals(List.of("open", "open", "start"), sink.deviceCalls);
-            assertEquals(List.of(ROOT + "study.wav"), sink.opened);
+            assertEquals(List.of(ROOT + "office.ogg"), sink.opened);
         }
         sink.awaitClose();
         assertEquals(0, sink.streams.get());
@@ -267,7 +266,7 @@ final class StudioMusicTest {
             sink.reportedFormat = null;
             music.scene("study", 50);
             assertEquals(2_000, sink.blocks(8));
-            assertEquals(List.of(ROOT + "study.wav", ROOT + "draw.wav"), sink.opened);
+            assertEquals(List.of(ROOT + "office.ogg", ROOT + "draw.wav"), sink.opened);
         }
         sink.awaitClose();
     }
@@ -299,7 +298,87 @@ final class StudioMusicTest {
         sink.awaitClose();
         assertEquals(0, sink.streams.get());
         assertTrue(sink.packets.isEmpty());
-        assertEquals(List.of(ROOT + "study.wav"), sink.opened);
+        assertEquals(List.of(ROOT + "office.ogg"), sink.opened);
+    }
+
+    @Test void readingParksTheRoomAndSwitchingBackResumesWithoutAnotherOpen() throws Exception {
+        var sink = new Probe();
+        sink.studyBlocks = 80;
+        try (var music = sink.player()) {
+            music.scene("study", 100);
+            assertEquals(4000, sink.blocks(20));
+            music.scene("focus", 100);
+            assertEquals(6000, sink.blocks(26));
+            music.scene("study", 100);
+            assertEquals(4000, sink.blocks(26));
+            assertEquals(List.of(ROOT + "office.ogg", ROOT + "reading.ogg"), sink.opened);
+            // 20 played + 13 fading out + 13 after returning, leaving exactly 34.
+            assertEquals(0, sink.blocks(34));
+            sink.awaitClose();
+            music.scene("focus", 100);
+            assertEquals(6000, sink.blocks(14));
+            assertEquals(2, sink.opened.size());
+        }
+        sink.awaitClose();
+        assertEquals(0, sink.streams.get());
+    }
+
+    @Test void bothProgrammesCycleIndependentlyAndDoNotLoopTheFirstTrack() throws Exception {
+        for (String scene : List.of("study", "focus")) {
+            var sink = new Probe();
+            sink.studyBlocks = 40;
+            try (var music = new StudioMusic(sink::open, sink::line, 40)) {
+                music.scene(scene, 100);
+                for (int i = 0; i < 4; i++) {
+                    assertEquals(0, sink.blocks(40));
+                    sink.awaitClose();
+                }
+                assertTrue(sink.blocks(12) > 0);
+                var expected = scene.equals("study") ? List.of("office", "morning", "shelf", "tea", "office")
+                        : List.of("reading", "margin", "proof", "lamp", "reading");
+                assertEquals(expected.stream().map(name -> ROOT + name + ".ogg").toList(), sink.opened);
+            }
+            sink.awaitClose();
+        }
+    }
+
+    @Test void prologueAsksOnlyOnceUntilWeLeave() throws Exception {
+        var sink = new Probe();
+        try (var music = sink.player()) {
+            music.scene("question", 100);
+            assertEquals(0, sink.blocks(200));
+            sink.awaitClose();
+            music.scene("question", 50);
+            music.scene("study", 50);
+            assertEquals(2000, sink.blocks(8));
+            music.scene("question", 50);
+            assertEquals(6000, sink.blocks(16));
+            assertEquals(List.of(ROOT + "question.wav", ROOT + "office.ogg", ROOT + "question.wav"), sink.opened);
+        }
+        sink.awaitClose();
+    }
+
+    @Test void conversationAndProofReadingLeaveSpaceWithoutChangingTheSavedLevel() {
+        assertEquals("focus", ResearchSession.musicScene(ResearchSession.Screen.DESK));
+        assertEquals("focus", ResearchSession.musicScene(ResearchSession.Screen.READER));
+        assertEquals("study", ResearchSession.musicScene(ResearchSession.Screen.CHAT));
+        assertEquals(28, ResearchSession.musicVolume(ResearchSession.Screen.ROOM, 28));
+        assertEquals(16, ResearchSession.musicVolume(ResearchSession.Screen.CHAT, 28));
+        assertEquals(18, ResearchSession.musicVolume(ResearchSession.Screen.READER, 28));
+        assertEquals(0, ResearchSession.musicVolume(ResearchSession.Screen.REPLY, 0));
+    }
+
+    @Test void theBundledDecoderReadsAllEightScoresToTheLastStereoFrame() throws Exception {
+        for (String track : List.of("office", "morning", "shelf", "tea", "reading", "margin", "proof", "lamp")) {
+            try (var stream = StudioMusic.open(ROOT + track + ".ogg")) {
+                assertEquals(32000, stream.getFormat().getSampleRate());
+                assertEquals(4, stream.getFormat().getFrameSize());
+                assertTrue(stream.getFrameLength() >= 240L * 32000, track);
+                long bytes = stream.transferTo(java.io.OutputStream.nullOutputStream());
+                assertEquals(4L * stream.getFrameLength(), bytes, track);
+            }
+        }
+        assertThrows(IOException.class, () -> StudioVorbis.open(new ByteArrayInputStream(new byte[20])));
     }
 
     private static final class Probe {
@@ -318,10 +397,11 @@ final class StudioMusicTest {
 
         StudioMusic player() { return new StudioMusic(this::open, this::line, 45_000); }
 
-        InputStream open(String path) throws IOException {
+        AudioInputStream open(String path) throws IOException {
             opened.add(path);
             int amplitude = switch (path) {
-                case ROOT + "study.wav" -> 4000;
+                case ROOT + "office.ogg", ROOT + "morning.ogg", ROOT + "shelf.ogg", ROOT + "tea.ogg" -> 4000;
+                case ROOT + "reading.ogg", ROOT + "margin.ogg", ROOT + "proof.ogg", ROOT + "lamp.ogg" -> 6000;
                 case ROOT + "question.wav" -> 12_000;
                 case ROOT + "draw.wav" -> 16_000;
                 case ROOT + "gold.wav" -> 24_000;
@@ -329,7 +409,7 @@ final class StudioMusicTest {
                 case ROOT + "bells.wav" -> 20_000;
                 default -> throw new IOException();
             };
-            int frames = 80 * (amplitude == 4000 ? studyBlocks : amplitude == 12_000 ? 200 : 40);
+            int frames = 80 * (amplitude <= 6000 ? studyBlocks : amplitude == 12_000 ? 200 : 40);
             var data = ByteBuffer.allocate(frames * 4).order(ByteOrder.LITTLE_ENDIAN);
             while (data.hasRemaining()) data.putShort((short) amplitude).putShort((short) -amplitude);
             var wave = new ByteArrayOutputStream();
@@ -338,9 +418,9 @@ final class StudioMusicTest {
                 AudioSystem.write(stream, AudioFileFormat.Type.WAVE, wave);
             }
             streams.incrementAndGet();
-            return new ByteArrayInputStream(wave.toByteArray()) {
+            return StudioMusic.wav(new ByteArrayInputStream(wave.toByteArray()) {
                 @Override public void close() { streams.decrementAndGet(); closedTracks.add(path); }
-            };
+            });
         }
 
         SourceDataLine line(AudioFormat format) {

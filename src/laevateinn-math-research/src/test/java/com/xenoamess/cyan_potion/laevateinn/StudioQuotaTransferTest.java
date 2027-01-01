@@ -293,7 +293,8 @@ class StudioQuotaTransferTest {
         click("desk_input");
         room.chatText(instruction);
         click("desk_send");
-        checkpoint = checkpoint.instruct(room.run.instructions().getLast().id(), instruction);
+        checkpoint = checkpoint.post(new ResearchRun.Instruction(room.run.instructions().getLast().id(),
+                instruction, ResearchRun.MessageKind.CHAT, null, null));
         assertUnchanged();
         for (String id : List.of("paper_tools", "research_record")) {
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean());

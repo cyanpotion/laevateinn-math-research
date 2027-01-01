@@ -121,7 +121,7 @@ final class StudioDesk {
         String progress = legacy && status == ResearchRun.Status.READY ? "仅限本机操作" : deskStatus(run, active);
         c.text("第 " + run.step() + " 步   " + STEPS[run.step()] + "   ·   " + progress,
                 764, 501, 21, INK);
-        c.text(StudioResearch.attempts(run) + "      本地指令 " + run.instructions().size() + " 条",
+        c.text(StudioResearch.attempts(run) + "      研究要求 " + run.requirementCount() + " 条",
                 764, 537, 17, MUTED);
         String notice = active && run.step() == 5
                 ? reviewScores(s.notebook, s.profile, run, s.edition).getNow("") : "";

@@ -93,6 +93,7 @@ public final class StageHistory {
         private static String instructions(ResearchRun run) throws IOException {
             var scope = new StringBuilder();
             for (var instruction : run.instructions()) {
+                if (!instruction.requirement()) continue;
                 scope.append('\0').append(identifier(instruction.id())).append('\0').append(identifier(instruction.text()));
             }
             return digest(scope.toString());
@@ -115,7 +116,7 @@ public final class StageHistory {
         // never a reusable answer. An interrupted attempt does not erase older, settled rounds.
         private Set<String> settled(ResearchRun run, Set<UUID> archived) throws IOException {
             var eligible = new HashSet<String>();
-            int count = run.instructions().size();
+            int count = run.requirementCount();
             String instructions = instructions(run);
             for (var event : run.history().reversed()) {
                 if (event.action() == ResearchRun.Action.DERIVE || event.step() != 1) break;

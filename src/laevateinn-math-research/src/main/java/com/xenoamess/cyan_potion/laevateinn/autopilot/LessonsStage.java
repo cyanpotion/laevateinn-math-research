@@ -196,7 +196,7 @@ public final class LessonsStage implements Stage {
         var run = context.run();
         if (run.step() != 7 || run.status() != ResearchRun.Status.PENDING || context.edition() < 1
                 || !run.pending().revision().equals(context.revision())
-                || run.pending().instructionCount() != run.instructions().size()) {
+                || run.pending().instructionCount() != run.requirementCount()) {
             return Evidence.missing(context, "请核对第 7 步的当前请求、稿件存档和最新指令。");
         }
         if (coordinator == null || coordinator.requestId() == null || coordinator.requestId().isBlank()

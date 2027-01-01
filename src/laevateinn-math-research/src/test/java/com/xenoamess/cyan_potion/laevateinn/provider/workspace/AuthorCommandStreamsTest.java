@@ -79,6 +79,61 @@ class AuthorCommandStreamsTest {
         }
     }
 
+    @Test void aSteerYieldsTheSameSilentProcessAndASecondSteerReleasesALongPoll() throws Exception {
+        try (var work = open()) {
+            String script = WINDOWS ? "wait.cmd" : "wait.sh";
+            Files.writeString(paper.resolve(script), WINDOWS
+                    ? "@echo off\r\necho once>>starts\r\n:again\r\nif not exist release goto again\r\necho final\r\n"
+                    : "echo once >>starts\nwhile [ ! -f release ]; do sleep 0.05; done\necho final\n");
+            String command = (WINDOWS ? "call " : "sh ") + script;
+            try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                var pending = pool.submit(() -> call("run_shell", args().put("command", command)));
+                try {
+                    while (!Files.exists(paper.resolve("starts")) && !pending.isDone()) Thread.sleep(20);
+                    work.playerMessage();
+                    var frame = pending.get(4, java.util.concurrent.TimeUnit.SECONDS);
+                    assertTrue(frame.startsWith("session_id="), frame);
+                    String session = frame.substring("session_id=".length(), frame.indexOf('\n'));
+                    var polling = pool.submit(() -> call("write_stdin", args().put("session_id", session)
+                            .put("chars", "").put("yield_time_ms", 30_000)));
+                    Thread.sleep(250);
+                    assertFalse(polling.isDone());
+                    work.playerMessage();
+                    assertEquals(frame, polling.get(4, java.util.concurrent.TimeUnit.SECONDS));
+                    Files.writeString(paper.resolve("release"), "go");
+                    assertTrue(complete(session, "").contains("final"));
+                    assertEquals(List.of("once"), Files.readAllLines(paper.resolve("starts")));
+                    assertEquals(1, history().size());
+                    assertTrue(history().getFirst().startsWith("exit=0\nfinal"));
+                } finally {
+                    Files.writeString(paper.resolve("release"), "go");
+                }
+            }
+        }
+    }
+
+    @Test void explicitExperimentOnlyRegistersOnAnActualExitAfterTheSteer() throws Exception {
+        try (var work = open()) {
+            tools = work.authorTools(true);
+            String script = WINDOWS ? "trial.cmd" : "trial.sh";
+            Files.writeString(paper.resolve(script), WINDOWS
+                    ? "@echo off\r\n:again\r\nif not exist release goto again\r\necho measured\r\n"
+                    : "while [ ! -f release ]; do sleep 0.05; done\necho measured\n");
+            work.playerMessage();
+            String frame = call("run_experiment", args().put("command", (WINDOWS ? "call " : "sh ") + script)
+                    .put("source_path", script));
+            assertTrue(frame.startsWith("session_id="), frame);
+            assertTrue(work.experiments().isEmpty());
+            String session = frame.substring("session_id=".length(), frame.indexOf('\n'));
+            Files.writeString(paper.resolve("release"), "go");
+            assertTrue(complete(session, "").contains("measured"));
+            assertEquals(1, work.experiments().size());
+            assertTrue(work.experiments().getFirst().result().startsWith("exit=0\nmeasured"));
+            assertTrue(complete(session, "").contains("无效"));
+            assertEquals(1, work.experiments().size());
+        }
+    }
+
     @Test void onlyConflictingOutputsQueueAndCancellingOneDoesNotTouchItsPeers() throws Exception {
         try (var ignored = open()) {
             var definition = tools.definitions().stream().filter(d -> d.name().equals("exec_command"))

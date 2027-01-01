@@ -114,9 +114,11 @@ final class StudioPaperTools {
         boolean busy = !s.progress.isEmpty();
         boolean replying = !busy && s.chat.busy();
         String message = busy ? s.progress : s.message;
-        int width = s.canSteer() || replying ? 947 : 1090;
+        int width = s.canQueueConversation() ? 795 : s.canSteer() || replying ? 947 : 1090;
         int y = message.contains("\n") || c.width(message, 18) > width - 6 ? 782 : 812;
         c.lines(message, 68, y, width, 18, 3, MUTED);
+        if (s.canQueueConversation()) c.button("next_message", s.hasQueuedConversation() ? "编辑排队" : "排队",
+                894, 782, 130, 47, false, true);
         if (s.canSteer()) c.button("steer", "插话", 1040, 782, 130, 47, true, true);
         else if (replying) c.button("cancel", "停止回复", 1040, 782, 130, 47, false, true);
         if (busy) c.button("cancel", "取消", 1188, 782, 187, 47, false, true);

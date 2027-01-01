@@ -1,10 +1,11 @@
 <settingFile settingFormatVersion=0.3.0>
     <commonSettings
         gameName=LaevateinnMathResearch
-        gameVersion=0.1.0
-        titleTextID=0
+        gameVersion=0.1.1
+        titleTextID=laevateinn.title
+        textFilePath=resources/i18n/languages.json
         iconFilePath=resources/www/icon/laevateinn.png
-        language=english
+        language=auto
         defaultFontResourceURI=["com.xenoamess.cyan_potion.base.visual.Font","ttfFile","engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"]
         gameWindowClassName=com.xenoamess.cyan_potion.base.GameWindow
         logoClassName=com.xenoamess.cyan_potion.laevateinn.window.ResearchScene

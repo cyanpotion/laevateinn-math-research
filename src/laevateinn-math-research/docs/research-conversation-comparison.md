@@ -1,20 +1,26 @@
 # 在研究中和莱雯婷说话
 
+**0.1.0 发布后更新。** 以下原版对照中的旧行为以 0.1.0 为界。新版在工作区长命令和长轮询中收到同轮回执就交回会话编号。第 1 到 7 步用生效的研究要求数量校验派发，旧档指令保持原义。玩家聊天、附件和排队不增加该数量。主笔通过 reply_to_player 按消息编号公开回答，只有本篇待答消息可以关联回复。独审不接收这些对话。研究摘要不会自动认领提问。确认持续性变更前，玩家可核对引用原话、前后条件和范围。采用后重新核对旧条件下的在途提案。游戏目前采用逐项确认，尚未实现自动判定受影响的最小证据集合。未答的消息留给后续主笔。若本篇已经结束，不会仅因留言再开研究请求。
+
 2027 年 1 月 1 日 · [原版 Codex 对照清单](codex-differences.md) · [研究桌现行操作](research-desk.md) · [自动研究原则](design.md#自动研究的核心原则)
 
-**建议保留一个可以随意说话的输入框。** 玩家问进度、提猜想、打招呼、要求改稿，甚至在一句话里做几件事，都能直接说。发送方式只决定消息何时交给主笔。研究要求是否变化，要看玩家实际要求和当前任务有什么差别。下面先列事实，后半部分为待评审方案。游戏行为尚未改变。
+**建议保留一个可以随意说话的输入框。** 玩家问进度、提猜想、打招呼、要求改稿，甚至在一句话里做几件事，都能直接说。发送方式只决定消息何时交给主笔。研究要求是否变化，要看玩家实际要求和当前任务有什么差别。下表记录 0.1.0 的行为与设计依据，文末保留当时的方案。当前版本的操作和剩余差异见[对照清单](codex-differences.md)。
 
 ## 为什么问了进度却没收到回复
 
-
+1. **命令执行期间没有新输出。** 窗口仍能响应输入。「本轮已送达」只表示 Codex 接收了消息。
 2. **接收消息和生成回答有时间差。** 游戏调用 `turn/steer` 后收到目标轮次的确认。此时 [CodexResearchTools](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchTools.java#L238-L255) 还在等游戏工具。主笔的 [run_shell](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WorkspaceCommands.java#L258-L279) 每次读一段输出，再在内部继续读到退出。模型一直取不到这次工具结果，玩家也看不到下一段回复。
 3. **结算还有第二个问题。** 研究桌把这句话登记成了新指令。即便模型同轮收到问题并正常交稿，游戏也可能拒绝沿用本轮成果。这条判定在结算时发生，不能解释之前已经持续一小时以上的命令等待。
+
+### 如何回归这条路径
+
+Windows CI 安装并校验与游戏相同的 Codex，使用临时档案、合成账号和本机模拟响应。`SinglePaperSteeringJourneyTest.aProgressQuestionIsAnsweredBeforeTheOriginalSilentCommandIsReleased` 用文件信号让一条命令等待。通过研究桌输入「当前进展如何了」后，测试要求同一轮拿到消息编号和进程编号，答复出现在对话中，且生效要求数量不变。此后才允许命令退出，再续读退出状态与输出，核对只启动过一次、只记一张请求回执。这条测试验证消息通路和执行顺序，在线答复的内容与耗时仍取决于模型和网络。
 
 ## 同一句话在三个系统里怎样走
 
 按本机安装的 Paseo 0.22.4 对照[上游同版源码](https://github.com/getpaseo/paseo/tree/v0.22.4)，按游戏随包版本对照 [Codex 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)。Paseo 可连接不同版本的 Codex。这里核对的是两边的接口和默认行为，玩家的快捷键、所选模式和实际连接的服务端可能不同。
 
-| 场景 | Codex 原版 | Paseo 接 Codex | 游戏现状 |
+| 场景 | Codex 原版 | Paseo 接 Codex | 游戏 0.1.0 |
 | --- | --- | --- | --- |
 | 在原对话按 Enter | 终端默认向活动轮发送 `turn/steer`，空闲时可开新轮 | 默认「引导」，用线程和目标轮次投递，校验回执 | 研究桌先写入 `INSTRUCT`。有匹配的在途主笔才尝试同轮送达。独审不接受插话 |
 | 想下轮再说 | 终端默认 Tab 排队 | 默认 Ctrl+Enter 排队。队列存盘，可撤回或提前发送。停止后可保留队列 | 研究桌有待送达的指令，缺少显式的逐条消息队列。现有「研究队列」排的是论文 |
@@ -41,7 +47,7 @@
 
 最早的 `64bb73c1f` 在流程测试中用「改变假设」防止旧证明直接过关。`31a284395` 后来增加逐条送达回执，`ccddd32bd` 把实时插话接入研究桌。研究桌沿用了早期修改要求的入口，缺少独立的对话记录与变更判定。旧保护有实际用途，但消息数量不能证明假设改变了。
 
-| 现行入口 | 影响 | 改造要点 |
+| 0.1.0 的入口 | 影响 | 改造要点 |
 | --- | --- | --- |
 | [ResearchSession.sendInstruction](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResearchSession.java#L2384-L2416) → [ResearchPilot.instruct](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java#L591-L605) → [StudioChannel.steer](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java#L1077-L1096) | 先记新指令，再尝试同轮发送，即使暂时没有主笔也已改变记录 | 消息先入本篇对话，沿用原文、附件归属、同轮顺序和请求核对 |
 | [ResearchInstructions](../src/main/java/com/xenoamess/cyan_potion/laevateinn/orchestration/ResearchInstructions.java#L389-L406) 与 [StudioInstructions](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioInstructions.java#L58-L80) | 本目标下的插话作为补充指令进入后续主笔材料。回应链接看后续协调答复，不能证明某句已回答 | 把对话历史、正在执行的要求、逐条答复引用分开 |

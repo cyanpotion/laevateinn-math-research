@@ -116,7 +116,9 @@ final class StudioConversationDesk implements AutoCloseable {
         }
         boolean edit = editable(s);
         int feedHeight = edit ? 488 : 625;
-        if (edit && references) feedHeight -= 58;
+        boolean proposal = edit && !references && s.run.proposal().isPresent();
+        boolean queued = edit && !references && s.run.queuedMessage().isPresent();
+        if (edit && (references || proposal || queued)) feedHeight -= 58;
         v.feed.paint(c, v.rows(s), 68, 215, width, feedHeight);
         if (edit) {
             boolean canSend = !references || s.progress.isEmpty() && !s.automating();
@@ -125,11 +127,21 @@ final class StudioConversationDesk implements AutoCloseable {
                 referenceButton(c, "desk_reference_retry", "再试一次  ·  重新核对引用", 68, half, true, canSend);
                 referenceButton(c, "desk_reference_next", "跳到第 7 步  ·  保留未核项", 68 + half + 14, half, false, canSend);
             }
+            if (proposal || queued) {
+                int buttons = (proposal ? 2 : 0) + (queued ? 1 : 0);
+                int part = (width + 14) / buttons;
+                if (proposal) {
+                    referenceButton(c, "desk_change", "查看并确认变更", 68, part - 14, true, true);
+                    referenceButton(c, "desk_decline", "保留原要求", 68 + part, part - 14, false, true);
+                }
+                if (queued) referenceButton(c, "desk_recall", "撤回末条排队消息",
+                        68 + part * (buttons - 1), part - 14, false, true);
+            }
             String hint = v.events.failed() ? "本机进度记录写入失败，离开前请检查存档。"
                     : references ? "也可以写下其他做法，发送后立即交给 Codex。"
                     : choice ? "在这里回答，发送后会按你的选择继续研究。"
                     : !s.automating() ? "插话保存在本篇，研究继续时送达。"
-                    : "使用所选账号和本篇工作目录，插话只影响本篇。";
+                    : "对话仅发给本篇主笔，研究变更需确认。";
             v.composer.paint(c, 68, 715, width, 145, focused, canSend, hint);
         }
         if (!v.collapsed) {

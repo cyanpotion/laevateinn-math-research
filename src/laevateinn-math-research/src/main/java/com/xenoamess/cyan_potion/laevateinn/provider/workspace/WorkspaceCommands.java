@@ -27,6 +27,20 @@ final class WorkspaceCommands implements AutoCloseable {
     private final Map<String, Job> jobs = new LinkedHashMap<>();
     private Function<String, ExperimentArchive.Observation> observe;
     private Thread watcher;
+    // A tool call holds the session monitor while reading. A steer must never wait for that lock.
+    private final java.util.concurrent.atomic.AtomicBoolean incoming = new java.util.concurrent.atomic.AtomicBoolean();
+
+    void playerMessage() { incoming.set(true); }
+
+    @FunctionalInterface interface Submission {
+        void accept(String result) throws IOException, InterruptedException;
+    }
+
+    synchronized String experiment(String command, Submission submit) throws IOException, InterruptedException {
+        var job = new Job("run_experiment", command, null);
+        job.submit = submit;
+        return start(job, FIRST_WAIT_MS);
+    }
 
     WorkspaceCommands(WorkspaceSession.Launcher launcher, BooleanSupplier valid) {
         this(launcher, valid, null);
@@ -54,7 +68,7 @@ final class WorkspaceCommands implements AutoCloseable {
     }
 
     synchronized String run(String command) throws IOException, InterruptedException {
-        return start(new Job("run_shell", command, null), 1000);
+        return start(new Job("run_shell", command, null), FIRST_WAIT_MS);
     }
 
     private String start(Job job, int millis) throws IOException, InterruptedException {
@@ -125,15 +139,15 @@ final class WorkspaceCommands implements AutoCloseable {
     private void schedule() throws InterruptedException {
         var earlier = new ArrayList<Job>();
         for (var job : jobs.values()) {
-            if (job.failed || job.child != null && job.child.done()) continue;
+            if (job.failed || job.child != null && job.child.done() && job.submit == null) continue;
             if (job.child == null && earlier.stream().noneMatch(job::conflicts)) {
                 try {
                     if (Thread.interrupted()) throw new InterruptedException();
                     if (!valid.getAsBoolean()) throw new IOException();
                     // Capture at actual launch. A queued script may have changed since the tool call.
-                    if (observe != null) job.observation = observe.apply(job.command);
+                    if (observe != null && job.submit == null) job.observation = observe.apply(job.command);
                     job.child = launcher.start(job.command, archive == null ? TIMEOUT_MS : 0,
-                            archive == null ? ResearchTools.REPLY_BUFFER : CommandPipe.STREAM, valid);
+                            archive == null || job.submit != null ? ResearchTools.REPLY_BUFFER : CommandPipe.STREAM, valid);
                     job.command = null;
                 } catch (IOException | RuntimeException unavailable) {
                     job.failed = true;
@@ -206,7 +220,7 @@ final class WorkspaceCommands implements AutoCloseable {
         // the author submits the draft. Preserve it without starting queued jobs or sending input.
         for (boolean collect : new boolean[]{false, true}) {
             for (var job : List.copyOf(jobs.values())) {
-                if (!collect && archive != null && job.child != null && job.child.done()) continue;
+                if (!collect && archive != null && job.child != null && job.child.done() && job.submit == null) continue;
                 if (collect && failure == null && !job.finished && !Thread.currentThread().isInterrupted()) {
                     try { job.read(0); }
                     catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); }
@@ -231,6 +245,9 @@ final class WorkspaceCommands implements AutoCloseable {
         private WorkspaceSession child;
         private String command;
         private boolean ended, finished, failed;
+        private Submission submit;
+        private final StringBuilder experimentOutput = new StringBuilder();
+        private boolean invalidOutput;
 
         Job(String tool, String command, List<Path> outputs) {
             this.tool = tool;
@@ -258,22 +275,42 @@ final class WorkspaceCommands implements AutoCloseable {
         }
 
         String read(int millis) throws IOException, InterruptedException {
-            boolean single = tool.equals("run_shell");
             var frame = new StringBuilder();
+            long deadline = System.nanoTime() + millis * 1_000_000L;
+            boolean single = tool.equals("run_shell") || submit != null;
             for (;;) {
-                var update = child.read(millis);
+                // Keep the caller's requested wait in the absence of a message. Never interrupt
+                // the child: interruption revokes its workspace and kills the process tree.
+                boolean yieldNow = archive != null && incoming.getAndSet(false);
+                int wait = archive == null ? millis : yieldNow ? 0
+                        : (int) Math.clamp((deadline - System.nanoTime() + 999_999) / 1_000_000, 0, 200);
+                var update = child.read(wait);
                 finished = update.exitCode() != null;
+                if (submit != null) {
+                    // Explicit experiments are private until the complete, original output and
+                    // source pass validation. A session receipt is never evidence.
+                    invalidOutput |= update.truncated() || update.timedOut();
+                    if (!invalidOutput) experimentOutput.append(update.output());
+                    if (finished) {
+                        if (invalidOutput) throw new IOException();
+                        String result = "exit=" + update.exitCode() + "\n" + experimentOutput;
+                        submit.accept(result);
+                        return result;
+                    }
+                }
                 if (update.truncated() || update.timedOut()) observation = null;
                 if (observation != null && !observation.append(update.output(), finished)) observation = null;
-                String body = transcript.append(update.output(), finished && !update.truncated());
-                if (!single && !transcript.large()) frame.append(body);
+                String body = submit != null ? "" : transcript.append(update.output(), finished && !update.truncated());
+                if (!transcript.large()) frame.append(body);
                 String flags = (update.timedOut() ? " timeout" : "") + (update.truncated() ? " truncated" : "");
                 if (finished) {
                     String header = "exit=" + update.exitCode() + flags + "\n";
                     var sink = observation == null ? archive : observation.with(archive);
-                    return transcript.finish(sink, tool, header, frame.toString(), single);
+                    return transcript.finish(sink, tool, header, frame.toString(), false);
                 }
-                if (!single && (archive == null || !child.done()))
+                if (archive != null && child.done()) continue;
+                if (archive == null || yieldNow || incoming.getAndSet(false) || System.nanoTime() >= deadline
+                        || !single && !update.output().isEmpty())
                     return "session_id=" + id + flags + "\n" + (transcript.large() ? body : frame);
             }
         }

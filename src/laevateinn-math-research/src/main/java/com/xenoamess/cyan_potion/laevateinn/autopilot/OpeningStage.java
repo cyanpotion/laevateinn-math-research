@@ -203,7 +203,7 @@ public final class OpeningStage implements Stage {
         var run = context.run();
         if (run.step() != 1 || run.status() != ResearchRun.Status.PENDING
                 || !run.pending().revision().equals(context.revision())
-                || run.pending().instructionCount() != run.instructions().size()) {
+                || run.pending().instructionCount() != run.requirementCount()) {
             return Evidence.missing(context, "请按当前开题请求和最新指令重新核对。");
         }
         if (coordinator == null || independent != null || coordinator.blindReadOnly()

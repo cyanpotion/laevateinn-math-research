@@ -40,11 +40,11 @@ class SinglePaperSteeringJourneyTest {
     private static final String QUESTION = "Count the edges of a tree.";
     private static final String DRAFT = "A singleton tree has no edges.";
     private static final String INITIAL = "Check all finite trees.";
-    private static final String NOTE = "请先核对单顶点的情形。";
+    private static final String NOTE = "当前进展如何了";
     private static final String SECOND = "再核对双顶点的情形。";
     private static final String ANSWER = """
             {"status":"COMPLETE","summary":"已核对单个顶点的情形。","quote":"已核对单个顶点的情形。","gaps":[],
-             "data":{"claims":[{"line":1,"statement":"A singleton tree has no edges.","target":"Example.singleton"}]}}
+             "data":{"claims":[{"line":1,"statement":"A singleton tree has no edges.","target":"Example.singleton","premises":"无","evidenceLine":1}]}}
             """.strip();
 
     @TempDir Path home;
@@ -99,14 +99,17 @@ class SinglePaperSteeringJourneyTest {
             assertEquals(4, saved.step());
             assertEquals(1, saved.used());
             assertNull(saved.pending());
-            assertEquals(completed ? Status.LIMIT : Status.BLOCKED, saved.status());
+            assertEquals(completed ? Status.LIMIT : Status.BLOCKED, saved.status(), () -> saved.history().getLast().action() + " " + saved.gaps());
             assertEquals(completed
-                            ? List.of(Action.INSTRUCT, Action.DISPATCH, Action.INSTRUCT, Action.INSTRUCT, Action.QUARANTINE)
+                            ? List.of(Action.INSTRUCT, Action.DISPATCH, Action.INSTRUCT, Action.INSTRUCT, Action.INSTRUCT, Action.BLOCK)
                             : List.of(Action.INSTRUCT, Action.DISPATCH, Action.INSTRUCT, Action.INTERRUPT),
                     saved.history().stream().map(ResearchRun.Event::action).toList());
+            assertEquals(1, saved.requirementCount());
+            assertTrue(saved.history().stream().noneMatch(event -> event.action() == Action.QUARANTINE));
             assertEquals(revision, Stage.revisionOf(book, id));
             assertEquals(1, book.store().open(id).versions().size());
-            assertFalse(ClaimDesk.template(book, id, 1, home, profile).contains("Example.singleton"));
+            // Conversation leaves the candidate available. Missing proof sources still block certification.
+            assertEquals(completed, ClaimDesk.template(book, id, 1, home, profile).contains("Example.singleton"));
 
             // The corrected stream and its native retries still belong to one game request.
             var receipts = BudgetLog.load(profile).receipts();
@@ -136,6 +139,87 @@ class SinglePaperSteeringJourneyTest {
                 assertNull(next.requestId());
             }
             assertTrue(requests.isEmpty());
+        });
+    }
+
+    @org.junit.jupiter.api.Test
+    void aProgressQuestionIsAnsweredBeforeTheOriginalSilentCommandIsReleased() throws Exception {
+        Path installed = install(home);
+        Path profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
+        var book = new Notebook(home, profile);
+        String id = book.start(book.topics().add("Trees", QUESTION).id(), "", 1).id();
+        book.saveDraft(id, 0, "Trees", DRAFT);
+        book.saveRun(id, ResearchRun.start(id, 4, 1).instruct("initial", INITIAL));
+        var accounts = SyntheticAccounts.open(profile);
+        var owner = accounts.add("offline");
+        accounts.login(owner);
+        accounts.select(owner);
+        runLocal(home.resolve("native"), accounts.accessToken(owner), requests::add, server -> {
+            var binding = new LoopbackAdvisor();
+            var advisor = binding.open(accounts, owner, installed, book.rules(), server);
+            try (var room = new ResearchSession(home, profile, true, advisor)) {
+                openDesk(room);
+                click(room, "auto_start");
+                Path workspace = room.paper.directory().resolve("private/workspace");
+                boolean windows = java.io.File.separatorChar == '\\';
+                String script = windows ? "check.cmd" : "check.sh";
+                try (var first = requests.poll(60, TimeUnit.SECONDS)) {
+                    read(first, owner);
+                    Files.writeString(workspace.resolve(script), windows
+                            ? "@echo off\r\necho once>>starts\r\n:again\r\nif not exist release goto again\r\necho verified\r\n"
+                            : "echo once >> starts\nwhile [ ! -f release ]; do sleep 0.05; done\necho verified\n");
+                    stream(first, tool("run_shell", JSON.createObjectNode()
+                            .put("command", (windows ? "call " : "sh ") + script)));
+                }
+                try {
+                    var started = workspace.resolve("starts");
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (!Files.exists(started) && System.nanoTime() < deadline) Thread.sleep(10);
+                    assertTrue(Files.exists(started));
+                    room.tick();
+                    var active = server.pendingTurn().orElseThrow();
+                    click(room, "desk_input");
+                    room.chatText(NOTE);
+                    room.chatKey(GLFW_KEY_ENTER, 0);
+                    String messageId = room.run.openMessages().getFirst().id();
+                    String session;
+                    try (var wake = requests.poll(6, TimeUnit.SECONDS)) {
+                        String payload = read(wake, owner).toString();
+                        assertTrue(payload.contains(NOTE) && payload.contains(messageId));
+                        var sessionId = java.util.regex.Pattern.compile("session_id=([0-9a-f-]{36})").matcher(payload);
+                        assertTrue(sessionId.find(), payload);
+                        session = sessionId.group(1);
+                        assertTrue(server.canAwait(active));
+                        stream(wake, tool("reply_to_player", JSON.createObjectNode().put("message_id", messageId)
+                                .put("answer", "本机命令仍在执行，结果尚未核验。").put("quote", "")
+                                .put("before", "").put("after", "").put("scope", "")));
+                    }
+                    try (var follow = requests.poll(15, TimeUnit.SECONDS)) {
+                        assertTrue(read(follow, owner).toString().contains("答复已显示"));
+                        room.tick();
+                        assertTrue(StudioDeskEntries.build(room).stream()
+                                .anyMatch(row -> row.text().equals("本机命令仍在执行，结果尚未核验。")));
+                        assertEquals(1, room.run.requirementCount());
+                        assertTrue(server.canAwait(active));
+                        Files.writeString(workspace.resolve("release"), "go");
+                        stream(follow, tool("write_stdin", JSON.createObjectNode().put("session_id", session)
+                                .put("chars", "").put("end_input", false).put("yield_time_ms", 10_000)));
+                    }
+                    try (var finished = requests.poll(15, TimeUnit.SECONDS)) {
+                        String payload = read(finished, owner).toString();
+                        assertTrue(payload.contains("exit=0") && payload.contains("verified"));
+                        stream(finished, reply(true));
+                    }
+                    settle(room);
+                    assertEquals(List.of("once"), Files.readAllLines(started));
+                    assertEquals(1, BudgetLog.load(profile).receipts().size());
+                    assertEquals(Action.BLOCK, book.run(id).orElseThrow().history().getLast().action());
+                    assertTrue(requests.isEmpty());
+                } finally {
+                    Files.writeString(workspace.resolve("release"), "go");
+                }
+            }
         });
     }
 
@@ -195,12 +279,13 @@ class SinglePaperSteeringJourneyTest {
             assertTrue(StudioTimeline.report(amended).contains("第 2 条  ·  同轮送达未知"));
             assertEquals(List.of(INITIAL, NOTE), amended.instructions().stream().map(ResearchRun.Instruction::text).toList());
 
+            String firstMessage = "玩家对话 message_id=" + instruction + "\n" + NOTE;
             // Keep the first stream open. A future workflow round cannot satisfy this assertion.
             JsonNode previous;
             try (var next = requests.poll(15, TimeUnit.SECONDS)) {
                 var wire = read(next, owner);
                 assertTrue(server.canAwait(active), "The correction must stay on the original native turn");
-                checkPaperRequest(home, wire, developer, user, NOTE);
+                checkPaperRequest(home, wire, developer, user, firstMessage);
                 assertEquals(original.path("prompt_cache_key"), wire.path("prompt_cache_key"));
                 assertFalse(wire.toString().contains("OLD_PREVIEW"));
                 // The original response and its replacement are both still open. The desk must
@@ -227,10 +312,10 @@ class SinglePaperSteeringJourneyTest {
                     try (var last = requests.poll(15, TimeUnit.SECONDS)) {
                         var twice = read(last, owner);
                         assertTrue(server.canAwait(active));
-                        checkPaperRequest(home, twice, developer, user, NOTE, SECOND);
+                        var second = room.notebook.run(room.paper.id()).orElseThrow().instructions().getLast();
+                        checkPaperRequest(home, twice, developer, user, firstMessage, "玩家对话 message_id=" + second.id() + "\n" + SECOND);
                         assertFalse(twice.toString().contains("FIRST_CORRECTION_ONLY"));
                         assertEquals(original.path("prompt_cache_key"), twice.path("prompt_cache_key"));
-                        var second = room.notebook.run(room.paper.id()).orElseThrow().instructions().getLast();
                         assertEquals(SECOND, second.text());
                         long untilBoth = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                         while (view.rows(room).stream().filter(entry -> entry.id().equals(instruction)
@@ -239,7 +324,19 @@ class SinglePaperSteeringJourneyTest {
                             assertTrue(System.nanoTime() < untilBoth, "Both live receipts must precede the answer");
                             Thread.sleep(10);
                         }
-                        stream(last, reply(true));
+                        var arguments = JSON.createObjectNode().put("message_id", instruction)
+                                .put("answer", "目前在核对第一个例子。").put("quote", "").put("before", "")
+                                .put("after", "").put("scope", "");
+                        stream(last, tool("reply_to_player", arguments));
+                        try (var continued = requests.poll(15, TimeUnit.SECONDS)) {
+                            var after = read(continued, owner);
+                            assertTrue(after.toString().contains("答复已显示"), after::toString);
+                            room.tick();
+                            assertTrue(view.rows(room).stream().anyMatch(e -> e.text().equals("目前在核对第一个例子。")));
+                            assertTrue(view.rows(room).stream().filter(e -> e.id().equals(instruction))
+                                    .anyMatch(e -> e.title().contains("已回应") && !e.replyId().isBlank()));
+                            stream(continued, reply(true));
+                        }
                     }
                 } else stream(next, reply(false));
             }
@@ -298,6 +395,22 @@ class SinglePaperSteeringJourneyTest {
                 data: {"type":"response.output_text.delta","item_id":"msg_%1$s","output_index":0,"content_index":0,"delta":%2$s}
 
                 """.formatted(id, JSON.writeValueAsString(text));
+    }
+
+    static String tool(String name, JsonNode args) {
+        var call = JSON.createObjectNode().put("type", "function_call").put("namespace", "research_tools")
+                .put("id", "fc_" + name).put("call_id", "call_" + name).put("name", name)
+                .put("arguments", "").put("status", "in_progress");
+        return """
+                data: {"type":"response.created","response":{"id":"resp_%1$s","status":"in_progress"}}
+
+                data: {"type":"response.output_item.added","output_index":0,"item":%2$s}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":%3$s}
+
+                data: {"type":"response.completed","response":{"id":"resp_%1$s","status":"completed","output":[]}}
+
+                """.formatted(name, call, call.deepCopy().put("arguments", args.toString()).put("status", "completed"));
     }
 
     static String reply(boolean completed) throws IOException {

@@ -566,7 +566,13 @@ final class StudioAutoStartTest {
         assertEquals(1, calls.size());
         var input = calls.getFirst().input();
         assertFalse(input.contains(previous));
-        assertEquals(JSON.valueToTree(List.of(current, STEER)), JSON.readTree(input).path("玩家补充指令"));
+        var task = JSON.readTree(input);
+        assertEquals(JSON.createArrayNode(), task.path("玩家补充指令"));
+        var messages = task.path("玩家对话（待答复，不自动改变研究要求）");
+        assertEquals(2, messages.size());
+        assertEquals(List.of(current, STEER), messages.findValuesAsText("text"));
+        assertEquals(saved().openMessages().stream().map(ResearchRun.Instruction::id).toList(),
+                messages.findValuesAsText("message_id"));
     }
 
     @Test void paperModelPinIsPreviewedAndSentWithoutChangingOtherResearch() throws Exception {
@@ -644,7 +650,7 @@ final class StudioAutoStartTest {
         assertEquals(1, room.state().path("versions").intValue());
     }
 
-    @Test void onlyANativeInstructionCanChangeALiveDelegationAndQuarantinesTheOldReply() throws Exception {
+    @Test void onlyNativeInputMayChatDuringADelegationAndItDoesNotInvalidateTheLiveReply() throws Exception {
         start();
         press("desk");
         assertThrows(IllegalArgumentException.class, () -> room.execute("instruct",
@@ -656,12 +662,13 @@ final class StudioAutoStartTest {
         assertEquals(STEER, saved().instructions().getFirst().text());
         press("research_record");
         var result = settle(Status.BLOCKED);
-        assertEquals(2, calls.size());
+        assertEquals(1, calls.size());
         assertFalse(calls.getFirst().input().contains(STEER));
-        assertTrue(calls.getLast().input().contains(STEER));
-        assertFalse(calls.getLast().input().contains("MCP_ONLY"));
-        assertEquals(2, result.used());
-        assertTrue(result.history().stream().anyMatch(e -> e.action() == Action.QUARANTINE));
+        assertFalse(calls.getFirst().input().contains("MCP_ONLY"));
+        assertEquals(1, result.used());
+        assertEquals(0, result.requirementCount());
+        assertEquals(List.of(STEER), result.openMessages().stream().map(ResearchRun.Instruction::text).toList());
+        assertTrue(result.history().stream().noneMatch(e -> e.action() == Action.QUARANTINE));
         assertEquals(Action.BLOCK, result.history().getLast().action());
     }
 

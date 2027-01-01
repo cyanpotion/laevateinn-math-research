@@ -38,7 +38,7 @@ class AssetProvenanceTest(unittest.TestCase):
 
     def test_assets_match_documented_digests(self):
         assets = {path.relative_to(RESOURCES).as_posix(): path
-                  for path in RESOURCES.rglob("*") if path.suffix.lower() in {".png", ".wav"}}
+                  for path in RESOURCES.rglob("*") if path.suffix.lower() in {".png", ".wav", ".ogg"}}
         assets[ICON] = ROOT / ICON
         assets[SHORTCUT] = ROOT / SHORTCUT
         listed = []

@@ -4,7 +4,7 @@ Windows 和 Linux x64 共用 `Laevateinn-game-sources.zip`。请从同一发布�
 
 ## 使用源码
 
-包内根目录 `README.md` 记录游戏与引擎的完整提交及相应仓库链接。`RUNTIME.sha256` 记录两平台共用的游戏、引擎 base 和 engine-mcp 三个 JAR 的 SHA-256，路径相对各自平台根目录。
+包内根目录 `README.md` 记录游戏与引擎的完整提交及相应仓库链接。`RUNTIME.sha256` 记录两平台共用的游戏、引擎 base、i18n 和 engine-mcp 四个 JAR 的 SHA-256，路径相对各自平台根目录。早期版本按锁定的引擎提交保留三个 JAR 的清单。
 
 按交付说明中的游戏提交核对许可。切换到 AGPL-3.0-only 的版本在源码包根目录 `LICENSE` 中保留完整许可，游戏版权声明位于 `src/laevateinn-math-research/src/main/resources/META-INF/NOTICE`。这两份原件分别进入游戏 JAR 的 `META-INF/LICENSE` 和 `META-INF/NOTICE`。Cyan Potion 引擎及第三方组件保留各自许可。较早的 GPL-3.0-or-later 版本按当时的提交保留原有许可与文件布局。
 
@@ -17,9 +17,9 @@ py -3 -I -B -X utf8 .\verify_rebuild.py
 if ($LASTEXITCODE) { throw 'Rebuilt JAR mismatch' }
 ```
 
-根 `pom.xml` 只聚合引擎 parent、base、engine-mcp 和本游戏四个模块。游戏成品及运行类路径写入 `src/laevateinn-math-research/target/`，引擎成品分别写入 `engine/cyan_potion/src/base/target/` 和 `engine/cyan_potion/src/engine-mcp/target/`。
+根 `pom.xml` 只聚合引擎 parent、i18n、base、engine-mcp 和本游戏五个模块。游戏成品及运行类路径写入 `src/laevateinn-math-research/target/`，引擎成品分别写入 `engine/cyan_potion/src/base/target/`、`engine/cyan_potion/src/i18n/target/` 和 `engine/cyan_potion/src/engine-mcp/target/`。
 
-脚本先比较三个 Maven JAR。部分候选的游戏主程序采用单独的编译与封装步骤。遇到游戏 JAR 摘要不同时，脚本在临时目录用 Temurin 25.0.5.1+2 的 `javac --release 25 -proc:none -encoding UTF-8 -g -parameters` 及 Maven 提供的运行类路径重建。它按候选顺序封装字节码与资源，比对完整 JAR 的摘要，随后删除临时副本。若仍有差异，请核对提交号、编译器和压缩库版本。修改源码后可直接构建，原件摘要只用于复核未改动的版本。
+脚本先比较四个 Maven JAR。部分候选的游戏主程序采用单独的编译与封装步骤。遇到游戏 JAR 摘要不同时，脚本在临时目录用 Temurin 25.0.5.1+2 的 `javac --release 25 -proc:none -encoding UTF-8 -g -parameters` 及 Maven 提供的运行类路径重建。它按候选顺序封装字节码与资源，比对完整 JAR 的摘要，随后删除临时副本。若仍有差异，请核对提交号、编译器和压缩库版本。修改源码后可直接构建，原件摘要只用于复核未改动的版本。
 
 打包入口为 `scripts/package-laevateinn.ps1`，另需准备对应的运行时、字体、Codex 和第三方组件，详见[打包说明](README.md)。游戏、引擎与各组件分别保留原有许可和声明。包内提供素材及[来源记录](../docs/asset-provenance.md)。独立附包不含其他游戏、Java 测试、玩家目录、开发机类路径或第三方运行时。
 

@@ -17,7 +17,7 @@
   },
   "groovy": {
     "jars": {
-      "groovy-4.0.33.jar": "5240a9151289115e4d447d6b6d4cb9ac8a9fc6374e079714dfeeffda42323be8"
+      "groovy-6.0.2.jar": "b5459c0955f0fcb9c393e394eef63de03f82f6aafb83d93699a5aac380af8654"
     },
     "existing": [
       "jar!/META-INF/LICENSE",
@@ -26,7 +26,7 @@
       "jar!/META-INF/licenses/asm-license.txt"
     ],
     "files": {
-      "PROVENANCE.txt": "92383886eccb318f590f9a662e14794c9488133d042ed474bd38f881f661443b",
+      "PROVENANCE.txt": "def9668ffa245185aee07a6c6c4710157eecab771463b2f71d820b76a66feeaa",
       "antlr-runtime-LICENSE.txt": "73739f93deb28e0f69586f8db79f40972505bd30e8be9812f4c18facecf8e090",
       "antlr-runtime-PositionTrackingStream-LICENSE.txt": "06415f60fe184c2c7a8f8cc2584a967fa14e8020bcbe7c5b9ec5b064cb4f6929",
       "picocli-LICENSE.txt": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",

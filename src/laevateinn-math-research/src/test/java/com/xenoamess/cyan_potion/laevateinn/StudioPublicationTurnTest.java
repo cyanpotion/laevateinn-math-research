@@ -192,6 +192,68 @@ class StudioPublicationTurnTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"help_submit, submit_ask", "preprint_open, preprint_ask"})
+    void queuedQuestionWaitsForTheNextExchangeAndNeverPerformsASiteAction(String open, String ask)
+            throws Exception {
+        try (var s = room()) {
+            var finish = new CountDownLatch(1);
+            var calls = new AtomicInteger();
+            s.publicationModel = ignored -> new StudioPublicationTurn.Channel("test", (i, p, d) -> {
+                int n = calls.incrementAndGet();
+                if (n == 1) finish.await();
+                else assertTrue(p.contains("解释本次进展"));
+                return "{\"reply\":\"已经完成核对。\"}";
+            }, () -> true, text -> fail("Queued text must not steer"));
+            start(s, open, ask);
+            try {
+                until(s, () -> visible(s, "steer") && calls.get() == 1);
+                click(s, "steer");
+                s.chatText("解释本次进展");
+                s.chatKey(org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER, org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL);
+                assertFalse(s.form.showing());
+                assertTrue(s.hasQueuedConversation());
+                assertTrue(visible(s, "next_message"));
+                assertEquals(1, calls.get());
+                click(s, "next_message");
+                click(s, "form_confirm");
+                assertEquals(1, calls.get());
+            } finally { finish.countDown(); }
+            until(s, () -> s.progress.isEmpty());
+            assertEquals(2, calls.get(), s.message);
+            assertFalse(Files.exists(s.profile.resolve("publications")));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"help_submit, submit_ask", "preprint_open, preprint_ask"})
+    void cancellingLeavesAQueuedQuestionForReviewAndDoesNotAutoSend(String open, String ask) throws Exception {
+        try (var s = room()) {
+            var calls = new AtomicInteger();
+            var finish = new CountDownLatch(1);
+            s.publicationModel = ignored -> new StudioPublicationTurn.Channel("test", (i, p, d) -> {
+                calls.incrementAndGet();
+                finish.await();
+                return "本轮不会正常完成。";
+            }, () -> true, text -> fail("A queued question cannot steer"));
+            start(s, open, ask);
+            try {
+                until(s, () -> visible(s, "next_message") && calls.get() == 1);
+                click(s, "next_message");
+                s.chatText("下一轮请核对署名。");
+                click(s, "form_confirm");
+                assertTrue(s.hasQueuedConversation());
+                click(s, "cancel");
+                until(s, () -> s.progress.isEmpty());
+                assertTrue(s.form.showing());
+                assertTrue(visible(s, "form_confirm"));
+                click(s, "form_cancel");
+                assertEquals(1, calls.get());
+                assertFalse(Files.exists(s.profile.resolve("publications")));
+            } finally { finish.countDown(); }
+        }
+    }
+
     @Test void steeringFailureRetainsTextAndNeverProducesAnAction() throws Exception {
         try (var s = room()) {
             var stop = new CountDownLatch(1);

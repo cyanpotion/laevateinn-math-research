@@ -60,6 +60,15 @@ final class StudioInstructionMaterials {
         return text + "\n【研究附件组 " + group + " · 共 " + count + " 件】";
     }
 
+    static String withoutMarker(String text) {
+        return GROUP.matcher(text).replaceFirst("");
+    }
+
+    static List<ChatDocument> recalled(java.nio.file.Path directory, String text) throws IOException {
+        var match = GROUP.matcher(text);
+        return match.find() ? InstructionFiles.read(directory, UUID.fromString(match.group(1))) : List.of();
+    }
+
     static String forDisplay(String text) {
         var marker = GROUP.matcher(text);
         if (!marker.find()) return text;

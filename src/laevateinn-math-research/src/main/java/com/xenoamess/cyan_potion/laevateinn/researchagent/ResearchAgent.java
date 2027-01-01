@@ -227,6 +227,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final boolean webSearch;
     private boolean chatCitations;
     private String chatInstructions;
+    private Runnable chatApproval;
     private UUID steerRequest;
     private Runnable publicationApproval;
     private long contextWindow;
@@ -584,6 +585,7 @@ public final class ResearchAgent implements AutoCloseable {
                 // Close even after success. Neither the native images nor the tool grant may reach a later turn.
                 if (round.chatMaterials != null) return result;
                 pendingTurn = null;
+                chatApproval = null;
                 steerRequest = null;
                 worker = null;
                 stage = round.idleStage;
@@ -697,6 +699,7 @@ public final class ResearchAgent implements AutoCloseable {
         round.failureObserver = failureObserver;
         // A retained coordinator uses the same agent for one paper delegation only.
         if (round.coordinatorRequest == null) failureObserver = null;
+        chatApproval = round.idleStage == Stage.CHAT_IDLE ? round.turnApproval : null;
         publicationApproval = round.idleStage == null ? round.turnApproval : null;
         steerRequest = publicationApproval == null ? round.coordinatorRequest : requestId;
         worker = Thread.currentThread();
@@ -1025,6 +1028,32 @@ public final class ResearchAgent implements AutoCloseable {
         if (!running() || round.finished.getCount() == 0 || Thread.currentThread().isInterrupted()) return false;
         if (!opened.authorized()) throw new IllegalStateException("研究授权已变更。");
         return running() && round.finished.getCount() != 0 && !Thread.currentThread().isInterrupted();
+    }
+
+    /** Only the exact callback installed for this live chat turn may extend it. A reused
+     * Codex process, a paper request or the next chat turn never inherit this capability. */
+    public boolean steerChat(Runnable approval, String text, Runnable acknowledged) throws IOException {
+        if (approval == null || text == null || text.isBlank()) throw new IllegalArgumentException();
+        synchronized (controls) {
+            ResearchSession target;
+            synchronized (this) {
+                if (!running() || approval != chatApproval || Thread.currentThread().isInterrupted()) return false;
+                target = session;
+                sendingInstruction = true;
+            }
+            try {
+                approval.run();
+                requireSendGrant(target);
+                target.steer(text);
+                requireGrant(target);
+                approval.run();
+                // Completion takes controls before publishing the turn. Publish the receipt first.
+                acknowledged.run();
+                return true;
+            } finally {
+                synchronized (this) { sendingInstruction = false; }
+            }
+        }
     }
 
     /** Send a separately approved instruction to this turn only. Delivery does not imply adoption. */

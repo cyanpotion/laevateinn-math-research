@@ -330,7 +330,7 @@ public final class ReviewStage implements Stage {
         var run = c.run();
         if (run.step() != step || run.status() != ResearchRun.Status.PENDING || c.edition() < 1
                 || !run.pending().revision().equals(c.revision())
-                || run.pending().instructionCount() != run.instructions().size()) {
+                || run.pending().instructionCount() != run.requirementCount()) {
             return Evidence.missing(c, "请先冻结最新稿并预留本轮独立审稿。");
         }
         if (!identified(main) || !identified(blind) || !blind.blindReadOnly() || main.blindReadOnly()
@@ -502,7 +502,7 @@ public final class ReviewStage implements Stage {
 
     /** Reuse only an actually passed pair for the identical manuscript and rules. Skips stay unverified. */
     public static boolean current(Context c) throws IOException {
-        if (c.edition() < 1 || c.run().skipped().contains(5) || c.notebook().run(c.id()).filter(c.run()::equals).isEmpty()
+        if (c.edition() < 1 || c.run().skipped().contains(5) || c.notebook().run(c.id()).filter(c.run()::acceptsConversation).isEmpty()
                 || !c.currentRevision().equals(c.revision())
                 || !c.notebook().articleBuildVerified(c.id(), c.edition())) return false;
         String rules = null;
@@ -512,7 +512,7 @@ public final class ReviewStage implements Stage {
         for (var event : c.run().history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) return false;
             if (event.step() != 5 && event.step() != 6) continue;
-            if (latest != null && (event.step() != step || event.action() == ResearchRun.Action.INSTRUCT
+            if (latest != null && (event.step() != step || event.action() == ResearchRun.Action.INSTRUCT && !event.conversation()
                     || event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.INTERRUPT
                     || event.action() == ResearchRun.Action.SKIP)) return false;
             if (event.report() == null || ResearchRun.skippedSearch(event, anchor)) continue;
@@ -614,7 +614,7 @@ public final class ReviewStage implements Stage {
         if ((run.step() != 5 && run.step() != 6) || run.status() != ResearchRun.Status.PENDING
                 || revised.edition() < 2 || !run.pending().revision().equals(
                         LessonBook.archivedRevision(revised.notebook().store(), revised.id(), revised.edition() - 1))
-                || run.pending().instructionCount() != run.instructions().size()) {
+                || run.pending().instructionCount() != run.requirementCount()) {
             throw new IOException("修订稿与本轮预留请求不符，请核对本版。");
         }
         check(revised);
@@ -691,7 +691,7 @@ public final class ReviewStage implements Stage {
         var next = c.run().pending();
         if (next == null) return null;
         for (var event : c.run().history().reversed()) {
-            if (event.step() != c.run().step() || event.action() == ResearchRun.Action.INSTRUCT
+            if (event.step() != c.run().step() || event.action() == ResearchRun.Action.INSTRUCT && !event.conversation()
                     || event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.INTERRUPT
                     || event.action() == ResearchRun.Action.SKIP) return null;
             if (event.report() == null || ResearchRun.skippedSearch(event, next)) continue;

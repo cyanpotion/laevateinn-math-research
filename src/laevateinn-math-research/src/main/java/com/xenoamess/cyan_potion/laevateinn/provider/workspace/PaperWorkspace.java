@@ -54,6 +54,11 @@ public final class PaperWorkspace implements AutoCloseable {
     private final Shell shell;
     private final Cleanup cleanup;
     private WorkspaceCommands commands;
+
+    /** Called from the acknowledged steer path, outside the tool invocation monitor. */
+    public void playerMessage() {
+        if (commands != null) commands.playerMessage();
+    }
     private boolean online;
     private boolean persistent;
     private boolean closed;
@@ -409,7 +414,9 @@ public final class PaperWorkspace implements AutoCloseable {
                         + "request.txt, history/ and previous/ are read-only.",
                         "path", "content"),
                 define("run_shell", "Run a command in the paper workspace using "
-                        + (WINDOWS ? "Windows cmd.exe" : "/bin/sh") + "." + access + " Check exit status and diagnostics.",
+                        + (WINDOWS ? "Windows cmd.exe" : "/bin/sh") + "." + access + " Check exit status and diagnostics."
+                        + (persistent ? " A session_id means still running. Poll with write_stdin (empty chars)"
+                        + " until exit or stop_command. Do not restart. Answer new player messages before polling." : ""),
                         "command")));
         if (commands != null) {
             definitions.add(define("exec_command", "Run an interactive command in the paper workspace via "
@@ -437,7 +444,9 @@ public final class PaperWorkspace implements AutoCloseable {
                     + "shares this turn's computations with the independent reviewer. "
                     + "Use a relative UTF-8 source_path for the script you run, or an empty "
                     + "string for inline code. Keep the source unchanged. Nonzero exits are recorded as failures. "
-                    + "Ordinary shell commands and command history are not collected for this review.",
+                    + "Ordinary shell commands and command history are not collected for this review."
+                    + (persistent ? " A session_id means no result yet. Read through exit with write_stdin"
+                    + " (empty chars). Do not resubmit." : ""),
                     "command", "source_path"));
             String poll = commands == null ? "" : "If session_id is returned, the trial is still running. "
                     + "Use write_stdin with empty chars, end_input=false and yield_time_ms=30000 until exit, "
@@ -513,6 +522,14 @@ public final class PaperWorkspace implements AutoCloseable {
                     yield withLeanWarning(commands.run(cmd));
                 }
                 case EXPERIMENT -> {
+                    if (persistent) {
+                        String command = field(args, "command");
+                        if (command.isBlank() || command.indexOf('\0') >= 0) throw new IOException();
+                        var input = experimentInput(command, field(args, "source_path"));
+                        prepare();
+                        yield withLeanWarning(commands.experiment(command,
+                                resultText -> register(verifyExperiment(input, resultText))));
+                    }
                     experiment = experiment(field(args, "command"), field(args, "source_path"));
                     yield withLeanWarning(experiment.result());
                 }
@@ -552,14 +569,16 @@ public final class PaperWorkspace implements AutoCloseable {
         String response = shareable(result) ? result : WITHHELD;
         check();
         if (activity != null) activity.returned();
-        if (experiment != null) {
-            check();
-            if (Thread.interrupted()) throw new InterruptedException();
-            experiments.add(experiment);
-            recordExperiment(experiment.command(), experiment.sourcePath(), experiment.source(),
-                    ExperimentArchive.Output.submitted(experiment.result()));
-        }
+        if (experiment != null) register(experiment);
         return patched ? "patched\n" + response : response;
+    }
+
+    private void register(ProofExperiment experiment) throws IOException, InterruptedException {
+        check();
+        if (Thread.interrupted()) throw new InterruptedException();
+        experiments.add(experiment);
+        recordExperiment(experiment.command(), experiment.sourcePath(), experiment.source(),
+                ExperimentArchive.Output.submitted(experiment.result()));
     }
 
     private static void checkExperimentMaterial(String text) throws IOException {
@@ -593,11 +612,15 @@ public final class PaperWorkspace implements AutoCloseable {
         check();
         if (Thread.interrupted()) throw new InterruptedException();
         String result = reply.startsWith(LEAN_WARNING) ? reply.substring(LEAN_WARNING.length()) : reply;
+        return verifyExperiment(input, result);
+    }
+
+    private ProofExperiment verifyExperiment(ExperimentInput input, String result) throws IOException {
         // Timeout, truncation and live-session frames never qualify, regardless of what the child printed.
         if (!EXPERIMENT_EXIT.matcher(result).lookingAt()) throw new IOException();
         checkExperimentMaterial(result);
         verifyExperimentSource(input);
-        return new ProofExperiment(command, sourcePath, input.source(), result);
+        return new ProofExperiment(input.command(), input.path(), input.source(), result);
     }
 
     private void verifyExperimentSource(ExperimentInput input) throws IOException {

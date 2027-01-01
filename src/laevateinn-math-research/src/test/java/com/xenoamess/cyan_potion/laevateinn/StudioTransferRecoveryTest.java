@@ -117,7 +117,9 @@ final class StudioTransferRecoveryTest {
                         after.history().stream().skip(n).map(ResearchRun.Event::action).toList());
                 var retry = after.history().get(n + 1).attempt();
                 assertEquals(revision, retry.revision());
-                assertEquals(checkpoint.instructions().size(), retry.instructionCount());
+                assertEquals(1, checkpoint.requirementCount());
+                assertEquals(checkpoint.requirementCount(), retry.instructionCount());
+                assertEquals(NOTE, after.openMessages().getLast().text());
                 assertEquals(checkpoint.instructions(), after.instructions());
                 assertEquals(checkpoint.step(), after.step());
                 assertEquals(checkpoint.group(), after.group());

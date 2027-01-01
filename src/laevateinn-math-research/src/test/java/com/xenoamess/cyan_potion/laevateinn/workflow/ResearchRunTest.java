@@ -26,6 +26,59 @@ class ResearchRunTest {
     private static final String PROVED = "本版全文所有数学结论均已完成形式化证明。";
     private static final String AUDITED = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
 
+    @Test void ordinaryConversationDoesNotInvalidateAnyStageOrClaimAnAnswerFromTheReport() throws Exception {
+        var json = new ObjectMapper();
+        for (int step = 1; step <= 7; step++) {
+            var reserved = ResearchRun.start("甲", step, 10).instruct("legacy", "旧要求").dispatch("v1", "rules-1");
+            var question = ResearchRun.Instruction.chat("当前进展如何了", false);
+            var talking = reserved.post(question);
+            assertTrue(reserved.acceptsConversation(talking));
+            assertEquals(1, talking.requirementCount());
+            var next = talking.finish(reserved.pending().id(), UNVERIFIED);
+            assertEquals(reserved.finish(reserved.pending().id(), UNVERIFIED).history().getLast().action(),
+                    next.history().getLast().action());
+            assertEquals(List.of(question), next.openMessages());
+            assertEquals(next, json.readValue(json.writeValueAsBytes(next), ResearchRun.class));
+        }
+    }
+
+    @Test void changesAreBoundToOriginalMessagesAndOnlyExplicitAcceptanceChangesRequirements() {
+        var pending = ResearchRun.start("甲", 4, 10).dispatch("v1", "rules-1");
+        var question = ResearchRun.Instruction.chat("进展如何？以后只研究连通图", false);
+        var proposal = new ResearchRun.Proposal(0, "只研究连通图", "一般图", "连通图", "主定理");
+        var answer = new ResearchRun.Instruction("a", "已经完成初稿", ResearchRun.MessageKind.ANSWER, question.id(), proposal);
+        assertThrows(RuntimeException.class, () -> pending.post(answer));
+        var received = pending.post(question).post(answer);
+        assertEquals(0, received.requirementCount());
+        assertTrue(received.openMessages().isEmpty());
+        assertThrows(RuntimeException.class, () -> received.post(answer));
+        assertEquals(answer, received.proposal().orElseThrow());
+        var accept = new ResearchRun.Instruction("b", ResearchRun.changeText(answer), ResearchRun.MessageKind.ACCEPT, "a", null);
+        var kept = received.post(new ResearchRun.Instruction("c", "保持", ResearchRun.MessageKind.DISMISS, "a", null));
+        assertTrue(kept.proposal().isEmpty());
+        assertThrows(RuntimeException.class, () -> kept.post(accept));
+        var changed = received.post(accept);
+        assertEquals(1, changed.requirementCount());
+        assertFalse(pending.acceptsConversation(changed));
+        assertEquals(Action.QUARANTINE, changed.finish(pending.pending().id(), UNVERIFIED).history().getLast().action());
+        assertThrows(RuntimeException.class, () -> received.instruct("another", "其他要求").post(accept));
+    }
+
+    @Test void queueWaitsForTheNextWriterAndCanBeRecalledBeforeDispatch() {
+        var pending = ResearchRun.start("甲", 4, 10).dispatch("v1", "rules-1");
+        var question = ResearchRun.Instruction.chat("等下一轮再讨论", true);
+        var queued = pending.post(question);
+        assertTrue(queued.openMessages().isEmpty());
+        assertEquals(question, queued.queuedMessage().orElseThrow());
+        var cancel = new ResearchRun.Instruction("撤回", "撤回", ResearchRun.MessageKind.WITHDRAW, question.id(), null);
+        assertTrue(queued.post(cancel).finish(pending.pending().id(), UNVERIFIED).openMessages().isEmpty());
+        var ready = queued.finish(pending.pending().id(), UNVERIFIED);
+        assertEquals(List.of(question), ready.openMessages());
+        var next = ready.dispatch("v1", "rules-1");
+        assertTrue(next.queuedMessage().isEmpty());
+        assertThrows(RuntimeException.class, () -> next.post(cancel));
+    }
+
     private static List<Receipt> verified(int step) {
         return StepReport.required(step).stream()
                 .map(c -> new Receipt(c, "v1", c.name(), "records/" + c))

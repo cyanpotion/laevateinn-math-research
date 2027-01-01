@@ -74,13 +74,33 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 && worker == null && reveal == null && expression() == StudioTouch.Expression.LISTENING;
     }
 
+    static String musicScene(Screen screen) {
+        return switch (screen) {
+            case PROLOGUE -> "question";
+            case DESK, READER, DIFF, REPORT, RESEARCH, PAPER_TOOLS, RULE_LIBRARY, LITERATURE_WATCH -> "focus";
+            default -> "study";
+        };
+    }
+
+    static int musicVolume(Screen screen, int volume) {
+        if (volume <= 0) return 0;
+        double level = switch (screen) {
+            case CHAT, REPLY, STORY -> 0.56;
+            case READER, DIFF -> 0.63;
+            default -> 1.0;
+        };
+        return Math.max(1, (int) Math.round(volume * level));
+    }
+
     private void soundtrack() {
         var now = java.time.LocalDateTime.now();
         boolean audible = hearTower(now);
         if (!foreground || !options.audibleAt(now.toLocalTime())) {
             music.scene("off", 0);
         } else {
-            music.scene(screen == Screen.PROLOGUE ? "question" : "study", options.volume());
+            String scene = musicScene(screen);
+            Screen mix = StudioConversationDesk.active(this) ? Screen.CHAT : screen;
+            music.scene(scene, musicVolume(mix, options.volume()));
             if (!audible) music.tower(false, false);
         }
         if (music.story(screen == Screen.STORY ? story.music() : null)) revision++;
@@ -152,6 +172,28 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private int proofSaveTask;
     private volatile ResearchAgent running;
     private boolean canSteer, steering;
+    private Consumer<String> discussionFollowUp;
+    private String queuedDiscussion = "";
+
+    boolean canQueueConversation() {
+        return worker != null && (publicationTurn != null || discussionFollowUp != null);
+    }
+
+    boolean hasQueuedConversation() {
+        return publicationTurn != null ? publicationTurn.queued() : !queuedDiscussion.isEmpty();
+    }
+
+    private void queueDiscussion(Consumer<String> next, String value) {
+        if (next == null || value == null) return;
+        if (!value.isBlank() && !StudioDialogue.safe(value)) {
+            message = "未排队，请移除私人信息和凭据。";
+            return;
+        }
+        if (next == discussionFollowUp) {
+            queuedDiscussion = value;
+            progress = value.isBlank() ? "已撤回下一轮消息。" : "已排队，本轮结束后核对下一轮发送内容。";
+        } else if (worker == null && !value.isBlank()) next.accept(value);
+    }
     final CodexRuntime codex;
     final StudioAccountActions accounts = new StudioAccountActions();
     boolean inviteIdentity;
@@ -1080,6 +1122,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void tickDraw(long clockNanos, StudioDraw.Output output) {
+        if (drawWait == null) return;
         String previous = drawBackground && screen == Screen.POOL ? drawWait.status() : null;
         String observedStage = !drawBackground && drawWait.observing() ? drawWait.stage() : null;
         long details = drawWait.detailRevision();
@@ -1138,7 +1181,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (chat.sync(this) || chat.blink(chatOpen() && attentive)) revision++;
         long clockNanos = System.nanoTime();
         settleExpression(clockNanos);
-        if (drawWait != null) tickDraw(clockNanos, drawOutput);
+        tickDraw(clockNanos, drawOutput);
         long nextFrame = attentive && screen == Screen.ROOM && options.motion()
                 && options.season() != StudioRoomOptions.Season.OFF ? StudioSeasons.tick(clockNanos) : -1;
         if (windowFrame != nextFrame) {
@@ -2280,8 +2323,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE) conversation.blur();
-        else if (mods == 0 && (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
-                || key == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER)) sendInstruction();
+        else if ((mods == 0 || mods == org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL)
+                && (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
+                || key == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER)) sendInstruction(mods != 0);
         else if (!view.composer.input.key(key, mods)) {
             if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_PAGE_UP) view.feed.scroll(5);
             if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_PAGE_DOWN) view.feed.scroll(-5);
@@ -2318,7 +2362,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "desk_graph" -> view.collapsed = !view.collapsed;
             case "desk_latest" -> { view.feed.latest(); view.selected = -1; }
             case "desk_uncite" -> view.composer.clearCitation();
-            case "desk_send" -> sendInstruction();
+            case "desk_send" -> sendInstruction(false);
+            case "desk_change", "desk_decline", "desk_recall" -> decideMessage(id);
             case "desk_reference_retry", "desk_reference_next" -> answerReferenceChoice(id.equals("desk_reference_next"));
             case "desk_receipt", "desk_decide" -> {
                 navigate(Screen.RESEARCH);
@@ -2381,7 +2426,79 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
-    private void sendInstruction() {
+    String replyToPlayer(String id, UUID request, int basis, com.fasterxml.jackson.databind.JsonNode args) {
+        try {
+            if (!args.isObject() || args.size() != 6) throw new IllegalArgumentException();
+            for (String field : java.util.List.of("message_id", "answer", "quote", "before", "after", "scope")) {
+                var value = args.path(field);
+                if (!value.isTextual() || !value.textValue().isEmpty() && !StudioDialogue.safe(value.textValue()))
+                    throw new IllegalArgumentException();
+            }
+            String ref = UUID.fromString(args.get("message_id").textValue()).toString();
+            String quote = args.get("quote").textValue(), before = args.get("before").textValue();
+            String after = args.get("after").textValue(), scope = args.get("scope").textValue();
+            var proposal = quote.isEmpty() && before.isEmpty() && after.isEmpty() && scope.isEmpty()
+                    ? null : new ResearchRun.Proposal(basis, quote, before, after, scope);
+            var answer = new ResearchRun.Instruction(UUID.randomUUID().toString(), args.get("answer").textValue(),
+                    ResearchRun.MessageKind.ANSWER, ref, proposal);
+            var saved = pilot.reply(id, request, answer);
+            updates.add(() -> {
+                if (run != null && run.acceptsConversation(saved)) {
+                    run = saved;
+                    revision++;
+                }
+            });
+            return proposal == null ? "答复已显示，请继续研究。" : "答复已显示。变更仅为建议，等玩家确认后才生效。";
+        } catch (IOException | RuntimeException invalid) {
+            return "未发送。请核对本篇待答消息编号、玩家原话、隐私和变更字段，不要重复已答消息。";
+        }
+    }
+
+    private void decideMessage(String action) throws IOException {
+        if (!StudioConversationDesk.editable(this)) throw new IllegalStateException();
+        var view = conversation.current(this);
+        var source = run;
+        var item = (action.equals("desk_recall") ? source.queuedMessage() : source.proposal()).orElseThrow();
+        var kind = switch (action) {
+            case "desk_change" -> ResearchRun.MessageKind.ACCEPT;
+            case "desk_decline" -> ResearchRun.MessageKind.DISMISS;
+            default -> ResearchRun.MessageKind.WITHDRAW;
+        };
+        Runnable decide = () -> {
+            try {
+                if (paper == null || !source.id().equals(paper.id()) || !StudioConversationDesk.editable(this))
+                    throw new IllegalStateException();
+                String text = switch (kind) {
+                    case ACCEPT -> ResearchRun.changeText(item);
+                    case DISMISS -> "保留原研究要求";
+                    default -> "已撤回排队消息";
+                };
+                var decision = new ResearchRun.Instruction(UUID.randomUUID().toString(), text, kind, item.id(), null);
+                var documents = kind == ResearchRun.MessageKind.WITHDRAW
+                        ? StudioInstructionMaterials.recalled(paper.directory(), item.text()) : java.util.List.<com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument>of();
+                if (automating()) run = pilot.post(source.id(), decision);
+                else checkpoint(notebook.run(source.id()).orElseThrow().post(decision));
+                if (kind == ResearchRun.MessageKind.WITHDRAW) {
+                    var input = view.composer.input;
+                    for (var document : documents) view.composer.attachments.add(document);
+                    input.replace(StudioInstructionMaterials.withoutMarker(item.text())
+                            + (input.text().isBlank() ? "" : "\n\n" + input.text()));
+                    conversation.focused = true;
+                }
+                view.notice = kind == ResearchRun.MessageKind.ACCEPT ? "研究要求已更新，按新条件复查。" : text;
+            } catch (IOException | RuntimeException changed) {
+                view.notice = "研究状态已变化，请重新核对消息。";
+            }
+        };
+        if (kind == ResearchRun.MessageKind.ACCEPT) {
+            var change = item.proposal();
+            approval.review("确认研究要求变更", "本篇将按新条件复查，旧要求下的在途结果需重新核对",
+                    "原话\n" + change.quote() + "\n\n原条件\n" + change.before() + "\n\n新条件\n"
+                    + change.after() + "\n\n适用范围\n" + change.scope(), true, ignored -> decide.run());
+        } else decide.run();
+    }
+
+    private void sendInstruction(boolean queueNext) {
         if (!StudioConversationDesk.editable(this)) return;
         var view = conversation.current(this);
         var files = view.composer.attachments;
@@ -2402,7 +2519,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             if (automating()) {
                 if (run.awaitingReferenceChoice()) throw new IllegalStateException();
-                run = pilot.instruct(paper.id(), text);
+                run = pilot.post(paper.id(), ResearchRun.Instruction.chat(text, queueNext));
             } else {
                 // The previous turn may have committed between drawing this frame and pressing Enter.
                 var latest = notebook.run(paper.id()).orElseThrow(IOException::new);
@@ -2412,7 +2529,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     if (!answering) throw new IllegalStateException();
                     latest = latest.retryReferences();
                 }
-                checkpoint(latest.instruct(UUID.randomUUID().toString(), text));
+                checkpoint(latest.post(ResearchRun.Instruction.chat(text, queueNext)));
             }
         } catch (IOException | RuntimeException unavailable) {
             view.notice = "未发送，草稿已保留。请检查私人信息及本篇状态。";
@@ -2450,7 +2567,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 || edition != paper.versions().size() || edition != notebook.store().open(paper.id()).versions().size()) {
             throw new IllegalStateException();
         }
-        checkpoint(run.instruct(UUID.randomUUID().toString(), text));
+        checkpoint(run.post(ResearchRun.Instruction.chat(text, false)));
         message = "插话已记在本篇研究记录里，不会自动发送。";
     }
 
@@ -2919,14 +3036,31 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     return () -> message = "Codex " + CodexAppServer.REQUIRED_VERSION + " 已就绪。仅验证本机握手，未请求模型。";
                 });
             }
+            case "next_message" -> {
+                if (!canQueueConversation()) return;
+                if (publicationTurn != null) publicationTurn.editQueue();
+                else {
+                    var next = discussionFollowUp;
+                    edit("下一轮消息  ·  清空后确认可撤回", queuedDiscussion, value -> queueDiscussion(next, value));
+                }
+            }
             case "steer" -> {
                 if (publicationTurn != null) {
                     publicationTurn.edit();
                     return;
                 }
                 ResearchAgent agent = running;
-                edit("发送给当前 Codex 研究会话  ·  使用 ChatGPT 方案", "",
-                        value -> steer(agent, value));
+                var next = discussionFollowUp;
+                edit("发送给当前 Codex 研究会话  ·  使用 ChatGPT 方案", "", value -> {
+                    if (!StudioDialogue.safe(value)) {
+                        message = "未发送，请移除私人信息和凭据。";
+                        return;
+                    }
+                    if (agent == running && agent != null && agent.running()) steer(agent, value);
+                    else queueDiscussion(next, value);
+                });
+                form.conversation(checkedInput(value -> queueDiscussion(next,
+                        queuedDiscussion.isBlank() ? value : queuedDiscussion + "\n\n" + value)));
             }
             case "codex", "discuss" -> {
                 boolean embedded = id.equals("codex");
@@ -2955,7 +3089,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     return;
                 }
                 String draft = snapshot.map(d -> d.title() + "\n" + d.body()).orElse("");
-                String notes = String.join("\n", run.instructions().stream().map(ResearchRun.Instruction::text).toList());
+                String notes = String.join("\n", run.instructions().stream().filter(ResearchRun.Instruction::requirement)
+                        .map(ResearchRun.Instruction::text).toList());
                 var rulesAtPreview = AdviceRules.read(notebook.rules(), run.step());
                 String channel = StudioDesk.manualPreview(mode, embedded, run.step());
                 // Check before accepting the edit so a stale preview cannot bind the paper to this account.
@@ -3736,7 +3871,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                                 answer.inputTokens(), answer.outputTokens());
                     } else {
                         conversation.discard();
-                        chat.failed(ticket, "未收到完整回复。");
+                        chat.failed(this, ticket, "未收到完整回复。");
                     }
                     revision++;
                 });
@@ -3753,7 +3888,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void chatFailed(Object ticket, String message) {
         updates.add(() -> {
-            chat.failed(ticket, message);
+            chat.failed(this, ticket, message);
             revision++;
         });
     }
@@ -3785,6 +3920,21 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         String paperId = paper.id();
         handoff.startingDiscussion(this);
         supplements.setLength(0);
+        queuedDiscussion = "";
+        discussionFollowUp = text -> {
+            if (sourceNotebook != notebook || !sourcePaper.equals(paper) || !sourceRun.equals(run)
+                    || !advisor.selectedAccount().filter(owner::equals).isPresent() || worker != null) {
+                message = "账号或稿件已变更，未自动发送下一轮。";
+                return;
+            }
+            String preview = content + "\n\n上次讨论的玩家补充\n" + supplements
+                    + "\n\n上次答复（仅作参考）\n" + reply + "\n\n玩家新消息\n" + text;
+            edit("核对下一轮讨论  ·  将发送框内内容和本步规范。", preview, value -> {
+                if (!sourceRun.equals(run) || !advisor.selectedAccount().filter(owner::equals).isPresent()
+                        || embedded && unresolved()) throw new IOException();
+                discuss(value, embedded, digest);
+            });
+        };
         async("正在使用 ChatGPT 方案 · " + mode.label() + (embedded ? " 讨论" : " 问莱雯婷"), () -> {
             var approvedRules = sourceNotebook.rules().requiringDigest(digest);
             int token = task;
@@ -3860,8 +4010,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 UUID request = UUID.randomUUID();
                 try (var agent = advisor.codex(owner, codex.verified(), archive.directory(), request, null, search)) {
                     agent.useNetwork(network);
+                    running = agent;
                     result = StudioAdvice.viaCodex(prompt, content, search, agent, delta);
                 } finally {
+                    running = null;
                     archive.archive(request);
                 }
             } else result = advisor.research(owner, step, content, delta, digest);
@@ -3951,9 +4103,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 if (ticket != task) return;
                 worker = null;
                 publicationTurn = null;
+                var next = discussionFollowUp;
+                String queued = queuedDiscussion;
+                discussionFollowUp = null;
+                queuedDiscussion = "";
                 openingReading = false;
                 progress = "";
                 done.run();
+                if (next != null && !queued.isBlank()) next.accept(queued);
                 if (screen == Screen.REPLY && reply.isEmpty()) reply = message;
                 revision++;
             });

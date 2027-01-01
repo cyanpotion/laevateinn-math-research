@@ -211,7 +211,7 @@ final class StudioDecisions {
             var event = run.history().reversed().stream().filter(e -> e.report() != null).findFirst().orElse(null);
             if (event == null || event.attempt() == null || event.attempt().step() != 4
                     || event.attempt().group() != run.group()
-                    || event.attempt().instructionCount() != run.instructions().size()) return "";
+                    || event.attempt().instructionCount() != run.requirementCount()) return "";
             try {
                 String revision = Stage.revisionOf(notebook, paper.id());
                 String policy = notebook.rules().snapshot(4, RuleLoader.Role.COORDINATOR).digest();

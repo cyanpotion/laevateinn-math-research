@@ -172,6 +172,44 @@ final class StudioDeskConversationTest {
         }
     }
 
+    @Test void queueAndRecallStayOnTheDeskAndAProposalRequiresThePlayersOwnDecision() throws Exception {
+        try (var session = open()) {
+            String id = start(session, "Trees", "How many leaves can a tree have?");
+            click(session, "desk_input");
+            session.chatText("改为只研究二叉树");
+            session.chatKey(GLFW_KEY_ENTER, org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL);
+            assertTrue(session.run.queuedMessage().isPresent());
+            rejectAutomation(session, "desk_recall");
+            click(session, "desk_recall");
+            assertEquals("改为只研究二叉树", session.conversation.current(session).composer.text());
+            assertTrue(session.run.openMessages().isEmpty());
+            session.chatKey(GLFW_KEY_ENTER, 0);
+            var message = session.run.openMessages().getFirst();
+            var working = session.run.dispatch("opening-" + id, "rules");
+            var change = new ResearchRun.Proposal(0, "只研究二叉树", "一般树", "二叉树", "本篇");
+            var response = new ResearchRun.Instruction("answer", "可以缩小范围。", ResearchRun.MessageKind.ANSWER,
+                    message.id(), change);
+            var answered = working.post(response);
+            session.checkpoint(answered);
+            assertEquals(0, session.run.requirementCount());
+            assertEquals(answered, session.notebook.run(id).orElseThrow());
+            rejectAutomation(session, "desk_change");
+            rejectAutomation(session, "desk_decline");
+            click(session, "desk_change");
+            assertTrue(session.approval.showing());
+            assertEquals(0, session.run.requirementCount());
+            click(session, "approval_cancel");
+            assertTrue(session.run.proposal().isPresent());
+            StudioUsageNotice.remember(session.profile);
+            click(session, "desk_change");
+            click(session, "approval_confirm");
+            assertTrue(session.run.proposal().isEmpty(), session.conversation.current(session).notice);
+            assertEquals(1, session.run.requirementCount());
+            assertEquals(session.run, session.notebook.run(id).orElseThrow());
+            assertFalse(session.state().toString().contains("二叉树"));
+        }
+    }
+
     @Test void switchingPapersKeepsEachUnsentDraftInItsOwnConversation() throws IOException {
         try (var session = open()) {
             String first = start(session, "Paths", "Count the edges in a path.");
