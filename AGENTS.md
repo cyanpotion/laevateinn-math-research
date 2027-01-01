@@ -4,6 +4,10 @@
 
 引擎与游戏的分工见[联调说明](docs/engine-submodule.md)。
 
+## 三渠道发行
+
+每次正式发版按[三渠道发行手册](docs/release-channels.md)在同一窗口交付 GitHub Releases、itch.io 和 Steam，使用同一版本与提交，逐渠道验收并记录。现有 Steam 应用仅用于物料和测试，正式 AppID 待分配。不得用测试应用送审、改价或发行。
+
 ## 完成任务后提交并推送
 
 - Cyan Potion 引擎仓库和游戏仓库的日常开发、验收和交付均使用 `master`。涉及共享引擎时，先推送引擎仓库的 `master`，再在游戏仓库的 `master` 更新并推送子模块指针。

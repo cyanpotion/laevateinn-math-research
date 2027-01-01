@@ -49,6 +49,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node --test scripts/*.test.mjs "$game/packaging/test_*.mjs" "$game/tools/music/sound.test.mjs"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify Steam staging and channel receipts
+        run: python -I -B scripts/test_distribution.py
       - name: Packaging and tool tests
         if: runner.os == 'Windows'
         run: |

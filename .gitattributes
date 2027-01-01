@@ -10,6 +10,7 @@
 /src/*/LICENSE text eol=lf
 /src/*/src/main/** text=auto eol=lf
 /scripts/*.sh text eol=lf
+/scripts/steam/** text eol=lf
 /resources/i18n/** text eol=lf
 /resources/shaders/* text eol=lf
 

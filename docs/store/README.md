@@ -1,5 +1,7 @@
 # 《与莱雯婷博士一起的快乐数学研究时光》宣传资料
 
+[Steam 商店物料与新应用迁移](steam-materials.md) · [三渠道发行手册](../release-channels.md)
+
 ## 《第三片叶子》实机预告片
 
 **[观看 60 秒主片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[观看 15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)**

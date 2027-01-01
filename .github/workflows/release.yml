@@ -6,6 +6,10 @@ on:
         description: Existing draft tag (vX.Y.Z) at this tested master commit
         type: string
         required: true
+      channels:
+        description: 'Distribution receipt JSON from scripts/distribution.py. Leave blank for verification only.'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -52,7 +56,15 @@ jobs:
         env:
           COMMIT: ${{ steps.draft.outputs.commit }}
         run: python3 -I -B scripts/verify-release.py "$RUNNER_TEMP/files" "$COMMIT"
+      - name: Reconcile Steam and itch.io with the verified release
+        if: inputs.channels != ''
+        env:
+          CHANNEL_RECEIPT: ${{ inputs.channels }}
+          STEAM_RELEASE_APP_ID: ${{ vars.STEAM_RELEASE_APP_ID }}
+          COMMIT: ${{ steps.draft.outputs.commit }}
+        run: python3 -I -B scripts/distribution.py check --downloads "$RUNNER_TEMP/files" --tag "$TAG" --commit "$COMMIT"
   publish:
+    if: inputs.channels != ''
     needs: verify
     runs-on: ubuntu-latest
     permissions:
