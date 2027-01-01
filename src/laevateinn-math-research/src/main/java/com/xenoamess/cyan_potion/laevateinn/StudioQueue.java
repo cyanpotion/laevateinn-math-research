@@ -223,8 +223,8 @@ final class StudioQueue implements AutoCloseable {
         reload();
         var before = snapshot;
         long visit = ticket;
-        room.edit("队列排序与逐篇目标  ·  移出不会删除原卡或论文",
-                StudioQueueEditor.template(entries(), cards), value -> {
+        room.editFields("队列排序与逐篇目标  ·  移出不会删除原卡或论文",
+                StudioQueueEditor.template(entries(), cards, room.language), value -> {
                     if (!showing() || active() || visit != ticket || !before.equals(snapshot)) throw new IOException();
                     // A second window can open or reappraise a card without changing the queue revision.
                     if (!reloadForEdit()) return;

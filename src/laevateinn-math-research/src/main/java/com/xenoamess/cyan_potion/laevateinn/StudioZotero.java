@@ -31,7 +31,7 @@ final class StudioZotero {
     static void open(ResearchSession s, Path home, Path profile, Lookup lookup) {
         if (!s.zoteroControls()) return;
         var from = new Origin(s.notebook, s.paper, s.edition, s.collection, s.advisor.selectedAccount(), s.report);
-        s.edit("Zotero 本机检索 · 确认后只读指定分类，不导入", ZoteroBridge.template(), query -> {
+        s.editFields("Zotero 本机检索 · 确认后只读指定分类，不导入", ZoteroBridge.template(), query -> {
             if (!from.visible(s)) return;
             s.async("正在本机 Zotero 读取一页书目…", () -> {
                 String preview;

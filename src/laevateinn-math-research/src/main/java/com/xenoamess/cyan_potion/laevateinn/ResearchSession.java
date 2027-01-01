@@ -582,7 +582,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             message = "日常设置不可安全读取。请检查玩家档案的 studio/room.txt，已保留原件并静音。";
             return;
         }
-        edit("日常设置  ·  仅保存在本机", shown.template(), value -> {
+        editFields("日常设置  ·  仅保存在本机", shown.template(), value -> {
             try {
                 options = shown.save(value);
                 message = "研究室已按你的习惯调整。";
@@ -733,7 +733,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "deck_prev" -> deck.move(-1);
             case "deck_next" -> deck.move(1);
             case "deck_clear" -> filterTopics("");
-            case "deck_filter" -> edit("筛选牌库  ·  不影响单卡页筛选", deck.template(), value -> {
+            case "deck_filter" -> editFields("筛选牌库  ·  不影响单卡页筛选", deck.template(), value -> {
                 if (!deckOpen() || value == null) return;
                 try { filterTopics(value); }
                 catch (IllegalArgumentException invalid) { message = "未修改筛选，请核对条件。"; }
@@ -2633,6 +2633,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         };
     }
 
+    void editFields(String title, String template, Edit edit) {
+        var view = new StudioFormLanguage(language, template);
+        edit(title, view.display(), input -> edit.accept(view.canonical(input)));
+    }
+
     void edit(String title, String initial, Edit edit) {
         editor.request(title, initial, checkedInput(edit));
     }
@@ -2642,7 +2647,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void editPath(String title, String initial, StudioPathPicker.Kind kind, Edit edit) {
-        pickPath(title, initial, kind, checkedInput(edit));
+        if (kind == StudioPathPicker.Kind.SOURCE_PDF || kind == StudioPathPicker.Kind.SUBMISSION_ATTACHMENTS) {
+            var view = new StudioFormLanguage(language, initial);
+            pickPath(title, view.display(), kind, checkedInput(input -> edit.accept(view.canonical(input))));
+        } else pickPath(title, initial, kind, checkedInput(edit));
     }
 
     // The project includes all editions. A new edition may arrive while choosing a ZIP.
@@ -2865,7 +2873,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         switch (id) {
             case "keymap" -> {
                 var original = StudioKeymap.load(profile);
-                edit("快捷键  ·  F1 至 F12 或 Alt+1 至 9  ·  整框填「恢复默认」可重置", original.template(), form -> {
+                editFields("快捷键  ·  F1 至 F12 或 Alt+1 至 9  ·  整框填「恢复默认」可重置", original.template(), form -> {
                     try {
                         keymap = original.save(profile, form);
                         message = "快捷键已保存。当前思维池按键为「" + keymap.keys("pool") + "」。";
@@ -2962,7 +2970,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     knowledge.comparison().turn(id);
             case "budget_settings" -> {
                 String scope = paper == null ? null : paper.id();
-                edit("研究预算  ·  自动研究与中文伴读共用", budget.template(scope), form -> {
+                editFields("研究预算  ·  自动研究与中文伴读共用", budget.template(scope), form -> {
                     budget.save(scope, form);
                     message = "研究预算已保存，旧记录和已用量保留。";
                 });
@@ -2973,7 +2981,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "schedule" -> {
                 StudioSchedule shown = schedule;
-                edit("研究调度  ·  并行与轮次", shown.template(), value -> {
+                editFields("研究调度  ·  并行与轮次", shown.template(), value -> {
                     try {
                         schedule = shown.save(profile, value);
                         if (pilot != null) pilot.capacity(schedule.parallel());
@@ -2991,7 +2999,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "rebuild_zip" -> StudioExport.rebuild(this, home);
             case "verify_zip" -> StudioExport.verify(this, home);
             case "tools_scan" -> inspect(id);
-            case "topic_filter" -> edit("筛选题卡  ·  每行一项，清空恢复全部", topicFilter.template(), value -> {
+            case "topic_filter" -> editFields("筛选题卡  ·  每行一项，清空恢复全部", topicFilter.template(), value -> {
                 try {
                     filterTopics(value);
                 } catch (IllegalArgumentException invalid) {
@@ -3328,7 +3336,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     });
                 };
                 if ("sources".equals(key)) editPath(label, form, StudioPathPicker.Kind.SOURCE_PDF, save);
-                else edit(label, form, save);
+                else if (java.util.Set.of("texdesk", "leandesk", "letters").contains(key)) edit(label, form, save);
+                else editFields(label, form, save);
             };
         });
     }

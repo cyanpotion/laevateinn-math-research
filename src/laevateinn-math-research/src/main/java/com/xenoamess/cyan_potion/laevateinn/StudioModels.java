@@ -152,7 +152,7 @@ final class StudioModels {
             synchronized (s.advisor) {
                 form = form(s, id);
             }
-            s.edit(paperOnly ? "本篇分步模型  ·  第 1 到 7 步" : "当前账号的分步模型  ·  第 0 到 7 步",
+            s.editFields(paperOnly ? "本篇分步模型  ·  第 1 到 7 步" : "当前账号的分步模型  ·  第 0 到 7 步",
                     form.template(), value -> save(s, form, value));
         } catch (IOException unavailable) {
             s.message = unavailable.getMessage();

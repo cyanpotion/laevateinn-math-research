@@ -128,7 +128,9 @@ final class StudioPathPicker {
             String row = rows[i];
             if (key.equals("新目录") && row.strip().equals("[投稿附信]")) break;
             int equals = row.indexOf('=');
-            if (equals < 0 || !row.substring(0, equals).strip().equals(key)) continue;
+            if (equals < 0) continue;
+            String name = row.substring(0, equals).strip();
+            if (!name.equals(key) && !(key.equals("附件文件") && name.equals("Attachments"))) continue;
             if (found) throw new IOException("请只保留一个“" + key + "”字段。");
             rows[i] = row.substring(0, equals + 1) + value;
             found = true;

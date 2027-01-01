@@ -105,7 +105,7 @@ final class StudioLiteratureWatch {
                 // Never make revoking active lookups depend on an unrelated submission ledger.
                 return () -> {
                     if (!visible(s, book)) return;
-                    s.edit("发表记录暂不可读。将否改为是，可关闭全部联网跟踪并清除授权，保留历史。",
+                    s.editFields("发表记录暂不可读。将否改为是，可关闭全部联网跟踪并清除授权，保留历史。",
                             "停止全部跟踪=否", input -> {
                         if (visible(s, book) && "停止全部跟踪=是".equals(input.strip())) {
                             save(s, book, List.of(), original, WatchSettings.disabled());
@@ -122,7 +122,7 @@ final class StudioLiteratureWatch {
             var form = new LiteratureWatchForm(original, publications, inProgress, current == null ? null : current.id());
             return () -> {
                 if (!visible(s, book) || current != (s.watchFromPaper() ? s.paper : null)) return;
-                s.edit("文献跟踪  ·  确认后授权按所填范围自动联网查询公开书目，不发送稿件，不调用模型",
+                s.editFields("文献跟踪  ·  确认后授权按所填范围自动联网查询公开书目，不发送稿件，不调用模型",
                         form.template(), input -> {
                     if (!visible(s, book)) return;
                     try {

@@ -18,6 +18,10 @@ final class StudioQueueEditor {
     private StudioQueueEditor() { }
 
     static String template(List<Entry> entries, Map<String, Card> cards) {
+        return template(entries, cards, new StudioLanguage());
+    }
+
+    static String template(List<Entry> entries, Map<String, Card> cards, StudioLanguage language) {
         var out = new StringBuilder("""
                 # 移动整行可排序，保留原编号。删行只移出队列，不删除题卡或论文。
                 # 在等号后填 0 至 100 的整数，可带 %。例如 2=85% 表示第 2 号改为 85%。
@@ -28,15 +32,15 @@ final class StudioQueueEditor {
         int number = 0;
         for (var entry : entries) {
             Card card = cards.get(entry.cardId());
-            out.append(++number).append("=  # 当前 ").append(entry.goal()).append("% · ");
+            out.append(++number).append(language.english() ? "=  # Current " : "=  # 当前 ").append(entry.goal()).append("% · ");
             String blocked = blocked(entry, card);
-            if (blocked != null) out.append(blocked).append(" · ");
-            else if (card.started()) out.append("已开题 · 目标锁定 · ");
+            if (blocked != null) out.append(language.caption(blocked)).append(" · ");
+            else if (card.started()) out.append(language.english() ? "Started · Goal locked · " : "已开题 · 目标锁定 · ");
             if (card != null) {
-                out.append(card.manual() ? "手录 X" : "抽取").append(" · ").append(label(card.grade(), 4))
+                out.append(language.english() ? (card.manual() ? "Manual X" : "Drawn") : (card.manual() ? "手录 X" : "抽取")).append(" · ").append(label(card.grade(), 4))
                         .append(" · ").append(label(card.title(), 36));
                 if (!card.source().isBlank() && !card.source().equals("手录")) {
-                    out.append(" · 出处 ").append(label(card.source(), 18));
+                    out.append(language.english() ? " · Source " : " · 出处 ").append(label(card.source(), 18));
                 }
             }
             out.append('\n');
