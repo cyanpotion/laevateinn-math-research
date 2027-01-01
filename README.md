@@ -1,23 +1,79 @@
+![与莱雯婷博士一起的快乐数学研究时光](docs/store/key-art.png)
+
+<div align="center">
+
 # 与莱雯婷博士一起的快乐数学研究时光
 
-**Mathematical Days with Dr. Lævateinn** · Windows 和 Linux x64 · [AGPL-3.0-only](LICENSE)
+*Mathematical Days with Dr. Lævateinn*
 
-[![Build](https://github.com/cyanpotion/laevateinn-math-research/actions/workflows/build.yml/badge.svg)](https://github.com/cyanpotion/laevateinn-math-research/actions/workflows/build.yml)
+**[下载 Windows x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.1/Laevateinn-windows-x64.zip)　·　[下载 Linux x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.1/Laevateinn-linux-x64.tar.gz)**
 
-在研究室和莱雯婷一起选题、写作、阅读 PDF，或者只聊聊天。可以离线体验书架、手动选题和笔记。联网研究需要自行登录 ChatGPT 并核对授权和用量。
+[0.1.1 更新说明与校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.1)　·　[第一篇论文怎么写](src/laevateinn-math-research/docs/manual/first-paper.md)　·　[实机画廊](docs/store/README.md)
 
-## 下载与运行
+</div>
 
-从 [GitHub Releases](https://github.com/cyanpotion/laevateinn-math-research/releases) 下载一个与系统匹配的完整游戏压缩包。解压到有写权限的新目录。保留旧版本和论文库，避免覆盖已有档案。
+**一款可以和博士一起写论文的数学研究模拟游戏。** 从思维池里挑一道题，或者带着自己的猜想来。找反例、翻文献、改证明，把几次推倒重来的草稿收进自己的论文书架。今天只想读几页书，也可以打开一篇 PDF，让莱雯婷陪你读到看不懂的那一行。
 
-| 平台 | 完整游戏 | 解压后启动 |
-| --- | --- | --- |
-| Windows x64 | Laevateinn-windows-x64.zip | 双击 `Laevateinn.cmd` |
-| Linux x64 | Laevateinn-linux-x64.tar.gz | 在图形桌面运行 `./Laevateinn.sh` |
+## 你能画出第三片叶子吗？
 
-游戏自带 Eclipse Temurin JDK 25、原版 Codex 0.180.0、字体和运行库。无需单独安装 Java、Codex 或 Python。特定论文的编译、形式化和实验可能需要另行安装 TeX、Lean 或研究工具。详细要求见[游戏说明](src/laevateinn-math-research/README.md)与包内 README.txt。
+把点和线画成一棵树，只连着一条边的点叫作叶子。一条小路有两片叶子，弯来绕去也还是两片。**每棵至少有两个顶点的有限树，都恰好有两片叶子吗？**
+
+[![手录题卡「树上的叶子」，右下角可以从这道题开始写论文](docs/store/screenshots/tree.png)](docs/store/screenshots/tree.png)
+
+<details>
+<summary>只用四个点就能推翻猜想。点开看画法。</summary>
+
+在纸上画一个中心点，再从它出发，向三个方向各连一个新点。三个端点都是叶子。
+
+把「恰好」换成「至少」，猜想就成立了。取一条最长的简单路径。若端点还有别的邻点，邻点在路径外就能把路延长，在路径上就会形成环。两种情况都不可能，所以两端都是叶子。
+
+</details>
+
+## 选一道值得惦记的题
+
+在九个卡池里挑研究方向，从「几何茶会」逛到「组合灯会」。翻开题卡，读一读它的来由和难点。喜欢的留下，几道都舍不得放下的，可以排进研究队列。
+
+[![组合灯会，选择离散数学方向](docs/store/screenshots/combinatorics.png)](docs/store/screenshots/combinatorics.png)
+
+## 等一下，我想到了一个反例
+
+点「写论文」，从开题和初稿走到选刊、修改、形式化、审稿和引用核验。你可以让莱雯婷继续研究，也可以随时插话。**问进度不会改题。** 想正式换个条件，先看原话、修改前后的条件和影响范围，再决定是否采纳。
+
+| [![研究桌上的题目与研究节点](docs/store/screenshots/desk.png)](docs/store/screenshots/desk.png) | [![随时另开一段普通聊天](docs/store/screenshots/chat.png)](docs/store/screenshots/chat.png) |
+| :---: | :---: |
+| 点节点，看看这一步还缺什么 | 另开聊天，单独讲一道题或一页稿件 |
+
+**0.1.1 的对话操作**　回复中按 `Enter` 插话，`Ctrl+Enter` 排到下一轮，`Shift+Enter` 换行。普通聊天和单独讲解里还可以按 `Alt+Enter` 停止本轮再发。普通聊天的草稿与未发队列只保留到退出游戏。
+
+## 留下改错的那一页
+
+第一版写着 *exactly two*，第二版变成了 *at least two*。点「对比前版原稿」，看看为了改这两个词，你补上了怎样的证明。旧稿仍留在书架里，随时可以翻回去。
+
+| [![红绿两栏对照两版原稿](docs/store/screenshots/diff.png)](docs/store/screenshots/diff.png) | [![第二版研究笔记中的叶子定理及证明](docs/store/screenshots/proof.png)](docs/store/screenshots/proof.png) |
+| :---: | :---: |
+| 从猜想到反例 | 在 PDF 里读第二版证明 |
+
+## 写累了，就把笔放一放
+
+点一下窗外的钟楼，看看别的季节。翻开莱雯婷的绿色笔记本，听她讲一张画着四片叶子的纸。等你回来，刚才的题还在。
+
+[![绿色笔记本里的「铅笔写的那份」，选择蓝笔或红笔](docs/store/screenshots/story.png)](docs/store/screenshots/story.png)
+
+以上为 Windows 版 0.1.1 实机截图。题目和两版笔记为手录示例，点击画面可看原图。
+
+## 开始游玩
+
+选一个平台包，完整解压到可写的新目录。Windows 双击 `windows/Laevateinn.cmd`，Linux 在图形桌面运行 `./linux/Laevateinn.sh`。升级前备份玩家档案与论文库，先退出旧版。Linux 已完成构建和归档校验，尚未进行图形桌面实机验收。
+
+- **离线**　可以体验研究室、手动选题和阅读本地 PDF。游戏内置 Eclipse Temurin JDK 25、原版 Codex 0.180.0、字体和运行库。开题与保存论文需要本机 Git。
+- **联网**　聊天、抽卡和自动研究需登录并授权 ChatGPT，可能消耗方案用量。自动研究需要 pdfLaTeX，形式化和实验可能另需 Lean、Python 等工具。
+- **研究前**　核对发送的材料与[本机命令权限](src/laevateinn-math-research/docs/research-command-permissions.md)。请自行复核模型给出的论证和引用。向期刊投稿或公开预印本需另行确认。
+
+[环境准备](src/laevateinn-math-research/docs/getting-started.md) · [玩家手册](src/laevateinn-math-research/docs/manual/desk-and-chat.md) · [游戏说明](src/laevateinn-math-research/README.md) · [宣传资料](docs/store/README.md) · [《第三片叶子》导演稿 PDF](docs/store/trailer.zh-CN.pdf)
 
 ## 从源码开发
+
+[![Build](https://github.com/cyanpotion/laevateinn-math-research/actions/workflows/build.yml/badge.svg)](https://github.com/cyanpotion/laevateinn-math-research/actions/workflows/build.yml)　[AGPL-3.0-only](LICENSE)
 
 使用 Git、Temurin JDK 25、Node.js 和 Python 3.11+。设置 JAVA_HOME 并将其 bin 目录加入 PATH。
 
