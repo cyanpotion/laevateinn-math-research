@@ -33,6 +33,12 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 4. 首发前在未发行应用的默认分支测试。更新时先用私有分支。在 Steam 客户端下载，核对 BuildID、安装文件和运行时间。检查序章、研究室、退出、重启、升级和云冲突，不使用真实论文或在线额度。Windows 可在未占用游戏会话时运行 `steam.exe -applaunch APPID --steam-smoke "绝对空目录"`，该模式把游戏存档、用户目录和临时目录定向到预先创建的测试目录。此模式不能验证真实云同步。另用专门的测试账户验证 Steam Cloud 的退出上传和其他设备下载。至少游玩五分钟，复查后台，记录人工验收范围。
 5. 首发单独完成商店、内容问卷和生成版本审核，满足 Steam 的候场条件。确认发行窗口、授权、可回退版本、版本说明和免费状态后再切换公开版本。
 
+在 Windows 完成安装并退出游戏后，可在 Bash 中从同一工作区运行下列命令。把 steamLibrary 指向包含 steamapps 的库根目录，appId 和 buildId 取自本次候选。脚本只读取安装清单和发行文件，核验原始 ZIP、启动器及源码，忽略额外的玩家文件。重新执行会清空游玩与公开状态，避免把前一个版本的结论带过来。
+
+```bash
+python3 -I -B scripts/distribution.py verify-client "$work/depots/stage.json" "$steamLibrary" --app-id "$appId" --build-id "$buildId" "${common[@]}"
+```
+
 ## 同一发行窗口
 
 先通过草稿验证，上传并准备好两个商店。在一个发行窗口内切换 itch.io 两个下载项和正式 Steam 构建，最后用回执触发 GitHub 的发布步骤。首次 Steam 发行还需要在正式应用执行专门的发行操作。设置默认分支仅更新构建。准备阶段的草稿验证可重复运行。
@@ -44,7 +50,7 @@ receipt="$work/depots/stage.json"
 python3 -I -B scripts/distribution.py record-itch "$receipt" "$work/from-itch" "${common[@]}"
 ```
 
-在这份回执的 `steam` 中填写实测的数字 `app_id` 和 `build_id`。仅在确认客户端测试通过且正式渠道已向普通玩家开放后，将 `client_verified` 与 `public` 标为 true。核对以下命令中的变量来自已确认的正式应用。
+检查回执中由安装核验命令写入的数字 `app_id` 和 `build_id`。仅在确认客户端测试通过且正式渠道已向普通玩家开放后，将 `client_verified` 与 `public` 标为 true。核对以下命令中的变量来自已确认的正式应用。
 
 ```bash
 python3 -I -B scripts/distribution.py check --receipt "$receipt" "${common[@]}"

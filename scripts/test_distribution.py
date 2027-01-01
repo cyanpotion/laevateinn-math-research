@@ -65,13 +65,29 @@ class DeliveryTests(unittest.TestCase):
             self.prepare()
         self.assertFalse(self.stage.exists())
 
+    def test_client_check_uses_steam_build_and_original_files(self):
+        receipt = self.prepare()
+        apps = self.root / "steamapps"
+        installation = apps / "common" / "Test Game"
+        with zipfile.ZipFile(self.stage / "windows.zip") as package:
+            package.extractall(installation)
+        (apps / "appmanifest_42.acf").write_text(
+            '"AppState"\n{\n"appid" "42"\n"buildid" "15"\n"installdir" "Test Game"\n"StateFlags" "4"\n}\n',
+            "ascii")
+        self.assertEqual(delivery.verify_client(self.root, 42, 15, self.root, receipt["launcher"]), 9)
+        with self.assertRaisesRegex(ValueError, "selected build"):
+            delivery.verify_client(self.root, 42, 17, self.root, receipt["launcher"])
+        (installation / "app/laevateinn.jar").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            delivery.verify_client(self.root, 42, 15, self.root, receipt["launcher"])
+
     def test_channel_gate(self):
         receipt = self.prepare()
         args = self.tag, self.commit, receipt["archives"]
         with self.assertRaises(ValueError):
             delivery.reconcile(receipt, *args, "42")
         receipt["itch_downloads"] = receipt["archives"].copy()
-        receipt["steam"].update(app_id=42, build_id=15, client_verified=True, public=True)
+        receipt["steam"].update(app_id=42, build_id=15, installed_files=9, client_verified=True, public=True)
         delivery.reconcile(receipt, *args, "42")
         for wrong in ("43", None, ""):
             with self.assertRaises(ValueError):
@@ -80,7 +96,8 @@ class DeliveryTests(unittest.TestCase):
                            ("itch_downloads", {}), ("launcher", "missing")]:
             with self.assertRaises(ValueError):
                 delivery.reconcile({**receipt, key: value}, *args, "42")
-        for key, value in [("client_verified", False), ("public", "true"), ("build_id", True), ("app_id", 15)]:
+        for key, value in [("installed_files", 0), ("client_verified", False), ("public", "true"),
+                           ("build_id", True), ("app_id", 15)]:
             wrong = copy.deepcopy(receipt)
             wrong["steam"][key] = value
             with self.assertRaises(ValueError):

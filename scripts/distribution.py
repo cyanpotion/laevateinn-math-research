@@ -111,8 +111,47 @@ def reconcile(receipt, tag, commit, archives, app_id):
         raise ValueError("Wrong production Steam app")
     if type(steam.get("build_id")) is not int or steam["build_id"] <= 0:
         raise ValueError("Missing Steam build ID")
+    if type(steam.get("installed_files")) is not int or steam["installed_files"] <= 0:
+        raise ValueError("Verify the installed Steam depot first")
     if steam.get("client_verified") is not True or steam.get("public") is not True:
         raise ValueError("Confirm client QA and public Steam availability")
+
+
+def verify_client(library, app_id, build_id, downloads, launcher):
+    """Compare an installed Steam build with the verified Windows release and wrapper."""
+    if min(app_id, build_id) <= 0:
+        raise ValueError("Invalid Steam app/build")
+    apps = library / "steamapps"
+    manifest = apps / f"appmanifest_{app_id}.acf"
+    before = manifest.read_bytes()
+    fields = dict(re.findall(r'^\s*"(appid|StateFlags|installdir|buildid)"\s+"([^"]*)"\s*$',
+                             before.decode("utf-8-sig"), re.MULTILINE))
+    if (fields.get("appid"), fields.get("StateFlags"), fields.get("buildid")) != (str(app_id), "4", str(build_id)):
+        raise ValueError("Steam must finish installing the selected build and exit the game first")
+    folder = fields.get("installdir", "")
+    if not re.fullmatch(r"[\w .-]+", folder) or folder in (".", ".."):
+        raise ValueError("Invalid Steam installation directory")
+    base = (apps / "common" / folder).resolve(strict=True)
+
+    def compare(name, digest):
+        path = (base / name).resolve(strict=True)
+        if not path.is_relative_to(base) or not path.is_file() or sha(path) != digest:
+            raise ValueError("Steam installation mismatch: " + name)
+
+    with zipfile.ZipFile(downloads / FILES["windows"]) as release:
+        for item in release.infolist():
+            path = item.filename.removeprefix("windows/")
+            if not item.filename.startswith("windows/") or ".." in path.split("/"):
+                raise ValueError("Unexpected archive path")
+            with release.open(item) as original:
+                compare(path, hashlib.file_digest(original, "sha256").hexdigest())
+        count = len(release.infolist())
+    compare("Laevateinn.exe", launcher)
+    for name in EXTRA:
+        compare("steam-source/" + name, sha(HERE / "steam" / name))
+    if manifest.read_bytes() != before:
+        raise ValueError("Steam changed the installation while verifying it")
+    return count + 1 + len(EXTRA)
 
 
 def main():
@@ -124,9 +163,14 @@ def main():
     record = commands.add_parser("record-itch", help="hash independent downloads in a separate folder")
     record.add_argument("receipt", type=Path)
     record.add_argument("itch", type=Path)
+    client = commands.add_parser("verify-client", help="compare the Windows depot installed via Steam")
+    client.add_argument("receipt", type=Path)
+    client.add_argument("library", type=Path)
+    client.add_argument("--app-id", type=int, required=True)
+    client.add_argument("--build-id", type=int, required=True)
     verify = commands.add_parser("check", help="check the delivery receipt from a file or CHANNEL_RECEIPT")
     verify.add_argument("--receipt", type=Path)
-    for cmd in (prepare, record, verify):
+    for cmd in (prepare, record, client, verify):
         cmd.add_argument("--downloads", type=Path, required=True)
         cmd.add_argument("--tag", required=True)
         cmd.add_argument("--commit", required=True)
@@ -137,9 +181,18 @@ def main():
     identity(args.tag, args.commit)
     archives = inventory(args.downloads)
     report = json.loads(args.receipt.read_text("utf8") if args.receipt else os.environ["CHANNEL_RECEIPT"])
-    if args.action == "record-itch":
+    if args.action in ("verify-client", "record-itch"):
         if (report.get("tag"), report.get("commit"), report.get("archives")) != (args.tag, args.commit, archives):
             raise ValueError("Wrong stage receipt")
+    if args.action == "verify-client":
+        count = verify_client(args.library, args.app_id, args.build_id, args.downloads, report["launcher"])
+        # File verification never marks a build as played or public.
+        report["steam"] = dict(app_id=args.app_id, build_id=args.build_id, installed_files=count,
+                               client_verified=False, public=False)
+        args.receipt.write_text(json.dumps(report, indent=2) + "\n", "utf8")
+        print(f"Steam build {args.build_id}: {count} files match, play and release remain unconfirmed")
+        return
+    if args.action == "record-itch":
         for name in FILES.values():
             if (args.itch / name).samefile(args.downloads / name):
                 raise ValueError("Use independent itch.io downloads")
