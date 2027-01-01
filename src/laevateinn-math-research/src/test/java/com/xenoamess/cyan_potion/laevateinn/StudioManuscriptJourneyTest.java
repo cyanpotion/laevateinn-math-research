@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
@@ -101,7 +102,7 @@ class StudioManuscriptJourneyTest {
                 @Override public Result execute(Control control) throws IOException, InterruptedException {
                     control.check();
                     if (request.independent()) {
-                        assertEquals(REVIEW, request.message());
+                        assertEquals(new Message(ResearchPrompt.prefer(REVIEW.instructions(), false), REVIEW.input()), request.message());
                         assertNull(request.tools());
                         assertNotNull(control.posts());
                         assertThrows(IOException.class, () -> control.posts().beforeTool(1, 1));

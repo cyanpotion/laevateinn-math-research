@@ -158,6 +158,19 @@ final class StudioCanvas {
         g.drawString(text, x, y);
     }
 
+    /** Reserve space for neighboring controls even when an English title is unusually long. */
+    void boundedTitle(String label, int x, int y, int size, int width, Color color) {
+        Font font = (language.english() ? latin : serif).deriveFont(Font.BOLD, (float) size);
+        while (size > 18 && g.getFontMetrics(font).stringWidth(label) > width)
+            font = font.deriveFont((float) --size);
+        title(fitLabel(label, g.getFontMetrics(font), width), x, y, size, color);
+    }
+
+    void boundedText(String label, int x, int baseline, int size, int width, Color color) {
+        while (size > 14 && width(label, size) > width) size--;
+        text(fitLabel(label, size, width), x, baseline, size, color);
+    }
+
     void publicationButton(ResearchSession s, String id, String label, int x, int y, int w, int h, boolean gold) {
         if (s.progress.isEmpty()) button(id, label, x, y, w, h, gold, true);
         else disabledButton(label, x, y, w, h);
@@ -181,9 +194,13 @@ final class StudioCanvas {
     }
 
     String fitLabel(String label, int size, int width) {
-        if (width(label, size) <= width) return label;
-        var metrics = metrics(size);
+        return fitLabel(label, metrics(size), width);
+    }
+
+    private static String fitLabel(String label, FontMetrics metrics, int width) {
+        if (metrics.stringWidth(label) <= width) return label;
         int used = metrics.stringWidth("…");
+        if (width < used) return "";
         int i = 0;
         while (i < label.length()) {
             int cp = label.codePointAt(i);
@@ -191,6 +208,9 @@ final class StudioCanvas {
             if (used > width) break;
             i += Character.charCount(cp);
         }
+        // Whole-string metrics can differ from the sum of rounded character widths.
+        while (i > 0 && metrics.stringWidth(label.substring(0, i) + "…") > width)
+            i = label.offsetByCodePoints(i, -1);
         return label.substring(0, i) + "…";
     }
 
@@ -206,7 +226,7 @@ final class StudioCanvas {
         text(label, x + (w - width(label, size)) / 2, y + h / 2 + size * 3 / 8, size, new Color(0x515953));
     }
 
-    private List<String> wrap(String value, int width, int size, int count) {
+    List<String> wrap(String value, int width, int size, int count) {
         var fm = g.getFontMetrics(sans.deriveFont((float) size));
         var rows = new ArrayList<String>();
         StringBuilder row = new StringBuilder();
@@ -225,7 +245,7 @@ final class StudioCanvas {
             }
             if (cp == '\n' || used + w > width - 6) {
                 if (rows.size() + 1 == count) {
-                    rows.add(row + "…");
+                    rows.add(fitLabel(row.toString().stripTrailing() + "…", fm, width));
                     return rows;
                 }
                 rows.add(row.toString());

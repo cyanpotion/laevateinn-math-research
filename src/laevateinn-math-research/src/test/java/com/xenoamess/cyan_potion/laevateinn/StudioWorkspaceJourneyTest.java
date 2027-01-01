@@ -14,6 +14,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
@@ -103,7 +104,7 @@ class StudioWorkspaceJourneyTest {
                     control.check();
                     if (request.independent()) {
                         assertTrue(request.search());
-                        assertEquals(BLIND, request.message());
+                        assertEquals(new Message(ResearchPrompt.prefer(BLIND.instructions(), false), BLIND.input()), request.message());
                         assertNull(request.tools());
                         assertNotNull(control.posts());
                         assertThrows(IOException.class, () -> control.posts().beforeTool(1, 1));

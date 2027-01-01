@@ -360,7 +360,7 @@ final class StudioForm implements ResearchSession.Prompt {
         if (identity != null) { identity.paint(c); return; }
         if (!showing()) return;
         c.controls.clear();
-        if (notes == null) notes = StudioTransferPanel.wrap(c.metrics(18), c.caption(instructions));
+        if (notes == null) notes = StudioTransferPanel.wrap(c.metrics(18), c.caption(instructions), WIDTH);
         // Grow once when a short answer becomes a draft. Deleting a selection must not move its controls.
         expanded |= body.text().length() > 90 || body.lineCount() > 3;
         int rows = expanded ? 12 : 3;
@@ -387,7 +387,8 @@ final class StudioForm implements ResearchSession.Prompt {
 
     private void header(StudioCanvas c, int top) {
         int inset = pdfPicker == null && articleLine == 0 && declaration == null ? 0 : 146;
-        c.title(c.caption(heading), LEFT, top + 54, inset > 0 && pages() > 1 ? 24 : 32, INK);
+        int limit = pages() > 1 ? 556 - inset : inset == 0 ? LEFT + WIDTH : 700;
+        c.boundedTitle(c.caption(heading), LEFT, top + 54, 32, limit - LEFT, INK);
         if (articleLine > 0) {
             c.button("form_article_error", c.tr("ui.form.incorrectPositioning"), 710, top + 21, 134, 40, false, true);
         } else if (pdfPicker != null) {
@@ -462,7 +463,7 @@ final class StudioForm implements ResearchSession.Prompt {
         c.g.setColor(checked ? GOLD : MUTED);
         c.g.drawRoundRect(x + 8, y + 10, 17, 17, 4, 4);
         if (checked) c.g.fillRoundRect(x + 11, y + 13, 12, 12, 3, 3);
-        c.text(label, x + 35, y + 26, 18, checked ? GOLD : MUTED);
+        c.boundedText(label, x + 35, y + 26, 18, width - 40, checked ? GOLD : MUTED);
     }
 
     private void footer(StudioCanvas c, int y) {
@@ -470,7 +471,8 @@ final class StudioForm implements ResearchSession.Prompt {
         String guide = jumping ? c.tr("ui.form.enterNavigateToTheNext")
                 : enqueue != null ? c.tr("ui.form.enterSendMessagesCtrlEnter")
                 : c.tr("ui.form.enterNewlineCtrlEnterConfirm");
-        c.text(c.caption(warning.isEmpty() ? guide : warning), LEFT, y + 30, 17, warning.isEmpty() ? MUTED : ALERT);
+        c.boundedText(c.caption(warning.isEmpty() ? guide : warning), LEFT, y + 30, 17,
+                544 - LEFT, warning.isEmpty() ? MUTED : ALERT);
         c.button("form_cancel", discard ? c.tr("ui.form.giveUpModifying") : c.tr("ui.accountInput.cancel"), 554, y, 134, 46, false, true);
         if (jumping || pendingPick != 0 || body.overflowed() || body.text().isEmpty() && original.isEmpty()) {
             c.disabledButton(c.tr("ui.form.confirm"), 704, y, 140, 46);

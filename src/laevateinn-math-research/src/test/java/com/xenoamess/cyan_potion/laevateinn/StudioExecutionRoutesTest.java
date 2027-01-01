@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import org.junit.jupiter.api.AfterEach;
@@ -213,6 +214,8 @@ class StudioExecutionRoutesTest {
     @ParameterizedTest @EnumSource(Mode.class)
     void onlyCodexSearchAddsSourceInstructionsForBothRoles(Mode mode) throws Exception {
         room.execution.save(RESEARCH, mode);
+        room.language.texts().setLanguage("en");
+        var localized = new Message(ResearchPrompt.prefer(TASK.instructions(), true), TASK.input());
         var capture = new Capture();
         try (var channel = new StudioChannel(room, "trees", profile, 70, 5, new ResearchRoutes(List.of(capture)))) {
             for (boolean independent : List.of(true, false)) {
@@ -226,10 +229,11 @@ class StudioExecutionRoutesTest {
                     assertTrue(instructions.startsWith(TASK.instructions()));
                     assertTrue(instructions.contains("web_search") && instructions.contains("可复查来源"));
                     assertFalse(instructions.contains("open_page"));
-                } else assertEquals(TASK, request.message());
+                } else assertEquals(localized, request.message());
+                assertTrue(request.message().instructions().contains("Prefer English"));
             }
             channel.sendObserved(UUID.randomUUID(), TASK, false, false, 7);
-            assertEquals(TASK, capture.requests.getLast().message());
+            assertEquals(localized, capture.requests.getLast().message());
         }
     }
 
