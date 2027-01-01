@@ -225,6 +225,35 @@ class StudioPublicationTurnTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"help_submit, submit_ask", "preprint_open, preprint_ask"})
+    void cancellingLeavesAQueuedQuestionForReviewAndDoesNotAutoSend(String open, String ask) throws Exception {
+        try (var s = room()) {
+            var calls = new AtomicInteger();
+            var finish = new CountDownLatch(1);
+            s.publicationModel = ignored -> new StudioPublicationTurn.Channel("test", (i, p, d) -> {
+                calls.incrementAndGet();
+                finish.await();
+                return "本轮不会正常完成。";
+            }, () -> true, text -> fail("A queued question cannot steer"));
+            start(s, open, ask);
+            try {
+                until(s, () -> visible(s, "next_message") && calls.get() == 1);
+                click(s, "next_message");
+                s.chatText("下一轮请核对署名。");
+                click(s, "form_confirm");
+                assertTrue(s.hasQueuedConversation());
+                click(s, "cancel");
+                until(s, () -> s.progress.isEmpty());
+                assertTrue(s.form.showing());
+                assertTrue(visible(s, "form_confirm"));
+                click(s, "form_cancel");
+                assertEquals(1, calls.get());
+                assertFalse(Files.exists(s.profile.resolve("publications")));
+            } finally { finish.countDown(); }
+        }
+    }
+
     @Test void steeringFailureRetainsTextAndNeverProducesAnAction() throws Exception {
         try (var s = room()) {
             var stop = new CountDownLatch(1);

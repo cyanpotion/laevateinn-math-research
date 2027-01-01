@@ -1102,6 +1102,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void tickDraw(long clockNanos, StudioDraw.Output output) {
+        if (drawWait == null) return;
         String previous = drawBackground && screen == Screen.POOL ? drawWait.status() : null;
         String observedStage = !drawBackground && drawWait.observing() ? drawWait.stage() : null;
         long details = drawWait.detailRevision();
@@ -1160,7 +1161,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (chat.sync(this) || chat.blink(chatOpen() && attentive)) revision++;
         long clockNanos = System.nanoTime();
         settleExpression(clockNanos);
-        if (drawWait != null) tickDraw(clockNanos, drawOutput);
+        tickDraw(clockNanos, drawOutput);
         long nextFrame = attentive && screen == Screen.ROOM && options.motion()
                 && options.season() != StudioRoomOptions.Season.OFF ? StudioSeasons.tick(clockNanos) : -1;
         if (windowFrame != nextFrame) {

@@ -50,11 +50,12 @@ final class StudioPublicationTurn implements ResponseActivity {
         int edition = s.edition;
         s.async(status, () -> {
             String message;
-            boolean completed = false;
+            boolean completed = false, interrupted = false;
             try {
                 message = exchange.answer(this::send, this);
                 completed = true;
             } catch (InterruptedException cancelled) {
+                interrupted = true;
                 // Finish on the UI thread even on cancellation. A late correction may
                 // still arrive before that thread has consumed this completion.
                 Thread.currentThread().interrupt();
@@ -70,7 +71,7 @@ final class StudioPublicationTurn implements ResponseActivity {
                 message = unconfirmed ? "插话未确认，未采用本轮建议。请核对历史后继续。"
                         : "未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。";
             }
-            boolean success = completed;
+            boolean success = completed, cancelled = interrupted;
             String result = message;
             return () -> {
                 if (!active.getAsBoolean()) return;
@@ -78,7 +79,10 @@ final class StudioPublicationTurn implements ResponseActivity {
                 String next = queued;
                 if (unsent != null) next += (next.isEmpty() ? "" : "\n\n") + unsent;
                 if (!next.isEmpty()) {
-                    if (!success || unconfirmed) {
+                    // A confirmed late edit was never attempted. After cancellation it can
+                    // enter the normal fresh preview, but queued drafts still need review.
+                    boolean lateEdit = cancelled && queued.isBlank() && unsent != null;
+                    if (unconfirmed || (!success && !lateEdit)) {
                         s.edit("未发的后续问题  ·  核对后再发", next, followUp::accept);
                     } else followUp.accept(next);
                 }
@@ -146,7 +150,7 @@ final class StudioPublicationTurn implements ResponseActivity {
             if (s.progress.isEmpty() && !value.isBlank()) followUp.accept(value);
             return;
         }
-        queued = value;
+        queued = value.isBlank() ? "" : value;
         notice(value.isBlank() ? "已撤回下一轮消息。" : "已排队，当前回复完成后继续核对。");
     }
 
