@@ -85,11 +85,12 @@ public final class MathematicalDays {
         }
     }
 
-    record Options(Path home, Path profile, Path session, boolean headless, String desktopSession) {
+    record Options(Path home, Path profile, Path session, boolean headless, String desktopSession, boolean steamCloud) {
         ResearchSession openSession() throws IOException {
             // Both windowed and headless automation start in the room. New local players see the introduction.
             Path game = home.toAbsolutePath().normalize();
             Path player = profile.toAbsolutePath().normalize();
+            if (steamCloud) return StudioPrologue.openDesktop(game, player, player.resolveSibling("LaevateinnPapers"));
             return session == null ? StudioPrologue.openDesktop(game, player)
                     : new ResearchSession(game, player, !headless);
         }
@@ -100,6 +101,7 @@ public final class MathematicalDays {
             Path session = null;
             boolean headless = false;
             boolean reopen = false;
+            boolean steamCloud = false;
             for (int i = 0; i < args.length; i++) {
                 String option = args[i];
                 boolean encoded = option.equals("--home-base64") || option.equals("--profile-base64")
@@ -108,6 +110,7 @@ public final class MathematicalDays {
                 switch (option) {
                     case "--headless" -> headless = true;
                     case "--reopen" -> reopen = true;
+                    case "--steam-cloud" -> steamCloud = true;
                     case "--home", "--profile", "--session" -> {
                         if (++i == args.length || args[i].isBlank() || args[i].startsWith("--")) {
                             throw new IllegalArgumentException(option + " requires a path");
@@ -121,6 +124,12 @@ public final class MathematicalDays {
                     }
                     default -> throw new IllegalArgumentException("Unknown option " + option);
                 }
+            }
+            if (steamCloud) {
+                if (profile != null || session != null || reopen) {
+                    throw new IllegalArgumentException("--steam-cloud requires the Steam desktop profile");
+                }
+                profile = DesktopPaths.steamProfile();
             }
             if (headless && session == null) throw new IllegalArgumentException("--headless requires --session");
             if (reopen && (home == null || profile == null || session != null)) {
@@ -136,14 +145,14 @@ public final class MathematicalDays {
             if (profile == null) profile = DesktopPaths.defaultProfile();
             // Without explicit opt-in a custom profile must never inherit a launcher session.
             String desktopSession = null;
-            if (reopen || args.length == 2 && args[0].equals("--home-base64")) {
+            if (reopen || args.length == (steamCloud ? 3 : 2) && args[0].equals("--home-base64")) {
                 String id = System.getProperty("laevateinn.desktop.session", "");
                 if (id.matches("[0-9]{1,10}") && Long.parseLong(id) <= Integer.MAX_VALUE) desktopSession = id;
             }
             if (reopen && desktopSession == null) {
                 throw new IllegalArgumentException("--reopen requires a numeric laevateinn.desktop.session");
             }
-            return new Options(home, profile, session, headless, desktopSession);
+            return new Options(home, profile, session, headless, desktopSession, steamCloud);
         }
 
         private static String decodePath(String value) {

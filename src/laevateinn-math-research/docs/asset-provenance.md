@@ -110,7 +110,7 @@ Windows 和 Linux 共用 78 份素材。用解压工具打开 `app/laevateinn.ja
 
 ## 研究室与图标
 
-三张研究室 PNG 的 `caBX` 数据均含 `OpenAI`、`ChatGPT` 和 `trainedAlgorithmicMedia` 标记。未验证签名，创作者和参考图来源未知。下表链接仅说明使用位置。
+三张研究室 PNG 的 `caBX` 数据均含 `OpenAI`、`ChatGPT` 和 `trainedAlgorithmicMedia` 标记。项目负责人于 2027 年 1 月 1 日确认三张图均由 ImageGen 生成。未独立验证签名或参考图来源。下表链接仅说明使用位置。
 
 莱雯婷金色双环发夹由内置 ImageGen 按本作人物饰品生成。窗口和系统托盘使用同一份 256 像素 PNG，Windows 快捷方式另含九种尺寸。[制作记录与原图](art/gold-hairpin.md)列出完整提示词、转换方法和校验值。其他游戏使用的演示图标保留原样。
 

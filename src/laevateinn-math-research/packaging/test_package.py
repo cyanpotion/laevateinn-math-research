@@ -306,6 +306,7 @@ class PackageTest(unittest.TestCase):
             return "app/fixture.jar", "1"
 
         with (patch.object(adobe, "CACHE", cached), patch.object(adobe, "build_opener", side_effect=AssertionError),
+              patch.object(package.prepare_tools, "stage"),
               patch.object(package, "game_jar", side_effect=game_jar),
               patch.object(package, "dependencies", return_value=[]),
               patch.object(package, "runtime", return_value="25"), patch.object(package.codex, "install"),
@@ -560,9 +561,10 @@ class PackageTest(unittest.TestCase):
             stage = self.root / platform
             (stage / "app").mkdir(parents=True)
             args = SimpleNamespace(platform=platform, game_jar=None, classpath=None, codex_archive="fixture",
-                                   source_han_font=None, openal_sources=None, jre=self.runtime_fixture(platform))
+                                   source_han_font=None, openal_sources=None, tools_dir=None, jre=self.runtime_fixture(platform))
             with (
                 self.subTest(platform=platform),
+                patch.object(package.prepare_tools, "stage") as tools,
                 patch.object(package, "game_jar", return_value=("app/fixture.jar", "1")),
                 patch.object(package, "public_assets"),
                 patch.object(package, "dependencies", return_value=["lib/base.jar"]),
@@ -571,6 +573,9 @@ class PackageTest(unittest.TestCase):
                 patch.object(package, "windows_crt_notice"),
             ):
                 package.build(stage, args)
+                tools.assert_called_once_with(None, platform, stage / "runtime")
+                self.assertTrue((stage / "EULA.md").is_file())
+                self.assertTrue((stage / "licenses/runtime/tool-sources.md").is_file())
                 self.assertIn("research-workspaces/paper-<id>/", (stage / "README.txt").read_text("utf-8"))
                 self.assertNotIn("research-workspaces", (stage / "SHA256SUMS").read_text("utf-8"))
                 self.assertFalse((stage / "research-workspaces").exists())
@@ -953,9 +958,10 @@ class PackageTest(unittest.TestCase):
             stage = self.root / platform
             (stage / "app").mkdir(parents=True)
             args = SimpleNamespace(platform=platform, codex_archive="fixture", game_jar=None, classpath=None,
-                                   jre=None, openal_sources=None, source_han_font=None)
+                                   jre=None, openal_sources=None, source_han_font=None, tools_dir=None)
             with (self.subTest(platform=platform),
                   patch.object(package, "dependencies", side_effect=lambda manifest, output, *args: stage_notices(output)),
+                  patch.object(package.prepare_tools, "stage"),
                   patch.object(package, "game_jar", return_value=("app/sample.jar", "1")),
                   patch.object(package, "runtime", return_value="25"), patch.object(package, "public_assets"),
                   patch.object(package.codex, "install"), patch.object(package, "codex_notices"),

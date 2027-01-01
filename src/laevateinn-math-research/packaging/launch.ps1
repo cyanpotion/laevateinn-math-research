@@ -9,7 +9,7 @@ $name = 'laevateinn-' + [Guid]::NewGuid().ToString('N')
 $gameArgs = @('--home-base64', [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($game))) + $args
 $jvmArgs = @("-Djava.io.tmpdir=$tempRoot")
 # Only a normal launch may ask this desktop's running copy to reopen its window.
-if ($args.Count -eq 0) {
+if ($args.Count -eq 0 -or ($args.Count -eq 1 -and $args[0] -eq '--steam-cloud')) {
     $jvmArgs += "-Dlaevateinn.desktop.session=$([Diagnostics.Process]::GetCurrentProcess().SessionId)"
 }
 try {
@@ -22,7 +22,7 @@ try {
         $temporary = (New-Item -ItemType Directory -Path ([IO.Path]::Combine($tempRoot, $name))).FullName
         $working = $temporary
         foreach ($line in [IO.File]::ReadLines([IO.Path]::Combine($game, 'SHA256SUMS'))) {
-            if ($line -notmatch '^([0-9a-f]{64})  ((?:runtime/java|engine|app|lib|settings|resources)/[\w.+/-]+)$') { continue }
+            if ($line -notmatch '^([0-9a-f]{64})  ((?:runtime/(?:java|git|texlive)|engine|app|lib|settings|resources)/[\w.+/-]+)$') { continue }
             $expected, $relative = $Matches[1], $Matches[2]
             if ($relative.Split('/') -contains '..') { throw 'Invalid runtime file name.' }
             $destination = [IO.Path]::Combine($working, $relative)
@@ -45,6 +45,10 @@ try {
             }
         }
     }
+    # Child processes inherit the bundled tools, never change the machine or user PATH.
+    $runtime = [IO.Path]::Combine($working, 'runtime')
+    $env:LAEVATEINN_RUNTIME = $runtime
+    $env:Path = "$runtime\git\cmd;$runtime\texlive\bin\windows;$env:Path"
     Push-Location -LiteralPath $working
     try {
         & '.\runtime\java\bin\java.exe' @jvmArgs '@app/classpath.args' @gameArgs

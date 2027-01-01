@@ -4,6 +4,10 @@
 
 在 Windows 仓库根目录运行。打包需要 Python 3.11 或更新版本及 `py` 启动器。先备好同一次构建的游戏和引擎 jar、运行时依赖及许可、干净的 Temurin 25 x64 运行时。**正式发行目录必须包含原版 Codex 0.180.0。** 从[官方发行页](https://github.com/openai/codex/releases/tag/rust-v0.180.0)取得目标平台的原始压缩包，按实际存放位置调整下方示例。打包阶段不运行 Maven，不下载依赖，也不会启动游戏或 Codex。
 
+0.1.2 起必须预先准备 [Git 和 TinyTeX](tool-sources.md)。在 Windows 安装 7-Zip 并将 7z 放入 PATH。按目标平台各运行一次下列命令，把 windows 换为 linux 可准备 Linux 输入。默认目录位于 Z 盘，没有 Z 盘时用游戏模块 target 下的 runtimes，或传入 -ToolsDir。打包只解压经过校验的文件，不运行安装器。工具版本变动时同步核对 prepare_tools.py 的输入、文件清单、verify-inventory.mjs 的固定摘要和来源记录。
+
+    py -3 -I -B -X utf8 src/laevateinn-math-research/packaging/prepare_tools.py windows Z:\cyan_potion\runtimes\laevateinn-toolchain --download
+
 两个平台均需准备 [LWJGL-CI 的 OpenAL Soft 源码快照](https://codeload.github.com/LWJGL-CI/openal-soft/tar.gz/b874cc37a1ea0c094e7d369d892d37d2cda29239)，本地文件名为 `OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz`。可放入 `runtimes\openal-soft-1.25.2` 缓存，或通过 `-OpenALSources` 指定其他位置。下载和核验在打包前完成，原件为 1,409,699 字节，SHA-256 为 `85435a0804ed6c27ef3dcb5064944749087c592641f2296a48997bee66dfa9ac`。打包只读取本地原件，不解压。归档和[许可、构建及替换说明](licenses/lwjgl/openal/NOTICE.md)放在发行目录的 `licenses/lwjgl/openal/` 下。缺失或内容改变时停止。
 
 两平台共用上述归档和 [Adobe 思源黑体简体中文 Normal 2.000R](licenses/font/source-han-sans/SOURCES.md)。首次打包前执行以下准备命令。各命令先核对缓存，缺少缓存时才下载对应的固定版本。已有原件时，可在相应准备命令后加 `--source '本地文件路径'` 离线写入缓存。

@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.storage;
 
+import com.xenoamess.cyan_potion.laevateinn.toolcheck.DistributionTools;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -108,7 +109,7 @@ public final class ProjectGit {
     }
 
     private static void verify(Path root, String... args) throws IOException {
-        var command = new ArrayList<>(List.of("git", "--no-optional-locks", "--no-replace-objects",
+        var command = new ArrayList<>(List.of(DistributionTools.git(), "--no-optional-locks", "--no-replace-objects",
                 "--git-dir=.git", "--work-tree=.", "-c", "core.longpaths=true", "-c", "core.hooksPath=/dev/null",
                 "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "core.attributesFile=/dev/null",
                 "-c", "core.excludesFile=/dev/null"));

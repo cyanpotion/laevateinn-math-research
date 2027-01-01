@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 
 import java.awt.BasicStroke;
@@ -39,8 +40,19 @@ public final class StudioPrologue {
 
     /** Open an interactive desktop, showing the local introduction once for an empty player and shelf. */
     public static ResearchSession openDesktop(Path home, Path profile) throws IOException {
+        return openDesktop(home, profile, null);
+    }
+
+    /** Optionally keep a new platform installation's manuscripts outside its update directory. */
+    public static ResearchSession openDesktop(Path home, Path profile, Path initialShelf) throws IOException {
         // Opening the room itself creates local records. Check for pre-existing saves before that happens.
-        boolean first = empty(profile, true) && empty(home.resolve("researches"), false);
+        boolean first = empty(profile, true) && empty(initialShelf == null ? home.resolve("researches") : initialShelf, false);
+        if (initialShelf != null && ProfileFiles.Preference.COLLECTION.read(profile).isEmpty()) {
+            DesktopPaths.checkCollection(home, profile, initialShelf);
+            ProfileFiles.Preference.COLLECTION.saveChecked(profile, initialShelf.toString(), current -> {
+                if (current.isPresent()) throw new IOException("Paper collection changed during startup");
+            });
+        }
         var room = new ResearchSession(home, profile, true);
         if (first && room.papers.isEmpty() && room.cards.isEmpty() && claimOpening(room.profile)) {
             room.screen = ResearchSession.Screen.PROLOGUE;

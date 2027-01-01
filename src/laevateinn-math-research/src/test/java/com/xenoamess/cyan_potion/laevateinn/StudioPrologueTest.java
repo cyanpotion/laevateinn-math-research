@@ -88,6 +88,17 @@ final class StudioPrologueTest {
         assertEquals(cLeaf, c.frame.getRGB(211, 434));
     }
 
+    @Test void platformShelfIsOutsideTheInstallAndRespectsExistingSelections(@TempDir Path root) throws IOException {
+        Path profile = root.resolve("player"), papers = root.resolve("papers");
+        try (var room = StudioPrologue.openDesktop(root.resolve("game"), profile, papers)) {
+            assertEquals(papers, room.collection);
+            assertEquals("PROLOGUE", room.state().get("screen").asText());
+        }
+        try (var room = StudioPrologue.openDesktop(root.resolve("update"), profile, root.resolve("another"))) {
+            assertEquals(papers, room.collection);
+        }
+    }
+
     @Test void keyboardAdvancesToTheChoiceWithoutSelectingEitherOption(@TempDir Path root) throws IOException {
         try (var room = StudioPrologue.openDesktop(root, root.resolve("profile"))) {
             for (int i = 0; i < 13; i++) {

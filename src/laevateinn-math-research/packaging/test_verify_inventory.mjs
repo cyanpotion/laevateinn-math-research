@@ -6,8 +6,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { checkDependencyInventory, copyVerifiedRelease, LINUX_REQUIRED_FILES, REQUIRED_FILES,
-  verifiedCodex, verifyContents, verifyInventory } from './verify-inventory.mjs';
+  verifiedCodex, verifyContents, verifyInventory, checkTools } from './verify-inventory.mjs';
 import { contents, row, supplemental } from './inventory-fixture.mjs';
+
+test('isolated tool binaries cannot extend an unverified distribution', () => {
+  for (const platform of ['windows', 'linux']) {
+    assert.equal(checkTools([], platform), false);
+    assert.equal(checkTools(['0'.repeat(64) + '  runtime/git/bin/git'], platform), false);
+    assert.equal(checkTools(['1'.repeat(64) + '  runtime/texlive/bin/windows/pdflatex.exe'], platform), false);
+  }
+});
 
 test('requires the indexed license and sources even when omitted from disk and SHA256SUMS', () => {
   const files = ['licenses/dependencies/example.txt', 'licenses/dependencies/example-sources.jar',

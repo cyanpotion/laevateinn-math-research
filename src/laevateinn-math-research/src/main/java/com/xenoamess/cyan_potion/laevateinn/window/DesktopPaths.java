@@ -28,6 +28,17 @@ public final class DesktopPaths implements AutoCloseable {
         return Path.of(System.getProperty("user.home"), ".laevateinn");
     }
 
+    static Path steamProfile() {
+        return steamProfile(System.getenv("LOCALAPPDATA"), Path.of(System.getProperty("user.home")),
+                java.io.File.separatorChar == '\\');
+    }
+
+    static Path steamProfile(String local, Path home, boolean windows) {
+        Path base = windows && local != null && !local.isBlank() && Path.of(local).isAbsolute()
+                ? Path.of(local) : home.resolve(windows ? "AppData/Local" : ".local/share");
+        return base.resolve("CyanPotion/Laevateinn").toAbsolutePath().normalize();
+    }
+
     static void checkOptions(Path home, Path profile, Path session) {
         Path descriptor = absolute(session);
         Path run = descriptor.getParent();
@@ -132,7 +143,8 @@ public final class DesktopPaths implements AutoCloseable {
 
     // A descriptor's parent can also contain the normal desktop installation or player profile.
     private static boolean usesDesktopDefaults(Path path) {
-        return path.startsWith(absolute(DEFAULT_HOME)) || path.startsWith(absolute(defaultProfile()));
+        return path.startsWith(absolute(DEFAULT_HOME)) || path.startsWith(absolute(defaultProfile()))
+                || path.startsWith(steamProfile()) || path.startsWith(steamProfile().resolveSibling("LaevateinnPapers"));
     }
 
     private static boolean below(Path path, Path parent) {

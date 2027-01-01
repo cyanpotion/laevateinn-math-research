@@ -1,10 +1,13 @@
 与莱雯婷博士一起的快乐数学研究时光
 Mathematical Days with Dr. Lævateinn
 
-版本 0.1.1  ·  {platform} x64
+版本 0.1.2  ·  {platform} x64
 本包使用 Eclipse Temurin JDK {java}，无需另装 Java。
 独立原版 Codex App Server　{codex}
-未在 Linux 测试验收。
+免费完整版。随包提供本机 Git 和 TinyTeX 的 pdfLaTeX，无需另装这两项。
+Linux 版尚未进行人工验收，欢迎在 https://github.com/cyanpotion/laevateinn-math-research/issues 汇报 Bug。
+Linux 需要 glibc、zlib 和 PCRE2 8-bit。
+请先阅读同目录 EULA.md。研究可执行本机命令并向外部服务发送材料。工具来源见 licenses/runtime/tool-sources.md。
 
 启动研究室
 
@@ -12,14 +15,15 @@ Mathematical Days with Dr. Lævateinn
 Windows 可双击 Laevateinn.cmd。要使用金色双环发夹图标，双击 Create-Shortcut.cmd，
 再用同目录生成的 Laevateinn.lnk 启动。移动游戏目录后可重新生成快捷方式。
 Linux 若未保留执行权限，请在发行目录执行
+chmod +x Laevateinn.sh runtime/git/bin/git runtime/texlive/bin/x86_64-linux/pdflatex
 chmod +x runtime/java/bin/java runtime/java/lib/jspawnhelper
 chmod +x runtime/codex/{codex}/bin/codex runtime/codex/{codex}/bin/codex-code-mode-host runtime/codex/{codex}/bin/codex-exec-server
 chmod +x runtime/codex/{codex}/codex-path/rg runtime/codex/{codex}/codex-resources/bwrap runtime/codex/{codex}/codex-resources/voice/bin/codex-voice-host
 Windows 的 Java 无法识别某些安装路径字符。遇到这种路径时，启动器会把运行文件临时复制
-到系统临时目录并核对摘要，退出后仅清理运行文件副本。请保留约 500 MB 临时空间。
+到系统临时目录并核对摘要，退出后仅清理运行文件副本。请保留约 1.5 GB 临时空间。
 
 阅读、写草稿和查看 PDF 可以离线使用。请准备桌面图形环境和中文系统字体。
-开题和保存论文需要本机 Git。
+开题和保存论文使用随包 Git。
 
 联网前的准备
 
@@ -64,7 +68,7 @@ Lean 官方的最新正式版，不上传论文或登录凭据。失败时保留
 请另存报告末尾的整包 SHA-256，供接收方比对。正文和注释仍需自行核对。
 
 收到脱敏包后，在「资料导出」或空书架点「独立复编」，填写原 ZIP 的绝对路径，
-核对整包摘要后确认。无需登录或原论文目录。本机须备好 pdfLaTeX。
+核对整包摘要后确认。无需登录或原论文目录。发行包已备好 pdfLaTeX。
 逐页通过表示重排后各页在 96 DPI 下图像一致，不核验引文、证明或实验。
 原稿快照和 Zenodo 的 research.zip 都不能用于「独立复编」。
 公开的 main.pdf 与 research.zip 分开提供。手动复编按包内 README.md
@@ -147,7 +151,7 @@ Lean 官方的最新正式版，不上传论文或登录凭据。失败时保留
 
 在研究桌跟进论文
 
-选题和审稿评分无需安装 Python。自动研究需本机 Git 和 pdfLaTeX。
+选题和审稿评分无需安装 Python。自动研究使用随包 Git 和 pdfLaTeX。
 离线开题后想交给莱雯婷继续写，先登录，再到本篇「研究对话」点「开始研究」或「继续研究」。
 切换论文后研究仍会继续。左侧可回看进度和回复，点「回到最新」继续跟随。
 右侧点节点查看这一步的记录和依据，点「收起节点」扩大对话区。

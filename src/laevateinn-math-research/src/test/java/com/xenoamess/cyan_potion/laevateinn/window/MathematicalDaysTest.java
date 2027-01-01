@@ -24,6 +24,21 @@ final class MathematicalDaysTest {
         }));
     }
 
+    @Test void steamCloudUsesSeparatePlatformRootsAndRejectsAutomation(@org.junit.jupiter.api.io.TempDir Path home) {
+        assertEquals(home.resolve("AppData/Local/CyanPotion/Laevateinn"),
+                DesktopPaths.steamProfile(home.resolve("AppData/Local").toString(), home, true));
+        assertEquals(home.resolve(".local/share/CyanPotion/Laevateinn"),
+                DesktopPaths.steamProfile(null, home, false));
+        var steam = MathematicalDays.Options.parse("--home", ".", "--steam-cloud");
+        assertTrue(steam.steamCloud());
+        assertEquals(DesktopPaths.steamProfile(), steam.profile());
+        assertNotEquals(DesktopPaths.defaultProfile(), steam.profile());
+        assertThrows(IllegalArgumentException.class, () ->
+                MathematicalDays.Options.parse("--profile", "profiles", "--steam-cloud"));
+        assertThrows(IllegalArgumentException.class, () ->
+                MathematicalDays.Options.parse("--steam-cloud", "--session", "session.json"));
+    }
+
     @Test void localLaunchRequiresNoAutomationEndpoint() {
         var options = MathematicalDays.Options.parse();
         assertFalse(options.headless());

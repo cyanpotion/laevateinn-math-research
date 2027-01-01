@@ -6,11 +6,11 @@
 
 *Mathematical Days with Dr. Lævateinn*
 
-**[下载 Windows x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.1/Laevateinn-windows-x64.zip)　·　[下载 Linux x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.1/Laevateinn-linux-x64.tar.gz)**
+**[下载 Windows x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.2/Laevateinn-windows-x64.zip)　·　[下载 Linux x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.2/Laevateinn-linux-x64.tar.gz)**
 
 [观看《第三片叶子》60 秒预告片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)
 
-[0.1.1 更新说明与校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.1)　·　[第一篇论文怎么写](src/laevateinn-math-research/docs/manual/first-paper.md)　·　[实机画廊](docs/store/README.md)
+[0.1.2 更新说明与校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.2)　·　[第一篇论文怎么写](src/laevateinn-math-research/docs/manual/first-paper.md)　·　[实机画廊](docs/store/README.md)
 
 </div>
 
@@ -65,11 +65,11 @@
 
 ## 开始游玩
 
-选一个平台包，完整解压到可写的新目录。Windows 双击 `windows/Laevateinn.cmd`，Linux 在图形桌面运行 `./linux/Laevateinn.sh`。升级前备份玩家档案与论文库，先退出旧版。Linux 已完成构建和归档校验，尚未进行图形桌面实机验收。
+选一个平台包，完整解压到可写的新目录。Windows 双击 `windows/Laevateinn.cmd`，Linux 在图形桌面运行 `./linux/Laevateinn.sh`。升级前备份玩家档案与论文库，先退出旧版。Linux 版尚未进行人工验收，欢迎[汇报 Bug](https://github.com/cyanpotion/laevateinn-math-research/issues)。
 
-- **离线**　可以体验研究室、手动选题和阅读本地 PDF。游戏内置 Eclipse Temurin JDK 25、原版 Codex 0.180.0、字体和运行库。开题与保存论文需要本机 Git。
-- **联网**　聊天、抽卡和自动研究需登录并授权 ChatGPT，可能消耗方案用量。自动研究需要 pdfLaTeX，形式化和实验可能另需 Lean、Python 等工具。
-- **研究前**　核对发送的材料与[本机命令权限](src/laevateinn-math-research/docs/research-command-permissions.md)。请自行复核模型给出的论证和引用。向期刊投稿或公开预印本需另行确认。
+- **离线**　可以体验研究室、手动选题和阅读本地 PDF。游戏内置 Eclipse Temurin JDK 25、原版 Codex 0.180.0、Git、pdfLaTeX、字体和运行库。无需另装 Git 或 LaTeX 就能开题、保存与排版。
+- **联网**　聊天、抽卡和自动研究需登录并授权 ChatGPT，可能消耗方案用量。形式化和实验可能另需 Lean、Python 等工具。
+- **研究前**　阅读[使用与隐私说明](src/laevateinn-math-research/packaging/EULA.md)，核对发送的材料与[本机命令权限](src/laevateinn-math-research/docs/research-command-permissions.md)。请自行复核模型给出的论证和引用。向期刊投稿或公开预印本需另行确认。
 
 [环境准备](src/laevateinn-math-research/docs/getting-started.md) · [玩家手册](src/laevateinn-math-research/docs/manual/desk-and-chat.md) · [游戏说明](src/laevateinn-math-research/README.md) · [宣传资料](docs/store/README.md) · [《第三片叶子》导演稿 PDF](docs/store/trailer.zh-CN.pdf)
 

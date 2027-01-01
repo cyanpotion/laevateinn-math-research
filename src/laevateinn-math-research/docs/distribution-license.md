@@ -2,6 +2,8 @@
 
 2026 年 12 月 30 日，本仓库五款游戏的自有代码统一采用 [GNU Affero General Public License 第 3 版](../../../LICENSE)，标识为 [AGPL-3.0-only](https://spdx.org/licenses/AGPL-3.0-only.html)。游戏计划在 Steam 免费提供。当前只提供这项游戏许可，没有单独的商业协议。旧的[非商业草案](noncommercial-draft.md)及其 [Steam 条款](steam-eula-draft.md)均未采用。[早期比较](license-comparison.md)只供查阅。
 
+0.1.2 起使用[随包许可及隐私说明](../packaging/EULA.md)，涵盖在线服务、本机命令、存档与退出授权。游戏不收取下载费，不销售模型额度。
+
 ## 使用与分发
 
 - 允许商业使用和收费分发。分发时应遵守许可，保留版权、许可及免责说明。修改后分发须注明改动和日期。发布二进制时，按第 6 条提供对应源码。计划在每个下载入口旁提供同版本源码和构建说明，下载源码不另收费。

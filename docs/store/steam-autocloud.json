@@ -1,0 +1,27 @@
+{
+  "launchArgument": "--steam-cloud",
+  "root": "WinAppDataLocal",
+  "subdirectory": "CyanPotion/Laevateinn",
+  "rootOverride": {
+    "os": "Linux",
+    "root": "LinuxHome",
+    "addPath": ".local/share"
+  },
+  "recursive": false,
+  "patterns": {
+    "story": [
+      "notebook.json"
+    ],
+    "career": [
+      "achievements.json",
+      "shelf.json"
+    ],
+    "studio": [
+      "room.txt",
+      "card-skin.txt",
+      "keymap.txt",
+      "prologue-opened.txt",
+      "last-bells.txt"
+    ]
+  }
+}

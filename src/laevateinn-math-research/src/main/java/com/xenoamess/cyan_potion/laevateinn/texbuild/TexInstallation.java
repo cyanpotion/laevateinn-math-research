@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.texbuild;
 
 import com.xenoamess.cyan_potion.laevateinn.toolcheck.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.toolcheck.DistributionTools;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -26,7 +27,7 @@ record TexInstallation(Path executable, Path tree, Path format, Path fontMap, bo
     }
 
     static List<TexInstallation> discover() throws TexCompiler.Unavailable {
-        var found = discover(System.getProperty("laevateinn.tex.home"), System.getenv());
+        var found = discover(System.getProperty("laevateinn.tex.home", DistributionTools.texHome()), System.getenv());
         if (found.isEmpty()) throw new TexCompiler.Unavailable();
         return found;
     }
@@ -102,6 +103,10 @@ record TexInstallation(Path executable, Path tree, Path format, Path fontMap, bo
                 || !real.getFileName().toString().matches(WINDOWS ? "pdf(?:la)?tex\\.exe" : "pdf(?:la)?tex")) return false;
         for (String name : PACKAGES) {
             Path file = tree.resolve("tex/latex/" + name);
+            // TeX Live 2026 merged l3backend into l3kernel. Older installations retain its own directory.
+            if (name.equals("l3backend/l3backend-pdftex.def") && Files.notExists(file)) {
+                file = tree.resolve("tex/latex/l3kernel/l3backend-pdftex.def");
+            }
             if (!Files.isRegularFile(file) || !Files.isReadable(file) || Files.size(file) == 0) return false;
         }
         return localFile(format, 128L << 20) && localFile(fontMap, 16L << 20);

@@ -5,7 +5,7 @@ import { constants, copyFile, lstat, mkdir, open, readFile, readdir, realpath, r
 import { dirname, join, resolve } from 'node:path';
 
 const roots = ['app', 'engine', 'lib', 'licenses', 'math_research_public', 'runtime', 'settings', 'resources'];
-const top = ['LICENSE', 'README.txt', 'Laevateinn.cmd', 'Create-Shortcut.cmd', 'Laevateinn.sh'];
+const top = ['EULA.md', 'LICENSE', 'README.txt', 'Laevateinn.cmd', 'Create-Shortcut.cmd', 'Laevateinn.sh'];
 const controlled = new Set([...roots, ...top].map(name => name.toLowerCase()));
 const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
@@ -108,6 +108,7 @@ const javaNotices = module => ['LICENSE', 'ASSEMBLY_EXCEPTION', 'ADDITIONAL_LICE
   .map(name => `runtime/java/legal/${module}/${name}`);
 const languageFiles = ['resources/i18n/languages.json', 'resources/i18n/en/game.json', 'resources/i18n/zh-CN/game.json'];
 const commonFiles = [
+  'EULA.md', 'licenses/runtime/tool-sources.md',
   'LICENSE', 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
   ...steamNotices, ...supplementalFiles.keys(),
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE', ...proggyNotices,
@@ -202,14 +203,28 @@ export function checkFullJdk(rows, platform) {
   return createHash('sha256').update(files.sort().join('')).digest('hex') === pinned[platform];
 }
 
+// Only the exact Git and TeX payloads staged by prepare_tools.py may extend the release.
+export function checkTools(rows, platform) {
+  const pinned = {
+    windows: 'fe3ec4b60bbc875e5c087f9c19f9e4d3756df2f0e036982db009a646203645c2',
+    linux: '7449860e8fb7945b403b956a167ed1df2725364175f569528244b8e51ee01b28'
+  };
+  const files = rows.filter(line => /^[a-f0-9]{64}  runtime\/(?:git|texlive)\//.test(line))
+    .map(line => line.slice(74) + ' ' + line.slice(0, 64) + '\n');
+  return createHash('sha256').update(files.sort().join('')).digest('hex') === pinned[platform];
+}
+
 function parseInventory(text, platform, legacy) {
   assert.ok(platform === 'windows' || platform === 'linux', 'Expected windows or linux');
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
   const hashes = new Map(), seen = new Set();
   const fullJdk = checkFullJdk(lines, platform);
+  const tools = !legacy && checkTools(lines, platform);
   const required = new Set(platform === 'windows' ? REQUIRED_FILES : LINUX_REQUIRED_FILES);
   if (legacy) {
+    required.delete('EULA.md');
+    required.delete('licenses/runtime/tool-sources.md');
     for (const file of languageFiles) required.delete(file);
     required.add('resources/text/text.x8l');
   }
@@ -224,7 +239,9 @@ function parseInventory(text, platform, legacy) {
     }
     // Only a pinned pre-AGPL upgrade source can include the old standalone GPL text.
     if (legacy && name === 'licenses/GPL-3.0.txt') required.add(name);
-    assert.ok(required.has(name) || lwjglFiles.has(name) || (fullJdk && name.startsWith('runtime/java/')) || (optionalFile(name, platform) && !parts.some(privateName)),
+    assert.ok(required.has(name) || lwjglFiles.has(name) || (fullJdk && name.startsWith('runtime/java/'))
+      || (tools && /^runtime\/(?:git|texlive)\//.test(name))
+      || (optionalFile(name, platform) && !parts.some(privateName)),
       'Unexpected release path at SHA256SUMS line ' + (index + 1));
     const key = name.toLowerCase();
     assert.ok(!seen.has(key), 'Duplicate release path');
@@ -308,6 +325,7 @@ function parseInventory(text, platform, legacy) {
       assert.equal(hashes.get(path), expected, 'Missing or changed LWJGL notice or source: ' + path);
     }
   }
+  if (fullJdk && !legacy) assert.ok(tools, 'Missing or modified bundled Git and TeX');
   return hashes;
 }
 
@@ -401,7 +419,9 @@ async function checkContents(source, remaining, prefix = '') {
     if (!prefix && !controlled.has(name.toLowerCase())) continue;
     const path = join(source, name);
     if (entry.isDirectory()) {
-      assert.ok(!entry.name.startsWith('.') && !privateName(entry.name), 'Unexpected release directory');
+      // MinGit ships license texts here. Enter only when covered by the pinned Git tree.
+      const notices = name === 'runtime/git/ucrt64/doc/git-credential-manager' && remaining.has(name + '/LICENSE');
+      assert.ok(!entry.name.startsWith('.') && (notices || !privateName(entry.name)), 'Unexpected release directory');
       assert.ok(await realpath(path) === path, 'Unexpected release directory alias');
       bytes += await checkContents(source, remaining, name + '/');
     } else {

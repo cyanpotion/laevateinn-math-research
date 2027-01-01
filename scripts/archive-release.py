@@ -36,7 +36,8 @@ def archive(root, output):
             item = linux.gettarinfo(str(path), name)
             if not item.isfile():
                 raise ValueError("Plain files only")
-            executable = (name == "linux/Laevateinn.sh" or name.startswith("linux/runtime/java/bin/")
+            executable = (name in ("linux/Laevateinn.sh", "linux/runtime/git/bin/git",
+                             "linux/runtime/texlive/bin/x86_64-linux/pdflatex") or name.startswith("linux/runtime/java/bin/")
                           or name.endswith(("/jspawnhelper", "/jexec", "/codex", "/codex-exec-server",
                                             "/codex-code-mode-host", "/codex-voice-host", "/rg", "/bwrap")))
             item.mode = 0o755 if executable else 0o644

@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(GAME / "tools"))
 import install_codex as codex
 import prepare_font
+import prepare_tools
 import sync_public_rules as rules
 
 MODULE = "laevateinn-math-research"
@@ -765,6 +766,9 @@ def build(stage, args):
     # install() checks the exact archive digest, layout, extracted paths and binary digest.
     codex.install(stage, codex.PACKAGES[args.platform + "-x64"], args.codex_archive)
     codex_notices(stage)
+    prepare_tools.stage(args.tools_dir, args.platform, stage / "runtime")
+    copy(HERE / "EULA.md", stage / "EULA.md")
+    copy(HERE / "tool-sources.md", stage / "licenses/runtime/tool-sources.md")
     windows = args.platform == "windows"
     launcher = "Laevateinn.cmd" if windows else "Laevateinn.sh"
     newline = "\r\n" if windows else "\n"
@@ -807,13 +811,15 @@ def main():
                         help=f"Official local Codex {codex.VERSION} package (.tar.gz) for the target platform")
     parser.add_argument("--source-han-font", type=Path, default=prepare_font.CACHE,
                         help="Local Adobe Source Han Sans SC Normal 2.000R OTF (defaults to prepare_font.py cache)")
+    parser.add_argument("--tools-dir", type=Path, default=prepare_font.ROOT / "runtimes/laevateinn-toolchain",
+                        help="Local directory containing the verified Git and TinyTeX inputs from prepare_tools.py")
     parser.add_argument("--openal-sources", type=Path, default=OPENAL_CACHE,
                         help="Local LWJGL-CI OpenAL Soft b874cc3 source archive (.tar.gz)")
     args = parser.parse_args()
     if sys.version_info < (3, 11):
         parser.error("Python 3.11 or newer is required.")
     if any(in_paper_workspace(path) for path in (args.codex_archive, args.game_jar, args.classpath, args.jre,
-                                                args.source_han_font, args.openal_sources) if path is not None):
+                                                args.source_han_font, args.openal_sources, args.tools_dir) if path is not None):
         parser.error("Use release inputs outside research-workspaces.")
     args.codex_archive = codex.checked_path(args.codex_archive, directory=False)
     if args.game_jar is None:

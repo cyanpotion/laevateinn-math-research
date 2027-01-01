@@ -45,7 +45,8 @@ def extract(archive, root, platform):
             if platform == "linux":
                 if not item.isfile():
                     raise ValueError("Invalid file type")
-                if (name == "linux/Laevateinn.sh" or name.startswith("linux/runtime/java/bin/")
+                if (name in ("linux/Laevateinn.sh", "linux/runtime/git/bin/git",
+                             "linux/runtime/texlive/bin/x86_64-linux/pdflatex") or name.startswith("linux/runtime/java/bin/")
                         or name.endswith(("/jspawnhelper", "/codex", "/rg"))) and not item.mode & 0o111:
                     raise ValueError("Missing execute permission on " + name)
             with (source.open(item) if platform == "windows" else source.extractfile(item)) as stream:

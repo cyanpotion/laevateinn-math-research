@@ -261,6 +261,18 @@ public final class ResearchTools {
                         }
                     }
                 }
+                // Packaged executables are exact launcher paths. Never scan the install directory for tools.
+                Path bundled = DistributionTools.binary(tool);
+                if (bundled != null && Files.isRegularFile(bundled, NOFOLLOW_LINKS) && Files.isExecutable(bundled)) {
+                    try {
+                        if (bundled.equals(bundled.toRealPath())) {
+                            BinaryInfo.inspect(bundled, WINDOWS).ifPresent(v -> found.put(bundled,
+                                    candidate(tool, bundled, Origin.MANAGED, v, null)));
+                        }
+                    } catch (IOException ignored) {
+                        // Keep checking local installations.
+                    }
+                }
                 Path selected = chosen.get(tool);
                 add(found, tool, selected, Origin.PLAYER, installations.get(selected));
                 Path pinned = paper.get(tool);

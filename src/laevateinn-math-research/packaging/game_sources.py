@@ -43,7 +43,8 @@ GAME_FILES = (
     *(f"{GAME}/math_research_public/{name}" for name in (*rules.PACKAGE, *rules.OPTIONAL_TESTS)),
 )
 # Older, already shipped commits predate the fourth ZIP and its instructions.
-OPTIONAL = (f"{GAME}/packaging/game_sources.py", f"{GAME}/packaging/game-sources.md", f"{GAME}/tools/music")
+OPTIONAL = (f"{GAME}/packaging/game_sources.py", f"{GAME}/packaging/game-sources.md", f"{GAME}/tools/music",
+            f"{GAME}/packaging/prepare_tools.py", f"{GAME}/packaging/EULA.md", f"{GAME}/packaging/tool-sources.md")
 LANGUAGES = ("resources/i18n/languages.json", "resources/i18n/en/game.json", "resources/i18n/zh-CN/game.json")
 I18N_FILES = ("src/i18n/pom.xml", "src/i18n/src/main/java")
 ENGINE_FILES = (

@@ -8,6 +8,7 @@ param(
     [string]$ClassPathFile,
     [string]$CodexArchive,
     [string]$SourceHanFont,
+    [string]$ToolsDir,
     [string]$OpenALSources
 )
 $ErrorActionPreference = 'Stop'
@@ -42,6 +43,7 @@ try {
         '--jre' = $JreDir
         '--classpath' = $ClassPathFile
         '--source-han-font' = $SourceHanFont
+        '--tools-dir' = $ToolsDir
         '--openal-sources' = $OpenALSources
     }.GetEnumerator()) {
         if ($inputOption.Value) {

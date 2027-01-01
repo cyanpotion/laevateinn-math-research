@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.storage;
 
+import com.xenoamess.cyan_potion.laevateinn.toolcheck.DistributionTools;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -181,7 +182,7 @@ final class PaperGit {
 
     private Result run(List<String> args, IndexScan index) throws IOException {
         // Hashed evidence paths can exceed MAX_PATH. Keep long-path support local to this process.
-        var command = new ArrayList<>(List.of("git", "--literal-pathspecs", "--git-dir=.git", "--work-tree=.",
+        var command = new ArrayList<>(List.of(DistributionTools.git(), "--literal-pathspecs", "--git-dir=.git", "--work-tree=.",
                 "-c", "core.longpaths=true",
                 "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0",
                 "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null"));

@@ -58,6 +58,20 @@ jobs:
           }
       - name: Build game and engine
         run: ./scripts/build-laevateinn.ps1 -SkipTests
+      - name: Exercise the packaged Git and pdfLaTeX in an isolated profile
+        run: |
+          $game = 'src/laevateinn-math-research'
+          $os = if ($IsWindows) { 'windows' } else { 'linux' }
+          $run = (New-Item -ItemType Directory -Path "$env:TMP/tool-smoke").FullName
+          $env:LAEVATEINN_RUNTIME = Join-Path $run runtime
+          python -I -B -X utf8 "$game/packaging/prepare_tools.py" $os "$run/inputs" --download --stage "$env:LAEVATEINN_RUNTIME"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $source = (Get-Item scripts/DistributionSmoke.java).FullName
+          $classes = (Get-Item "$game/target/classes").FullName
+          $cp = (Get-Content "$game/target/runtime-classpath.txt" -Raw).Trim()
+          Set-Location -LiteralPath $run
+          java --enable-native-access=ALL-UNNAMED "-Duser.home=$run" -cp "$classes$([IO.Path]::PathSeparator)$cp" $source
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Headless MCP journeys
         if: runner.os == 'Windows'
         run: |
