@@ -1,7 +1,7 @@
 <settingFile settingFormatVersion=0.3.0>
     <commonSettings
         gameName=LaevateinnMathResearch
-        gameVersion=0.1.0
+        gameVersion=0.1.1
         titleTextID=0
         iconFilePath=resources/www/icon/laevateinn.png
         language=english
