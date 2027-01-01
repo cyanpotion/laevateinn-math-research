@@ -111,7 +111,7 @@ def digest(file):
 
 LWJGL_INDEX = "licenses/lwjgl/SOURCES.json"
 LWJGL_SHA256 = "9616da16e09004368edb9bceaa25f1d0b4de704733049351be7fedc308e197da"
-SUPPLEMENTAL_SHA256 = "3815263dabf24ea898cc2e34a5c416a609c48924a08237cc2f9118c1c1f2b1d3"
+SUPPLEMENTAL_SHA256 = "aca2d0e599b5a87a7bf7b5db1566dc7b0d09cf62ecaec28f1cf4b51ad41ff7b9"
 OPENAL_SOURCE = "OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz"
 OPENAL_CACHE = prepare_font.ROOT / "runtimes/openal-soft-1.25.2" / OPENAL_SOURCE
 
@@ -258,7 +258,8 @@ def game_license(stage):
 def public_assets(stage, source_han_font):
     stage_public_rules(stage / "math_research_public")
     stage_source_han(stage, source_han_font)
-    copy(HERE / "text.x8l", stage / "resources/text/text.x8l")
+    for name in ("languages.json", "en/game.json", "zh-CN/game.json"):
+        copy(ROOT / "resources/i18n" / name, stage / "resources/i18n" / name)
     icon = "resources/www/icon/laevateinn.png"
     copy(ROOT / icon, stage / icon)
     for shader in ("gui.vs", "gui.fs", "shader.vs", "shader.fs"):
@@ -401,7 +402,7 @@ def license_locations(source, names):
             raise ValueError(f"Unreviewed LWJGL dependency: {source.name}")
         artifact = source.name.split("-" + LWJGL["version"])[0]
         notices.extend([LWJGL_INDEX, *LWJGL["notices"]["common"], *LWJGL["notices"].get(artifact, {})])
-    for prefix, path in ((("engine-mcp-", "base-"), "cyan_potion/LICENSE"),
+    for prefix, path in ((("engine-mcp-", "base-", "i18n-"), "cyan_potion/LICENSE"),
                          ("joml-", "script/JOML/LICENSE"), ("JXInput-", "script/JXINPUT/LICENSE")):
         if source.name.startswith(prefix):
             notices.append("licenses/" + path)
@@ -482,7 +483,7 @@ def supplemental_notices(stage, licenses):
         for jar, expected in record["jars"].items():
             prefix = jar.lower().rsplit("-", 1)[0] + "-"
             # These sibling artifacts do not bundle the same third-party components.
-            siblings = {"pdfbox-io-3.0.8.jar", "groovy-jsr223-4.0.33.jar"}
+            siblings = {"pdfbox-io-3.0.8.jar", "groovy-jsr223-6.0.2.jar"}
             # CommonMark's core and reviewed extensions share the commonmark- prefix.
             matches = [name for name in licenses if name.lower().startswith(prefix)
                        and name not in siblings and (name == jar or name not in record["jars"])]
@@ -521,7 +522,8 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
     licenses = {}
     supplemental = {}
     seen = set()
-    required = {"org/apache/pdfbox/pdmodel/PDDocument.class", "com/auth0/jwt/JWT.class",
+    required = {"com/xenoamess/cyan_potion/i18n/I18n.class", "com/ibm/icu/text/MessageFormat.class",
+                "org/apache/pdfbox/pdmodel/PDDocument.class", "com/auth0/jwt/JWT.class",
                 "com/codedisaster/steamworks/SteamUserCallback.class",
                 "com/fasterxml/jackson/databind/ObjectMapper.class", "com/xenoamess/cyan_potion/base/GameManager.class",
                 "com/xenoamess/cyan_potion/mcp/AutomationBridge.class", "org/lwjgl/glfw/GLFW.class"}
@@ -533,7 +535,7 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
         if not path.is_absolute() or not re.fullmatch(r"[\w.+-]+\.jar", path.name, re.ASCII):
             raise ValueError("Classpath must contain absolute paths to individual Maven jars.")
         expected = path.parent.parent.name + "-" + path.parent.name
-        if (path.name not in {f"base-{version}.jar", f"engine-mcp-{version}.jar"}
+        if (path.name not in {f"base-{version}.jar", f"engine-mcp-{version}.jar", f"i18n-{version}.jar"}
                 and path.name not in {expected + ".jar", expected + f"-natives-{platform}.jar"}):
             raise ValueError(f"Expected a dependency in the local Maven repository: {path.name}")
         if path.name.lower() in seen:
@@ -587,7 +589,7 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
         raise ValueError(f"Expected ZXing {ZXING}. Rebuild target/runtime-classpath.txt with runtime dependencies.")
     if AUTOLINK not in supplemental:
         raise ValueError(f"Missing {AUTOLINK}. Rebuild target/runtime-classpath.txt with runtime dependencies.")
-    for artifact in ("base", "engine-mcp"):
+    for artifact in ("base", "engine-mcp", "i18n"):
         if f"{artifact}-{version}.jar".lower() not in seen:
             raise ValueError("Game and Cyan Potion jars must come from the same build version.")
     for name, sha256 in LWJGL["jars"].items():

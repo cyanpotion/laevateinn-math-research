@@ -6,6 +6,7 @@
   <packaging>pom</packaging>
   <modules>
     <module>engine/cyan_potion/src/parent</module>
+    <module>engine/cyan_potion/src/i18n</module>
     <module>engine/cyan_potion/src/base</module>
     <module>engine/cyan_potion/src/engine-mcp</module>
     <module>src/laevateinn-math-research</module>

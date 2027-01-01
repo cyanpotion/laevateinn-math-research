@@ -43,7 +43,7 @@ py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_openal.py
 
 打包时只修改暂存副本里的默认字体路径，保留工作区设置和引擎原件。两平台的发行目录都附带官方 OTF 及 `licenses/font/source-han-sans/` 下的许可和来源。打包和发行验收都会核对字体路径、原件及许可摘要。发行包无需引擎仓库中的 TTC 文件。
 
-[来源表](licenses/dependencies/SOURCES.tsv)列出了 12 个需要另附许可的 Java 依赖。请先按表中 `source_url` 准备同版 `-sources.jar`，放在本地 Maven 仓库相应运行库旁边。例如，`commonx-0.13.1.jar` 旁应有 `commonx-0.13.1-sources.jar`。源码包无需加入 `runtime-classpath.txt`。
+[来源表](licenses/dependencies/SOURCES.tsv)列出了 11 个需要另附许可的 Java 依赖。请先按表中 `source_url` 准备同版 `-sources.jar`，放在本地 Maven 仓库相应运行库旁边。例如，`commonx-0.13.1.jar` 旁应有 `commonx-0.13.1-sources.jar`。源码包无需加入 `runtime-classpath.txt`。
 
 Markdown 解析使用 CommonMark 0.24.0 及同版表格、删除线、自动链接和任务列表扩展。五个 JAR 均保留 `META-INF/LICENSE.txt`，另附[项目根许可和来源](supplemental-licenses/commonmark/PROVENANCE.txt)。自动链接还需 `org.nibor.autolink:autolink:0.11.0`，请将 `autolink-0.11.0-sources.jar` 放在运行库旁边。两平台运行时类路径应包含上述六个二进制 JAR。
 

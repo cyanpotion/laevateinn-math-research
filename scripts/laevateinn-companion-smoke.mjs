@@ -17,7 +17,7 @@ const { values } = parseArgs({
 assert.ok(!(values.headless && values.native), 'Choose either --headless or --native');
 const runtime = values.native ? 'native' : 'headless';
 const target = smokeTarget('laevateinn-companion-smoke', values['artifacts-dir']);
-const classPath = runtimeClassPath('laevateinn-math-research', 'engine-mcp', 'base');
+const classPath = runtimeClassPath('laevateinn-math-research', 'engine-mcp', 'base', 'i18n');
 const { directory: run, jvm } = await createSmokeRun(target, 'companion-', !values.native);
 const home = resolve(run, 'game'), profile = resolve(run, 'profile');
 for (const dir of [home, profile]) await mkdir(dir);

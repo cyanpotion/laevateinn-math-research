@@ -10,7 +10,7 @@
 /src/*/LICENSE text eol=lf
 /src/*/src/main/** text=auto eol=lf
 /scripts/*.sh text eol=lf
-/resources/text/text.x8l text eol=lf
+/resources/i18n/** text eol=lf
 /resources/shaders/* text eol=lf
 
 # Preserve compressed score and waveform bytes on every platform.

@@ -914,7 +914,7 @@ class PackageTest(unittest.TestCase):
                          set(catalog))
         prefix = "licenses/supplemental/"
         expected = {prefix + "SOURCES.json": package.SUPPLEMENTAL_SHA256}
-        siblings = ("pdfbox-io-3.0.8.jar", "groovy-jsr223-4.0.33.jar")
+        siblings = ("pdfbox-io-3.0.8.jar", "groovy-jsr223-6.0.2.jar")
         embedded = ["META-INF/LICENSE", "META-INF/NOTICE"]
         locations = {jar: package.license_locations(Path(jar), embedded) for jar in siblings}
         for artifact, record in catalog.items():

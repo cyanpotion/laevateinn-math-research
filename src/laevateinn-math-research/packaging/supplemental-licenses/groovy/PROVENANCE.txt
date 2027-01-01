@@ -1,11 +1,11 @@
-Embedded libraries in groovy-4.0.33.jar
-SHA-256 5240a9151289115e4d447d6b6d4cb9ac8a9fc6374e079714dfeeffda42323be8
+Embedded libraries in groovy-6.0.2.jar
+SHA-256 b5459c0955f0fcb9c393e394eef63de03f82f6aafb83d93699a5aac380af8654
 
-Apache Groovy tag GROOVY_4_0_33 selects picocli 4.7.7 and me.sunlan
-antlr4 4.13.2.7. The latter depends on org.antlr antlr-runtime 3.5.3.
-https://github.com/apache/groovy/blob/24e5e8c8b8b4a62aa919d8bd5ce29474bbac19ad/versions.properties#L23-L48
-https://github.com/apache/groovy/blob/24e5e8c8b8b4a62aa919d8bd5ce29474bbac19ad/build.gradle#L41-L85
-https://repo.maven.apache.org/maven2/me/sunlan/antlr4/4.13.2.7/antlr4-4.13.2.7.pom
+Apache Groovy tag GROOVY_6_0_2 selects picocli 4.7.7 and me.sunlan
+antlr4 4.13.2.23. The latter depends on org.antlr antlr-runtime 3.5.3.
+https://github.com/apache/groovy/blob/GROOVY_6_0_2/versions.properties
+https://github.com/apache/groovy/blob/GROOVY_6_0_2/build.gradle
+https://repo.maven.apache.org/maven2/me/sunlan/antlr4/4.13.2.23/antlr4-4.13.2.23.pom
 
 picocli 4.7.7 (tag v4.7.7)
 picocli-LICENSE.txt copies the complete LICENSE.

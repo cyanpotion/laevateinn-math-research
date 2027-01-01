@@ -34,7 +34,7 @@ GAME_FILES = (
         "docs/draw-pool-art.md", "docs/characters",
         "packaging/licenses", "packaging/supplemental-licenses", "packaging/package.py",
         "packaging/prepare_font.py", "packaging/prepare_openal.py", "packaging/Laevateinn.cmd",
-        "packaging/Laevateinn.sh", "packaging/launch.ps1", "packaging/text.x8l",
+        "packaging/Laevateinn.sh", "packaging/launch.ps1",
         "packaging/README.md", "packaging/README-runtime.txt", "packaging/verify-inventory.mjs",
         "packaging/SOURCE-MATERIALS.md", "packaging/verify_source_kits.py", "packaging/bwrap-relink.sh",
         "packaging/bwrap_sources.py", "packaging/codex_sources.py", "packaging/temurin_sources.py",
@@ -44,6 +44,8 @@ GAME_FILES = (
 )
 # Older, already shipped commits predate the fourth ZIP and its instructions.
 OPTIONAL = (f"{GAME}/packaging/game_sources.py", f"{GAME}/packaging/game-sources.md", f"{GAME}/tools/music")
+LANGUAGES = ("resources/i18n/languages.json", "resources/i18n/en/game.json", "resources/i18n/zh-CN/game.json")
+I18N_FILES = ("src/i18n/pom.xml", "src/i18n/src/main/java")
 ENGINE_FILES = (
     "LICENSE", "lombok.config", "src/parent/pom.xml", "src/parent/src/site/resources/checkstyle",
     "src/base/LICENSE", "src/base/lombok.config", "src/base/pom.xml", "src/base/src/main/java",
@@ -65,13 +67,19 @@ SUBTREES = {
                                      r"|SOURCES\.json|[\w-]*LICENSE[\w-]*|COPYING|NOTICE|BSD-3Clause)"
        for folder in ("licenses", "supplemental-licenses")},
     "src/parent/src/site/resources/checkstyle": r"checkstyle(?:-suppressions)?\.xml",
+    "src/i18n/src/main/java": r"[\w/-]+\.java",
     "src/base/src/main/java": r"[\w/-]+\.java",
     "src/engine-mcp/src/main/java": r"[\w/-]+\.java",
     "src/base/src/main/resources": r"META-INF/licenses/SDL_GameControllerDB\.txt|gamecontrollerdb\.txt"
                                    r"|VERSION/com\.xenoamess\.cyan_potion\.base\.VERSION|log4j\.properties",
     **{name: r"LICENSE(?:\.md)?|url\.txt" for name in ENGINE_FILES if name.startswith("licenses/")},
 }
-POM = b"""<project xmlns="http://maven.apache.org/POM/4.0.0">
+ENGINE_MODULES = ("base", "engine-mcp")
+
+
+def build_pom(modules):
+    entries = "".join(f"    <module>{ENGINE}/src/{m}</module>\n" for m in modules)
+    return f"""<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.xenoamess.cyan_potion</groupId>
   <artifactId>laevateinn-source-build</artifactId>
@@ -79,16 +87,15 @@ POM = b"""<project xmlns="http://maven.apache.org/POM/4.0.0">
   <packaging>pom</packaging>
   <modules>
     <module>engine/cyan_potion/src/parent</module>
-    <module>engine/cyan_potion/src/base</module>
-    <module>engine/cyan_potion/src/engine-mcp</module>
-    <module>src/laevateinn-math-research</module>
+{entries}    <module>src/laevateinn-math-research</module>
   </modules>
 </project>
-"""
+""".encode()
 
 # A release may use the standalone javac recipe instead of the Maven JAR. Ship the
 # comparison procedure, never the build host's local classpath or compiler outputs.
-VERIFY_REBUILD = rb'''
+def verify_rebuild(modules):
+    return rb'''
 """Run from a clean source companion after building with the Maven wrapper."""
 import hashlib
 from pathlib import Path, PureWindowsPath
@@ -107,7 +114,7 @@ target = game / "target"
 records = Path("RUNTIME.sha256").read_text("ascii").splitlines()
 pins = {line[66:]: line[:64] for line in records}
 version = next(name.removeprefix("lib/base-").removesuffix(".jar") for name in pins if name.startswith("lib/base-"))
-for module in ("base", "engine-mcp"):
+for module in %s:
     jar = f"{module}-{version}.jar"
     if sha(Path("engine/cyan_potion/src") / module / "target" / jar) != pins["lib/" + jar]:
         raise SystemExit(f"Engine rebuild differs: {jar}")
@@ -146,10 +153,11 @@ with tempfile.TemporaryDirectory(dir=target) as folder:
     if sha(result) != expected:
         raise SystemExit(f"Game rebuild differs: {sha(result)}")
     print(expected, "app/laevateinn.jar")
-'''
+''' % str(modules).replace("'", '"').encode('ascii')
 
 
-def readme(commit, engine, agpl):
+def readme(commit, engine, agpl, i18n=False):
+    first = f"{ENGINE}/src/i18n/target/、" if i18n else ""
     licenses = (f"游戏采用 [AGPL-3.0-only](LICENSE)，版权声明见 [NOTICE]({NOTICE})。\n"
                 if agpl else "游戏许可见 [LICENSE](LICENSE)，")
     return f"""# Lævateinn 游戏与 Cyan Potion 源码
@@ -160,10 +168,10 @@ def readme(commit, engine, agpl):
 在 Windows x64 上解压至短路径。将 Eclipse Temurin JDK 25 设为 JAVA_HOME 并把其 bin 目录放到 PATH 首位。
 在本目录的 PowerShell 中运行 `./scripts/build-laevateinn.ps1 -SkipTests`。首次构建需联网下载 Maven 和依赖，
 或预备相应缓存。游戏 JAR 和 runtime-classpath.txt 位于 {GAME}/target/，引擎 JAR 位于
-{ENGINE}/src/base/target/ 和 {ENGINE}/src/engine-mcp/target/。
+{first}{ENGINE}/src/base/target/ 和 {ENGINE}/src/engine-mcp/target/。
 
 按同批清单核对重建结果时，请使用干净的解压目录。在上述构建成功后运行
-`py -3 -I -B -X utf8 verify_rebuild.py`。脚本先比对两个引擎 JAR 和游戏的 Maven JAR。
+`py -3 -I -B -X utf8 verify_rebuild.py`。脚本先比对{"三" if i18n else "两"}个引擎 JAR 和游戏的 Maven JAR。
 若游戏 JAR 摘要不同，再按独立编译方式使用 Temurin 25.0.5.1+2 的 javac 和同版类路径重建游戏，
 并复核 SHA-256。临时副本用完即清理，保留 Maven 产物。请只在已核验来源的包中执行脚本。
 
@@ -173,7 +181,7 @@ def readme(commit, engine, agpl):
 
 根 pom.xml 只聚合发行所用模块。本页、根 pom.xml、verify_rebuild.py 和 RUNTIME.sha256 由附包工具生成，
 其余文件来自上述提交。未附其他游戏、Java 测试、完整 Maven 缓存或平台运行时。
-RUNTIME.sha256 列出两个发行目录共用的三个原件，以各平台根目录为准。
+RUNTIME.sha256 列出两个发行目录共用的{"四" if i18n else "三"}个原件，以各平台根目录为准。
 这些摘要用于核对发行文件，重建时编译参数、清单和 ZIP 元数据都可能影响 JAR 字节。
 """.encode()
 
@@ -237,17 +245,19 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def runtime(platform):
+def runtime(platform, modules=ENGINE_MODULES):
     """Use fixed filenames with a validated Maven version. Never resolve arbitrary manifest entries."""
     manifest = local.checked_path(platform / "SHA256SUMS", directory=False).read_text("utf-8").splitlines()
     names = ["app/laevateinn.jar"]
-    for artifact in ("base", "engine-mcp"):
+    if "i18n" not in modules and any(line[66:].startswith("lib/i18n-") for line in manifest):
+        raise ValueError("Unexpected i18n JAR for the pinned engine.")
+    for artifact in modules:
         prefix = f"lib/{artifact}-"
         matches = [line[66:] for line in manifest if line[66:].startswith(prefix)]
         if len(matches) != 1 or not re.fullmatch(prefix + r"[0-9][\w.+-]*\.jar", matches[0], re.ASCII):
             raise ValueError(f"Expected one {artifact} JAR.")
         names.append(matches[0])
-    if names[1].removeprefix("lib/base-") != names[2].removeprefix("lib/engine-mcp-"):
+    if len({name.removeprefix(f"lib/{artifact}-") for name, artifact in zip(names[1:], modules)}) != 1:
         raise ValueError("Mixed engine JAR versions.")
     rows = [f"{digest(platform / name)}  {name}" for name in names]
     if any([line for line in manifest if line[66:] == name] != [row] for name, row in zip(names, rows)):
@@ -292,8 +302,10 @@ def write(stream, commit, windows, linux):
     records = [line for line in note.splitlines() if line.startswith("游戏提交 ")]
     if windows.parent != linux.parent or records != [f"游戏提交 {commit}，引擎提交 {engine}。"]:
         raise ValueError("Source commits do not match the release record.")
-    hashes = runtime(windows)
-    if runtime(linux) != hashes:
+    i18n = bool(git(ROOT / ENGINE, "ls-tree", engine, "--", "src/i18n/pom.xml"))
+    modules = (*ENGINE_MODULES, "i18n") if i18n else ENGINE_MODULES
+    hashes = runtime(windows, modules)
+    if runtime(linux, modules) != hashes:
         raise ValueError("Windows and Linux need the same game and engine JARs.")
     agpl = check_game_license(commit, windows / "app/laevateinn.jar")
     with ZipFile(stream, "w") as archive:
@@ -303,21 +315,24 @@ def write(stream, commit, windows, linux):
             info.external_attr = mode << 16
             archive.writestr(info, data)
 
-        add("README.md", readme(commit, engine, agpl))
+        add("README.md", readme(commit, engine, agpl, i18n))
         add("RUNTIME.sha256", hashes)
-        add("pom.xml", POM)
-        add("verify_rebuild.py", VERIFY_REBUILD)
+        add("pom.xml", build_pom(modules))
+        add("verify_rebuild.py", verify_rebuild(modules))
         icons = ()
+        translations = ()
         if "settings/LaevateinnSettings.x8l" in GAME_FILES:
+            translations = LANGUAGES if i18n else (f"{GAME}/packaging/text.x8l",)
             # Historical releases used the demo icon and had no shortcut helper.
             if git(ROOT, "ls-tree", commit, "--", f"{GAME}/packaging/Create-Shortcut.cmd"):
                 icons = ("resources/www/icon/laevateinn.png", "resources/www/icon/laevateinn.ico",
                          f"{GAME}/packaging/Create-Shortcut.cmd", f"{GAME}/packaging/BuildIcon.java")
             else:
                 icons = ("resources/www/icon/icon.png",)
-        for name, mode, data in sources(ROOT, commit, (*GAME_FILES, *icons), OPTIONAL):
+        for name, mode, data in sources(ROOT, commit, (*GAME_FILES, *icons, *translations), OPTIONAL):
             add(name, data, mode)
-        for name, mode, data in sources(ROOT / ENGINE, engine, ENGINE_FILES):
+        files = ENGINE_FILES + I18N_FILES if i18n else ENGINE_FILES
+        for name, mode, data in sources(ROOT / ENGINE, engine, files):
             add(f"{ENGINE}/{name}", data, mode)
 
 
