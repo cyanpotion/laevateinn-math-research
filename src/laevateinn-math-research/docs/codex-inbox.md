@@ -1,5 +1,7 @@
 # 博士来信与对话恢复 · Inbox and recovery in 0.3.0
 
+[实机图解 · 研究桌与普通聊天](../../../docs/store/feature-tour.md) · [Illustrated walkthrough](https://cyanpotion.github.io/laevateinn-math-research/en/tour.html#arrival)
+
 ## 收到来信时
 
 在普通聊天、题面讨论、单独讲解和研究桌中，屏幕上的「博士来信」会显示来信数量。点击后查看来源和状态。多题可以前后切换，允许自填时也可以写下自己的答案。「稍后」暂时收起卡片。待答卡仅在本次运行中保留。

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="$lang">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title · $game</title>
+<meta name="description" content="$intro">
+<link rel="canonical" href="${site}${lang}/tour.html">
+<link rel="alternate" hreflang="$alt_lang" href="${site}${alt_lang}/tour.html">
+<link rel="stylesheet" href="../assets/tour.css">
+<script defer src="../assets/tour.js"></script>
+</head>
+<body>
+<header><div class="wrap">
+  <a href="index.html" aria-label="$home">← <span>$game</span></a>
+  <a id="switch" lang="$alt_lang" hreflang="$alt_lang" href="../$alt_lang/tour.html">$switch</a>
+</div></header>
+<main class="wrap">
+  <div class="mast">
+    <h1>$title <small>0.2.0 – $version</small></h1>
+    <nav aria-label="$chapters">$tabs</nav>
+    <select id="jump" aria-label="$chapters"></select>
+  </div>
+  <div id="pages" aria-live="polite">$slides</div>
+  <div class="controls">
+    <div class="tools">
+      <label><input type="checkbox" id="focus" checked> $focus</label>
+      <a id="original" target="_blank" rel="noopener">$original ↗</a>
+    </div>
+    <div class="turn">
+      <button id="prev" type="button">← $previous</button>
+      <button id="next" type="button">$following →</button>
+    </div>
+  </div>
+</main>
+<footer class="wrap">
+  <p>$intro</p>
+  <div>
+    <button id="print" type="button">$print</button>
+    <a href="index.html#v$version">$notes</a>
+    <a href="https://github.com/cyanpotion/laevateinn-math-research/blob/master/src/laevateinn-math-research/docs/codex-inbox.md">$tips</a>
+  </div>
+</footer>
+</body>
+</html>

@@ -14,6 +14,9 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import release_notes
 
+sys.path.insert(0, str(HERE))
+import feature_tour
+
 
 def inline(text):
     # Only the inline markup used in the current release history.
@@ -74,10 +77,13 @@ def build(folder, published=None):
     while next(iter(entries)) != version:
         del entries[next(iter(entries))]
     titles = json.loads((HERE.parent / "steam-copy.json").read_text("utf8"))
+    has_tour = feature_tour.VERSION in entries
     html = {}
     for lang, key in (("zh-CN", "schinese"), ("en", "english")):
         template = Template((HERE / f"{lang}.html").read_text("utf8"))
-        page = template.substitute(version=version, changelog=history(entries, lang))
+        guide = "Illustrated guide" if lang == "en" else "功能图册"
+        link = f'<a class="button alt" href="tour.html">{guide}</a>' if has_tour else ""
+        page = template.substitute(version=version, changelog=history(entries, lang), tour=link)
         check_page(page, lang, version, entries)
         if f'<title>{escape(titles[key]["name"])}</title>' not in page:
             raise ValueError(f"Check {lang} game name against Steam copy")
@@ -106,6 +112,8 @@ def build(folder, published=None):
         shutil.copyfile(shots / "0.2.0" / capture, assets / f"{lang}-bookmark.png")
         (folder / lang).mkdir()
         (folder / lang / "index.html").write_text(page, encoding="utf8", newline="\n")
+    if has_tour:
+        feature_tour.build(folder, studio.parent, SITE)
     manifest = {file.relative_to(folder).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
                 for file in sorted(folder.rglob("*")) if file.is_file()}
     (folder / "site.json").write_text(json.dumps({"version": version, "sha256": manifest},

@@ -1,4 +1,4 @@
-**简体中文** · [English](README.md) · [中文官网](https://cyanpotion.github.io/laevateinn-math-research/zh-CN/) · [历版更新](https://cyanpotion.github.io/laevateinn-math-research/zh-CN/#notes)
+**简体中文** · [English](README.md) · [中文官网](https://cyanpotion.github.io/laevateinn-math-research/zh-CN/) · [历版更新](https://cyanpotion.github.io/laevateinn-math-research/zh-CN/#notes) · [功能图册](https://cyanpotion.github.io/laevateinn-math-research/zh-CN/tour.html)
 
 ![与莱雯婷博士一起的快乐数学研究时光](docs/store/key-art.png)
 

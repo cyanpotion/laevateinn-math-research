@@ -1,4 +1,4 @@
-**English** · [简体中文](README.zh-CN.md) · [Game website](https://cyanpotion.github.io/laevateinn-math-research/en/) · [What’s new](https://cyanpotion.github.io/laevateinn-math-research/en/#notes)
+**English** · [简体中文](README.zh-CN.md) · [Game website](https://cyanpotion.github.io/laevateinn-math-research/en/) · [What’s new](https://cyanpotion.github.io/laevateinn-math-research/en/#notes) · [Illustrated guide](https://cyanpotion.github.io/laevateinn-math-research/en/tour.html)
 
 # Mathematical Days with Dr. Lævateinn
 
