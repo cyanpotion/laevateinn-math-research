@@ -404,6 +404,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     final StudioTouches touches = new StudioTouches();
     StudioRoomOptions options = new StudioRoomOptions();
     int postPage, moment;
+    StudioMoment bookmark;
     List<String> letters = List.of();
     private double affection;
     private StudioTouch.Expression reaction = StudioTouch.Expression.LISTENING;
@@ -1062,6 +1063,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             reportTitle = "本机检查";
         }
         if (next != Screen.REPORT) {
+            bookmark = null;
             knowledge.clear();
             calendar = null;
         }
@@ -2162,11 +2164,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "post_next" -> postPage++;
             case "post_prev" -> postPage--;
             case "calendar" -> StudioCalendarPage.open(this, false);
-            case "moment" -> {
-                reportFromHere(StudioMoment.next(java.time.LocalDate.now(), moment++, affection));
+            case "moment", "moment_next" -> {
+                voice.stop();
+                var story = new StudioMoment(java.time.LocalDate.now(), moment++, affection);
+                String text = story.read(language.texts());
+                if (bookmark == null) reportFromHere(text);
+                else report = text;
+                bookmark = story;
                 reportTitle = "窗边书签";
-                message = "书页里还夹着几张。要不要再翻一张？";
+                message = language.texts().get("bookmark.hint");
             }
+            case "moment_left" -> bookmark.respond(this, 1);
+            case "moment_right" -> bookmark.respond(this, 2);
+            case "moment_again" -> bookmark.respond(this, 0);
             case "last_page" -> lastPage();
             case "reveal_skip" -> skipReveal();
             case "reveal_replay" -> {
@@ -3268,6 +3278,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void reportFromHere(String result) {
+        bookmark = null;
         leaveReading();
         calendar = null;
         zenodoSettingsVisit = null;

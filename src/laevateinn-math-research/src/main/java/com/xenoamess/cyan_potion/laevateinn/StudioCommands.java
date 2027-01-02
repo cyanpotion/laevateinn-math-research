@@ -72,7 +72,8 @@ final class StudioCommands {
                     + DESK
                     + "In CAREER, career_basics, career_research and career_results select achievement pages. "
                     + "In MORE, post opens POST, moment opens a bookmark in REPORT and calendar opens REPORT. "
-                    + "Room settings and reminder edits are desktop-only. calendar_prev, calendar_next and calendar_today navigate. "
+                    + "moment_left and moment_right answer locally, moment_again reopens the choices and moment_next turns a page. "
+                    + "room_options, voice_options and reminder edits are desktop-only. calendar_prev, calendar_next and calendar_today navigate. "
                     + "calendar_cell_0..41 count from state.calendarFirst (Monday). Check state.calendarDate, "
                     + "calendarView (day/all/summary), calendarPage and calendarPages. calendar_day, calendar_all, "
                     + "calendar_up, calendar_down and calendar_jump_<row> browse the agenda. calendar_summary opens "

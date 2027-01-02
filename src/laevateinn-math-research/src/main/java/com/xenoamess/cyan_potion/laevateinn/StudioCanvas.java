@@ -496,6 +496,10 @@ final class StudioCanvas {
 
     private void reply(ResearchSession s) {
         boolean report = s.screen == ResearchSession.Screen.REPORT;
+        if (report && s.bookmark != null) {
+            s.bookmark.paint(this);
+            return;
+        }
         if (s.calendarOpen()) {
             if (!s.calendar.summary()) {
                 StudioCalendarView.paint(this, s.calendar);

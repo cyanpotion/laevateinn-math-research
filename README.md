@@ -51,6 +51,12 @@ Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the t
 
 **对话操作**　回复中按 `Enter` 插话，`Ctrl+Enter` 排到下一轮，`Shift+Enter` 换行。普通聊天和单独讲解里还可以按 `Alt+Enter` 停止本轮再发。
 
+**窗边书签 · 开发版预览**　没想好下一行怎么写时，翻一张书签。给铅笔折个山谷，替莱雯婷藏好一个句号，或陪她等下一滴雨。
+
+| [![一勺糖，歇一会儿](docs/store/screenshots/0.2.0/bookmark-zh.png)](docs/store/screenshots/0.2.0/bookmark-zh.png) | [![A spoonful of sugar](docs/store/screenshots/0.2.0/bookmark-en.png)](docs/store/screenshots/0.2.0/bookmark-en.png) |
+| --- | --- |
+| 十则书签故事，每页两个选择 | Choose a reply, try another, or just turn the page. |
+
 **[本地朗读](src/laevateinn-math-research/docs/voice.md)**　开发版可在「更多功能 → 本地语音」开启轻柔的 Kokoro zf_044 声线。默认关闭，首次使用需下载约 360 MiB。
 
 **草稿恢复**　普通聊天与单独讲解开启历史后，按 `Ctrl+S` 保存文字草稿。中断或排队的纯文字消息可从历史找回，核对后手动发送。临时对话、附件和未主动保存的输入不会随草稿恢复。升级前请备份档案和论文库，0.1.2 无法读取带有新恢复草稿的聊天存档。

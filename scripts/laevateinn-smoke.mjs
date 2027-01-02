@@ -448,6 +448,13 @@ async function exercise(client, state, tag) {
   for (const id of ['calendar', 'moment']) {
     await click(id, { screen: 'REPORT' });
     await capture('01j-' + id);
+    if (id === 'moment') {
+      for (const action of ['moment_left', 'moment_again', 'moment_right', 'moment_next']) {
+        await click(action, { screen: 'REPORT', papers: 0, status: 'NONE' });
+        if (action === 'moment_left') await capture('01j-bookmark-reply');
+      }
+      assert.ok(visible('moment_left') && visible('moment_right'));
+    }
     await key('ESCAPE', daily);
   }
   passed(runtime + ' mailbox, calendar, bookmark story and desktop-only room settings');

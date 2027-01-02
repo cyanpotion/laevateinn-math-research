@@ -10,6 +10,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -80,6 +81,16 @@ final class StudioVoice implements AutoCloseable {
     private final AtomicLong generation = new AtomicLong();
     private final Path root;
     private volatile Process worker;
+    private volatile java.util.concurrent.CompletableFuture<Void> cleanup;
+
+    private static void discardWorkerFiles(Path scratch) {
+        // The native loader cannot delete loaded DLLs on Windows. Clean only this child's directory.
+        try (var files = Files.walk(scratch)) {
+            for (var path : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+        } catch (IOException inUse) {
+            // The operating system may still hold a file. Never touch another worker's files.
+        }
+    }
     private volatile boolean closed;
     private DataOutputStream request;
     private DataInputStream reply;
@@ -238,14 +249,23 @@ final class StudioVoice implements AutoCloseable {
         String cp = String.join(File.pathSeparator, code.toString(), root.resolve(KokoroPack.JVM).toString(),
                 root.resolve(KokoroPack.NATIVE).toString());
         String java = File.separatorChar == '\\' ? "javaw.exe" : "java";
+        if (closed) throw new IOException("Closed");
+        Path scratch = Files.createTempDirectory("laevateinn-speech-").toAbsolutePath();
         ProcessBuilder pb = new ProcessBuilder(javaHome.resolve("bin").resolve(java).toString(),
-                "--enable-native-access=ALL-UNNAMED", "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"),
+                "--enable-native-access=ALL-UNNAMED", "-Djava.io.tmpdir=" + scratch,
                 "-Duser.home=" + System.getProperty("user.home"), "-cp", cp, KokoroWorker.class.getName())
                 .directory(root.resolve(KokoroPack.MODEL).toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
         for (var key : List.of("OPENAI_API_KEY", "CODEX_API_KEY", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
                 "_JAVA_OPTIONS", "CLASSPATH")) pb.environment().remove(key);
-        if (closed) throw new IOException("Closed");
-        worker = pb.start();
+        Process child;
+        try {
+            child = pb.start();
+        } catch (IOException | RuntimeException failed) {
+            discardWorkerFiles(scratch);
+            throw failed;
+        }
+        cleanup = child.onExit().thenRun(() -> discardWorkerFiles(scratch));
+        worker = child;
         if (closed) { reset(); throw new IOException("Closed"); }
         request = new DataOutputStream(worker.getOutputStream());
         reply = new DataInputStream(new BufferedInputStream(worker.getInputStream()));
@@ -294,5 +314,15 @@ final class StudioVoice implements AutoCloseable {
         engine.shutdownNow();
         device.shutdownNow();
         watchdog.shutdownNow();
+        var done = cleanup;
+        if (done != null) {
+            try {
+                done.get(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException ignored) {
+                // Cleanup also runs after an unusually slow exit.
+            }
+        }
     }
 }

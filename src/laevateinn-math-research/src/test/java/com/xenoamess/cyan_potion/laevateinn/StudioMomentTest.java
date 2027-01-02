@@ -51,6 +51,33 @@ class StudioMomentTest {
         }
     }
 
+    @Test void bothAnswersAreReplayableInEachLanguage(@TempDir Path home) throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            press(session, "more");
+            for (var tag : List.of("en", "zh-CN")) {
+                session.language.texts().setLanguage(tag);
+                press(session, "moment");
+                var titles = new HashSet<String>();
+                for (int page = 0; page < 10; page++) {
+                    if (page > 0) press(session, "moment_next");
+                    String story = session.report;
+                    assertTrue(titles.add(story.lines().findFirst().orElseThrow()));
+                    assertFalse(story.matches("(?s).*bookmark[.][0-9]+[.].*"));
+                    assertEquals(tag.equals("zh-CN"), story.codePoints().anyMatch(cp ->
+                            Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN));
+                    press(session, "moment_left");
+                    press(session, "moment_again");
+                    press(session, "moment_right");
+                    assertEquals(story, session.report);
+                    assertNull(session.run);
+                }
+                press(session, "report_close");
+                assertNull(session.bookmark);
+                assertEquals(ResearchSession.Screen.MORE, session.screen);
+            }
+        }
+    }
+
     private static void press(ResearchSession session, String id) {
         assertTrue(session.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
     }
