@@ -1,6 +1,6 @@
 # 首发后事项与范围决定
 
-**当前优先级**　0.3.0 按 [Codex 与 Paseo 兼容性排期](codex-roadmap.md) 分组并行推进，全部通过后统一发布。与下文旧排期冲突时以新表为准。参阅[完整协议核对](codex-protocol-audit.md)。
+**0.3.0 已发布**　[十个内部批次](codex-roadmap.md)合并为一个公开版本。[博士来信、恢复与条件接入](codex-inbox.md) · [原版对照](codex-protocol-audit.md) · [发行与验收](../../../docs/store/release-0.3.0.md)。下文保留历史安排。
 
 2026 年 12 月 31 日更新。[首版范围](release-scope.md)规定本次交付，[验收清单](first-release-status.md)记录能否交付。本页记录明确推迟的事项和未排期的设想。开发中发现的故障仍归首版验收跟踪，除非另有决定。
 

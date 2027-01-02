@@ -28,7 +28,7 @@ Dr. Lævateinn asks which part of your proof to check. Open **Inbox** to answer,
 
 [![Choosing how to test a proof about trees](docs/store/screenshots/0.3.0/inbox-en.png)](docs/store/screenshots/0.3.0/inbox-en.png)
 
-[How replies and drafts work](src/laevateinn-math-research/docs/codex-inbox.md#reading-a-letter) · In-game capture from 0.3.0 with a scripted question.
+[How replies and drafts work](src/laevateinn-math-research/docs/codex-inbox.md#reading-a-letter) · [0.3.0 release checks](docs/store/release-0.3.0.md) · In-game capture with a scripted question.
 
 ## Keep the draft that went wrong
 

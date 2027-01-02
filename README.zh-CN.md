@@ -16,7 +16,7 @@
 
 </div>
 
-**[English](README.md) / 简体中文**　[中英文实机对照](docs/store/README.md) · [更新日志 · Changelog](CHANGELOG.md) · [0.2.1 发行记录](docs/store/release-0.2.1.md) · [English overview](docs/store/store-copy.en.md)
+**[English](README.md) / 简体中文**　[中英文实机对照](docs/store/README.md) · [更新日志 · Changelog](CHANGELOG.md) · [0.3.0 发行记录](docs/store/release-0.3.0.md) · [English overview](docs/store/store-copy.en.md)
 
 Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the two drafts side by side. Switch between English and Simplified Chinese in the prologue or research settings. Save a text draft with Ctrl+S when chat history is on.
 

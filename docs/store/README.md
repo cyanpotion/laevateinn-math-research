@@ -2,6 +2,12 @@
 
 [Steam 商店物料与新应用迁移](steam-materials.md) · [三渠道发行手册](../release-channels.md)
 
+## 0.3.0 博士来信 · A letter from the doctor
+
+[简体中文截图](screenshots/0.3.0/inbox-zh.png) · [English screenshot](screenshots/0.3.0/inbox-en.png) · [发行核对](release-0.3.0.md) · [Inbox guide](../../src/laevateinn-math-research/docs/codex-inbox.md#reading-a-letter)
+
+两张截图由游戏界面渲染，提问来自本地模拟服务。Both in-game captures use the same scripted question about a tree.
+
 ## 双语实机短片 · Fifty rows, one idea
 
 [中文 30 秒](video/seats-30s.zh-CN.mp4) · [English · 30 seconds](video/seats-30s.en.mp4) · [制作说明](video/seats.md)
