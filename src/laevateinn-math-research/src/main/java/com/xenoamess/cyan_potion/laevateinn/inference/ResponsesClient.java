@@ -197,6 +197,8 @@ public final class ResponsesClient implements AutoCloseable {
         /** Only the parser can classify a missing terminal event as a transport interruption. */
         public Optional<StreamCause> streamCause() {
             if (status != 200 || protocolIssue != ProtocolIssue.UNKNOWN) return Optional.empty();
+            // Preserve a verified stream refusal without reclassifying other access restrictions.
+            if (kind == Kind.RESTRICTED && stopReason == StreamCause.POLICY_REJECTED) return Optional.of(stopReason);
             if (stopReason != null && (kind == Kind.FAILED || kind == Kind.TEMPORARY))
                 return Optional.of(stopReason);
             return switch (kind) {
