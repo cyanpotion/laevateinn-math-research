@@ -97,6 +97,11 @@ def build(folder, published=None):
         for shot in ("pool", "chat", "draft"):
             name = f"{lang}-{shot}.png"
             shutil.copyfile(shots / "bilingual" / name, assets / name)
+        clip = f"seats-30s.{lang}.mp4"
+        trailer = HERE.parent / "video" / clip
+        if f'src="../assets/{clip}"' not in page or trailer.stat().st_size < 100_000:
+            raise ValueError(f"Missing localized video for {lang}")
+        shutil.copyfile(trailer, assets / clip)
         capture = "bookmark-en.png" if lang == "en" else "bookmark-zh.png"
         shutil.copyfile(shots / "0.2.0" / capture, assets / f"{lang}-bookmark.png")
         (folder / lang).mkdir()

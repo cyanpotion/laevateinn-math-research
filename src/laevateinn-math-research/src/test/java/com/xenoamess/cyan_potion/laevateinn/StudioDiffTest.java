@@ -30,6 +30,20 @@ final class StudioDiffTest {
         assertEquals(List.of(new StudioDiff.Row(1, "A ", 1, "A")), new StudioDiff("A ", "A").pageRows(0));
     }
 
+    @Test void noteFollowsTheCurrentLanguageWithoutRecreatingTheDiff() throws IOException {
+        var canvas = new StudioCanvas();
+        var changed = new StudioDiff("a", "b");
+        var identical = new StudioDiff("a", "a");
+        var newline = new StudioDiff("a", "a\n");
+        assertTrue(changed.note(canvas).startsWith("只列变更行"));
+        canvas.language.texts().setLanguage("en");
+        assertTrue(changed.note(canvas).startsWith("Changed lines only"));
+        assertEquals("The two source files are identical.", identical.note(canvas));
+        assertTrue(newline.note(canvas).startsWith("Only line endings"));
+        canvas.language.texts().setLanguage("zh-CN");
+        assertEquals("两版源码完全相同", identical.note(canvas));
+    }
+
     @Test void unchangedSourceAndLineEndingOnlyChangesNeedNoPageTurn() throws IOException {
         var canvas = new StudioCanvas();
         for (String value : List.of("A\nB\n", "A\r\nB\r\n", "A\nB")) {

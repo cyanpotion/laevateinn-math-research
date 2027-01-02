@@ -60,3 +60,9 @@ python3 -I -B -X utf8 scripts/release_notes.py --tag "$tag" --commit "$commit" -
 每版须发布该版本的独立 Devlog。Steam 正式发布时同步发布更新公告。渠道回执的 `announcements` 对象包含 `version`、生成器输出的 `sha256` 和 `itch` 公开链接。Steam 暂存时 `steam` 留空，正式发行时提供公告链接。链接和摘要由发行脚本写入。CI 核对版本、摘要和链接归属。上述检查不代表第三方已实际展示全文，发行者仍须确认公开内容。不得填入草稿、测试应用或上一版的链接。
 
 旧版本依据公开的 GitHub Release 补录，保留旧标签和原始发布页。该规则由仓库的发行流程执行。具备仓库写权限的人员仍能绕开工作流手工操作，禁止以此规避验收。
+
+## itch.io 后台与调试会话
+
+仅在官方接口不支持 Devlog 时，才在已有的 itch.io 页面使用本地 [会话工具](../scripts/itch-session.cjs)。安装包始终交给 Butler。工具仅在显式启动时向本机 Chrome 请求一次连接，断线时报错并退出，不循环申请，不读取 Cookie 或调试其他标签。保持 Chrome 最小化即可，工具不激活窗口、不模拟系统按键。保持同一终端直到一批工作全部完成。
+
+启动命令为 `node scripts/itch-session.cjs <playwright-core目录> <DevToolsActivePort路径>`，仅在当前浏览器已启用调试且用户允许时使用。终端内以一行输入 `draft 发行目录`，需要已经打开本项目空白的新文章页以及通过 CI 的草稿回执。此时只保存草稿。确认两个 Butler 包均已公开且回读通过，再对同一个目录输入 `publish 发行目录`，要求页面为同一版本私有草稿。工具核验标签、版本和正文，使用预先生成的英文日志和本版中文链接。提交后匿名核对页面，再将完整地址交给 `ship.py publish`。使用 `quit` 断开，不关闭 Chrome。请求中断先回读状态，不要盲目重发。

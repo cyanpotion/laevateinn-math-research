@@ -10,7 +10,7 @@
 
 **[下载 Windows x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/latest/download/Laevateinn-windows-x64.zip)　·　[下载 Linux x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/latest/download/Laevateinn-linux-x64.tar.gz)**
 
-[观看《第三片叶子》60 秒预告片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)
+[观看《五十排座位，一种巧思》30 秒实机短片](https://cyanpotion.github.io/laevateinn-math-research/zh-CN/#trailer)　·　[观看《第三片叶子》60 秒预告片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)
 
 [itch.io 免费下载](https://xenoamess.itch.io/laevateinn-math-research)　·　[最新更新说明与校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/latest)　·　[第一篇论文怎么写](src/laevateinn-math-research/docs/manual/first-paper.md)　·　[实机画廊](docs/store/README.md)
 

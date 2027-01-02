@@ -1,5 +1,6 @@
 // Windows-only, offline. Supply two trusted packaged Windows directories, oldest first.
 import assert from 'node:assert/strict';
+import { checkUpgradePair, readGameVersion } from './upgrade-pair.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -131,9 +132,10 @@ async function exercise() {
   for (const [label, game] of [['old', older], ['new', newer]]) {
     const inventory = await verifyInventory(game, 'windows', label === 'old');
     report.releases[label] = { files: inventory.size, manifest: sha(await readFile(join(game, 'SHA256SUMS'))),
+      version: readGameVersion(await readFile(join(game, 'settings/LaevateinnSettings.x8l'), 'utf8')),
       jar: sha(await readFile(join(game, 'app/laevateinn.jar'))) };
   }
-  assert.notEqual(report.releases.old.jar, report.releases.new.jar, 'Expected different game builds');
+  checkUpgradePair(report.releases.old, report.releases.new);
   let paper;
   const git = (...args) => execFileSync('git.exe', ['--no-optional-locks', '--git-dir=.git', '--work-tree=.',
     '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],

@@ -14,9 +14,7 @@ Draw a path. Each endpoint touches just one edge. Mathematicians call those two 
 
 Now draw three edges meeting in the middle. **One more leaf, and there goes the conjecture.** You and Dr. Lævateinn have a new question. Does every finite tree with at least two vertices have *at least* two leaves? Pick a longest path and look at its ends.
 
-[Watch The Third Leaf, 60 seconds](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4) · [English subtitles](docs/store/video/third-leaf-60s.en.srt) · [15-second cut](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4) · [English subtitles](docs/store/video/third-leaf-15s.en.srt)
-
-The trailers show an earlier build with Chinese narration and interface text. For English subtitles, save the matching SRT file alongside the video and select it in your player.
+[Watch Fifty rows, one idea · 30 seconds](https://cyanpotion.github.io/laevateinn-math-research/en/#trailer) · [Download the English trailer](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/seats-30s.en.mp4)
 
 ## Start with your own question
 

@@ -2,6 +2,12 @@
 
 [Steam 商店物料与新应用迁移](steam-materials.md) · [三渠道发行手册](../release-channels.md)
 
+## 双语实机短片 · Fifty rows, one idea
+
+[中文 30 秒](video/seats-30s.zh-CN.mp4) · [English · 30 seconds](video/seats-30s.en.mp4) · [制作说明](video/seats.md)
+
+两版取自 0.2.1 的无窗口 MCP 旅程。游戏界面、画外字卡与片尾标题各自独立，保留同一篇英语示例论文。配乐使用游戏内的 office.ogg。
+
 ## 0.2.0 窗边书签 · A voice by the window
 
 [简体中文](../../README.zh-CN.md) · [English](../../README.en.md) · [发行记录](release-0.2.0.md) · [各平台语言展示](localization.md)

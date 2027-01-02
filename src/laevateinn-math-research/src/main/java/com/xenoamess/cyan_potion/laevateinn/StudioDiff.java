@@ -37,12 +37,12 @@ final class StudioDiff {
     private record Fragment(Row row, long oldMask, long newMask) {}
     private int detailBudget = MAX_CELLS;
     private final List<Fragment> rows = new ArrayList<>();
-    private String note = "只列变更行    ·    行号对应各版 main.tex";
+    private String noteKey = "ui.diff.changed";
     private int removed, added;
 
     StudioDiff(String earlier, String later) {
         if (earlier.equals(later)) {
-            note = "两版源码完全相同";
+            noteKey = "ui.diff.identical";
             return;
         }
         if (earlier.length() > MAX_SOURCE || later.length() > MAX_SOURCE) {
@@ -62,7 +62,7 @@ final class StudioDiff {
             endB--;
         }
         if (first == endA && first == endB) {
-            note = "正文相同，只有行尾换行方式或末尾换行发生变化";
+            noteKey = "ui.diff.lineEndings";
             return;
         }
         int[] match = new int[endA - first];
@@ -71,7 +71,7 @@ final class StudioDiff {
             if ((long) (match.length + 1) * (endB - first + 1) <= MAX_CELLS) {
                 align(a, b, first, endB, match);
             } else {
-                note = "大段改写按相同行近似对齐，未匹配的行均列为变更";
+                noteKey = "ui.diff.approximate";
                 alignLarge(a, b, first, endB, match);
             }
         }
@@ -90,7 +90,7 @@ final class StudioDiff {
     }
 
     private void oversized() {
-        note = "两版存在差异，超出预览上限。请在论文目录比较两份 main.tex。";
+        noteKey = "ui.diff.tooLarge";
     }
 
     // Longest common subsequence of the changed region only. The matrix never exceeds 6 MB.
@@ -285,6 +285,10 @@ final class StudioDiff {
         return fragments(page).stream().map(Fragment::row).toList();
     }
 
+    String note(StudioCanvas c) {
+        return c.tr(noteKey);
+    }
+
     void paint(StudioCanvas c, int page) {
         int current = Math.clamp(page, 0, pages() - 1);
         c.title(c.tr("ui.diff.sourceCodeComparison"), 77, 153, 32, INK);
@@ -308,10 +312,10 @@ final class StudioDiff {
         c.g.setColor(new Color(0xc9ab79));
         c.g.drawLine(76, 655, 1364, 655);
         if (rows.isEmpty()) {
-            c.title(note, 128, 413, 25, INK);
+            c.title(note(c), 128, 413, 25, INK);
         } else {
-            c.text(note, 78, 696, 18, GOLD);
-            c.text(c.tr("caption.accountActions.line") + (current + 1) + c.tr("ui.diff.pagesTotalPages") + pages() + c.tr("caption.chat.pages"), 782, 696, 18, INK);
+            c.text(note(c), 78, 696, 18, GOLD);
+            c.text(c.tr("ui.diff.page") + (current + 1) + " / " + pages(), 782, 696, 18, INK);
             if (current > 0) c.button("diff_prev", c.tr("ui.accounts.prev"), 1066, 669, 140, 46, false, false);
             if (current + 1 < pages()) c.button("diff_next", c.tr("ui.accounts.next"), 1224, 669, 140, 46, false, false);
         }

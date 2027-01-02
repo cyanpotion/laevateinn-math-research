@@ -16,6 +16,8 @@
 
 ### 修复 · Fixed
 
+- **EN** The source comparison screen now translates the line-number guide, page count, identical files and large changes when you switch languages.
+- **中文** 源码对照页的行号说明、页码、相同稿件和大段修改提示现在会随界面语言切换。
 - **EN** Each release now links directly to the matching Chinese notes. The website keeps public downloads on the latest published version while the next build is in testing.
 - **中文** 每次发版直接链接同版中文日志。新版测试期间，官网继续提供已公开版本的下载，避免链接失效。
 
