@@ -678,7 +678,9 @@ public final class Notebook {
     }
 
     /** Read without binding older papers or imported documents to the current preference. */
-    public Optional<Harness> harness(String id) throws IOException {
+    public synchronized Optional<Harness> harness(String id) throws IOException {
+        // Share saveRun's monitor. A live command checking its grant must not hold the checkpoint
+        // open during atomic replacement on Windows or read the recovery marker as it is removed.
         var expected = store.readEvidence(id, STATE);
         var current = decode(id, expected).orElseThrow(() -> new IOException("缺少开题记录"));
         if (current.imported()) return Optional.empty();

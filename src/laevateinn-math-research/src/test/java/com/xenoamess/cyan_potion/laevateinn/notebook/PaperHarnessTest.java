@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Harness.CODEX;
@@ -58,6 +59,26 @@ class PaperHarnessTest {
         other.saveRun(id, pending.pause());
         assertEquals(DIRECT, window().harness(id).orElseThrow());
         assertTrue(Notebook.inspectCheckpoint(id, committed(id)).pending());
+    }
+
+    @Test void liveCommandRechecksItsHarnessAfterTheProgressQuestionIsSaved() throws Exception {
+        var book = window();
+        var id = book.start(book.topics().add("Trees", "How many edges?").id(), "", 1).id();
+        var pending = book.saveRun(id, book.run(id).orElseThrow().dispatch("draft", "rules"));
+        var question = ResearchRun.Instruction.chat("当前进展如何了", false);
+        var check = new FutureTask<>(() -> book.harness(id).orElseThrow());
+        // The scheduler holds this monitor from reading the current run through committing the message.
+        synchronized (book) {
+            var reader = Thread.startVirtualThread(check);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (reader.getState() != Thread.State.BLOCKED && !check.isDone() && System.nanoTime() < deadline)
+                Thread.sleep(5);
+            assertEquals(Thread.State.BLOCKED, reader.getState());
+            book.saveRun(id, pending.post(question));
+            assertFalse(check.isDone());
+        }
+        assertEquals(CODEX, check.get(10, TimeUnit.SECONDS));
+        assertEquals(List.of(question), window().run(id).orElseThrow().openMessages());
     }
 
     @Test void queueHonorsItsChoiceAndExistingOverloadsDefaultToCodex() throws IOException {
