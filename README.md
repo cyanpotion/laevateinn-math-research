@@ -53,6 +53,8 @@ Extract the **entire** download into a new writable folder. Quit the game and ba
 | GitHub Releases | `windows/Laevateinn.cmd` | `./linux/Laevateinn.sh` |
 | itch.io ZIP | `Laevateinn.cmd` | `./Laevateinn.sh` |
 
+**itch app** · If you installed both the game and *Notes from the Study*, open **Library → Installed** and click **Launch** beside the Windows or Linux game package. The app keeps the PDFs in a separate folder. If an older build asks which Windows script to run, choose `Laevateinn.cmd`.
+
 Linux requires a graphical desktop, Bash, glibc, zlib, PCRE2 8-bit and fonts for Chinese text. Voice setup also needs tar and bzip2. Linux has passed automated checks and still needs hands-on testing. [Report a problem](https://github.com/cyanpotion/laevateinn-math-research/issues).
 
 Select **English** in the top right of the prologue or under **Settings** (F4). Your choice is saved locally. Existing papers, quotations and chat messages keep their original language. Some technical material may still be in Chinese.

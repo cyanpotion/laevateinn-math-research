@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import tomllib
 import unittest
 from unittest import mock
 import zipfile
@@ -46,7 +47,8 @@ class DeliveryTests(unittest.TestCase):
             return files
 
         with zipfile.ZipFile(self.root / delivery.FILES["windows"], "w") as z:
-            for path, data in payload("windows", ["app/launch.ps1", "resources/www/icon/laevateinn.ico"]).items():
+            windows = ["app/launch.ps1", "resources/www/icon/laevateinn.ico", "Laevateinn.cmd", "Create-Shortcut.cmd"]
+            for path, data in payload("windows", windows).items():
                 z.writestr("windows/" + path, data)
         with tarfile.open(self.root / delivery.FILES["linux"], "w:gz") as tar:
             for path, data in payload("linux", ["runtime/java/bin/java", "runtime/git/bin/git", "Laevateinn.sh"]).items():
@@ -70,6 +72,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(delivery.sha(path), digest)
             with zipfile.ZipFile(path) as z:
                 self.assertIn("app/laevateinn.jar", z.namelist())
+                self.assertNotIn(".itch.toml", z.namelist())
                 if platform == "windows":
                     self.assertEqual(z.read("Laevateinn.exe"), self.launcher.read_bytes())
                     self.assertIn("steam-source/launcher.c", z.namelist())
@@ -98,7 +101,7 @@ class DeliveryTests(unittest.TestCase):
         (apps / "appmanifest_42.acf").write_text(
             '"AppState"\n{\n"appid" "42"\n"buildid" "15"\n"installdir" "Test Game"\n"StateFlags" "4"\n}\n',
             "ascii")
-        self.assertEqual(delivery.verify_client(self.root, 42, 15, self.root, receipt["launcher"]), 10)
+        self.assertEqual(delivery.verify_client(self.root, 42, 15, self.root, receipt["launcher"]), 12)
         with self.assertRaisesRegex(ValueError, "selected build"):
             delivery.verify_client(self.root, 42, 17, self.root, receipt["launcher"])
         (installation / "app/laevateinn.jar").write_bytes(b"changed")
@@ -125,6 +128,12 @@ class DeliveryTests(unittest.TestCase):
                 self.assertNotIn("Laevateinn.exe", archive.namelist())
                 self.assertFalse(any(n.startswith("steam-source/") for n in archive.namelist()))
                 self.assertIn("app/laevateinn.jar", archive.namelist())
+                launcher = "Laevateinn.cmd" if platform == "windows" else "Laevateinn.sh"
+                self.assertEqual(tomllib.loads(archive.read(".itch.toml").decode()),
+                                 {"actions": [{"name": "play", "path": launcher}]})
+                self.assertIn(launcher, archive.namelist())
+                if platform == "windows":
+                    self.assertIn("Create-Shortcut.cmd", archive.namelist())
                 if platform == "linux":
                     self.assertTrue(archive.getinfo("Laevateinn.sh").external_attr >> 16 & 0o111)
 
@@ -303,6 +312,21 @@ class DeliveryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check({**report, "steam": {**report["steam"], key: wrong}})
 
+    def test_butler_rejects_missing_or_redirected_launch_action(self):
+        inventory = delivery.platform_inventory(self.root, "windows")
+        good = self.root / "windows.zip"
+        delivery.itch_zip(self.root, "windows", good)
+        for replacement in (None, b'[[actions]]\nname = "play"\npath = "Create-Shortcut.cmd"\n'):
+            bad = self.root / "bad-action.zip"
+            with zipfile.ZipFile(good) as source, zipfile.ZipFile(bad, "w") as dest:
+                for entry in source.infolist():
+                    if entry.filename != ".itch.toml":
+                        dest.writestr(entry, source.read(entry))
+                    elif replacement is not None:
+                        dest.writestr(entry, replacement)
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(ValueError, r"\.itch\.toml"):
+                delivery.verify_itch_zip(bad, "windows", *inventory)
+
     def test_butler_rejects_damaged_downloads(self):
         inventory = delivery.platform_inventory(self.root, "linux")
         good = self.root / "good.zip"
@@ -323,7 +347,7 @@ class DeliveryTests(unittest.TestCase):
                 if issue == "extra":
                     dest.writestr("other.txt", b"unexpected")
             with self.subTest(issue=issue), self.assertRaises(ValueError):
-                delivery.verify_itch_zip(bad, *inventory)
+                delivery.verify_itch_zip(bad, "linux", *inventory)
 
     def test_channel_gate(self):
         receipt = self.prepare()

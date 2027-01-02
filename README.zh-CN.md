@@ -91,6 +91,8 @@ Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the t
 
 选一个平台包，完整解压到可写的新目录。从 GitHub 下载后，Windows 双击 `windows/Laevateinn.cmd`，Linux 在图形桌面运行 `./linux/Laevateinn.sh`。从 itch.io 下载的 ZIP 将 `Laevateinn.cmd` 或 `Laevateinn.sh` 放在解压目录顶层。升级前备份玩家档案与论文库，先退出旧版。Linux 版尚未进行人工验收，欢迎[汇报 Bug](https://github.com/cyanpotion/laevateinn-math-research/issues)。
 
+**itch 客户端**　同时安装了游戏和《研究室手记》时，打开「资源库 → 已安装」，点 Windows 或 Linux 游戏包旁的「启动」。客户端会把手记 PDF 放在单独的目录。旧版若提示选择 Windows 脚本，请选 `Laevateinn.cmd`。
+
 - **语言 / Language**　序章右上角或「研究设置」页点击 **English** 切换为英语。点击 **简体中文** 切回，选择随本地档案保存。过往对话和论文保留原文。
 - **English**　Select **English** in the top right of the prologue or under **研究设置** (Settings). The game remembers your choice. Existing conversations and papers keep their original text.
 - **离线**　可以体验研究室、手动选题和阅读本地 PDF。游戏内置 Eclipse Temurin JDK 25、原版 Codex 0.180.0、Git、pdfLaTeX、字体和运行库。无需另装 Git 或 LaTeX 就能开题、保存与排版。

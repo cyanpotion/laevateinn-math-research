@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import http.cookiejar
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -58,12 +59,19 @@ CHANNELS = {"windows": "windows-x64", "linux": "linux-x64"}
 # These Butler upload IDs stay constant across updates to the two book channels.
 NOTES_FULL = 22440658
 NOTES_PREVIEW = 22440769
+ITCH_LAUNCHERS = {"windows": "Laevateinn.cmd", "linux": "Laevateinn.sh"}
+
+
+def itch_manifest(platform):
+    # Only expose the game, even when the Windows shortcut helper is installed.
+    return f'[[actions]]\nname = "play"\npath = "{ITCH_LAUNCHERS[platform]}"\n'.encode("ascii")
 
 
 def itch_zip(downloads, platform, dest):
     """Give Butler game files at the root. Keep Linux modes even on a Windows build host."""
     with zipfile.ZipFile(dest, "x") as z:
         copy_platform(downloads / FILES[platform], platform, z)
+        add(z, ".itch.toml", io.BytesIO(itch_manifest(platform)))
 
 
 def copy_platform(source, platform, z):
@@ -92,7 +100,7 @@ def push_itch(downloads, tag, butler, platforms, hidden=False, dry_run=False):
         with tempfile.TemporaryDirectory(prefix="itch-stage-") as work:
             archive = Path(work) / (CHANNELS[platform] + ".zip")
             itch_zip(downloads, platform, archive)
-            verify_itch_zip(archive, *platform_inventory(downloads, platform))
+            verify_itch_zip(archive, platform, *platform_inventory(downloads, platform))
             with zipfile.ZipFile(archive) as package:
                 if f"版本 {tag[1:]}  ·  {platform} x64" not in package.read("README.txt").decode("utf8").splitlines():
                     raise ValueError("Package version does not match the requested tag")
@@ -123,14 +131,17 @@ def platform_inventory(downloads, platform):
     return manifest, executables
 
 
-def verify_itch_zip(path, manifest, executables):
-    """Butler repacks builds. Compare every byte against the verified GitHub inventory."""
+def verify_itch_zip(path, platform, manifest, executables):
+    """Check the original release inventory plus the single itch-specific launch action."""
     expected = {}
     for line in manifest.decode("ascii").splitlines():
         digest, name = line.split("  ", 1)
         if not re.fullmatch("[a-f0-9]{64}", digest) or name in expected or name == "SHA256SUMS":
             raise ValueError("Invalid platform inventory")
         expected[name] = digest
+    if ITCH_LAUNCHERS[platform] not in expected or ".itch.toml" in expected:
+        raise ValueError("Invalid launch files in desktop release")
+    expected[".itch.toml"] = hashlib.sha256(itch_manifest(platform)).hexdigest()
     expected["SHA256SUMS"] = hashlib.sha256(manifest).hexdigest()
     with zipfile.ZipFile(path) as archive:
         for item in archive.infolist():
@@ -308,7 +319,7 @@ def record_butler(downloads, folder, butler, report, fetch=False):
         if received.samefile(downloads / FILES[platform]):
             raise ValueError("Use independent itch.io downloads")
         manifest, executables = platform_inventory(downloads, platform)
-        verify_itch_zip(received, manifest, executables)
+        verify_itch_zip(received, platform, manifest, executables)
         row["manifest"] = hashlib.sha256(manifest).hexdigest()
         return sha(received)
 

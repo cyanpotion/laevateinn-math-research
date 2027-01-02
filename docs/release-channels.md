@@ -5,7 +5,7 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 | 渠道 | 准备 | 完成条件 |
 | --- | --- | --- |
 | [GitHub Releases](https://github.com/cyanpotion/laevateinn-math-research/releases) | vX.Y.Z 草稿、两个安装包、对应源码和校验文件 | 最新正式版标签、提交和附件均匹配，匿名下载成功 |
-| [itch.io](https://xenoamess.itch.io/laevateinn-math-research) | 游戏免费，手记单独定价，核对系统标志、截图和 AI 披露 | 匿名下载两个 ZIP，内容和 GitHub 逐文件清单一致，Linux 可执行位保留 |
+| [itch.io](https://xenoamess.itch.io/laevateinn-math-research) | 游戏免费，手记单独定价，核对系统标志、截图和 AI 披露 | 匿名下载两个 ZIP，逐文件核对 GitHub 原包、itch 启动清单和 Linux 可执行位 |
 | Steam | 正式 AppID、免费产品、双平台 depot、启动项、云存档、商店和构建审核 | 默认分支 BuildID 与实测一致，普通玩家可获取，Windows 客户端下载安装并游玩 |
 
 ## 当前发行规则
@@ -54,6 +54,10 @@ python3 -I -B scripts/distribution.py verify-client "$work/depots/stage.json" "$
 在同一发行窗口运行下列命令。发行机安装 [Butler](https://itch.io/docs/butler/) 并用 `butler login` 完成一次授权。将可执行文件所在目录加入当前进程的 PATH，或在两个发行子命令中传入 `--butler /path/to/butler`。自动化运行使用保密的 `BUTLER_API_KEY`。禁止把凭据、授权链接、签名下载地址或浏览器会话写进仓库、回执或日志。
 
 游戏固定使用 `xenoamess/laevateinn-math-research` 的 `windows-x64` 和 `linux-x64`。在草稿验收后先试运行。每次推送都从同一份已验证下载目录重新生成根目录平铺的 ZIP，保留 Linux 执行权限，不携带 Steam 启动器或本地存档。`--userversion` 来自发行标签，须与包内版本一致。
+
+itch 专用 ZIP 在根目录加入 [`.itch.toml`](https://itch.io/docs/itch/integrating/manifest.html)。每个平台只有一个 `play` 动作，分别执行 `Laevateinn.cmd` 和 `Laevateinn.sh`。Windows 的 `Create-Shortcut.cmd` 仍可在安装目录手动使用。推送前和匿名回下载后，分别校验启动清单与原包 `SHA256SUMS` 中的全部文件。不要把启动清单加入 GitHub 原包、Steam depot 或手记。
+
+在 itch 客户端先检查只装游戏的情况，再检查同时安装手记的情况。后者在项目页启动时可能会列出多个安装项。进入「资源库 → 已安装」，点击对应操作系统的游戏条目旁的启动按钮，应直接启动游戏。单独打开手记，确认仍能阅读 PDF。
 
 ```bash
 python3 -I -B scripts/distribution.py push-itch --dry-run "${common[@]}"
