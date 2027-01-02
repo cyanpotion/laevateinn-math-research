@@ -8,6 +8,8 @@
 
 每次正式发版按[三渠道发行手册](docs/release-channels.md)在同一窗口交付 GitHub Releases、itch.io 和 Steam，使用同一版本与提交，逐渠道验收并记录。现有 Steam 应用仅用于物料和测试，正式 AppID 待分配。不得用测试应用送审、改价或发行。
 
+按[发版规范](docs/release.md)更新双语 CHANGELOG.md，统一生成三渠道文案。每版需要独立 itch.io Devlog 及正式 Steam 公告。优先使用自动化脚本和 Butler，仅在官方接口不支持的步骤使用浏览器。每个版本单独验收、发布和记录，完成后再进入下一版本。
+
 ## 完成任务后提交并推送
 
 - Cyan Potion 引擎仓库和游戏仓库的日常开发、验收和交付均使用 `master`。涉及共享引擎时，先推送引擎仓库的 `master`，再在游戏仓库的 `master` 更新并推送子模块指针。

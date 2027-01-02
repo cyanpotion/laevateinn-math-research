@@ -1,39 +1,119 @@
 # 更新日志 · Changelog
 
-## 0.1.3 · 把没说完的话留到明天
+## 0.1.3 · 把没说完的话留到明天 / Pick up where you left off
 
-### 对话与研究
+### 新增 · Added
 
-- 在序章或研究设置切换简体中文和英语，游戏会记住选择。博士会优先用所选语言聊天、讲解论文和汇报进度。你也可以直接请她换一种语言。
-- 研究说明和审稿意见不再因为缺少汉字被退回。格式、评分、引文、研究证据和证明检查照常执行。自动写稿仍遵循独立的英文稿件规范，切换语言不会改写旧对话和原稿。
-- 在普通聊天或单独讲解中开启历史记录后，按 **Ctrl+S** 保存纯文字草稿。修改后请再次保存。中断或排队的文字可从历史中找回，核对后由你手动发送。临时对话、含敏感信息或带附件的消息不参与恢复。
-- 聊天和研究桌显示任务已运行多久、距上次更新多久。修复了从存档恢复投稿对话时可能无法继续的问题。
+- 在序章或研究设置切换简体中文和英语，游戏会记住选择。博士会优先用所选语言聊天、讲解论文和汇报进度，你也可以请她换一种语言。
+- 在普通聊天或单独讲解中开启历史记录后，按 **Ctrl+S** 保存纯文字草稿。修改后请再次保存。中断或排队的文字可以从历史中找回，核对后由你手动发送。
+- Choose English or Simplified Chinese in the prologue or Settings. The doctor follows your preference in conversations, paper explanations and progress reports. You can ask her to switch languages at any time.
+- With history on, press **Ctrl+S** to save a text draft in chat or a paper explanation. Save again after editing. You can review interrupted and queued messages before sending them again.
 
-### 界面和工具
+### 改进 · Improved
 
-- 预算、日程、模型、筛选、队列和研究助手等表单支持英语编辑。研究报告、系统托盘、退出确认和文件选择等界面跟随语言设置。调整了英文长标题、提示和分页。
-- 录入的题目、引文和历史记录保留原文。部分技术说明和外部资料可能仍为中文。
+- 聊天和研究桌显示任务运行时长和距上次更新的时间。预算、日程、模型、筛选、队列和研究助手等表单支持英语编辑。研究报告、系统托盘、退出确认和文件选择跟随语言设置。调整英文长标题、提示和分页。
+- Chat and the research desk show elapsed time and time since the last update. Research forms support editing in English. Reports, tray menus, exit prompts and file pickers follow your language preference. Long English titles and prompts fit better.
 
-### 升级前请备份
+### 修复 · Fixed
 
-退出旧版，备份 `.laevateinn`、论文库及其隐藏 Git 历史、工作目录和研究经验，解压到新的可写目录。新版可读取旧聊天记录。**保存恢复草稿后，聊天记录可能使用 v7 格式，0.1.2 无法读取。** 如需回退，请单独保留新增稿件并还原升级前的备份。
+- 研究说明和审稿意见不再因为缺少汉字被退回。格式、评分、引文、证据和证明检查照常执行。修复从存档恢复投稿对话时可能无法继续的问题。
+- Reviews and research reports no longer require Chinese characters. Checks on structure, scores, quotations, evidence and proofs still apply. Reopening a saved submission conversation now restores the language preference and lets you continue.
 
-### English
+### 兼容性 · Compatibility
 
-- Pick English or Simplified Chinese in the prologue or Settings. The doctor follows your preference in conversation, paper explanations and research updates. You can ask her to switch languages at any time.
-- Reviews and research reports no longer need Chinese characters to pass validation. Checks on structure, scores, quotations, evidence and proofs still apply. Automated manuscripts follow separate English writing rules.
-- With history on, press **Ctrl+S** to save a text draft in chat or a paper explanation. Save again after editing. Review interrupted and queued text before sending it again. Temporary chats, sensitive messages and messages with attachments are excluded from recovery.
-- Elapsed time and time since the last update are visible during long tasks. Reopening a submission conversation now restores the language preference.
-- Edit research forms in English. Reports, file pickers, tray menus and exit prompts follow your language setting. Some technical notes may still appear in Chinese. Existing conversations and manuscripts keep their original wording.
+- 退出旧版并备份 `.laevateinn`、论文库及其隐藏 Git 历史、工作目录和研究经验，解压到新的可写目录。新版可读旧聊天。**保存恢复草稿后，聊天记录可能使用 v7 格式，0.1.2 无法读取。** 回退前请单独保留新稿件并恢复升级前的备份。
+- Back up your profile, paper library including its hidden Git history, workspaces and research notes before upgrading. Extract into a new writable folder. **Version 0.1.2 cannot open v7 chat history containing recovery drafts.** Set aside new work and restore the backup before downgrading.
 
-**Before upgrading**, back up your profile, paper library including its hidden Git history, workspaces and research notes. Extract the new version into a fresh folder. Version 0.1.2 cannot open v7 chat history containing recovery drafts. Set aside new work and restore your backup before downgrading.
+### 已知问题 · Known issues
 
-[完整改动 · Compare changes](https://github.com/cyanpotion/laevateinn-math-research/compare/v0.1.2...v0.1.3) · [双语实机图 · Screenshots](https://github.com/cyanpotion/laevateinn-math-research/tree/master/docs/store)
+- 临时对话、敏感信息和带附件的消息不参与草稿恢复。部分技术说明和外部资料可能仍为中文。切换语言不会改写题目、引文、旧对话和原稿，自动写稿仍遵循独立的英文稿件规范。Linux 尚未人工验收。
+- Temporary chats, sensitive messages and attachments are excluded from recovery. Some technical notes and external sources may still be in Chinese. Existing text stays in its original language. Automated manuscripts follow separate English writing rules. Linux has not been tested manually.
 
----
+[完整改动 · Compare changes](https://github.com/cyanpotion/laevateinn-math-research/compare/v0.1.2...v0.1.3) · [双语实机图 · Screenshots](https://github.com/cyanpotion/laevateinn-math-research/tree/v0.1.3/docs/store)
 
-## 过往版本 · Earlier releases
+## 0.1.2 · 研究室的新配乐与内置排版工具 / New music and bundled tools
 
-- [0.1.2 · 研究室的新配乐与内置排版工具](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.2)
-- [0.1.1](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.1)
-- [0.1.0](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.0)
+### 新增 · Added
+
+- Windows 和 Linux 版内置 Git 和 TinyTeX 的 pdfLaTeX，开题、保存和排版无需另外安装这两项工具。
+- Windows and Linux now include Git and TinyTeX with pdfLaTeX. Start a project, save revisions and typeset a paper without installing these tools separately.
+
+### 改进 · Improved
+
+- 重做研究室与专注阅读等场景的配乐，公开[音乐生成工程](https://github.com/cyanpotion/laevateinn-math-research/tree/v0.1.2/src/laevateinn-math-research/tools/music)。适配引擎语言资源加载。
+- The study and reading room have new music. The music generator is available in the repository. The game now uses the engine's language resource loader.
+
+### 修复 · Fixed
+
+- 改进跨进程锁测试，增加两个平台随包 Git 实际提交和 LaTeX 编译检查。
+- Improved cross-process lock tests and added real Git commit and LaTeX compilation checks on both platforms.
+
+### 兼容性 · Compatibility
+
+- 预留 Steam Auto-Cloud 路径。GitHub 与 itch.io 版本仍使用本地存档。升级前备份档案、论文库和工作目录。
+- Steam Auto-Cloud paths are reserved. GitHub and itch.io builds still use local saves. Back up your profile, papers and workspace before updating.
+
+### 已知问题 · Known issues
+
+- 部分实验和形式化证明仍需额外工具。Linux 尚未人工验收。
+- Some experiments and formal proofs require additional tools. Linux has not been tested manually.
+
+[原始发行说明 · Release notes](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.2)
+
+## 0.1.1 · 等一下，我想到了一个反例 / Wait, I have a counterexample
+
+### 新增 · Added
+
+- 普通聊天和单独讲解支持 Enter 插话、Ctrl+Enter 排队、Shift+Enter 换行、Alt+Enter 停止后再发。可以撤回末条排队消息。
+- In chat and paper explanations, use Enter to interject, Ctrl+Enter to queue, Shift+Enter for a new line and Alt+Enter to stop and resend. You can withdraw the last queued message.
+
+### 改进 · Improved
+
+- 讨论、投稿和预印本对话支持插话和编辑下一轮问题。送达回执与实际答复分开显示。排队不授权网站操作。
+- Interject or edit a follow-up during discussions, submissions and preprint conversations. Delivery receipts are separate from replies. Queuing never authorizes website actions.
+
+### 修复 · Fixed
+
+- 询问进展、讨论猜想和发送附件不再自动改变研究要求。等待本机长命令时，主笔收到同轮插话确认后可以先回答，再续读原进程。
+- Questions and attachments no longer change research requirements automatically. The author can answer an acknowledged interjection while waiting for a command and resume reading the same process.
+
+### 兼容性 · Compatibility
+
+- 持续性变更可先核对原话、新旧条件与范围，再决定是否采用。
+- Review the original request, proposed changes and scope before accepting lasting changes.
+
+### 已知问题 · Known issues
+
+- 普通聊天草稿和未发队列只在本次运行中保留。暂停或独审时，研究留言等主笔继续后处理。
+- Chat drafts and unsent messages last only for the current session. During pauses and independent reviews, messages await the author’s return.
+
+[原始发行说明 · Release notes](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.1)
+
+## 0.1.0 · 初次见面 / First release
+
+### 新增 · Added
+
+- 在研究室与莱雯婷聊天、阅读 PDF、整理论文书架，或从选题开始写论文。
+- Chat with Dr. Lævateinn, read PDFs, organize your bookshelf and develop a paper from a research question.
+
+### 改进 · Improved
+
+- 首版提供离线手动选题和笔记功能。
+- The first release supports choosing a question and taking notes offline.
+
+### 修复 · Fixed
+
+- 首个公开版本，没有上一版的修复记录。
+- This is the first public release. There are no fixes relative to an earlier public version.
+
+### 兼容性 · Compatibility
+
+- 提供 Windows 和 Linux x64 完整下载。联网研究需要登录自己的 ChatGPT 账号并核对授权和用量。
+- Full builds are available for Windows and Linux x64. Online research uses your own ChatGPT account and allowance.
+
+### 已知问题 · Known issues
+
+- 形式化、编译和实验可能需要另外安装 Lean、TeX 等工具。
+- Formal verification, typesetting and experiments may require additional tools such as Lean and TeX.
+
+[原始发行说明 · Release notes](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.0)

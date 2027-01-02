@@ -42,6 +42,12 @@ jobs:
           git submodule status
           node --version
           python --version
+      - name: Require bilingual release notes and test distribution controls
+        run: |
+          python -I -B -X utf8 scripts/release_notes.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I -B -X utf8 scripts/test_release.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify public rules and scripts
         run: |
           $game = 'src/laevateinn-math-research'

@@ -52,6 +52,17 @@ jobs:
           echo "id=$(jq -r .databaseId "$RUNNER_TEMP/release.json")" >> "$GITHUB_OUTPUT"
           echo "assets=$(jq -c '[.assets[].id]|sort' "$RUNNER_TEMP/release.json" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           gh release download "$TAG" --dir "$RUNNER_TEMP/files"
+      - name: Render the tagged changelog and validate publication evidence
+        env:
+          COMMIT: ${{ steps.draft.outputs.commit }}
+          CHANNEL_RECEIPT: ${{ inputs.channels }}
+          STEAM_RELEASE_APP_ID: ${{ vars.STEAM_RELEASE_APP_ID }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ -n "$CHANNEL_RECEIPT" ]]; then flags+=(--check-announcements); fi
+          python3 -I -B scripts/release_notes.py --commit "$COMMIT" --tag "$TAG" --out "$RUNNER_TEMP/notes" "${flags[@]}"
+          cat "$RUNNER_TEMP/notes/github.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Authenticate archives and verify both platform images and source kits
         env:
           COMMIT: ${{ steps.draft.outputs.commit }}
@@ -70,6 +81,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Regenerate release notes from the verified commit
+        env:
+          TAG: ${{ inputs.tag }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: python3 -I -B scripts/release_notes.py --commit "$COMMIT" --tag "$TAG" --out "$RUNNER_TEMP/notes"
       - name: Publish the unchanged draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,4 +104,4 @@ jobs:
           jq -e --arg id "$ID" '.isDraft and (.databaseId|tostring) == $id' "$RUNNER_TEMP/release.json"
           test "$(jq -c '[.assets[].id]|sort' "$RUNNER_TEMP/release.json" | sha256sum | cut -d' ' -f1)" = "$ASSETS"
           test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$COMMIT"
-          gh release edit "$TAG" --draft=false --latest
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes/github.md" --draft=false --latest

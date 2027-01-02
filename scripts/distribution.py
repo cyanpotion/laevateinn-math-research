@@ -385,6 +385,8 @@ def main():
     identity(args.tag, args.commit)
     archives = inventory(args.downloads)
     if args.action == "push-itch":
+        subprocess.run([sys.executable, "-I", "-B", HERE / "release_notes.py", "--tag", args.tag,
+                        "--commit", args.commit], check=True)
         subprocess.run([sys.executable, "-I", "-B", HERE / "verify-release.py", args.downloads, args.commit],
                        check=True)
         push_itch(args.downloads, args.tag, args.butler, [args.platform] if args.platform else FILES,
