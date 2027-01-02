@@ -45,7 +45,7 @@ CUES = {f"laevateinn/music/{track}.wav" for track in ("theme", "question", "draw
 SCORES = {f"laevateinn/music/{track}.ogg" for track in (
     "office", "morning", "shelf", "tea", "reading", "margin", "proof", "lamp")}
 MUSIC = CUES | SCORES
-EXPRESSIONS = {"art/studio-laugh.png", "art/studio-puzzle.png"}
+EXPRESSIONS = {"art/studio-laugh.png", "art/studio-puzzle.png", "art/studio-faces.png"}
 CARD_SKINS = ("campus", "orbit", "paper", "print", "ink", "glass", "folded", "plan", "crystal", "chalk")
 TOPIC_CARDS = {f"art/topic-cards/{key}.png" for key in CARD_SKINS}
 DISCARD_CARDS = {f"art/topic-cards/discard/{key}.png" for key in CARD_SKINS}

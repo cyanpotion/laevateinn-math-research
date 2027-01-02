@@ -67,9 +67,7 @@ final class StudioChatPage {
         g.drawLine(32, 126, 855, 126);
         g.setClip(clip);
         g.draw(shape);
-        g.drawOval(59, 53, 48, 48);
-        star(83, 77, 16);
-        star(97, 63, 5);
+        StudioMood.chat(chat).paint(g, 54, 48, 58);
         c.title(c.tr("caption.birthday.laevateinn"), 123, 77, c.language.english() ? 23 : 29, LIGHT);
         g.setColor(GOLD);
         g.setFont(new Font("Serif", Font.ITALIC, 17));
@@ -119,7 +117,7 @@ final class StudioChatPage {
             mark.dispose();
         }
         g.setColor(INK);
-        star(444, y, 23);
+        StudioMood.LISTENING.paint(g, 398, y - 46, 92);
         g.setColor(WARM);
         star(520, y - 35, 9);
         star(359, y + 16, 6);

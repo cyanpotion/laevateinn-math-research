@@ -116,7 +116,14 @@ final class StudioConversationDesk implements AutoCloseable {
         boolean references = s.run.awaitingReferenceChoice();
         boolean choice = ResearchPilot.awaitingChoice(s.run);
         String state = choice ? c.tr("caption.deskEntries.waitForYourChoice") : c.caption(StudioResources.status(s.run, live));
-        c.boundedTitle(c.format("research.step", "number", s.run.step(), "state", state), 69, 201, 21, 270, INK);
+        var mood = choice ? StudioMood.CURIOUS : live ? StudioMood.FOCUSED
+                : switch (s.run.phase()) {
+                    case FAILED -> StudioMood.WORRIED;
+                    case SHELVED -> StudioMood.PROUD;
+                    default -> StudioMood.LISTENING;
+                };
+        mood.paint(c.g, 66, 171, 40);
+        c.boundedTitle(c.format("research.step", "number", s.run.step(), "state", state), 115, 201, 21, 226, INK);
         String info = !v.notice.isBlank() ? v.notice : s.automationLine();
         if (choice && v.notice.isBlank()) info = references
                 ? c.tr("ui.conversationDesk.evenAfterLeavingOneWill") : c.tr("ui.conversationDesk.pleaseAnswerBelowAfterSubmission");
