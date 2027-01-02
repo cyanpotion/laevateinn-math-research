@@ -1,0 +1,58 @@
+*{box-sizing:border-box}
+:root{--paper:#faf6ed;--ink:#153936;--accent:#996124;--mint:#b5d7bd;--display:Georgia,"Times New Roman","Songti SC","STSong","SimSun",serif}
+body{background:var(--paper);color:var(--ink);font:17px/1.65 "Segoe UI","Microsoft Yahei",sans-serif;margin:0;overflow-wrap:anywhere}
+a{color:inherit;text-underline-offset:.25em}a:hover{opacity:.84}a:focus-visible,summary:focus-visible{outline:3px solid #da9734;outline-offset:6px}
+article,nav,.inner,footer{width:min(1180px,88%);margin:auto}
+nav,nav div,.actions,footer{display:flex;align-items:center;gap:24px}
+nav,footer{justify-content:space-between}
+nav{height:78px;font-size:15px}
+nav a{text-decoration:none}nav a:hover{text-decoration:underline}
+.brand{font:italic bold 23px var(--display);display:flex;align-items:center;gap:12px}
+.brand svg{width:46px;fill:none;stroke:#aa7133;stroke-width:2}
+.switch{border:1px solid #899d91;padding:4px 15px;border-radius:99px;font-weight:600}
+header{background:#0b2525 url(studio.png) center 39%/cover no-repeat;color:#fff6de;position:relative;isolation:isolate}
+header:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#081b1bec 4%,#091e1eef 22%,rgba(7,29,28,.81) 40%,rgba(7,29,28,0) 73%);z-index:-1}
+.inner{padding:84px 0 86px}
+h1,h2,h3,p,figure{margin:0}
+h1,h2,h3{font-family:var(--display);line-height:1.12}
+h1{font-size:clamp(42px,5.2vw,77px);letter-spacing:-.045em;font-weight:500;margin:21px 0}
+:lang(zh-CN) h1{font-size:clamp(38px,4.3vw,66px);line-height:1.37;letter-spacing:.01em;font-weight:650}
+h1 em{color:#ffda92}
+:lang(zh-CN) em{font-style:normal}
+.kicker{font-size:13px;font-weight:650;letter-spacing:.13em;text-transform:uppercase;color:#ffd491}
+header p{color:#f9efdc;max-width:min(490px,53%);font-size:19px;line-height:1.62}
+.actions{flex-wrap:wrap;margin-top:30px;gap:14px}
+.button{background:#ffe0a0;color:#103632;text-decoration:none;font-weight:650;padding:12px 23px;border-radius:6px;display:inline-block}
+.alt{color:var(--paper);background:#12333199;border:1px solid #e1cc9b}
+main .kicker{color:var(--accent)}
+article{padding:62px 0;border-bottom:1px solid #c8c7ae}
+h2{font-size:clamp(32px,3.4vw,49px);letter-spacing:-.02em;margin:12px 0 22px}
+:lang(zh-CN) h2{line-height:1.35}
+h3{font-size:25px;margin:18px 0 10px}
+article>p{max-width:770px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:30px;margin:36px 0 0}
+figure img{display:block;height:auto;width:100%;border-radius:6px;box-shadow:0 4px 16px #312f251c}
+figcaption{font-size:16px}
+.info{max-width:840px;margin:18px 0;font-size:16px}
+#download .button{background:#154740;color:white}
+details{padding:12px 0;border-top:1px solid #d5d3bd}
+summary{cursor:pointer;font-weight:650;list-style-position:outside;margin-left:18px}
+li{padding:5px 0}details ul{max-width:850px}
+code{font-size:.93em}
+footer{padding:35px 0 55px;font-size:15px;flex-wrap:wrap}
+@media(max-width:880px){nav{height:68px}nav div{gap:14px}.hide{display:none}.inner{padding:66px 0}.actions{gap:10px}.button{padding:11px 16px}header{background-position:63% center}}
+@media(max-width:690px){body{font-size:16px}nav{font-size:14px}.brand{font-size:20px;gap:5px}.brand svg{width:35px}nav .middle{display:none}
+header{background-size:auto 330px;background-position:77% top;background-color:#0d2a27}
+header:before{background:linear-gradient(0deg,#0d2a27 calc(100% - 330px),transparent calc(100% - 156px))}
+.inner{padding:254px 0 40px}.inner p{max-width:none;font-size:17px}h1{font-size:clamp(35px,8.7vw,52px)}:lang(zh-CN) h1{font-size:clamp(28px,7.7vw,44px)}
+article{padding:38px 0}.grid{grid-template-columns:1fr;gap:24px}.actions{font-size:15px}footer{gap:12px}.kicker{font-size:12px}}
+.caption{color:#546963;font-size:14px;margin-top:27px} .info code{overflow-wrap:anywhere}
+
+h2{text-wrap:balance}.brand,.switch{white-space:nowrap}
+@media(max-width:690px){.inner{padding-top:274px}nav{gap:6px}nav .brand{font-size:18px}header .kicker{letter-spacing:.085em}:lang(zh-CN) h2{font-size:clamp(25px,7.5vw,35px)}}
+@media(max-width:365px){.brand svg{display:none}.switch{padding:4px 10px}.inner .button{padding:11px 13px}h1{font-size:9.9vw}}
+@media(min-width:691px) and (max-width:1080px){header h1{font-size:5vw}:lang(zh-CN) h1{font-size:4.4vw}header{background-position:58% 35%}header p{font-size:17px}}
+
+.versions{display:flex;gap:10px;flex-wrap:wrap;margin:15px 0 28px}
+.versions a{border:1px solid #899d91;text-decoration:none;border-radius:18px;padding:1px 16px;font-size:15px}
+.versions a:hover{color:white;background:#154740}

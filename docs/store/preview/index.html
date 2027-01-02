@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mathematical Days with Dr. Lævateinn</title>
+<style>body{background:#102b29;color:#fae4b3;font:1.6rem Georgia;text-align:center;margin:35vh auto}a{color:inherit;padding:12px;display:inline-block}</style></head>
+<body>
+<a href="./en/index.html">English</a> <a href="./zh-CN/index.html" lang="zh-CN">简体中文</a>
+<script>
+const allowed=['en','zh-CN'];
+let lang=new URLSearchParams(location.search).get('lang');
+if(allowed.includes(lang)){
+  try {localStorage.setItem('laevateinn.web.language',lang)}catch{}
+} else try { lang=localStorage.getItem('laevateinn.web.language'); } catch {}
+if(!allowed.includes(lang)) {
+  const choices = navigator.languages || [navigator.language];
+  const preference = choices.find(code => /^(zh|en)(-|$)/i.test(code));
+  lang=/^zh/i.test(preference || '') ? 'zh-CN' : 'en';
+}
+location.replace('./'+lang+'/index.html'+location.hash);
+</script></body></html>
