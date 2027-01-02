@@ -10,7 +10,7 @@
 
 - [实机图与预告](README.md)包括 0.1.3 双语截图与 Windows 0.1.1 预告。预告使用 Kokoro 中文 zf_044 和旧配乐。游戏自 0.1.2 起使用[新配乐](../../src/laevateinn-math-research/docs/music.md)，无全程语音。
 - [随包许可与隐私说明](../../src/laevateinn-math-research/packaging/EULA.md)说明外部账号、本机权限、用量、数据处理、备份与退出授权。保留 AGPL-3.0-only 及第三方许可，下载入口旁提供[对应源码和校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.3)。
-- itch.io 选择可下载游戏、No payments、Windows 和 Linux。按[开发者指南](https://itch.io/docs/creators/quality-guidelines)披露 Graphics、Sounds、Text & Dialog、Code。独立下载使用本地档案，升级前先退出并备份主目录 .laevateinn、论文集合（含隐藏 Git 历史）、工作目录和研究经验。
+- itch.io 选择可下载游戏、Windows 和 Linux。自《研究室手记》迁入游戏页起选择 `$0 or Donate`，游戏与试读继续免费，合集按[手记出刊规范](../bulletin.md)单独定价。按[开发者指南](https://itch.io/docs/creators/quality-guidelines)披露 Graphics、Sounds、Text & Dialog、Code。独立下载使用本地档案，升级前先退出并备份主目录 .laevateinn、论文集合（含隐藏 Git 历史）、工作目录和研究经验。
 
 ## Steam 内容调查填报依据
 

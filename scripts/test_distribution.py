@@ -156,6 +156,53 @@ class DeliveryTests(unittest.TestCase):
             self.assertIsInstance(client.call_args_list[1].args[1], delivery.request.HTTPCookieProcessor)
             self.assertEqual(cdn.open.call_args.args[0].header_items(), [("Accept-encoding", "identity")])
 
+    def donation_flow(self, *, skip=True, landing=None, paid=False, preview=True):
+        project = "https://" + delivery.ITCH_PROJECT.replace("/", ".itch.io/")
+        if landing is None:
+            landing = project + "/download/example.test%2Btest%3D"
+        storefront = f'<a href="{project}/purchase">Download Now</a>'
+        checkout = '<meta name="csrf_token" value="guest">'
+        if skip:
+            checkout += '<a class="direct_download_btn">Skip</a>'
+        downloads = '<meta name="csrf_token" value="files"><a data-upload_id="11">'
+        if paid:
+            downloads += f'<a data-upload_id="{delivery.NOTES_FULL}">'
+        if preview:
+            downloads += f'<a data-upload_id="{delivery.NOTES_PREVIEW}">'
+        pages = [storefront, checkout, json.dumps({"url": landing}), downloads,
+                 '{"url":"https://cdn.test/game"}']
+        session = mock.Mock()
+        session.open.side_effect = [io.BytesIO(html.encode()) for html in pages]
+        return project, session
+
+    def test_optional_book_uses_only_free_itch_flow(self):
+        project, session = self.donation_flow()
+        with mock.patch("distribution.request.build_opener", return_value=session):
+            self.assertEqual(delivery.itch_url(11), "https://cdn.test/game")
+        home, checkout, skip, guest, file = [c.args[0] for c in session.open.call_args_list]
+        self.assertEqual(home, project)
+        self.assertEqual(checkout, project + "/purchase")
+        self.assertEqual(skip.full_url, project + "/download_url")
+        self.assertEqual(skip.data, b"csrf_token=guest")
+        self.assertEqual(skip.get_header("Referer"), checkout)
+        self.assertEqual(file.get_header("Referer"), guest)
+        self.assertEqual(file.full_url, project + "/file/11")
+        self.assertEqual(file.data, b"csrf_token=files")
+
+    def test_reject_payment_only_cross_project_or_exposed_book(self):
+        for opts, requests in [({"skip": False}, 2), ({"landing": "https://elsewhere.test/download/x"}, 3),
+                               ({"landing": "https://xenoamess.itch.io/other/download/x"}, 3),
+                               ({"paid": True}, 4), ({"preview": False}, 4)]:
+            _, session = self.donation_flow(**opts)
+            with self.subTest(opts=opts), mock.patch("distribution.request.build_opener", return_value=session):
+                with self.assertRaises(ValueError):
+                    delivery.itch_url(11)
+                self.assertEqual(session.open.call_count, requests)
+        with mock.patch("distribution.request.build_opener") as client:
+            with self.assertRaises(ValueError):
+                delivery.itch_url(delivery.NOTES_FULL)
+            client.assert_not_called()
+
     @mock.patch("distribution.time.sleep")
     @mock.patch("distribution.request.build_opener")
     def test_interrupted_transfer_resumes_only_the_same_object(self, client, sleep):

@@ -5,7 +5,7 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 | 渠道 | 准备 | 完成条件 |
 | --- | --- | --- |
 | [GitHub Releases](https://github.com/cyanpotion/laevateinn-math-research/releases) | vX.Y.Z 草稿、两个安装包、对应源码和校验文件 | 最新正式版标签、提交和附件均匹配，匿名下载成功 |
-| [itch.io](https://xenoamess.itch.io/laevateinn-math-research) | 免费、Butler 双渠道、系统标志、截图和 AI 披露 | 匿名下载两个 ZIP，内容和 GitHub 逐文件清单一致，Linux 可执行位保留 |
+| [itch.io](https://xenoamess.itch.io/laevateinn-math-research) | 游戏免费，手记单独定价，核对系统标志、截图和 AI 披露 | 匿名下载两个 ZIP，内容和 GitHub 逐文件清单一致，Linux 可执行位保留 |
 | Steam | 正式 AppID、免费产品、双平台 depot、启动项、云存档、商店和构建审核 | 默认分支 BuildID 与实测一致，普通玩家可获取，Windows 客户端下载安装并游玩 |
 
 ## 当前发行规则
@@ -22,7 +22,7 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 
 在正式应用创建时选择免费产品。核对归属后，在 GitHub 仓库 Actions 的 Variables 创建 `STEAM_RELEASE_APP_ID`，只填写正式数字 ID。未分配期间可准备草稿和验证构建，保持变量为空。Steam 后台的登录信息、确认码、合同、内部截图和玩家资料不可提交。每次更新前，核对[商店物料](store/steam-materials.md)、[客户端图像规格](https://partner.steamgames.com/doc/store/assets/standard)、[审核](https://partner.steamgames.com/doc/store/review_process)和[免费产品设置](https://partner.steamgames.com/doc/store/freetoplay)。
 
-每个正式版本都要完成[《研究室手记》](bulletin.md)。团队和买家使用相同的中英文 PDF，付费商品通过单独的 Butler 渠道交付。公开操作指南保持免费，刊物不进入游戏包。
+每个正式版本都要完成[《研究室手记》](bulletin.md)。团队和买家使用相同的中英文 PDF，游戏页是手记唯一的新购买入口。原书页保留给老买家。手记和试读分别使用独立的 Butler 渠道，按[交付表](bulletin.md)验收。公开操作指南保持免费，刊物不进入游戏包。
 
 ## 准备与验收
 
@@ -67,7 +67,7 @@ butler status xenoamess/laevateinn-math-research:windows-x64 --json
 butler status xenoamess/laevateinn-math-research:linux-x64 --json
 ```
 
-两个渠道的 `head.state` 均为 `completed` 且 `head.userVersion` 匹配后，运行匿名回下载。`--fetch` 使用当前免费页面的公开下载表单，不带发行者身份。目标目录应尚不存在。脚本复核前后两次查询的构建和上传编号。itch.io 会重新压缩 ZIP，逐文件校验使用 GitHub 原包内的 `SHA256SUMS`，另核对 Linux 执行权限并记录两个实际 ZIP 的哈希。
+两个渠道的 `head.state` 均为 `completed` 且 `head.userVersion` 匹配后，运行匿名回下载。`--fetch` 以匿名访客身份走游戏页的跳过付款流程，不提交订单。若没有免费入口、试读消失或付费全文出现在免费列表，验收失败。变更手记渠道时同时更新 `scripts/distribution.py` 中的上传编号及测试。目标目录应尚不存在。脚本复核前后两次查询的构建和上传编号。itch.io 会重新压缩 ZIP，逐文件校验使用 GitHub 原包内的 `SHA256SUMS`，另核对 Linux 执行权限并记录两个实际 ZIP 的哈希。
 
 ```bash
 receipt="$work/depots/stage.json"

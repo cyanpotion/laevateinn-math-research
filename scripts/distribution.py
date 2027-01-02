@@ -55,6 +55,9 @@ def add(z, path, source, executable=False):
 
 ITCH_PROJECT = "xenoamess/laevateinn-math-research"
 CHANNELS = {"windows": "windows-x64", "linux": "linux-x64"}
+# These Butler upload IDs stay constant across updates to the two book channels.
+NOTES_FULL = 22440658
+NOTES_PREVIEW = 22440769
 
 
 def itch_zip(downloads, platform, dest):
@@ -171,22 +174,47 @@ def current_builds(butler, version):
 
 
 def itch_url(upload):
-    """Use the free game's public download form, without the publisher's cookies or API key."""
+    """Follow a guest's free download path. Never post a purchase or send publisher credentials."""
+    if type(upload) is not int or upload <= 0 or upload == NOTES_FULL:
+        raise ValueError("Expected a free itch.io upload")
     creator, slug = ITCH_PROJECT.split("/")
     origin = f"https://{creator}.itch.io"
     project = f"{origin}/{slug}"
-    # This is the player download page, not a stable publishing API. Fail closed if it changes.
     session = request.build_opener(PublicRedirect(), request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    with session.open(project, timeout=30) as response:
-        page = response.read().decode("utf8")
-    token = re.search(r'<meta name="csrf_token" value="([^"]+)"', page)
-    if not token or f'data-upload_id="{upload}"' not in page:
+
+    def read_page(url):
+        with session.open(url, timeout=30) as response:
+            return response.read().decode("utf8")
+
+    def submit(path, referer, page):
+        token = re.search(r'<meta name="csrf_token" value="([^"]+)"', page)
+        if not token:
+            raise ValueError("Missing itch.io form token")
+        form = request.Request(project + path, parse.urlencode({"csrf_token": token[1]}).encode(),
+                               {"X-Requested-With": "XMLHttpRequest", "Origin": origin, "Referer": referer})
+        with session.open(form, timeout=60) as response:
+            return json.load(response)["url"]
+
+    # With donations enabled the storefront lists files, but only the guest download
+    # page has download buttons. Older no-payment pages expose the buttons directly.
+    referer = project
+    page = read_page(project)
+    if f'href="{project}/purchase"' in page:
+        checkout = project + "/purchase"
+        page = read_page(checkout)
+        if 'class="direct_download_btn"' not in page:
+            raise ValueError("No free itch.io checkout option")
+        referer = submit("/download_url", checkout, page)
+        if not re.fullmatch(re.escape(project) + r"/download/(?!\.\.?$)(?:[A-Za-z0-9._~+-]|%[0-9A-Fa-f]{2})+", referer):
+            raise ValueError("Unexpected itch.io download page")
+        page = read_page(referer)
+        if f'data-upload_id="{NOTES_PREVIEW}"' not in page:
+            raise ValueError("Book preview missing from free downloads")
+    if f'data-upload_id="{NOTES_FULL}"' in page:
+        raise ValueError("Paid book exposed on free download page")
+    if f'data-upload_id="{upload}"' not in page:
         raise ValueError(f"Upload {upload} unavailable on the public page")
-    form = request.Request(f"{project}/file/{upload}",
-                           parse.urlencode({"csrf_token": token[1]}).encode(),
-                           {"X-Requested-With": "XMLHttpRequest", "Origin": origin, "Referer": project})
-    with session.open(form, timeout=60) as response:
-        return json.load(response)["url"]
+    return public_https(submit(f"/file/{upload}", referer, page))
 
 
 def public_https(url):
