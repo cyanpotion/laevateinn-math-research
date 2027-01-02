@@ -14,7 +14,7 @@
 
 </div>
 
-**开发版预览**　[中英文实机对照](docs/store/README.md) · [0.1.3 候选版说明](docs/store/release-0.1.3.md) · [English overview](docs/store/store-copy.en.md)
+**开发版预览**　[中英文实机对照](docs/store/README.md) · [更新日志 · Changelog](CHANGELOG.md) · [0.1.3 候选版说明](docs/store/release-0.1.3.md) · [English overview](docs/store/store-copy.en.md)
 
 Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the two drafts side by side. The next update brings bilingual forms and draft recovery to the study. The downloads above are for 0.1.2.
 

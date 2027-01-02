@@ -10,6 +10,8 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 
 ## 当前边界
 
+0.1.3 的发行窗口经项目负责人单独确认，先在 GitHub Releases 和 itch.io 公开。仍须通过推送构建和 GitHub 草稿验证，核对 itch.io 两个平台包，再公开同一份 GitHub 草稿，并复核公开下载。Steam 只暂存两个 depot 的上传包，等正式 AppID 分配后再推进。记录 Steam 待发布，不填写未发生的验收，也不向三渠道工作流提交不完整的回执。此例外仅适用于 0.1.3。
+
 0.1.2 已在 GitHub 与 itch.io 公开。现有 Steam 应用仅用于测试和准备商店素材，禁止在此应用送审、申请转免费或公开发行。正式 AppID 待另行分配。包内不放 steam_appid.txt。启动器无须写死 AppID。测试的安装、游玩时间、审核记录、商店配置与云存档不会随着复制文件转移。请在正式应用重复验收。
 
 在正式应用创建时选择免费产品。核对归属后，在 GitHub 仓库 Actions 的 Variables 创建 `STEAM_RELEASE_APP_ID`，只填写正式数字 ID。未分配期间可准备草稿和验证构建，保持变量为空。Steam 后台的登录信息、确认码、合同、内部截图和玩家资料不可提交。每次更新前，核对[商店物料](store/steam-materials.md)、[客户端图像规格](https://partner.steamgames.com/doc/store/assets/standard)、[审核](https://partner.steamgames.com/doc/store/review_process)和[免费产品设置](https://partner.steamgames.com/doc/store/freetoplay)。

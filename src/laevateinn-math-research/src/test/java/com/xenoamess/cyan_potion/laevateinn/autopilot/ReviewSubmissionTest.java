@@ -159,7 +159,9 @@ class ReviewSubmissionTest {
         }
         row.put("score", 4).put("at", "无");
         invalid(data, true, "第 1 项.at");
-        row.put("at", "首段").put("reason", SECRET);
+        row.put("at", "首段").put("reason", "The endpoint count holds for paths.");
+        ReviewSubmission.validate(data, true);
+        row.put("reason", "Line 1\n" + SECRET);
         invalid(data, true, "第 1 项.reason");
         row.put("reason", "逐句复核");
         ((ObjectNode) data.at("/scores/已验证贡献·本轮自定义维度")).put("score", "不适用");
@@ -217,7 +219,9 @@ class ReviewSubmissionTest {
         }
         ReviewSubmission.validate(independent, true);
         ReviewSubmission.validate(main, false);
-        issues.add(SECRET);
+        issues.add("Check the endpoint count in the first paragraph.");
+        ReviewSubmission.validate(independent, true);
+        issues.set(10_001, JSON.getNodeFactory().textNode("Line 1\n" + SECRET));
         invalid(independent, true, "第 10002 项");
         resolutions.addObject().put("id", "5.1").put("change", "补入条件").putNull("excerpt");
         invalid(main, false, "第 10002 项.excerpt");
