@@ -61,6 +61,7 @@ jobs:
           set -euo pipefail
           flags=()
           if [[ -n "$CHANNEL_RECEIPT" ]]; then flags+=(--check-announcements); fi
+          python3 -I -B scripts/bulletin.py check --commit "$COMMIT" --tag "$TAG"
           python3 -I -B scripts/release_notes.py --commit "$COMMIT" --tag "$TAG" --out "$RUNNER_TEMP/notes" "${flags[@]}"
           cat "$RUNNER_TEMP/notes/github.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Authenticate archives and verify both platform images and source kits

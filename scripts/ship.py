@@ -12,6 +12,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import build_release as builder
+import bulletin
 import distribution as channels
 import release_notes as notes
 
@@ -280,6 +281,7 @@ def main():
     prior = folder.parent / ("Laevateinn-" + previous) / "downloads"
     print(tag, commit, "previous", previous, "folder", folder, flush=True)
     if args.phase == "plan":
+        print("Seal both private PDFs before freezing the release commit: python scripts/bulletin.py seal")
         print("prepare (offline checks and draft) -> distribute (public Butler) -> publish (announcements required)")
         return
     if (output("git", "branch", "--show-current") != "master" or output("git", "status", "--porcelain")
@@ -287,6 +289,9 @@ def main():
         raise ValueError("Use a clean, pushed master checkout")
     if notes.load(tag, commit) != (version, entry):
         raise ValueError("Working tree and commit disagree")
+    # v0.3.0 had already shipped when the first retrospective was compiled.
+    if args.phase != "verify" or version != "0.3.0":
+        bulletin.check(version, entry, commit, local=True)
     if gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").lower() != REPO:
         raise ValueError("Wrong GitHub project")
     if output("git", "submodule", "status").startswith(("+", "-", "U")):

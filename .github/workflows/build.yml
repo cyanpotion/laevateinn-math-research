@@ -46,6 +46,8 @@ jobs:
         run: |
           python -I -B -X utf8 scripts/release_notes.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I -B -X utf8 scripts/test_bulletin.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -I -B -X utf8 scripts/test_release.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Validate both storefronts and release histories

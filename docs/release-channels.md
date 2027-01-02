@@ -22,6 +22,8 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 
 在正式应用创建时选择免费产品。核对归属后，在 GitHub 仓库 Actions 的 Variables 创建 `STEAM_RELEASE_APP_ID`，只填写正式数字 ID。未分配期间可准备草稿和验证构建，保持变量为空。Steam 后台的登录信息、确认码、合同、内部截图和玩家资料不可提交。每次更新前，核对[商店物料](store/steam-materials.md)、[客户端图像规格](https://partner.steamgames.com/doc/store/assets/standard)、[审核](https://partner.steamgames.com/doc/store/review_process)和[免费产品设置](https://partner.steamgames.com/doc/store/freetoplay)。
 
+每个正式版本都要完成[研究室内刊](bulletin.md)。内刊留在本机，公开操作指南保持免费，独立幕后特刊不进入游戏包。
+
 ## 准备与验收
 
 1. 按[构建手册](release.md)冻结版本、提交和引擎指针。保存上一个版本的归档、哈希与 Steam BuildID。用 Actions 的 Verify and publish a release 指定 tag，留空 channels，单独验证草稿。核对 Windows 和 Linux 均附带 Temurin 25、Git、pdfLaTeX、Codex、许可及对应源码。Linux 在完成人工验收前保留提示。

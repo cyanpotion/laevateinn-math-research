@@ -4,6 +4,8 @@
 
 公开发行请执行[三渠道发行手册](release-channels.md)。在 Actions 只填 tag 可验证草稿。正式发布还需要在同一发行窗口核对 itch.io 和 Steam 交付状态，并提供 channels 回执。
 
+冻结提交前按[研究室内刊规范](bulletin.md)制作当期中英文 PDF，检查并提交本版回执。
+
 ## Windows 发行命令
 
 在已推送、无未提交改动的 master 使用 Temurin 25、Python 3.11+、Node.js、Git、GitHub CLI、已授权的 Butler、7-Zip 和 MinGW-w64。使用能返回工作流 URL 的新版 gh。安装后给当前进程配置 PATH，或将 BUTLER_PATH 指向可执行文件。修改标签后按阶段调用。
