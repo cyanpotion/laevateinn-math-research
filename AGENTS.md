@@ -6,9 +6,9 @@
 
 ## 三渠道发行
 
-每次正式发版按[三渠道发行手册](docs/release-channels.md)在同一窗口交付 GitHub Releases、itch.io 和 Steam，使用同一版本与提交，逐渠道验收并记录。现有 Steam 应用仅用于物料和测试，正式 AppID 待分配。不得用测试应用送审、改价或发行。
+每次正式发版按[渠道发行手册](docs/release-channels.md)使用同一版本与提交，逐渠道验收并记录。从 0.2.0 起，仓库变量 `STEAM_RELEASE_APP_ID` 未配置时每版公开 GitHub Releases 和 itch.io 并暂存两个 Steam depot。配置正式 AppID 后自动恢复三渠道同窗发布。现有 Steam 应用仅用于物料和测试，正式 AppID 待分配。不得用测试应用送审、改价或发行。
 
-按[发版规范](docs/release.md)更新双语 CHANGELOG.md，统一生成三渠道文案。每版需要独立 itch.io Devlog 及正式 Steam 公告。优先使用自动化脚本和 Butler，仅在官方接口不支持的步骤使用浏览器。每个版本单独验收、发布和记录，完成后再进入下一版本。
+按[发版规范](docs/release.md)更新双语 CHANGELOG.md，统一生成三渠道文案。每版需要独立 itch.io Devlog，Steam 正式发行时还需要 Steam 公告。优先使用自动化脚本和 Butler，仅在官方接口不支持的步骤使用浏览器。每个版本单独验收、发布和记录，完成后再进入下一版本。
 
 ## 完成任务后提交并推送
 

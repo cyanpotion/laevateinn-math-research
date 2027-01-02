@@ -162,6 +162,27 @@ class DeliveryTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 delivery.reconcile(wrong, *args)
 
+    def test_staged_depots_only_before_production_app(self):
+        report = self.prepare()
+        for platform, channel in delivery.CHANNELS.items():
+            delivery.itch_zip(self.root, platform, self.stage / (channel + ".zip"))
+        with mock.patch("distribution.subprocess.run", side_effect=self.status):
+            delivery.record_butler(self.root, self.stage, "butler", report)
+        report["steam_delivery"] = "staged"
+
+        def check(receipt, app=""):
+            delivery.reconcile(receipt, self.tag, self.commit, report["archives"], app, self.root)
+        check(report)
+        for app in ("42", "4502590", "bad"):
+            with self.assertRaises(ValueError):
+                check(report, app)
+        for key in ("butler", "steam_delivery", "launcher", "itch_downloads", "steam_zips"):
+            with self.assertRaises(ValueError):
+                check({k: v for k, v in report.items() if k != key})
+        for key, wrong in (("app_id", 42), ("build_id", 79), ("public", True), ("client_verified", 0)):
+            with self.assertRaises(ValueError):
+                check({**report, "steam": {**report["steam"], key: wrong}})
+
     def test_butler_rejects_damaged_downloads(self):
         inventory = delivery.platform_inventory(self.root, "linux")
         good = self.root / "good.zip"

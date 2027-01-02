@@ -1,6 +1,6 @@
 # 三渠道发行手册
 
-GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交和一组经过验收的 Windows、Linux 归档。版本负责人在同一发行窗口操作三个渠道，并在每个渠道实际取回游戏后核对。三个平台各自生效，无法保证同一秒可见。
+GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交和一组经过验收的 Windows、Linux 归档。版本负责人在同一发行窗口操作各启用渠道，并在每个公开渠道实际取回游戏后核对。三个平台各自生效，无法保证同一秒可见。
 
 | 渠道 | 准备 | 完成条件 |
 | --- | --- | --- |
@@ -8,9 +8,15 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 | [itch.io](https://xenoamess.itch.io/laevateinn-math-research) | 免费、Butler 双渠道、系统标志、截图和 AI 披露 | 匿名下载两个 ZIP，内容和 GitHub 逐文件清单一致，Linux 可执行位保留 |
 | Steam | 正式 AppID、免费产品、双平台 depot、启动项、云存档、商店和构建审核 | 默认分支 BuildID 与实测一致，普通玩家可获取，Windows 客户端下载安装并游玩 |
 
-## 当前边界
+## 当前发行规则
 
-0.1.3 的发行窗口经项目负责人单独确认，先在 GitHub Releases 和 itch.io 公开。仍须通过推送构建和 GitHub 草稿验证，核对 itch.io 两个平台包，再公开同一份 GitHub 草稿，并复核公开下载。Steam 只暂存两个 depot 的上传包，等正式 AppID 分配后再推进。记录 Steam 待发布，不填写未发生的验收，也不向三渠道工作流提交不完整的回执。此例外仅适用于 0.1.3。
+从 0.2.0 起以 GitHub 仓库变量 `STEAM_RELEASE_APP_ID` 自动选择模式。[发行脚本](release.md)和 Actions 独立核对，操作者无法通过传参关闭一个已有正式 AppID 的渠道。
+
+- 尚未配置时，每版按期公开 GitHub 和 itch.io，使用 Butler 双平台发布并匿名验收，发布独立 Devlog。Steam 两个平台的 depot、摘要和 BBCode 公告留在本版目录。`steam_delivery` 为 `staged`，应用和构建编号为空，客户端验收和已公开状态均为 false。
+- 配置正式 AppID 后，每版自动恢复三渠道同窗发行。必须提供正式应用的客户端核验、公开构建和 Steam 公告。测试 AppID 或无效值一律报错。
+- 切换规则不自动向 Steam 发布历史版本。首发时使用已通过验收的当前版本，按正式应用重新走商店和构建审核。
+
+0.1.3 经单独授权在两渠道公开，保留该版实际记录。
 
 [0.1.3 发行记录](store/release-0.1.3.md)包含两个已公开渠道的版本和验收结果。现有 Steam 应用仅用于测试和准备商店素材，禁止在此应用送审、申请转免费或公开发行。正式 AppID 待另行分配。包内不放 steam_appid.txt。启动器无须写死 AppID。测试的安装、游玩时间、审核记录、商店配置与云存档不会随着复制文件转移。请在正式应用重复验收。
 
@@ -66,9 +72,9 @@ receipt="$work/depots/stage.json"
 python3 -I -B scripts/distribution.py record-itch "$receipt" "$work/from-itch" --fetch "${common[@]}"
 ```
 
-常规更新无需打开浏览器。版本由渠道显示，商店页链接到更新日志及最新发行。仅需修改页面、分类、可见性等 Butler 不支持的设置时才进入后台。如果公开下载表单调整，先修正下载工具，必要时使用匿名下载的 `windows-x64.zip`、`linux-x64.zip`，省略 `--fetch` 校验独立目录。`--legacy` 仅用于历史原样上传的两个归档。
+下载更新使用 Butler。独立 Devlog 通过 itch.io 编辑器发布。版本由渠道显示，商店页链接到更新日志及最新发行。仅需修改页面、分类、可见性等 Butler 不支持的设置时才进入后台。如果公开下载表单调整，先修正下载工具，必要时使用匿名下载的 `windows-x64.zip`、`linux-x64.zip`，省略 `--fetch` 校验独立目录。`--legacy` 仅用于历史原样上传的两个归档。
 
-## 同一发行窗口
+## 正式 AppID 配置后的发行窗口
 
 先完成草稿和 Steam 候选验证，再切换 itch.io 与正式 Steam 构建，最后用回执触发 GitHub 发布。首次 Steam 发行还需要在正式应用执行专门的发行操作。设置默认分支仅更新构建。
 

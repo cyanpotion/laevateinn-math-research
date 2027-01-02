@@ -1,6 +1,6 @@
 # 发布游戏
 
-公开发行请执行[三渠道发行手册](release-channels.md)。在 Actions 只填 tag 可验证草稿。正式发布还需要在同一发行窗口核对 itch.io 与 Steam，并提供 channels 回执。
+公开发行请执行[三渠道发行手册](release-channels.md)。在 Actions 只填 tag 可验证草稿。正式发布还需要在同一发行窗口核对 itch.io 和 Steam 交付状态，并提供 channels 回执。
 
 ## Windows 发行命令
 
@@ -15,6 +15,19 @@ py -3.13 -I -B -X utf8 scripts/ship.py prepare --tag $tag
 默认仅打印计划。prepare 自动复用经过验证的输入，构建、准备独立安装包，执行 Windows 无窗口、实机和跨版本验证，生成源码和清单，暂存 Steam 两个 depot。随后等待相同提交的 CI，打标签，创建 GitHub 草稿，上传缺失附件，发起云端复核并等待结果。运行期间保留桌面会话。日志或附件有冲突会报错。相同命令可重跑，已有成品会复验。仅需重试草稿时使用 `draft`。不重置已有标签或覆盖不同内容的附件。
 
 发行目录默认在 `Z:\\cyan_potion\\releases\\Laevateinn-X.Y.Z`。`--base` 可指定其他项目根目录。运行前确保上一版的 downloads 在相邻目录中。Git 和 TeX 的获取与[工具清单](../src/laevateinn-math-research/packaging/tool-sources.md)一致。上一版本的 Temurin 和 Codex 源码包仅在工具版本相同时复用，变更依赖时按打包手册重新准备对应的源码。临时下载与构建目录独立，缓存位于 runtimes。运行结束保留 downloads、depots、notes 和核对回执。
+
+## 从 0.2.0 起按正式 AppID 自动选择渠道
+
+在 GitHub 仓库变量中尚未设置 `STEAM_RELEASE_APP_ID` 时，先执行下列命令。脚本保留 Steam 两个 depot、启动器摘要和公告草稿。核实 Butler 下载后，将 notes 中的 itch.md 发成独立 Devlog，传入实际的公开地址。不得填 Steam 公告、BuildID 或 Steam 已上线标记。
+
+```powershell
+py -3.13 -I -B -X utf8 scripts/ship.py distribute --tag $tag
+py -3.13 -I -B -X utf8 scripts/ship.py publish --tag $tag --devlog $devlog
+```
+
+脚本每次都读取仓库变量。正式 AppID 就绪后自动要求下列三渠道流程，拒绝仅暂存的回执。配置查询失败、值格式错误或使用测试 AppID 都会阻止发布。发布脚本与流水线可以在打标签后更新，核对的包、日志和提交仍固定为已通过 CI 的原标签。
+
+### 已配置正式 AppID
 
 确认进入发行窗口后按[渠道手册](release-channels.md)完成正式 Steam 安装验证与商店操作。下面的命令会影响公开发行。`distribute` 会推送公开 Butler 渠道，遇到中断先查询构建状态，仅补发尚未更新的渠道，完成后自动匿名下载。独立发布 notes 中的两份商店公告，再将实际公开链接传给 `publish`。Steam 客户端验证和首次发行的后台操作不可由回执代替。
 
@@ -42,6 +55,6 @@ python3 -I -B -X utf8 scripts/release_notes.py --tag "$tag" --commit "$commit" -
 
 常规 CI 与发行工作流都会验证。发行读取已验证提交的文件，禁止使用之后的 master 内容替换日志。`github.md` 包含完整日志、下载和权限说明，`itch.md` 用于独立 Devlog，`steam.bbcode` 用于正式 Steam 更新公告。正式发布时 GitHub 工作流重新生成并写入 Release 正文。
 
-每版须发布该版本的独立 Devlog。Steam 正式发布时同步发布更新公告。渠道回执的 `announcements` 对象包含 `version`、生成器输出的 `sha256`、`itch` 和 `steam` 两个公开公告链接。链接和摘要由发行脚本写入。CI 核对版本、摘要和链接归属。上述检查不代表第三方已实际展示全文，发行者仍须确认公开内容。不得填入草稿、测试应用或上一版的链接。
+每版须发布该版本的独立 Devlog。Steam 正式发布时同步发布更新公告。渠道回执的 `announcements` 对象包含 `version`、生成器输出的 `sha256` 和 `itch` 公开链接。Steam 暂存时 `steam` 留空，正式发行时提供公告链接。链接和摘要由发行脚本写入。CI 核对版本、摘要和链接归属。上述检查不代表第三方已实际展示全文，发行者仍须确认公开内容。不得填入草稿、测试应用或上一版的链接。
 
 旧版本依据公开的 GitHub Release 补录，保留旧标签和原始发布页。该规则由仓库的发行流程执行。具备仓库写权限的人员仍能绕开工作流手工操作，禁止以此规避验收。

@@ -67,7 +67,7 @@ jobs:
         env:
           COMMIT: ${{ steps.draft.outputs.commit }}
         run: python3 -I -B scripts/verify-release.py "$RUNNER_TEMP/files" "$COMMIT"
-      - name: Reconcile Steam and itch.io with the verified release
+      - name: Check Butler receipts and required Steam delivery mode
         if: inputs.channels != ''
         env:
           CHANNEL_RECEIPT: ${{ inputs.channels }}

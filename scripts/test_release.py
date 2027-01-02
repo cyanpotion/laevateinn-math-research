@@ -91,9 +91,39 @@ class StationTests(unittest.TestCase):
                 ship.push_needed(previous, "0.1.10")
 
     def test_no_qa_app(self):
-        with patch.object(ship, "gh_json", return_value=[dict(name="STEAM_RELEASE_APP_ID", value="4502590")]):
+        with patch.object(ship, "gh_json", return_value=[dict(total_count=1, variables=[dict(name="STEAM_RELEASE_APP_ID", value="4502590")])]):
             with self.assertRaises(ValueError):
                 ship.steam_app()
+
+    def test_production_app_switch_is_automatic_and_closed_on_bad_configuration(self):
+        for value, expected in ((None, None), ("42", "42")):
+            settings = [] if value is None else [dict(name="STEAM_RELEASE_APP_ID", value=value)]
+            with patch.object(ship, "gh_json", return_value=[dict(total_count=len(settings), variables=settings)]):
+                self.assertEqual(ship.steam_app(), expected)
+        for invalid in ("0", " ", "test", "4502590", "3.14"):
+            with self.assertRaises(ValueError):
+                ship.channels.release_app(invalid)
+        with patch.object(ship, "gh_json", side_effect=RuntimeError("offline")), self.assertRaises(RuntimeError):
+            ship.steam_app()
+
+    def test_staged_announcements_need_a_real_devlog_and_no_steam_claim(self):
+        receipt = {"steam_delivery": "staged", "announcements": {
+            "version": "0.2.0", "sha256": notes.digest("entry"),
+            "itch": "https://xenoamess.itch.io/laevateinn-math-research/devlog/42/voice", "steam": ""}}
+        notes.verify_announcements(receipt, None, "0.2.0", "entry")
+        with self.assertRaises(ValueError):
+            notes.verify_announcements(receipt, "42", "0.2.0", "entry")
+        for key, value in (("itch", ""), ("steam", "https://store.steampowered.com/news/app/42/view/1")):
+            with self.assertRaises(ValueError):
+                notes.verify_announcements({**receipt, "announcements": {**receipt["announcements"], key: value}},
+                                           None, "0.2.0", "entry")
+
+    def test_frozen_release_must_be_an_ancestor_of_master(self):
+        self.assertEqual(ship.release_commit("prepare", "v0.2.0", "head"), "head")
+        with patch.object(ship, "output", return_value="game"), patch.object(ship.subprocess, "run") as git:
+            self.assertEqual(ship.release_commit("publish", "v0.2.0", "master"), "game")
+            git.assert_called_once_with(["git", "merge-base", "--is-ancestor", "game", "master"],
+                                        cwd=ship.ROOT, check=True)
 
     def test_workflow_failure_blocks_release(self):
         for bad in [dict(head_branch="experiment"), dict(head_sha="other"), dict(conclusion="failure")]:

@@ -271,11 +271,19 @@ def identity(tag, commit):
         raise ValueError("Expected vX.Y.Z and a full commit SHA")
 
 
+def release_app(value):
+    # Only an absent repository setting selects staging. Invalid and QA IDs never enable publication.
+    if value in ("", None):
+        return None
+    if not isinstance(value, str) or not re.fullmatch("[1-9][0-9]*", value) or value == "4502590":
+        raise ValueError("Invalid production STEAM_RELEASE_APP_ID. QA IDs are ineligible.")
+    return value
+
+
 def reconcile(receipt, tag, commit, archives, app_id, downloads=None):
     """Validate operator evidence. A signed-in client is still needed to inspect Steam."""
     identity(tag, commit)
-    if not app_id or app_id == "4502590" or not re.fullmatch("[1-9][0-9]*", app_id):
-        raise ValueError("Set STEAM_RELEASE_APP_ID to the production ID after allocation. QA IDs are ineligible.")
+    app_id = release_app(app_id)
     if receipt.get("tag") != tag or receipt.get("commit") != commit:
         raise ValueError("Channel receipt refers to a different version")
     if receipt.get("archives") != archives:
@@ -302,6 +310,16 @@ def reconcile(receipt, tag, commit, archives, app_id, downloads=None):
         if not isinstance(checksum, str) or not re.fullmatch("[0-9a-f]{64}", checksum):
             raise ValueError("Invalid Steam checksum")
     steam = receipt.get("steam")
+    if not app_id:
+        if (tuple(map(int, tag[1:].split("."))) < (0, 2, 0) or "butler" not in receipt
+                or receipt.get("steam_delivery") != "staged"
+                or not isinstance(steam, dict) or set(steam) != {"app_id", "build_id", "client_verified", "public"}
+                or steam["app_id"] is not None or steam["build_id"] is not None
+                or steam["client_verified"] is not False or steam["public"] is not False):
+            raise ValueError("Steam staging needs a Butler receipt, both depots and no Steam publication claims")
+        return
+    if receipt.get("steam_delivery", "public") != "public":
+        raise ValueError("Production Steam AppID requires public delivery")
     if not isinstance(steam, dict) or type(steam.get("app_id")) is not int or str(steam["app_id"]) != app_id:
         raise ValueError("Wrong production Steam app")
     if type(steam.get("build_id")) is not int or steam["build_id"] <= 0:
@@ -420,7 +438,9 @@ def main():
         args.receipt.write_text(json.dumps(report, indent=2) + "\n", "utf8")
         return
     reconcile(report, args.tag, args.commit, archives, os.getenv("STEAM_RELEASE_APP_ID"), args.downloads)
-    print(f"{args.tag} matched both downloads and the operator receipt for Steam build {report['steam']['build_id']}")
+    status = ("Steam depots staged, no public Steam release" if report.get("steam_delivery") == "staged"
+              else f"Steam build {report['steam']['build_id']} confirmed by the operator")
+    print(f"{args.tag} matched both downloads. {status}.")
 
 
 if __name__ == "__main__":

@@ -105,7 +105,7 @@ def draft(folder, tag, commit, title):
     ci = wait_for_run(runs[0]["id"], commit)
     downloads = folder / "downloads"
     builder.verifier().verify(downloads, commit)
-    if api("commits/master")["sha"] != commit:
+    if api("commits/master")["sha"] != commit and api("commits/" + tag)["sha"] != commit:
         raise ValueError("Remote master changed before tagging. Review the new commit.")
     if not output("git", "tag", "--list", tag):
         if output("git", "ls-remote", "--tags", "origin", "refs/tags/" + tag):
@@ -211,17 +211,32 @@ def verify_public(folder, tag, commit, stage, butler):
                                   "receipt": stage})
 
 def steam_app():
-    values = gh_json("variable", "list", "--json", "name,value")
-    app = next((r["value"] for r in values if r["name"] == "STEAM_RELEASE_APP_ID"), "")
-    if not re.fullmatch("[1-9][0-9]*", app) or app == "4502590":
-        raise ValueError("Production Steam AppID is not configured. Draft and staging remain available.")
+    pages = gh_json("api", f"repos/{REPO}/actions/variables?per_page=100", "--paginate", "--slurp")
+    values = [v for page in pages for v in page["variables"]]
+    if not pages or len(values) != pages[0]["total_count"]:
+        raise ValueError("Incomplete release settings")
+    app = channels.release_app(next((r["value"] for r in values if r["name"] == "STEAM_RELEASE_APP_ID"), None))
+    print("Steam:", "public release required for " + app if app else "depots staged only", flush=True)
     return app
+
+
+def release_commit(phase, tag, head):
+    # A release-policy change can reach master after a verified game tag was cut.
+    if phase in ("prepare", "plan"):
+        return head
+    if phase == "draft" and not output("git", "tag", "--list", tag):
+        return head
+    commit = output("git", "rev-parse", tag + "^{commit}")
+    if commit != head:
+        subprocess.run(["git", "merge-base", "--is-ancestor", commit, head], cwd=ROOT, check=True)
+    return commit
 
 
 def publish(folder, tag, commit, stage, butler, itch, steam):
     state = assert_draft(folder, tag, commit)
     app = steam_app()
     entry = notes.load(tag, commit)[1]
+    stage["steam_delivery"] = "public" if app else "staged"
     stage["announcements"] = dict(version=tag[1:], sha256=notes.digest(entry), itch=itch, steam=steam)
     notes.verify_announcements(stage, app, tag[1:], entry)
     downloads = folder / "downloads"
@@ -248,7 +263,8 @@ def main():
     args = parser.parse_args()
     tag = args.tag
     version, entry = notes.load(tag)
-    commit = output("git", "rev-parse", "HEAD")
+    head = output("git", "rev-parse", "HEAD")
+    commit = release_commit(args.phase, tag, head)
     previous = list(notes.parse(notes.read("CHANGELOG.md")))[1]
     base = args.base.resolve()
     folder = base / "releases" / ("Laevateinn-" + version)
@@ -258,7 +274,7 @@ def main():
         print("prepare (offline checks and draft) -> distribute (public Butler) -> publish (announcements required)")
         return
     if (output("git", "branch", "--show-current") != "master" or output("git", "status", "--porcelain")
-            or output("git", "rev-parse", "origin/master") != commit):
+            or output("git", "rev-parse", "origin/master") != head):
         raise ValueError("Use a clean, pushed master checkout")
     if notes.load(tag, commit) != (version, entry):
         raise ValueError("Working tree and commit disagree")

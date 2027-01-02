@@ -100,6 +100,8 @@ def verify_announcements(report, app, version, entry):
     if not re.fullmatch(r"https://xenoamess\.itch\.io/laevateinn-math-research/devlog/[1-9]\d*/[\w-]+/?",
                         notes.get("itch", "")):
         raise ValueError("Provide the published itch.io devlog URL")
+    if not app and (notes.get("steam") or report.get("steam_delivery") != "staged"):
+        raise ValueError("Mark Steam staged and omit the Steam announcement until a production app is configured")
     if app and not re.fullmatch(rf"https://store\.steampowered\.com/news/app/{re.escape(app)}/view/[1-9]\d*/?",
                                 notes.get("steam", "")):
         raise ValueError("Provide the Steam news URL for the production app")
