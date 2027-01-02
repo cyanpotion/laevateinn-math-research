@@ -2,6 +2,7 @@ import sys
 import tempfile
 import hashlib
 from pathlib import Path
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -79,6 +80,47 @@ class ReleaseTests(unittest.TestCase):
 
 
 class StationTests(unittest.TestCase):
+    def test_public_verification_needs_both_downloads_and_the_same_uploads(self):
+        version, entry = notes.load()
+        tag, commit = "v" + version, "a" * 40
+        latest = dict(tag_name=tag, name=notes.localized(entry, "en").splitlines()[0][3:],
+                      body=notes.render(version, entry)["github.md"], assets=[], html_url="release", published_at="now")
+        builds = {p: dict(channel=c, build=i, upload=i + 10, version=version)
+                  for i, (p, c) in enumerate(ship.channels.CHANNELS.items(), 1)}
+        stage = {"archives": {}, "butler": builds}
+        together = threading.Barrier(2, timeout=10)
+
+        def download(name, get_url, *, expected_size):
+            together.wait()
+            self.assertEqual(get_url(), f"https://github.com/{ship.REPO}/releases/download/{tag}/{name}")
+            self.assertEqual(expected_size, len(name))
+            return hashlib.sha256(name.encode()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as work, patch.object(notes, "load", return_value=(version, entry)), \
+                patch.object(ship, "api", side_effect=lambda path: latest if path == "releases/latest" else {"sha": commit}), \
+                patch.object(ship.channels, "current_builds", return_value=builds) as heads, \
+                patch.object(ship.channels, "anonymous_download", side_effect=download):
+            root = Path(work)
+            (root / "downloads").mkdir()
+            for platform, name in ship.channels.FILES.items():
+                (root / "downloads" / name).write_bytes(name.encode())
+                digest = hashlib.sha256(name.encode()).hexdigest()
+                stage["archives"][platform] = digest
+                latest["assets"].append(dict(name=name, digest="sha256:" + digest, size=len(name), state="uploaded"))
+            args = root, tag, commit, stage, "butler"
+            heads.return_value = {**builds, "linux": {**builds["linux"], "upload": 99}}
+            with self.assertRaisesRegex(ValueError, "itch.io"):
+                ship.verify_public(*args)
+            heads.return_value = builds
+            expected = stage["archives"]["linux"]
+            stage["archives"]["linux"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                ship.verify_public(*args)
+            self.assertFalse((root / "public.json").exists())
+            stage["archives"]["linux"] = expected
+            ship.verify_public(*args)
+            self.assertTrue((root / "public.json").is_file())
+
     def test_resume_missing_assets_and_refuse_overwrite(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

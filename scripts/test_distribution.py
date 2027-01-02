@@ -1,17 +1,31 @@
 import copy
 import hashlib
+import http.client
 import io
 import json
 from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from unittest import mock
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import distribution as delivery
+
+
+def response(data, size, etag='"v1"', span=None):
+    status = "206 Partial Content" if span else "200 OK"
+    headers = f"HTTP/1.1 {status}\r\nETag: {etag}\r\nContent-Length: {size}\r\n"
+    if span:
+        headers += f"Content-Range: {span}\r\n"
+    sock = mock.Mock()
+    sock.makefile.return_value = io.BytesIO((headers + "\r\n").encode() + data)
+    stream = http.client.HTTPResponse(sock)
+    stream.begin()
+    return stream
 
 
 class DeliveryTests(unittest.TestCase):
@@ -127,20 +141,79 @@ class DeliveryTests(unittest.TestCase):
     def test_anonymous_download(self):
         page = b'<meta name="csrf_token" value="demo"><a data-upload_id="11">'
         row = {"channel": "windows-x64", "upload": 11}
-        with mock.patch("distribution.request.build_opener") as client, \
-                mock.patch("distribution.request.urlopen") as transfer:
-            client.return_value.open.side_effect = [io.BytesIO(page), io.BytesIO(b'{"url":"https://cdn.test/game"}')]
-            stream = io.BytesIO(b"content")
-            stream.headers = {"Content-Length": "7"}
-            transfer.return_value = stream
+        cdn, form = mock.Mock(), mock.Mock()
+        form.open.side_effect = [io.BytesIO(page), io.BytesIO(b'{"url":"https://cdn.test/game"}'), io.BytesIO(page)]
+        cdn.open.return_value = response(b"content", 7)
+        with mock.patch("distribution.request.build_opener", side_effect=[cdn, form, cdn, form]) as client:
             delivery.fetch_public(self.root, row)
             self.assertEqual((self.root / "windows-x64.zip").read_bytes(), b"content")
             with self.assertRaises(FileExistsError):
                 delivery.fetch_public(self.root, row)
-            client.return_value.open.side_effect = [io.BytesIO(page)]
             with self.assertRaisesRegex(ValueError, "unavailable"):
                 delivery.fetch_public(self.root, {"channel": "linux-x64", "upload": 12})
-            transfer.assert_called_once()
+            cdn.open.assert_called_once()
+            self.assertEqual(len(client.call_args_list[0].args), 1)
+            self.assertIsInstance(client.call_args_list[1].args[1], delivery.request.HTTPCookieProcessor)
+            self.assertEqual(cdn.open.call_args.args[0].header_items(), [("Accept-encoding", "identity")])
+
+    @mock.patch("distribution.time.sleep")
+    @mock.patch("distribution.request.build_opener")
+    def test_interrupted_transfer_resumes_only_the_same_object(self, client, sleep):
+        cdn = client.return_value.open
+        url = mock.Mock(side_effect=["https://cdn.test/old", "https://cdn.test/new"])
+        cdn.side_effect = [response(b"con", 7), response(b"tent", 4, span="bytes 3-6/7")]
+        digest = delivery.anonymous_download("game", url, expected_size=7)
+        self.assertEqual(digest, hashlib.sha256(b"content").hexdigest())
+        resumed = cdn.call_args.args[0]
+        self.assertEqual(resumed.full_url, "https://cdn.test/new")
+        self.assertEqual(resumed.get_header("Range"), "bytes=3-")
+        self.assertEqual(resumed.get_header("If-range"), '"v1"')
+        for etag, span in [('"other"', "bytes 3-6/7"), ('"v1"', "bytes 2-5/7"), ('"v1"', "bytes 3-6/8")]:
+            cdn.side_effect = [response(b"con", 7), response(b"tent", 4, etag, span)]
+            with self.subTest(etag=etag, span=span), self.assertRaises(ValueError):
+                delivery.anonymous_download("game", lambda: "https://cdn.test/game", expected_size=7)
+
+    @mock.patch("distribution.time.sleep")
+    @mock.patch("distribution.request.build_opener")
+    def test_full_retry_discards_prefix_and_weak_etags_never_resume(self, client, sleep):
+        cdn = client.return_value.open
+        for etag, expected in [('W/"weak"', None), ('"strong"', "bytes=6-")]:
+            cdn.side_effect = [response(b"broken", 7, etag), response(b"new", 3)]
+            out = io.BytesIO()
+            delivery.anonymous_download("game", lambda: "https://cdn.test/game", output=out)
+            self.assertEqual(cdn.call_args.args[0].get_header("Range"), expected)
+            self.assertEqual(out.getvalue(), b"new")
+
+    @mock.patch("distribution.time.sleep")
+    @mock.patch("distribution.request.build_opener")
+    def test_unsafe_redirects_and_failed_signed_urls_are_private(self, client, sleep):
+        for url in ["http://cdn.test/plain", "https://publisher:secret@cdn.test/"]:
+            with self.assertRaises(ValueError):
+                delivery.PublicRedirect().redirect_request(None, None, 302, "", {}, url)
+        secret = "https://cdn.test/game?token=hidden"
+        client.return_value.open.side_effect = OSError(secret)
+        with mock.patch("distribution.itch_url", return_value=secret), self.assertRaises(RuntimeError) as err:
+            delivery.fetch_public(self.root, {"channel": "windows-x64", "upload": 11})
+        self.assertNotIn("hidden", str(err.exception))
+        self.assertFalse((self.root / "windows-x64.zip").exists())
+
+    def test_downloads_overlap_and_changed_builds_block_receipt(self):
+        together = threading.Barrier(2, timeout=10)
+
+        def fetch(folder, row):
+            together.wait()
+            platform = row["channel"].split("-")[0]
+            delivery.itch_zip(self.root, platform, folder / (row["channel"] + ".zip"))
+
+        with mock.patch("distribution.subprocess.run", side_effect=self.status):
+            builds = delivery.current_builds("butler", "1.2.3")
+        changed = copy.deepcopy(builds)
+        changed["linux"]["upload"] += 1
+        report = {"tag": self.tag}
+        with mock.patch("distribution.current_builds", side_effect=[builds, changed]), \
+                mock.patch("distribution.fetch_public", side_effect=fetch), self.assertRaisesRegex(ValueError, "changed"):
+            delivery.record_butler(self.root, self.stage, "butler", report, fetch=True)
+        self.assertEqual(report, {"tag": self.tag})
 
     def test_butler_receipt(self):
         report = self.prepare()

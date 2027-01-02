@@ -1,5 +1,6 @@
 """Push Butler builds, stage Steam depots and verify downloads against a single release inventory."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import http.cookiejar
@@ -169,53 +170,110 @@ def current_builds(butler, version):
     return builds
 
 
-def fetch_public(folder, row):
+def itch_url(upload):
     """Use the free game's public download form, without the publisher's cookies or API key."""
     creator, slug = ITCH_PROJECT.split("/")
     origin = f"https://{creator}.itch.io"
     project = f"{origin}/{slug}"
-    upload = row["upload"]
+    # This is the player download page, not a stable publishing API. Fail closed if it changes.
+    session = request.build_opener(PublicRedirect(), request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    with session.open(project, timeout=30) as response:
+        page = response.read().decode("utf8")
+    token = re.search(r'<meta name="csrf_token" value="([^"]+)"', page)
+    if not token or f'data-upload_id="{upload}"' not in page:
+        raise ValueError(f"Upload {upload} unavailable on the public page")
+    form = request.Request(f"{project}/file/{upload}",
+                           parse.urlencode({"csrf_token": token[1]}).encode(),
+                           {"X-Requested-With": "XMLHttpRequest", "Origin": origin, "Referer": project})
+    with session.open(form, timeout=60) as response:
+        return json.load(response)["url"]
+
+
+def public_https(url):
+    parts = parse.urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+        raise ValueError("Expected anonymous HTTPS")
+    return url
+
+
+class PublicRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return super().redirect_request(req, fp, code, msg, headers, public_https(newurl))
+
+
+def anonymous_download(name, get_url, *, output=None, expected_size=None):
+    """Hash GitHub bytes in flight, or spool an itch.io ZIP for random-access verification."""
+    # Keep form cookies out of the CDN request. Refresh signed URLs on retry, never log them.
+    client = request.build_opener(PublicRedirect())
+    offset, total, etag = 0, expected_size, None
+    digest = hashlib.sha256()
+    for attempt in range(4):
+        try:
+            req = request.Request(public_https(get_url()), headers={"Accept-Encoding": "identity"})
+            resume = total is not None and 0 < offset < total and re.fullmatch(r'"[^"\r\n]*"', etag)
+            if resume:
+                req.add_header("Range", f"bytes={offset}-")
+                req.add_header("If-Range", etag)
+            with client.open(req, timeout=120) as response:
+                headers = response.headers
+                size = int(headers["Content-Length"]) if "Content-Length" in headers else None
+                if headers.get("Content-Encoding", "identity") != "identity":
+                    raise ValueError("Unexpected content encoding")
+                if response.status == 200 and "Content-Range" not in headers:
+                    # The server may ignore Range or send a new representation. Discard the prefix.
+                    offset, etag = 0, headers.get("ETag", "")
+                    total = size if expected_size is None else expected_size
+                    digest = hashlib.sha256()
+                elif (response.status != 206 or not resume or headers.get("ETag") != etag
+                      or headers.get("Content-Range") != f"bytes {offset}-{total - 1}/{total}"):
+                    raise ValueError("Unexpected download range")
+                if size is not None and size != total - offset:
+                    raise ValueError("Unexpected content length")
+                if output is not None:
+                    output.seek(offset)
+                    output.truncate()
+                while block := response.read(1024 * 1024):
+                    if total is not None and offset + len(block) > total:
+                        raise ValueError("Oversized download")
+                    if output is None:
+                        digest.update(block)
+                    else:
+                        output.write(block)
+                    offset += len(block)
+                if total is not None and offset != total:
+                    raise OSError("Truncated download")
+                return digest.hexdigest() if output is None else None
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"Public download unavailable or invalid for {name}") from None
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt == 3:
+                raise RuntimeError(f"Public download failed for {name}: {type(exc).__name__}") from None
+            time.sleep(2 ** attempt)
+
+
+def fetch_public(folder, row):
     dest = folder / (row["channel"] + ".zip")
     if dest.exists():
         raise FileExistsError(dest)
-    # This is the player download page, not a stable publishing API. Fail closed if it changes.
-    for attempt in range(3):
-        try:
-            session = request.build_opener(request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-            with session.open(project, timeout=30) as response:
-                page = response.read().decode("utf8")
-            token = re.search(r'<meta name="csrf_token" value="([^"]+)"', page)
-            if not token or f'data-upload_id="{upload}"' not in page:
-                raise ValueError(f"Upload {upload} unavailable on the public page")
-            form = request.Request(f"{project}/file/{upload}",
-                                   parse.urlencode({"csrf_token": token[1]}).encode(),
-                                   {"X-Requested-With": "XMLHttpRequest", "Origin": origin, "Referer": project})
-            with session.open(form, timeout=60) as response:
-                url = json.load(response).get("url", "")
-            if not url.startswith("https://"):
-                raise ValueError("No public download URL")
-            # Open the CDN request separately. Never log the signed URL or persist session data.
-            with tempfile.TemporaryDirectory(dir=folder) as work:
-                partial = Path(work) / dest.name
-                with request.urlopen(url, timeout=120) as response, partial.open("xb") as out:
-                    shutil.copyfileobj(response, out, 1024 * 1024)
-                    size = response.headers.get("Content-Length")
-                    if size and out.tell() != int(size):
-                        raise OSError("Truncated download")
-                partial.rename(dest)
-            return
-        except (OSError, http.client.HTTPException) as exc:
-            if attempt == 2 or isinstance(exc, FileExistsError):
-                raise RuntimeError(f"Public download failed for {dest.name}: {type(exc).__name__}") from None
-            time.sleep(2 ** attempt)
+    with tempfile.TemporaryDirectory(dir=folder) as work:
+        partial = Path(work) / dest.name
+        with partial.open("xb") as out:
+            anonymous_download(dest.name, lambda: itch_url(row["upload"]), output=out)
+        partial.rename(dest)
+
+
+def check_platforms(check):
+    with ThreadPoolExecutor(max_workers=len(FILES)) as pool:
+        return dict(zip(FILES, pool.map(check, FILES), strict=True))
 
 
 def record_butler(downloads, folder, butler, report, fetch=False):
     builds = current_builds(butler, report["tag"][1:])
-    hashes = {}
     if fetch:
         folder.mkdir(parents=True, exist_ok=False)
-    for platform, row in builds.items():
+
+    def check(platform):
+        row = builds[platform]
         if fetch:
             fetch_public(folder, row)
         received = folder / (row["channel"] + ".zip")
@@ -223,8 +281,10 @@ def record_butler(downloads, folder, butler, report, fetch=False):
             raise ValueError("Use independent itch.io downloads")
         manifest, executables = platform_inventory(downloads, platform)
         verify_itch_zip(received, manifest, executables)
-        hashes[platform] = sha(received)
         row["manifest"] = hashlib.sha256(manifest).hexdigest()
+        return sha(received)
+
+    hashes = check_platforms(check)
     if fetch:
         actual = current_builds(butler, report["tag"][1:])
         if any(builds[p]["build"] != row["build"] or builds[p]["upload"] != row["upload"]

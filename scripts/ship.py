@@ -192,6 +192,12 @@ def distribute(folder, tag, commit, stage, butler):
     save(folder / "depots/stage.json", stage)
 
 
+def check_itch_heads(stage, butler, tag):
+    for platform, row in channels.current_builds(butler, tag[1:]).items():
+        if any(row[k] != stage["butler"][platform][k] for k in row):
+            raise ValueError("Recheck the live itch.io build")
+
+
 def verify_public(folder, tag, commit, stage, butler):
     latest = api("releases/latest")
     if (latest["tag_name"] != tag or api("commits/" + tag)["sha"] != commit
@@ -202,16 +208,19 @@ def verify_public(folder, tag, commit, stage, butler):
     if (latest["body"].replace("\r\n", "\n").strip() != expected
             or latest["name"] != notes.localized(entry, "en").splitlines()[0][3:]):
         raise RuntimeError("Published changelog differs")
-    builds = channels.current_builds(butler, tag[1:])
-    for platform, head in builds.items():
-        if head["build"] != stage["butler"][platform]["build"]:
-            raise RuntimeError("Published build changed")
-    with tempfile.TemporaryDirectory() as scratch:
-        for platform, name in channels.FILES.items():
-            url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
-            builder.fetch(Path(scratch), url, stage["archives"][platform])
+    check_itch_heads(stage, butler, tag)
+
+    def check(platform):
+        name = channels.FILES[platform]
+        url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
+        size = (folder / "downloads" / name).stat().st_size
+        if channels.anonymous_download(name, lambda: url, expected_size=size) != stage["archives"][platform]:
+            raise ValueError("Public archive digest mismatch: " + name)
+
+    channels.check_platforms(check)
     save(folder / "public.json", {"url": latest["html_url"], "published": latest["published_at"],
                                   "receipt": stage})
+
 
 def steam_app():
     pages = gh_json("api", f"repos/{REPO}/actions/variables?per_page=100", "--paginate", "--slurp")
@@ -244,10 +253,7 @@ def publish(folder, tag, commit, stage, butler, itch, steam):
     notes.verify_announcements(stage, app, tag[1:], entry)
     downloads = folder / "downloads"
     channels.reconcile(stage, tag, commit, stage["archives"], app, downloads)
-    heads = channels.current_builds(butler, tag[1:])
-    for platform, row in heads.items():
-        if any(row[k] != stage["butler"][platform][k] for k in row):
-            raise ValueError("Recheck the live itch.io build")
+    check_itch_heads(stage, butler, tag)
     save(folder / "depots/stage.json", stage)
     state["published"] = dispatch(tag, stage)
     save(folder / "verified.json", state)
