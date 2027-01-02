@@ -2,6 +2,31 @@
 
 公开发行请执行[三渠道发行手册](release-channels.md)。在 Actions 只填 tag 可验证草稿。正式发布还需要在同一发行窗口核对 itch.io 与 Steam，并提供 channels 回执。
 
+## Windows 发行命令
+
+在已推送、无未提交改动的 master 使用 Temurin 25、Python 3.11+、Node.js、Git、GitHub CLI、已授权的 Butler、7-Zip 和 MinGW-w64。使用能返回工作流 URL 的新版 gh。安装后给当前进程配置 PATH，或将 BUTLER_PATH 指向可执行文件。修改标签后按阶段调用。
+
+```powershell
+$tag = 'v0.2.0'
+py -3.13 -I -B -X utf8 scripts/ship.py --tag $tag
+py -3.13 -I -B -X utf8 scripts/ship.py prepare --tag $tag
+```
+
+默认仅打印计划。prepare 自动复用经过验证的输入，构建、准备独立安装包，执行 Windows 无窗口、实机和跨版本验证，生成源码和清单，暂存 Steam 两个 depot。随后等待相同提交的 CI，打标签，创建 GitHub 草稿，上传缺失附件，发起云端复核并等待结果。运行期间保留桌面会话。日志或附件有冲突会报错。相同命令可重跑，已有成品会复验。仅需重试草稿时使用 `draft`。不重置已有标签或覆盖不同内容的附件。
+
+发行目录默认在 `Z:\\cyan_potion\\releases\\Laevateinn-X.Y.Z`。`--base` 可指定其他项目根目录。运行前确保上一版的 downloads 在相邻目录中。Git 和 TeX 的获取与[工具清单](../src/laevateinn-math-research/packaging/tool-sources.md)一致。上一版本的 Temurin 和 Codex 源码包仅在工具版本相同时复用，变更依赖时按打包手册重新准备对应的源码。临时下载与构建目录独立，缓存位于 runtimes。运行结束保留 downloads、depots、notes 和核对回执。
+
+确认进入发行窗口后按[渠道手册](release-channels.md)完成正式 Steam 安装验证与商店操作。下面的命令会影响公开发行。`distribute` 会推送公开 Butler 渠道，遇到中断先查询构建状态，仅补发尚未更新的渠道，完成后自动匿名下载。独立发布 notes 中的两份商店公告，再将实际公开链接传给 `publish`。Steam 客户端验证和首次发行的后台操作不可由回执代替。
+
+```powershell
+py -3.13 -I -B -X utf8 scripts/ship.py distribute --tag $tag
+py -3.13 -I -B -X utf8 scripts/ship.py publish --tag $tag --devlog $devlog --steam-news $news
+```
+
+publish 校验构建及渠道回执，调用仓库发行工作流，等待完成并验证公开正文和匿名下载。网络中断后若 Release 已公开，运行 `verify` 单独复查。第三方公告发帖、商店审核和 Steam 客户端游玩不做自动确认。
+
+## 分步执行与排错
+
 1. 在 `master` 的同一个提交完成 [Windows、Linux 制包与源码复建](../src/laevateinn-math-research/packaging/README.md)，分别用官方 Temurin JDK 25.0.5.1+2 的 Windows ZIP 和 Linux TAR.GZ 作输入。两端分别保留 windows/ 和 linux/ 顶层目录。Linux 启动器、JDK 工具和 Codex 程序应有执行权限。
 2. 用 `python scripts/archive-release.py <发行目录> <下载目录>` 创建两份压缩包、四份源码 ZIP、说明、平台摘要与下载摘要。用 `python scripts/verify-release.py <下载目录> <完整提交号>` 检查实际下载内容。按打包说明在 Windows 离线验收签出版本与升级。
 3. CI 通过后，将版本标签 `vX.Y.Z` 指向同一提交，推送标签并建立带全部九个文件的 GitHub 草稿。草稿和正式版正文从标签对应的更新日志生成。验收范围、兼容限制和已知问题写在对应版本下。

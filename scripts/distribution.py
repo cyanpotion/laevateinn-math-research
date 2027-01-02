@@ -274,7 +274,7 @@ def identity(tag, commit):
 def reconcile(receipt, tag, commit, archives, app_id, downloads=None):
     """Validate operator evidence. A signed-in client is still needed to inspect Steam."""
     identity(tag, commit)
-    if not app_id or not re.fullmatch("[1-9][0-9]*", app_id):
+    if not app_id or app_id == "4502590" or not re.fullmatch("[1-9][0-9]*", app_id):
         raise ValueError("Set STEAM_RELEASE_APP_ID to the production ID after allocation. QA IDs are ineligible.")
     if receipt.get("tag") != tag or receipt.get("commit") != commit:
         raise ValueError("Channel receipt refers to a different version")

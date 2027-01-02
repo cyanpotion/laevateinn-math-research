@@ -1,10 +1,13 @@
 import sys
+import tempfile
+import hashlib
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_notes as notes
+import ship
 
 
 class ReleaseTests(unittest.TestCase):
@@ -63,6 +66,41 @@ class ReleaseTests(unittest.TestCase):
                          ("steam", proof["steam"].replace("42", "43"))):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 notes.verify_announcements(dict(announcements={**proof, key: bad}), *args)
+
+
+class StationTests(unittest.TestCase):
+    def test_resume_missing_assets_and_refuse_overwrite(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "a").write_bytes(b"a")
+            (root / "b").write_bytes(b"b")
+            row = dict(name="a", digest="sha256:" + hashlib.sha256(b"a").hexdigest(), size=1, state="uploaded")
+            self.assertEqual(ship.missing_assets(root, [row]), [root / "b"])
+            for wrong in [dict(state="starter"), dict(size=0), dict(name="other"), dict(digest="bad")]:
+                with self.assertRaises(ValueError):
+                    ship.missing_assets(root, [{**row, **wrong}])
+
+    def test_push_only_missing_versions(self):
+        def head(version, state="completed"):
+            return dict(state=state, userVersion=version)
+        self.assertTrue(ship.push_needed(head("0.1.9"), "0.1.10"))
+        self.assertFalse(ship.push_needed(head("0.1.10"), "0.1.10"))
+        self.assertFalse(ship.push_needed(head("0.1.10", "processing"), "0.1.10"))
+        for previous in (head("0.2.0"), head("0.1.9", "processing"), head("0.1.9", "failed")):
+            with self.assertRaises(ValueError):
+                ship.push_needed(previous, "0.1.10")
+
+    def test_no_qa_app(self):
+        with patch.object(ship, "gh_json", return_value=[dict(name="STEAM_RELEASE_APP_ID", value="4502590")]):
+            with self.assertRaises(ValueError):
+                ship.steam_app()
+
+    def test_workflow_failure_blocks_release(self):
+        for bad in [dict(head_branch="experiment"), dict(head_sha="other"), dict(conclusion="failure")]:
+            data = dict(status="completed", conclusion="success", head_branch="master", head_sha="a", html_url="url")
+            with patch.object(ship, "api", return_value={**data, **bad}):
+                with self.assertRaises((RuntimeError, ValueError)):
+                    ship.wait_for_run(99, "a")
 
 
 if __name__ == "__main__":
