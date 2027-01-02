@@ -22,7 +22,7 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 
 在正式应用创建时选择免费产品。核对归属后，在 GitHub 仓库 Actions 的 Variables 创建 `STEAM_RELEASE_APP_ID`，只填写正式数字 ID。未分配期间可准备草稿和验证构建，保持变量为空。Steam 后台的登录信息、确认码、合同、内部截图和玩家资料不可提交。每次更新前，核对[商店物料](store/steam-materials.md)、[客户端图像规格](https://partner.steamgames.com/doc/store/assets/standard)、[审核](https://partner.steamgames.com/doc/store/review_process)和[免费产品设置](https://partner.steamgames.com/doc/store/freetoplay)。
 
-每个正式版本都要完成[《研究室手记》](bulletin.md)。团队和买家使用相同的中英文 PDF，游戏页是手记唯一的新购买入口。原书页保留给老买家。手记和试读分别使用独立的 Butler 渠道，按[交付表](bulletin.md)验收。公开操作指南保持免费，刊物不进入游戏包。
+每个正式版本都要完成[《研究室手记》](bulletin.md)。团队和买家使用相同的中英文 PDF，游戏页是手记唯一的购买和下载入口。手记和试读分别使用独立的 Butler 渠道，按[交付表](bulletin.md)验收。公开操作指南保持免费，刊物不进入游戏包。
 
 ## 准备与验收
 
