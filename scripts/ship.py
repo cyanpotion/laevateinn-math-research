@@ -281,7 +281,7 @@ def main():
     prior = folder.parent / ("Laevateinn-" + previous) / "downloads"
     print(tag, commit, "previous", previous, "folder", folder, flush=True)
     if args.phase == "plan":
-        print("Seal both private PDFs before freezing the release commit: python scripts/bulletin.py seal")
+        print("Seal both editions of Notes from the Study before freezing the release commit: python scripts/bulletin.py seal")
         print("prepare (offline checks and draft) -> distribute (public Butler) -> publish (announcements required)")
         return
     if (output("git", "branch", "--show-current") != "master" or output("git", "status", "--porcelain")

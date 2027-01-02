@@ -4,7 +4,7 @@
 
 公开发行请执行[三渠道发行手册](release-channels.md)。在 Actions 只填 tag 可验证草稿。正式发布还需要在同一发行窗口核对 itch.io 和 Steam 交付状态，并提供 channels 回执。
 
-冻结提交前按[研究室内刊规范](bulletin.md)制作当期中英文 PDF，检查并提交本版回执。
+冻结提交前按[《研究室手记》出刊规范](bulletin.md)制作中英文 PDF，检查并提交本版回执。打包时从同一份定稿取文件，回读商品核对校验值。
 
 ## Windows 发行命令
 

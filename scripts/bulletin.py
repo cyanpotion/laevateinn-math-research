@@ -1,7 +1,6 @@
-"""Compile a private, illustrated release issue. Commit only its verifiable receipt."""
+"""Compile a bilingual issue for staff and readers. Commit only its verifiable receipt."""
 import argparse
 import hashlib
-from html import escape
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import release_notes as notes
+import bulletin_layout as layout
+from bulletin_layout import render
 
 LANGS = ("zh-CN", "en")
 DEFAULT = "F:/cyan_potion/publications/laevateinn" if Path("F:/cyan_potion").is_dir() else None
@@ -55,19 +56,19 @@ def check(version, entry, commit=None, local=False):
         root = directory(version)
         draft, fingerprint = sources(root, version, entry)
         if fingerprint != data["source"] or len(draft["steps"]) != data["plates"]:
-            raise ValueError("The internal issue changed after sealing")
+            raise ValueError("The issue changed after sealing")
         for lang, expected in data["pdf"].items():
             if digest((root / fingerprint / (lang + ".pdf")).read_bytes()) != expected:
-                raise ValueError("Private PDF changed: " + lang)
+                raise ValueError("Sealed PDF changed: " + lang)
     return data
 
 
-def initialize(root, version):
+def initialize(root, version, number="01"):
     root.mkdir(parents=True, exist_ok=True)
     for lang in LANGS:
         (root / lang).mkdir(exist_ok=True)
     example = {"id": "opening", "zh-CN": ["", ""], "en": ["", ""]}
-    source = {"version": version, "zh-CN": ["", ""], "en": ["", ""], "steps": [example]}
+    source = {"version": version, "number": number, "sample": [], "zh-CN": ["", ""], "en": ["", ""], "steps": [example]}
     with (root / "source.json").open("x", encoding="utf8", newline="\n") as file:
         json.dump(source, file, ensure_ascii=False, indent=2)
         file.write("\n")
@@ -81,6 +82,20 @@ def sources(root, version, entry):
     fingerprint.update(notes.digest(entry).encode())
     fingerprint.update(Path(__file__).read_bytes().replace(b"\r\n", b"\n"))
     fingerprint.update((HERE / "bulletin.css").read_bytes().replace(b"\r\n", b"\n"))
+    fingerprint.update(Path(layout.__file__).read_bytes().replace(b"\r\n", b"\n"))
+    layout.validate(data)
+    text = json.dumps(data, ensure_ascii=False) + "\n" + entry
+    if notes.EMPTY.search(text) or re.search(
+            r"(?i)-----BEGIN [\w ]*PRIVATE KEY-----|\bsk-[\w-]{12,}|\bgh[pousr]_[\w]{12,}|"
+            r"\bBearer\s+\S{12,}|[\w.+-]+@[\w.-]+\.\w+|\b[A-Z]:[\\/]|\bfile:/|\b(?:roadmap|prototype)\b|路线图|开发计划|未来提案|后续构想|下一版计划", text):
+        raise ValueError("Review the issue for private data, unpublished plans or placeholder text")
+    for part in layout.blocks(data):
+        if part[0] == "art":
+            path = layout.artwork(root, part[1])
+            content = path.read_bytes()
+            if path.suffix == ".svg" and re.search(rb"(?i)<script|<foreignObject|href\s*=|url\(|<!ENTITY", content):
+                raise ValueError("Use a self-contained diagram")
+            fingerprint.update(digest(content).encode())
     seen = set()
     for row in [data, *data["steps"]]:
         for lang in LANGS:
@@ -105,27 +120,7 @@ def sources(root, version, entry):
     return data, fingerprint.hexdigest()
 
 
-def render(root, data, lang, entry):
-    en = lang == "en"
-    label = "Research desk · Staff edition" if en else "研究室内刊 · 内部交流"
-    heading, lead = map(escape, data[lang])
-    title, *sections = notes.localized(entry, lang).split("\n### ")
-    sheets = [f'<section class="cover"><h1>{heading}</h1><p>{lead}</p><b>{escape(title[3:].strip())}</b>']
-    for step in data["steps"]:
-        name, text = map(escape, step[lang])
-        url = (root / lang / (step["id"] + ".png")).as_uri()
-        sheets.append(f'<section><img src="{url}"><h2>{name}</h2><p>{text}</p>')
-    for section in sections:
-        name, *lines = section.splitlines()
-        items = "".join(f"<li>{escape(line[2:])}</li>" for line in lines if line.startswith("- "))
-        sheets.append(f'<section class="notes"><h1>{escape(name)}</h1><ul>{items}</ul>')
-    css = (HERE / "bulletin.css").read_text("utf8")
-    pages = "".join(f'{body}<footer>{label}　 /　 v{data["version"]}　 ·　 {i:02} / {len(sheets)}</footer></section>'
-                    for i, body in enumerate(sheets, 1))
-    return f'<!doctype html><html lang="{lang}"><meta charset="utf-8"><title>{label}</title><style>{css}</style>{pages}</html>'
-
-
-def print_pdf(html, target):
+def print_pdf(html, target, number):
     browser = (os.getenv("BULLETIN_CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
                or "C:/Program Files/Google/Chrome/Application/chrome.exe")
     with tempfile.TemporaryDirectory(prefix="issue-") as work:
@@ -138,10 +133,9 @@ def print_pdf(html, target):
         pdf = (Path(work) / "issue.pdf").read_bytes()
         if (not pdf.startswith(b"%PDF-") or b"file:///" in pdf
                 or len(re.findall(rb"/Type\s*/Page\b", pdf)) != html.count("<section")
-                or pdf.count(b"/Subtype /Image") < html.count("<img ")):
+                or pdf.count(b"/Subtype /Image") < html.count(".png\">")):
             raise ValueError("Check page breaks, local links and missing images in the print layout")
-        with target.open("xb") as f:
-            f.write(pdf)
+        layout.finish(pdf, html, target, number)
 
 
 def seal(root, version, entry):
@@ -154,10 +148,10 @@ def seal(root, version, entry):
     for lang in LANGS:
         target = out / (lang + ".pdf")
         if not target.exists():
-            print_pdf(render(root, data, lang, entry), target)
+            print_pdf(render(root, data, lang, entry), target, data["number"])
         pdf = target.read_bytes()
         hashes[lang] = digest(pdf)
-        if (not pdf.startswith(b"%PDF-") or pdf.count(b"/Subtype /Image") < len(data["steps"])
+        if (not pdf.startswith(b"%PDF-") or len(re.findall(rb"/Subtype\s*/Image", pdf)) < len(data["steps"])
                 or previous.get("source") == fingerprint and previous["pdf"][lang] != hashes[lang]):
             raise ValueError("Unverified cached PDF: " + lang)
     receipt = dict(version=version, changelog=notes.digest(entry), plates=len(data["steps"]),
@@ -169,23 +163,99 @@ def seal(root, version, entry):
     print(out)
 
 
+
+def pack(issues):
+    """Export the same sealed files read in the studio. Never walk a private folder."""
+    import io
+    import zipfile
+    import pymupdf as fitz
+
+    products = {"book": {}, "sample": {}}
+    for version, entry in issues:
+        proof = check(version, entry, local=True)
+        root = directory(version)
+        draft, fingerprint = sources(root, version, entry)
+        if fingerprint != proof["source"]:
+            raise ValueError("The source changed while packaging")
+        folder = root / fingerprint
+        number = draft["number"]
+        preview = draft.get("sample", [])
+        for lang, expected in proof["pdf"].items():
+            full = (folder / (lang + ".pdf")).read_bytes()
+            if digest(full) != expected:
+                raise ValueError("The PDF changed while packaging")
+            name = f"Notes-from-the-Study-{number}-{lang}.pdf"
+            if name in products["book"]:
+                raise ValueError("Duplicate issue number")
+            products["book"][name] = full
+            if preview:
+                with fitz.open(stream=full, filetype="pdf") as book, fitz.open() as sample:
+                    if len(preview) >= len(book) or any(type(n) is not int or not 1 <= n <= len(book) for n in preview):
+                        raise ValueError("Select a proper subset of the issue for the preview")
+                    for n in preview:
+                        sample.insert_pdf(book, from_page=n-1, to_page=n-1, links=False, annots=False)
+                    products["sample"][f"Sample-{number}-{lang}.pdf"] = sample.tobytes(garbage=4, deflate=True)
+    main = directory(issues[0][0])
+    for channel, members in products.items():
+        if not members:
+            continue
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as bundle:
+            for name, content in sorted(members.items()):
+                bundle.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
+        with zipfile.ZipFile(stream) as bundle:
+            if any(bundle.read(name) != content for name, content in members.items()):
+                raise ValueError("ZIP differs from the sealed edition")
+        payload = stream.getvalue()
+        target = main / "delivery" / f"{channel}-{digest(payload)[:16]}.zip"
+        target.parent.mkdir(exist_ok=True)
+        if not target.exists():
+            with target.open("xb") as file:
+                file.write(payload)
+        if target.read_bytes() != payload:
+            raise ValueError("Invalid cached delivery")
+        print(channel, target)
+
+
+def issue(tag=None, commit=None, backfill=False):
+    if not backfill:
+        return notes.load(tag, commit)
+    if not tag or not re.fullmatch("v" + notes.SEMVER, tag):
+        raise ValueError("Choose the published version for a retrospective")
+    entries = notes.parse(notes.read("CHANGELOG.md", commit))
+    version = tag[1:]
+    if version not in entries:
+        raise ValueError("No matching release notes")
+    return version, entries[version]
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["init", "seal", "check", "verify"])
+    parser.add_argument("action", choices=["init", "seal", "check", "verify", "pack"])
     parser.add_argument("--tag")
     parser.add_argument("--commit")
+    parser.add_argument("--number", help="Issue number for init, e.g. 02")
+    parser.add_argument("--backfill", action="store_true", help="Use a historical changelog entry")
+    parser.add_argument("--include", action="append", default=[], help="Also package this published tag")
     args = parser.parse_args()
+    if args.backfill and args.commit:
+        parser.error("Use --backfill in the current checkout")
+    if args.include and args.action != "pack":
+        parser.error("--include is only for pack")
+    if args.action == "init" and not re.fullmatch(r"[0-9]{2,}", args.number or ""):
+        parser.error("Use --number with the next issue number")
     if args.commit and args.action not in ("verify", "check"):
         parser.error("Use --commit only for read-only checks")
-    version, entry = notes.load(args.tag, args.commit)
+    version, entry = issue(args.tag, args.commit, args.backfill)
     if args.action == "init":
-        initialize(directory(version), version)
+        initialize(directory(version), version, args.number)
         print(directory(version))
+    elif args.action == "pack":
+        pack([(version, entry), *(issue(tag, backfill=True) for tag in args.include)])
     elif args.action == "seal":
         seal(directory(version), version, entry)
     else:
         check(version, entry, args.commit, local=args.action == "verify")
-    print("Internal issue v" + version, args.action, "OK")
+    print("Notes from the Study v" + version, args.action, "OK")
 
 
 if __name__ == "__main__":
