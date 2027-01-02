@@ -1,5 +1,34 @@
 # 更新日志 · Changelog
 
+## 0.2.0 · 窗边的声音 / A voice by the window
+
+### 新增 · Added
+
+- 在「更多功能 → 本地语音」开启 Kokoro zf_044。莱雯婷可以读出问候、普通聊天、单独讲解和研究桌的答复。语速和音量可调，日常互动与研究答复可分别关闭。
+- 十则窗边书签各有两个可选回应。和博士一起给铅笔折一座纸山，或在雨停前描下两滴水相遇的地方。随时可以换个回答，直接翻页也行。
+- Enable Kokoro zf_044 in More → Voice to hear greetings, chats, paper explanations and replies at the research desk. Adjust speed and volume, or turn off room interactions and research replies separately.
+- Each of the ten bookmark stories now offers two ways to respond. Fold a paper mountain for a pencil or trace two raindrops as they meet. Try the other reply or turn the page whenever you like.
+
+### 改进 · Improved
+
+- 对话加入 20 种博士表情。普通聊天按当前对话状态和答复开头选取表情，研究桌会提示等待选择、专注研究等状态。表情和书签互动都在本机完成，不消耗模型额度，也不改变研究要求。
+- Twenty portraits bring the doctor’s reactions to life. Chat responds to the conversation and the opening of a reply. The desk shows when she’s working or waiting for a decision. Portraits and bookmark choices run locally, use no AI credits and leave research instructions alone.
+
+### 修复 · Fixed
+
+- 补齐英文界面的书签故事、五档好感台词和 3 月 14 日的生日变体。
+- The bookmark stories, all five sets of closing lines and the March 14 birthday scene now follow the English language setting.
+
+### 兼容性 · Compatibility
+
+- 可继续使用 0.1.3 档案。升级前退出游戏并备份档案和论文库。朗读默认关闭。首次开启从 GitHub 下载约 360 MiB，建议预留 1 GiB 空间。安装后使用本机 CPU 合成。
+- Existing 0.1.3 profiles are supported. Quit and back up your profile and papers before upgrading. Speech is off by default. Enabling it downloads about 360 MiB from GitHub. Allow 1 GiB of free space. Speech then runs offline on your CPU.
+
+### 已知问题 · Known issues
+
+- 朗读在收到完整答复后开始。英文沿用中文声线，数学符号与专名可能误读。Linux 语音安装需要 tar 与 bzip2。Linux 尚未人工验收，欢迎反馈问题。
+- Speech starts after a complete reply arrives. English uses the same Chinese voice. Pronunciation of names and mathematical notation may vary. Linux voice setup needs tar and bzip2. Linux has not been tested manually. Bug reports are welcome.
+
 ## 0.1.3 · 把没说完的话留到明天 / Pick up where you left off
 
 ### 新增 · Added

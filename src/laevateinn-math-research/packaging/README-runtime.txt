@@ -1,7 +1,7 @@
 与莱雯婷博士一起的快乐数学研究时光
 Mathematical Days with Dr. Lævateinn
 
-版本 0.1.3  ·  {platform} x64
+版本 0.2.0  ·  {platform} x64
 本包使用 Eclipse Temurin JDK {java}，无需另装 Java。
 独立原版 Codex App Server　{codex}
 免费完整版。随包提供本机 Git 和 TinyTeX 的 pdfLaTeX，无需另装这两项。
@@ -9,8 +9,13 @@ Linux 版尚未进行人工验收，欢迎在 https://github.com/cyanpotion/laev
 Linux 需要 glibc、zlib 和 PCRE2 8-bit。
 请先阅读同目录 EULA.md。研究可执行本机命令并向外部服务发送材料。工具来源见 licenses/runtime/tool-sources.md。
 
+可选朗读见「更多功能 → 本地语音」。启用后首次下载约 360 MiB，预留 1 GiB。
+Linux 安装语音需要 /usr/bin/tar 和 bzip2。非语音功能不依赖模型。
+
 Quick start in English
 
+Optional speech in More → Voice downloads about 360 MiB on first use. Allow 1 GiB of free space.
+Linux voice setup requires /usr/bin/tar and bzip2. Speech is off by default.
 Extract the whole folder to a writable location and run {launcher}.
 Choose English at the opening screen or in Settings. This preference is saved locally.
 You can enter a problem, take notes and read PDFs offline. Java, Git and pdfLaTeX are included.
@@ -303,7 +308,7 @@ runtime/codex/{codex}/codex-resources/voice/sources.json。
 
 用解压工具打开 app/laevateinn.jar 可查看以下文件。
 - art/ 下有研究室插画 studio.png 和两张表情图 studio-laugh.png、studio-puzzle.png。
-  这三张图的创作者和参考图来源尚未确认。本版未另附独立角色模型。序章位于 story/prologue.json。
+  studio-faces.png 是新增的二十格对话头像图集。以上美术由 ImageGen 生成。本版未另附独立角色模型。序章位于 story/prologue.json。
 - art/topic-cards/ 下有十张六格选题卡图集，art/topic-cards/discard/ 下有十张同名的 F 牌。
 - laevateinn/music/ 下有日常与专注两组共八首 Ogg Vorbis 长曲，以及序章、主题、抽卡、
   金卡和暮钟五个 WAV。随附的游戏源码包 tools/music 下保存制作脚本、提示和无损录音。

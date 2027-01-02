@@ -1,10 +1,14 @@
 # 与莱雯婷博士一起的快乐数学研究时光 · 最终用户许可与隐私说明
 
-2027 年 1 月 2 日 · 适用于 0.1.3 桌面版
+2027 年 1 月 2 日 · 适用于 0.2.0 桌面版
+
+## 可选的本地朗读
+
+首次主动开启时，游戏从 GitHub 下载 sherpa-onnx 和 Kokoro 语音包。下载请求会向文件托管服务提供网络连接所需的信息。朗读在本机处理文字，不向语音服务上传对话。问答和研究使用原有的 AI 服务设置。语音包保存在档案下的 voice 目录，不含在游戏安装包内。
 
 ## 许可与作品
 
-游戏免费提供。游戏程序依据随包 [GNU AGPL 第 3 版](LICENSE)（AGPL-3.0-only）授权，允许按该许可运行、研究、修改和再分发。本说明不限制这些权利。引擎和独立组件按各自许可提供，见 licenses 目录、[工具来源](licenses/runtime/tool-sources.md)和[对应源码下载](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.3)。游戏使用生成式美术、配乐、文字和辅助编程。使用游戏不会把你对输入或论文享有的权利转给开发者。请自行确认材料的使用权限、署名、保密义务和目标期刊的 AI 政策。
+游戏免费提供。游戏程序依据随包 [GNU AGPL 第 3 版](LICENSE)（AGPL-3.0-only）授权，允许按该许可运行、研究、修改和再分发。本说明不限制这些权利。引擎和独立组件按各自许可提供，见 licenses 目录、[工具来源](licenses/runtime/tool-sources.md)和[对应源码下载](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.2.0)。游戏使用生成式美术、配乐、文字和辅助编程。使用游戏不会把你对输入或论文享有的权利转给开发者。请自行确认材料的使用权限、署名、保密义务和目标期刊的 AI 政策。
 
 ## 使用本机和外部服务前
 
