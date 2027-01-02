@@ -1,6 +1,6 @@
 # Kokoro 中文旁白在桌面端的成本
 
-2027 年 1 月 1 日，Windows x64。本次测试使用 0.1.1 [《第三片叶子》预告片](../../store/README.md)的台词和初版声线 `zf_043`。现行成片已改用轻柔的 `zf_044`，下文保留原始测试数据和复测参数。游戏内的[本地朗读](../../../src/laevateinn-math-research/docs/companion.md)采用独立 JVM 和 sherpa-onnx，下面的早期测试使用了不同的运行环境。
+2027 年 1 月 1 日，Windows x64。本次测试使用 0.1.1 [《第三片叶子》预告片](../../store/README.md)的台词和初版声线 `zf_043`。现行成片已改用轻柔的 `zf_044`，下文保留原始测试数据和复测参数。游戏内的[本地朗读](../../../src/laevateinn-math-research/docs/voice.md)采用独立 JVM 和 sherpa-onnx，下面的早期测试使用了不同的运行环境。
 
 ## 选择建议
 
