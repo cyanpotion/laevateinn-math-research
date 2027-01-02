@@ -20,6 +20,8 @@ NAME = "Laevateinn-game-sources.zip"
 GAME = "src/laevateinn-math-research"
 ENGINE = "engine/cyan_potion"
 NOTICE = f"{GAME}/src/main/resources/META-INF/NOTICE"
+ITCH_CLIENT = "itch-oauth-client-id.txt"
+ITCH_RESOURCE = f"{GAME}/src/main/resources/{ITCH_CLIENT}"
 AGPL_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
 LEGACY_SHA256 = "1ce2466b71ebe0ac66796fb89fa64c3f3ea1eff0b63d948912670057a47a7a43"
 JAR_POM = "META-INF/maven/com.xenoamess.cyan_potion/laevateinn-math-research/pom.xml"
@@ -45,8 +47,9 @@ GAME_FILES = (
 # Older, already shipped commits predate the fourth ZIP and its instructions.
 OPTIONAL = (f"{GAME}/packaging/game_sources.py", f"{GAME}/packaging/game-sources.md", f"{GAME}/tools/music",
             f"{GAME}/packaging/prepare_tools.py", f"{GAME}/packaging/EULA.md", f"{GAME}/packaging/tool-sources.md")
-BASE_LANGUAGES = ("resources/i18n/languages.json", "resources/i18n/en/game.json", "resources/i18n/zh-CN/game.json")
-LANGUAGES = (*BASE_LANGUAGES, "resources/i18n/en/forms.json", "resources/i18n/zh-CN/forms.json")
+I18N = "resources/i18n"
+LOCALES = ("en", "zh-CN")
+BASE_LANGUAGES = (f"{I18N}/languages.json", *(f"{I18N}/{tag}/game.json" for tag in LOCALES))
 BEFORE_FORMS = "1ffd73324f6339139d1aa579ac203959ebb0511b"  # v0.1.2
 I18N_FILES = ("src/i18n/pom.xml", "src/i18n/src/main/java")
 ENGINE_FILES = (
@@ -62,7 +65,7 @@ SUBTREES = {
     f"{GAME}/tools/music": r"(?:README\.md|render\.py|score\.json|sound(?:\.test)?\.mjs|takes/(?:0[1-8][abc]|09a|bells)\.flac)",
     f"{GAME}/src/main/java": r"[\w/-]+\.java",
     f"{GAME}/src/main/resources": r"art/[\w/-]+\.png|laevateinn/music/\w+\.(?:wav|ogg)|story/prologue\.json"
-                                  r"|codex-[\d.]+\.properties|log4j\.properties|META-INF/NOTICE",
+                                  r"|codex-[\d.]+\.properties|log4j\.properties|META-INF/NOTICE|" + re.escape(ITCH_CLIENT),
     f"{GAME}/docs/art": r"[\w/-]+\.(?:md|png|css|js|html)",
     f"{GAME}/docs/characters": r"(?:README|AC|AG|AP|AT|CA|CO|CT|CV|DG|DS|FA|GM|GN|GR|GT|HO"
                                 r"|IT|KT|LO|MG|MP|NA|NT|OA|OC|PR|QA|RA|RT|SG|SP|ST)\.md",
@@ -268,10 +271,45 @@ def runtime(platform, modules=ENGINE_MODULES):
     return ("\n".join(rows) + "\n").encode()
 
 
-def check_game_license(commit, jar_path):
+def language_files(paths, before_forms=False):
+    """Only accept matching pairs of flat dictionaries in the two supported languages."""
+    paths = set(paths)
+    required = set(BASE_LANGUAGES)
+    if not before_forms:
+        required.update(f"{I18N}/{tag}/forms.json" for tag in LOCALES)
+    for path in paths - required:
+        match = re.fullmatch(r"resources/i18n/(?:en|zh-CN)/([a-zA-Z0-9][\w-]*\.json)", path, re.ASCII)
+        if not match:
+            raise ValueError(f"Unexpected language file: {path}")
+        required.update(f"{I18N}/{tag}/{match[1]}" for tag in LOCALES)
+    if missing := required - paths:
+        raise ValueError(f"Missing language file: {min(missing)}")
+    if len({path.lower() for path in paths}) != len(paths):
+        raise ValueError("Ambiguous language file names.")
+    return sorted(paths)
+
+
+def committed_languages(commit):
+    paths = git(ROOT, "ls-tree", "-rz", "--name-only", commit, "--", I18N)
+    return language_files(paths.decode().split("\0")[:-1], commit == BEFORE_FORMS)
+
+
+def check_itch_client(jar, public_id):
+    """Allow an offline build or the single public identifier from this build's sources."""
+    count = jar.namelist().count(ITCH_CLIENT)
+    if public_id is None and not count:
+        return
+    if public_id is not None and not re.fullmatch(rb"[A-Za-z0-9._~-]*", public_id.strip()):
+        raise ValueError(f"Expected only a public client ID in {ITCH_CLIENT}.")
+    if (public_id is None or count != 1 or jar.getinfo(ITCH_CLIENT).file_size != len(public_id)
+            or jar.read(ITCH_CLIENT) != public_id):
+        raise ValueError(f"Game JAR differs from the source: {ITCH_CLIENT}")
+
+
+def check_game_jar(commit, jar_path):
     """Use the release commit's POM, even if the current checkout has since changed licenses."""
     paths = ("LICENSE", f"{GAME}/pom.xml")
-    files = {name: data for name, _, data in sources(ROOT, commit, paths, (NOTICE,))}
+    files = {name: data for name, _, data in sources(ROOT, commit, paths, (NOTICE, ITCH_RESOURCE))}
     pom = files[f"{GAME}/pom.xml"]
     try:
         project = ElementTree.fromstring(pom)
@@ -290,6 +328,7 @@ def check_game_license(commit, jar_path):
         raise ValueError("Inconsistent game license files or unsupported POM declaration.")
     # runtime() already verified that both platforms have the same game JAR.
     with ZipFile(local.checked_path(jar_path, directory=False)) as jar:
+        check_itch_client(jar, files.get(ITCH_RESOURCE))
         if NOTICE not in files and "META-INF/NOTICE" in jar.namelist():
             raise ValueError("Unexpected game META-INF/NOTICE in a legacy JAR.")
         for name, data in expected.items():
@@ -310,7 +349,7 @@ def write(stream, commit, windows, linux):
     hashes = runtime(windows, modules)
     if runtime(linux, modules) != hashes:
         raise ValueError("Windows and Linux need the same game and engine JARs.")
-    agpl = check_game_license(commit, windows / "app/laevateinn.jar")
+    agpl = check_game_jar(commit, windows / "app/laevateinn.jar")
     with ZipFile(stream, "w") as archive:
         def add(path, data, mode=0o100644):
             info = ZipInfo(path)
@@ -325,9 +364,7 @@ def write(stream, commit, windows, linux):
         icons = ()
         translations = ()
         if "settings/LaevateinnSettings.x8l" in GAME_FILES:
-            translations = LANGUAGES if i18n else (f"{GAME}/packaging/text.x8l",)
-            if commit == BEFORE_FORMS:
-                translations = BASE_LANGUAGES
+            translations = committed_languages(commit) if i18n else (f"{GAME}/packaging/text.x8l",)
             # Historical releases used the demo icon and had no shortcut helper.
             if git(ROOT, "ls-tree", commit, "--", f"{GAME}/packaging/Create-Shortcut.cmd"):
                 icons = ("resources/www/icon/laevateinn.png", "resources/www/icon/laevateinn.ico",
@@ -335,6 +372,10 @@ def write(stream, commit, windows, linux):
             else:
                 icons = ("resources/www/icon/icon.png",)
         for name, mode, data in sources(ROOT, commit, (*GAME_FILES, *icons, *translations), OPTIONAL):
+            if name.startswith(I18N + "/"):
+                for platform in (windows, linux):
+                    if digest(platform / name) != hashlib.sha256(data).hexdigest():
+                        raise ValueError(f"{platform.name} language file differs from the release commit: {name}")
             add(name, data, mode)
         files = ENGINE_FILES + I18N_FILES if i18n else ENGINE_FILES
         for name, mode, data in sources(ROOT / ENGINE, engine, files):

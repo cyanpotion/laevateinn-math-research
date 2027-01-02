@@ -8,7 +8,7 @@
 
 从 [76c0f7e6](https://github.com/cyanpotion/cyan_potion/commit/76c0f7e6baa3dcf4e9a28be7aa6502c4ba96af26) 起，本作启用引擎的新语言包读取器。现有的 [X8L 启动设置](../settings/LaevateinnSettings.x8l) 显式指定 [语言清单](../resources/i18n/languages.json)。窗口标题和游戏界面共用引擎的 `I18n` 实例。未手动选择时按引擎的 Steam 或系统语言匹配，缺省英语。序章和「研究设置」的语言按钮即时切换简体中文与英语，在玩家档案中写入 `language.txt`。重启优先读这份选择。切换不重写论文、研究证据、聊天记录或草稿。
 
-开发、无窗口验收和发行包均读取 [英文](../resources/i18n/en/game.json) 与 [简体中文](../resources/i18n/zh-CN/game.json) 两套词条。界面使用稳定的键和 ICU 具名参数。剧情与游戏逻辑共用的内置文案在显示时按原文匹配 `caption.*`，勿将玩家输入或模型输出送入此映射。新增文案时同步修改两份 JSON，并运行 `StudioLanguageTest` 核对键、格式参数、剧情和保存恢复。
+开发、无窗口验收和发行包均自动读取[英文](../resources/i18n/en/)与[简体中文](../resources/i18n/zh-CN/)目录中的 JSON 词典。新增功能可在两个目录中各放一份同名词典，打包时按[双语词典规范](../src/laevateinn-math-research/packaging/README.md#双语词典和书架登录)检查。界面使用稳定的键和 ICU 具名参数。剧情与游戏逻辑共用的内置文案在显示时按原文匹配 `caption.*`，勿将玩家输入或模型输出送入此映射。新增文案时同步更新两种语言，并运行 `StudioLanguageTest` 核对键、格式参数、剧情和保存恢复。
 
 研究报告和研究助手在只读展示入口用 `ReportText.display` 绑定当前房间的语言。只将游戏内置的标题、提示和状态交给 `reportText`，在 `report.*` 中维护译文。动态计数和位置优先用 `ReportText.format` 的具名参数。保留玩家输入、历史记录、模型答复、私人摘录和原文引句。用于校验和保存的字段保持原值，在报告中生成供讨论使用的摘录时通过 `ReportText.canonical` 暂停翻译。运行 `ReportLanguageTest` 检查随包研究规范、研究助手和异常恢复，运行 `StudioOpeningPagesTest` 检查跨页换行。
 

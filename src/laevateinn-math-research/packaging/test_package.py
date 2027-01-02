@@ -38,11 +38,37 @@ class PackageTest(unittest.TestCase):
                   (package.ROOT / "resources/i18n").rglob("*.json")}
         self.assertIn("resources/i18n/en/forms.json", actual)
         self.assertIn("resources/i18n/zh-CN/forms.json", actual)
-        self.assertEqual(actual, set(game_sources.LANGUAGES))
+        self.assertEqual(actual, set(game_sources.language_files(actual)))
         package.stage_languages(self.root)
         self.assertEqual(actual, {path.relative_to(self.root).as_posix() for path in self.root.rglob("*.json")})
         for name in actual:
             self.assertEqual((package.ROOT / name).read_bytes(), (self.root / name).read_bytes())
+
+    def test_new_language_files_require_pairs_and_unique_matching_translation_keys(self):
+        packs = self.root / "resources/i18n"
+        packs.mkdir(parents=True)
+        (packs / "languages.json").write_text('{"languages":{}}', "utf8")
+        for tag in ("en", "zh-CN"):
+            (packs / tag).mkdir()
+            for name in ("game", "forms", "new-feature"):
+                (packs / tag / f"{name}.json").write_text('{"' + name + '.label":"ok"}', "utf8")
+        with patch.object(package, "ROOT", self.root):
+            stage = self.root / "success"
+            package.stage_languages(stage)
+            for tag in ("en", "zh-CN"):
+                self.assertTrue((stage / "resources/i18n" / tag / "new-feature.json").is_file())
+            extra = packs / "zh-CN/new-feature.json"
+            extra.unlink()
+            with self.assertRaisesRegex(ValueError, "new-feature.json"):
+                package.stage_languages(self.root / "missing")
+            extra.write_text('{\n "x":"a" "y":"b"}', "utf8")
+            with self.assertRaisesRegex(ValueError, "new-feature.json.*line 2"):
+                package.stage_languages(self.root / "malformed")
+            for case, text in enumerate(['{"unknown":"x"}', '{"game.label":"x"}', '{"value":true}',
+                                          '{"new-feature.label":"a","new-feature.label":"b"}']):
+                with self.subTest(case=case), self.assertRaises(ValueError):
+                    extra.write_text(text, "utf8")
+                    package.stage_languages(self.root / str(case))
 
     def test_full_jdk_rejects_substituted_archive_before_extraction(self):
         source = self.root / "jdk.zip"
@@ -727,6 +753,9 @@ class PackageTest(unittest.TestCase):
                  metadata + "/pom.properties": b"version=1",
                  metadata + "/pom.xml": b"", "story/prologue.json": b"{}", "log4j.properties": b"",
                  package.PINS: (resources / package.PINS).read_bytes()}
+        client = resources / game_sources.ITCH_CLIENT
+        if client.exists():
+            files[client.name] = client.read_bytes()
         files.update(dict.fromkeys(package.CUES, self.silent_wav(1)))
         files.update({name: (resources / name).read_bytes() for name in package.SCORES})
         files.update(dict.fromkeys(package.DRAW_PORTRAITS | package.DRAW_SCENES, self.draw_png()))
@@ -758,6 +787,11 @@ class PackageTest(unittest.TestCase):
         for track in package.MUSIC:
             with self.subTest(track=track), (package.GAME / "src/main/resources" / track).open("rb") as stream:
                 package.check_music(stream, track)
+
+    def test_jar_rejects_an_unexpected_itch_client(self):
+        source = self.game_jar(override={game_sources.ITCH_CLIENT: b"unexpected-test-id"})
+        with self.assertRaisesRegex(ValueError, game_sources.ITCH_CLIENT):
+            package.game_jar(source, self.root / "stale", "windows")
 
     def test_same_game_jar_needs_unique_codex_pins_for_both_targets(self):
         pins = (package.GAME / "src/main/resources" / package.PINS).read_bytes().splitlines()

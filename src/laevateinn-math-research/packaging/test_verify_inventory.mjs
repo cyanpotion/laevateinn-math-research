@@ -179,12 +179,21 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
     const manifest = join(source, 'SHA256SUMS');
-    for (const name of ['languages.json', 'en/game.json', 'zh-CN/game.json', 'en/forms.json', 'zh-CN/forms.json']) {
+    const translations = ['languages.json'];
+    for (const tag of ['en', 'zh-CN']) {
+      const files = await readdir(new URL('../../../resources/i18n/' + tag + '/', import.meta.url));
+      assert.ok(files.includes('game.json') && files.includes('forms.json'));
+      translations.push(...files.map(file => tag + '/' + file));
+    }
+    for (const name of translations) {
       const path = 'resources/i18n/' + name;
+      assert.ok(required.includes(path));
       await writeFile(manifest, sums.replace(row(path) + '\n', ''));
       await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: ' + path });
       await assert.rejects(verifyInventory(source, platform, true), { message: 'Missing required release file: ' + path });
     }
+    await writeFile(manifest, sums + ['en', 'zh-CN'].map(tag => row('resources/i18n/' + tag + '/unlisted.json') + '\n').join(''));
+    await assert.rejects(verifyInventory(source, platform), /Unexpected release path/);
     await writeFile(manifest, sums + row('resources/text/text.x8l') + '\n');
     await assert.rejects(verifyInventory(source, platform, true), /Unexpected release path/);
     const steam = '7e90601c974cf84b664461f75a6b4662e85f6a5b116c7183c0a2fdfaedbda9fd  lib/steamworks4j-1.10.0-java.jar\n';

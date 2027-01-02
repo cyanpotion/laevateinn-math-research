@@ -22,6 +22,7 @@ ENGINE = ROOT / "engine/cyan_potion"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(GAME / "tools"))
 import install_codex as codex
+import game_sources
 import prepare_font
 import prepare_tools
 import sync_public_rules as rules
@@ -257,9 +258,36 @@ def game_license(stage):
         raise ValueError("Unexpected AGPL-3.0-only game license.")
 
 
+def check_dictionary(path, seen):
+    def check_entries(pairs):
+        for key, text in pairs:
+            if not key.strip() or not isinstance(text, str) or key in seen:
+                raise ValueError(f"Invalid or duplicate translation in {path}: {key}")
+            seen.add(key)
+        return dict(pairs)
+
+    try:
+        entries = json.loads(path.read_text("utf8"), object_pairs_hook=check_entries)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid language file {path}: {error}") from None
+    if not isinstance(entries, dict):
+        raise ValueError(f"Expected a translation dictionary: {path}")
+
+
 def stage_languages(stage):
-    for name in ("languages.json", "en/game.json", "zh-CN/game.json", "en/forms.json", "zh-CN/forms.json"):
-        copy(ROOT / "resources/i18n" / name, stage / "resources/i18n" / name)
+    """Stage the same dictionaries the engine discovers, without following directory links."""
+    packs = ROOT / game_sources.I18N
+    manifest = f"{game_sources.I18N}/languages.json"
+    paths = [manifest]
+    for tag in game_sources.LOCALES:
+        paths.extend(path.relative_to(ROOT).as_posix() for path in codex.checked_path(packs / tag).iterdir())
+    seen = {tag: set() for tag in game_sources.LOCALES}
+    for name in game_sources.language_files(paths):
+        path = copy(ROOT / name, stage / name)
+        if name != manifest:
+            check_dictionary(path, seen[path.parent.name])
+    if unmatched := seen["en"] ^ seen["zh-CN"]:
+        raise ValueError(f"English and Chinese translation keys differ: {min(unmatched)}")
 
 
 def public_assets(stage, source_han_font):
@@ -344,6 +372,11 @@ def game_jar(source, stage, platform):
                 raise ValueError(f"Missing or changed {entry} in game jar.")
         if not assets.issubset(files) or MAIN.replace(".", "/") + ".class" not in files:
             raise ValueError("Expected the built desktop game jar with its art, story and Codex pins.")
+        client = GAME / "src/main/resources" / game_sources.ITCH_CLIENT
+        public_id = codex.checked_path(client, directory=False).read_bytes() if os.path.lexists(client) else None
+        game_sources.check_itch_client(jar, public_id)
+        if public_id is not None:
+            assets.add(game_sources.ITCH_CLIENT)
         if any(WORKSPACE_ENTRY.search(name) for name in jar.namelist()) or len(set(files)) != len(files) or any(
                 entry not in assets and not re.fullmatch(r"com/xenoamess/cyan_potion/laevateinn/[\w$/-]+\.class", entry)
                 for entry in files):

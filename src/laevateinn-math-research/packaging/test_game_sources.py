@@ -24,10 +24,11 @@ def pom(name):
             '</module.license.directory></properties></project>').encode()
 
 
-def game_jar(name="GPL-3.0-or-later", license_text=OLD, notice=None):
+def game_jar(name="GPL-3.0-or-later", license_text=OLD, notice=None, client_id=None):
     result = BytesIO()
     with ZipFile(result, "w") as jar:
-        for key, data in ((kit.JAR_POM, pom(name)), ("META-INF/LICENSE", license_text), ("META-INF/NOTICE", notice)):
+        for key, data in ((kit.JAR_POM, pom(name)), ("META-INF/LICENSE", license_text), ("META-INF/NOTICE", notice),
+                          (kit.ITCH_CLIENT, client_id)):
             if data is not None:
                 jar.writestr(ZipInfo(key), data)
     return result.getvalue()
@@ -163,6 +164,26 @@ class GameSourcesTest(unittest.TestCase):
                 kit.bundle(*args)
         self.assertFalse(self.output.exists())
 
+    def test_public_itch_client_matches_the_commit_and_offline_builds_can_leave_it_blank(self):
+        for index, value in enumerate((b"", b"test-client.123~_\n", b"id\nsecret=private")):
+            save(self.repo / kit.ITCH_RESOURCE, value)
+            commit, windows, linux, _ = self.agpl_commit()
+            target = self.tmp / f"game-{index}.zip"
+            for root in (windows, linux):
+                self.platform(root, game=game_jar("AGPL-3.0-only", NEW, NOTICE, value))
+            if b"secret" in value:
+                with self.assertRaisesRegex(ValueError, "public client ID"):
+                    kit.bundle(commit, windows, linux, target)
+                continue
+            save(self.repo / kit.ITCH_RESOURCE, b"uncommitted")
+            kit.bundle(commit, windows, linux, target)
+            with ZipFile(target) as archive:
+                self.assertEqual(value, archive.read(kit.ITCH_RESOURCE))
+            for root in (windows, linux):
+                self.platform(root, game=game_jar("AGPL-3.0-only", NEW, NOTICE, b"changed"))
+            with self.assertRaisesRegex(ValueError, kit.ITCH_CLIENT):
+                kit.verify(commit, windows, linux, target)
+
     def test_agpl_requires_pinned_license_and_committed_notice(self):
         with self.assertRaisesRegex(ValueError, "NOTICE"):
             kit.bundle(*self.agpl_commit(notice=None))
@@ -229,6 +250,8 @@ class GameSourcesTest(unittest.TestCase):
         self.note.write_text(f"游戏提交 {commit}，引擎提交 {pin}。\n", "utf-8")
         for root in (self.windows, self.linux):
             save(root / "lib/i18n-1.jar", b"language")
+            for name in kit.BASE_LANGUAGES:
+                save(root / name, b"data")
             with (root / "SHA256SUMS").open("a", encoding="ascii") as manifest:
                 manifest.write(hashlib.sha256(b"language").hexdigest() + "  lib/i18n-1.jar\n")
         with patch.object(kit, "GAME_FILES", (*kit.GAME_FILES, "settings/LaevateinnSettings.x8l")):
@@ -236,9 +259,31 @@ class GameSourcesTest(unittest.TestCase):
                 kit.bundle(commit, self.windows, self.linux, self.output)
             with patch.object(kit, "BEFORE_FORMS", commit):
                 kit.bundle(commit, self.windows, self.linux, self.output)
+                save(self.linux / "resources/i18n/en/game.json", b"stale")
+                with self.assertRaisesRegex(ValueError, "linux language file differs"):
+                    kit.verify(commit, self.windows, self.linux, self.output)
         with ZipFile(self.output) as archive:
             self.assertTrue(set(kit.BASE_LANGUAGES).issubset(archive.namelist()))
             self.assertNotIn("resources/i18n/en/forms.json", archive.namelist())
+
+    def test_language_files_come_from_the_release_commit(self):
+        for name in (*kit.BASE_LANGUAGES, "resources/i18n/en/forms.json", "resources/i18n/zh-CN/forms.json",
+                     "resources/i18n/en/feature-a.json"):
+            save(self.repo / name, b"data")
+        git(self.repo, "add", "resources")
+        git(self.repo, "commit", "-qm", "incomplete translation")
+        missing = "resources/i18n/zh-CN/feature-a.json"
+        with self.assertRaisesRegex(ValueError, missing):
+            kit.committed_languages(git(self.repo, "rev-parse", "HEAD"))
+        save(self.repo / missing, b"translation")
+        git(self.repo, "add", "resources")
+        git(self.repo, "commit", "-qm", "complete translation")
+        commit = git(self.repo, "rev-parse", "HEAD")
+        save(self.repo / missing, b"local change")
+        save(self.repo / "resources/i18n/en/other.json", b"untracked")
+        selected = {path: data for path, _, data in kit.sources(self.repo, commit, kit.committed_languages(commit))}
+        self.assertEqual(selected[missing], b"translation")
+        self.assertEqual(len(selected), 7)
 
     def test_i18n_is_required_by_the_pinned_engine(self):
         save(self.engine / "src/i18n/pom.xml", b"<project/>")

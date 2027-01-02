@@ -41,6 +41,12 @@ py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_openal.py
 
 源码版或需要修复缺失组件的安装仍可按[安装说明](../docs/getting-started.md)手动补装。打包脚本只接受本机原始压缩包，不复制已有安装目录或登录数据。
 
+## 双语词典和书架登录
+
+将同名的功能词典分别放在 `resources/i18n/en/` 与 `resources/i18n/zh-CN/`，例如 `capabilities.json`。文件名以英文字母或数字开头，其余可用英文字母、数字、下划线或连字符，扩展名为 `.json`。词典使用 UTF-8 编码，键和值都是字符串，同一语言内的键不可重复。保留 `game.json` 和 `forms.json`。打包脚本自动收录成对的词典，核对中英文键集合。两平台验收脚本依据当前检出目录要求全部词典，源码附包另按发行提交逐一核对两平台的词典与语言清单原件。
+
+书架登录可选用 `src/main/resources/itch-oauth-client-id.txt`，文件中只填 itch.io 分配的公开客户端 ID。不要写入密钥或登录令牌。打包时核对游戏 JAR 与源码中的这份文件。未注册时可省略文件或留空，玩家仍可离线阅读本地图书。
+
 ## 准备依赖源码和许可
 
 两平台读取使用 `JBIG2Decode` 的扫描 PDF 时共用 `org.apache.pdfbox:jbig2-imageio:3.0.3`。更新依赖后需重新生成 `target/runtime-classpath.txt`，检查其中含有 `jbig2-imageio-3.0.3.jar`。保留完整 JAR，打包脚本会核对 ImageIO 服务注册、读取器类及文件摘要。许可与声明保存在 JAR 的 `META-INF/LICENSE` 和 `META-INF/NOTICE`，由 `licenses/dependencies.tsv` 索引。
@@ -142,6 +148,8 @@ node "$packaging\verify-windows.mjs" $release --headless
 在上述测试环境中，将 `$oldRelease` 和 `$release` 分别指向未游玩、可信、游戏 JAR 不同的旧版和新版 Windows 发行目录。只有旧端可使用已核验的 `0ecdfafdd`、`61d8bbdc2`、`f4972d7ce` 或 `66489587d` 原始 Windows 清单，摘要须完全相同。其他旧端和全部新端均按当前规则核验。临时目录应位于两份发行目录之外，并能同时容纳两份副本。
 
 0.1.2 升级时只允许旧端使用已核对的原版 Windows 清单。该版自带双语界面，尚无独立的表单词典。新端和其他清单必须同时包含简体中文与英语的 `forms.json`。聊天历史出现恢复草稿后，回退到 0.1.2 前请还原升级前的档案备份。
+
+从 0.1.2 至 0.3.0 升级时，只有旧端的原版 Windows 清单可省略后来加入的功能词典。重写清单或缺失文件会使验证失败。
 
 ```powershell
 node "$packaging\verify-upgrade.mjs" $oldRelease $release
