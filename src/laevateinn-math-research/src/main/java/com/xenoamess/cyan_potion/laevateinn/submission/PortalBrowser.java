@@ -104,6 +104,7 @@ public final class PortalBrowser implements AutoCloseable {
         command.add("about:blank");
         var builder = new ProcessBuilder(command).directory(profile.toFile())
                 .redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().remove("LAEVATEINN_REALTIME_API_KEY");
         // Leave Windows' USERPROFILE intact so Chromium can identify its default data directory.
         for (String key : List.of("HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
                 "XDG_CONFIG_HOME", "XDG_CACHE_HOME")) {

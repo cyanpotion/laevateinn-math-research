@@ -8,43 +8,45 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
-/** Local debug preferences. Existing papers keep the channel recorded when they were opened. */
+/** Local inference preferences. Existing papers keep the channel recorded when they were opened. */
 final class StudioExecutionPage {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), FOIL = new Color(0xFFDD95);
     private static final int LEFT = 78, RIGHT = 844, WIDTH = 181, HEIGHT = 46;
-    private static final String INSTALL = "未安装 Codex。请核对发行包是否完整，再点「检查 Codex」。";
     private record Row(Feature feature, String title, String hint) { }
     private static final List<Row> ROWS = List.of(
-            new Row(Feature.CHAT, "和莱雯婷聊聊", "研究室里的日常对话"),
-            new Row(Feature.DRAW, "选题抽卡", "在思维池生成研究选题"),
-            new Row(Feature.RESEARCH, "新论文", "问莱雯婷、论文讨论和自动研究"),
-            new Row(Feature.TEST, "测试方案连接", "检查当前账号的模型连接"));
+            new Row(Feature.CHAT, "ui.executionPage.chat", "ui.executionPage.chatHint"),
+            new Row(Feature.DRAW, "ui.executionPage.draw", "ui.executionPage.drawHint"),
+            new Row(Feature.RESEARCH, "ui.executionPage.research", "ui.executionPage.researchHint"),
+            new Row(Feature.TEST, "ui.executionPage.test", "ui.executionPage.testHint"));
 
     private StudioExecutionPage() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
         c.accountPanel();
-        c.title(c.tr("ui.executionPage.backend"), LEFT, 225, 36, INK);
-        c.text(c.tr("ui.executionPage.byDefaultCodexGoldenIs"), LEFT + 175, 222, 17, GOLD);
+        c.boundedTitle(c.tr("ui.executionPage.backend"), LEFT, 225, 34, 190, INK);
+        c.boundedText(c.tr("ui.executionPage.byDefaultCodexGoldenIs"), LEFT + 202, 222, 17, 370, GOLD);
         c.button("execution_back", c.tr("ui.executionPage.settings"), RIGHT - WIDTH, 191, WIDTH, 42, false, true);
-        c.text(c.tr("ui.executionPage.theDistributionPackageComesWith"), LEFT, 263, 18, MUTED);
+        c.boundedText(c.tr("ui.executionPage.theDistributionPackageComesWith"), LEFT, 259, 18, RIGHT - LEFT, MUTED);
+        c.boundedText(c.tr("ui.executionPage.directLimits"), LEFT, 284, 17, RIGHT - LEFT, MUTED);
+        boolean enabled = !s.execution.damaged();
         for (int i = 0; i < ROWS.size(); i++) {
             Row row = ROWS.get(i);
-            int y = 296 + i * 70;
-            rule(c, y - 14);
+            int y = 310 + i * 64;
+            rule(c, y - 10);
             c.g.setColor(INK);
             c.g.fillRoundRect(LEFT, y + 8, 42, 28, 9, 9);
             c.text("0" + (i + 1), LEFT + 11, y + 28, 17, FOIL);
-            c.title(row.title, LEFT + 56, y + 16, 23, INK);
-            c.text(row.hint, LEFT + 56, y + 45, 17, MUTED);
-            choices(c, y, row.feature.name(), s.execution.mode(row.feature));
+            c.boundedTitle(c.tr(row.title), LEFT + 56, y + 17, 23, 320, INK);
+            c.boundedText(c.tr(row.hint), LEFT + 56, y + 43, 17, 320, MUTED);
+            choices(c, y, row.feature.name(), s.execution.mode(row.feature), enabled);
         }
-        rule(c, 562);
-        c.title(c.tr("ui.executionPage.setEverythingTogether"), LEFT, 608, 23, GOLD);
-        choices(c, 578, "all", null);
-        c.text(c.tr("ui.executionPage.thePapersThatHaveAlready"), LEFT, 661, 19, INK);
-        c.lines(s.message, LEFT, 698, RIGHT - LEFT, 17, 1, GOLD);
+        rule(c, 556);
+        c.title(c.tr("ui.executionPage.setEverythingTogether"), LEFT, 596, 23, GOLD);
+        choices(c, 566, "all", null, enabled);
+        c.boundedText(c.tr("ui.executionPage.thePapersThatHaveAlready"), LEFT, 645, 18, RIGHT - LEFT, INK);
+        c.boundedText(c.tr("ui.executionPage.failed"), LEFT, 671, 17, RIGHT - LEFT, MUTED);
+        c.boundedText(s.message, LEFT, 703, 17, RIGHT - LEFT, GOLD);
     }
 
     private static void rule(StudioCanvas c, int y) {
@@ -52,11 +54,14 @@ final class StudioExecutionPage {
         c.g.drawLine(LEFT, y, RIGHT, y);
     }
 
-    private static void choices(StudioCanvas c, int y, String key, Mode selected) {
+    private static void choices(StudioCanvas c, int y, String key, Mode selected, boolean enabled) {
         for (Mode mode : Mode.values()) {
             int x = mode == Mode.DIRECT ? RIGHT - 2 * WIDTH - 14 : RIGHT - WIDTH;
-            String label = selected != null ? mode.label() : mode == Mode.DIRECT ? c.tr("ui.executionPage.allAreDirectlyConnected") : c.tr("ui.executionPage.allCodex");
-            c.button(buttonId(key, mode), label, x, y, WIDTH, HEIGHT, selected == mode, true);
+            String label = selected == null ? c.tr(mode == Mode.DIRECT
+                    ? "ui.executionPage.allAreDirectlyConnected" : "ui.executionPage.allCodex")
+                    : mode == Mode.DIRECT ? c.tr("caption.chat.responsesDirectConnection") : mode.label();
+            if (enabled) c.button(buttonId(key, mode), label, x, y, WIDTH, HEIGHT, selected == mode, true);
+            else c.disabledButton(label, x, y, WIDTH, HEIGHT);
         }
     }
 
@@ -65,23 +70,29 @@ final class StudioExecutionPage {
     }
 
     static boolean handle(ResearchSession s, String id) throws IOException {
-        if (!s.execution.debugEnabled() || s.screen != ResearchSession.Screen.SETTINGS) return false;
+        if (s.screen != ResearchSession.Screen.SETTINGS) return false;
         if (id.equals("execution_settings")) {
             s.executionOpen = true;
-            if (ROWS.stream().anyMatch(row -> s.execution.codex(row.feature)) && !s.codex.installed())
-                s.message = INSTALL;
-            else s.message = "推理通道的选择会自动保存在本机。";
+            var texts = s.language.texts();
+            if (!s.execution.current()) s.message = texts.get("ui.executionPage.changed");
+            else if (ROWS.stream().anyMatch(row -> s.execution.codex(row.feature)) && !s.codex.installed())
+                s.message = texts.get("ui.executionPage.install");
+            else s.message = texts.get("caption.executionPage.theSelectedReasoningPathWill");
             return true;
         }
         if (id.equals("execution_back")) {
             s.executionOpen = false;
             return true;
         }
-        if (!s.executionOpen) return false;
+        if (!s.executionOpen || s.execution.damaged()) return false;
+        if (!s.execution.current()) {
+            s.message = s.language.texts().get("ui.executionPage.changed");
+            return true;
+        }
         for (Mode mode : Mode.values()) {
             if (id.equals(buttonId("all", mode))) {
                 s.execution.saveAll(mode);
-                saved(s, "全部四项", mode);
+                saved(s, "ui.executionPage.setEverythingTogether", mode);
                 return true;
             }
             for (Row row : ROWS) {
@@ -96,7 +107,9 @@ final class StudioExecutionPage {
     }
 
     private static void saved(ResearchSession s, String title, Mode mode) {
-        s.message = title + (mode == Mode.CODEX ? "已选择 Codex。" : "已选择直连。")
-                + (mode == Mode.CODEX && !s.codex.installed() ? INSTALL : "");
+        var texts = s.language.texts();
+        s.message = mode == Mode.CODEX && !s.codex.installed() ? texts.get("ui.executionPage.install")
+                : texts.get(title) + " · " + texts.get(mode == Mode.CODEX
+                ? "caption.executionPage.theCodexHasBeenSelected" : "caption.executionPage.directConnectionHasBeenSelected");
     }
 }

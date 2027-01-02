@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -15,22 +17,9 @@ final class StudioWatchPageTest {
             "watch_settings", "设置范围", "watch_check", "现在检查", "watch_history", "查看记录");
     @TempDir Path home;
 
-    @Test void playerBuildHidesBothEntryPointsAndDisablesScheduledRequests() throws IOException {
-        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
-            press(room, "settings");
-            assertNull(paint(room).find("literature_watch"));
-            assertThrows(IllegalArgumentException.class, () -> press(room, "literature_watch"));
-            room.notebook.store().create("example", "A paper");
-            room.notebook.store().saveDraft("example", "A saved draft", null);
-            press(room, "library", "book_0", "paper_tools");
-            assertNull(paint(room).find("literature_watch"));
-            assertThrows(IllegalArgumentException.class, () -> press(room, "literature_watch"));
-            assertFalse(room.watch.due(java.time.Instant.now()));
-        }
-    }
-
-    @Test void backButtonNamesAndReturnsToThePageThatOpenedTracking() throws IOException {
-        new StudioExecution(home.resolve("profile")).saveAll(StudioExecution.Mode.CODEX);
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void bothEntryPointsReturnToTheOriginWithoutEnablingScheduledRequests(boolean hasPreferences) throws IOException {
+        if (hasPreferences) new StudioExecution(home.resolve("profile")).saveAll(StudioExecution.Mode.DIRECT);
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             press(room, "settings");
             checkReturn(room, "返回研究设置");
@@ -39,6 +28,7 @@ final class StudioWatchPageTest {
             press(room, "library", "book_0", "paper_tools");
             assertEquals(ResearchSession.Screen.PAPER_TOOLS, room.screen);
             checkReturn(room, "返回论文工具");
+            assertFalse(room.watch.due(java.time.Instant.now()));
         }
     }
 
@@ -61,7 +51,6 @@ final class StudioWatchPageTest {
     }
 
     @Test void foregroundTasksExplainTheLockAndKeepTheThreeLabelsInPlace() throws Exception {
-        new StudioExecution(home.resolve("profile")).saveAll(StudioExecution.Mode.CODEX);
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             press(room, "settings", "literature_watch");
             var idle = paint(room);
@@ -72,6 +61,29 @@ final class StudioWatchPageTest {
             checkDisabled(room, idle);
             room.progress = "";
             assertEquals(idle.controls, paint(room).controls);
+        }
+    }
+
+    @Test void switchingLanguagesRefreshesTheWatchIntroAndSavedStatus() throws IOException {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            press(room, "settings", "language", "literature_watch");
+            var texts = room.language.texts();
+            assertEquals("en", texts.language());
+            assertEquals(texts.get("ui.watchPage.fromSettings"), StudioWatchPage.intro(room));
+            assertEquals(texts.get("ui.watchPage.verifySources"), room.watchNote());
+            paint(room);
+            room.progress = "busy";
+            assertEquals(texts.get("ui.watchPage.busyTask"), StudioWatchPage.intro(room));
+            paint(room);
+            room.progress = "";
+            room.watchChanged();
+            assertEquals(texts.get("ui.watchPage.settingsChanged"), room.watchNote());
+            assertTrue(texts.format("ui.watchPage.pending", "count", 1).contains("1 unread update "));
+            assertTrue(texts.format("ui.watchPage.pending", "count", 2).contains("2 unread updates "));
+            press(room, "watch_back", "language", "literature_watch");
+            assertEquals("zh-CN", texts.language());
+            assertTrue(room.watchNote().contains("下次检查"));
+            assertTrue(texts.format("ui.watchPage.pending", "count", 2).contains("2 项"));
         }
     }
 
@@ -108,6 +120,7 @@ final class StudioWatchPageTest {
 
     private static StudioCanvas paint(ResearchSession room) throws IOException {
         var c = new StudioCanvas();
+        c.language = room.language;
         c.g = c.frame.createGraphics();
         try {
             StudioWatchPage.paint(c, room);

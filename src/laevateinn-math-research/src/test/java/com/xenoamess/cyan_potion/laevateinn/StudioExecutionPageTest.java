@@ -39,7 +39,6 @@ final class StudioExecutionPageTest {
     }
 
     @Test void localChoicesPersistIndependentlyAndCodexNeverSilentlyFallsBack() throws IOException {
-        new StudioExecution(home.resolve("profile")).saveAll(Mode.CODEX);
         try (var s = open()) {
             click(s, "settings");
             assertThrows(IllegalArgumentException.class,
@@ -47,6 +46,7 @@ final class StudioExecutionPageTest {
             assertFalse(s.executionOpen);
             click(s, "execution_settings");
             assertTrue(s.executionOpen);
+            assertFalse(Files.exists(home.resolve("profile/execution/debug-modes.tsv")));
             for (var feature : Feature.values()) assertEquals(Mode.CODEX, s.execution.mode(feature));
             assertThrows(IllegalArgumentException.class,
                     () -> s.execute("press", JSON.createObjectNode().put("id", "execution_all_direct")));
@@ -77,9 +77,10 @@ final class StudioExecutionPageTest {
         }
     }
 
-    @Test void fourRowsAndBulkActionsHaveMatchingLocalTargetsAndMoveTheHighlight() throws IOException {
-        new StudioExecution(home.resolve("profile")).saveAll(Mode.CODEX);
+    @ParameterizedTest @ValueSource(strings = {"zh-CN", "en"})
+    void fourRowsAndBulkActionsHaveMatchingLocalTargetsAndMoveTheHighlight(String language) throws IOException {
         try (var s = open()) {
+            assertTrue(s.language.texts().setLanguage(language));
             click(s, "settings", "execution_settings");
             var page = new StudioCanvas();
             page.paint(s);
@@ -106,42 +107,57 @@ final class StudioExecutionPageTest {
             }
             var direct = page.find("execution_chat_direct");
             var codex = page.find("execution_chat_codex");
-            int selected = page.frame.getRGB(codex.x() + 15, codex.y() + 15);
-            int idle = page.frame.getRGB(direct.x() + 15, direct.y() + 15);
+            // Sample above the label. "Responses direct" spans most of the button width.
+            int selected = page.frame.getRGB(codex.x() + 15, codex.y() + 7);
+            int idle = page.frame.getRGB(direct.x() + 15, direct.y() + 7);
             assertNotEquals(selected, idle);
             click(s, direct.id());
             page.paint(s);
-            assertEquals(selected, page.frame.getRGB(direct.x() + 15, direct.y() + 15));
-            assertEquals(idle, page.frame.getRGB(codex.x() + 15, codex.y() + 15));
+            assertEquals("en".equals(language) ? "Chat with Lævateinn · Responses direct selected."
+                    : "和莱雯婷聊聊 · 已选择直连。", s.message);
+            assertEquals(selected, page.frame.getRGB(direct.x() + 15, direct.y() + 7));
+            assertEquals(idle, page.frame.getRGB(codex.x() + 15, codex.y() + 7));
+            assertTrue(page.tr("ui.executionPage.directLimits").contains("en".equals(language)
+                    ? "next turn" : "下一轮"));
+            assertTrue(page.tr("ui.executionPage.failed").contains("en".equals(language)
+                    ? "never switches" : "不会自动换通道"));
+            assertEquals("en".equals(language) ? "Responses direct" : "Responses 直连",
+                    page.tr("caption.chat.responsesDirectConnection"));
         }
     }
 
-    @ParameterizedTest @ValueSource(booleans = {false, true})
-    void missingOrDamagedDebugSettingsExposeNoSelectorEvenWithStaleInput(boolean damaged) throws IOException {
-        var file = home.resolve("profile/execution/debug-modes.tsv");
-        if (damaged) {
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, "truncated");
-        }
+    @Test void changingTheProfileInAnotherWindowCannotBeOverwrittenByAnOpenPicker() throws IOException {
         try (var s = open()) {
-            click(s, "settings");
-            assertFalse(s.execution.debugEnabled());
-            assertTrue(s.state().path("controls").valueStream().noneMatch(b -> b.path("id").asText().startsWith("execution_")));
-            assertTrue(s.input("ui_click", JSON.createObjectNode().put("x", 363).put("y", 687)).path("ok").asBoolean());
-            s.nativeRelease(363, 687);
-            assertFalse(StudioExecutionPage.handle(s, "execution_settings"));
-            assertFalse(s.executionOpen);
+            click(s, "settings", "execution_settings");
+            new StudioExecution(s.profile).save(Feature.DRAW, Mode.DIRECT);
+            click(s, "execution_all_direct");
+            assertTrue(s.message.contains("已变化"));
+            var latest = new StudioExecution(s.profile);
+            assertEquals(Mode.DIRECT, latest.mode(Feature.DRAW));
+            assertEquals(Mode.CODEX, latest.mode(Feature.CHAT));
+            assertEquals(Mode.CODEX, s.execution.mode(Feature.CHAT));
+        }
+    }
+
+    @Test void damagedSettingsCanBeInspectedButNeverOverwrittenByStaleInput() throws IOException {
+        var file = home.resolve("profile/execution/debug-modes.tsv");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "truncated");
+        try (var s = open()) {
+            click(s, "settings", "execution_settings");
+            assertTrue(s.execution.damaged());
+            assertTrue(s.executionOpen);
+            assertTrue(s.message.contains("损坏"));
             for (String id : List.of("execution_settings", "execution_all_direct", "execution_chat_direct"))
                 assertThrows(IllegalArgumentException.class, () -> s.execute("press", JSON.createObjectNode().put("id", id)));
-            s.executionOpen = true;
             var page = new StudioCanvas();
             page.paint(s);
-            assertNotNull(page.find("verify_codex"));
-            assertTrue(page.controls.stream().noneMatch(b -> b.id().startsWith("execution_")));
+            assertEquals(List.of("execution_back"), page.controls.stream().map(StudioCanvas.Control::id).toList());
             assertFalse(StudioExecutionPage.handle(s, "execution_all_direct"));
             for (var feature : Feature.values()) assertEquals(Mode.CODEX, s.execution.mode(feature));
+            click(s, "execution_back");
+            assertFalse(s.executionOpen);
         }
-        if (damaged) assertEquals("truncated", Files.readString(file));
-        else assertFalse(Files.exists(file));
+        assertEquals("truncated", Files.readString(file));
     }
 }

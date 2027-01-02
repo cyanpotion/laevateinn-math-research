@@ -43,6 +43,12 @@ final class StudioChatStore implements AutoCloseable {
 
     synchronized boolean writable() { return !readOnly; }
 
+    /** A native dequeue must wait until its replacement draft has actually reached the local archive. */
+    synchronized boolean saved() throws InterruptedException {
+        while (writing) wait();
+        return !readOnly && notice.isEmpty();
+    }
+
     synchronized void save(List<Entry> entries) {
         if (readOnly) return;
         pending = entries;

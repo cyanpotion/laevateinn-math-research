@@ -30,18 +30,18 @@ final class StudioPaperToolsTest {
     @Test void noManuscriptStillAllowsLocalChecks() throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();
-            assertEquals(Set.of("check_library", "tools_scan", "verify_zip", "chat"), paint(canvas, s));
+            assertEquals(Set.of("check_library", "literature_watch", "tools_scan", "verify_zip", "chat"), paint(canvas, s));
             s.paper = new Paper("a", "New manuscript", home, List.of());
             s.kind = Notebook.Kind.NOTES;
             s.run = ResearchRun.start("a", 1);
-            var expected = Set.of("check_library", "tools_scan", "project_zip", "verify_zip", "folder",
+            var expected = Set.of("check_library", "literature_watch", "tools_scan", "project_zip", "verify_zip", "folder",
                     "manuscript", "research_record", "timeline", "paper_rename", "manuscript_back", "reader_close",
                     "reader", "auto_start", "chat");
             assertEquals(expected, paint(canvas, s));
             s.edition = 1;
             assertEquals(expected, paint(canvas, s));
             s.run = ResearchRun.start("another", 1);
-            assertEquals(Set.of("check_library", "tools_scan", "project_zip", "verify_zip", "folder",
+            assertEquals(Set.of("check_library", "literature_watch", "tools_scan", "project_zip", "verify_zip", "folder",
                     "paper_rename", "manuscript_back", "chat"), paint(canvas, s));
         }
     }
@@ -153,26 +153,26 @@ final class StudioPaperToolsTest {
             s.paper = new Paper("a", "P".repeat(250), home, List.of(first, second));
             s.kind = Notebook.Kind.NOTES;
             s.edition = 2;
-            var readOnly = Set.of("check_library", "tools_scan", "project_zip", "export_zip", "folder",
+            var readOnly = Set.of("check_library", "literature_watch", "tools_scan", "project_zip", "export_zip", "folder",
                     "verify_zip", "rebuild_zip", "diff", "paper_rename", "manuscript_back", "chat");
             assertEquals(readOnly, paint(canvas, s));
             s.run = ResearchRun.start("a", 1);
-            assertEquals(Set.of("preflight", "citations", "check_library", "tools_scan",
+            assertEquals(Set.of("preflight", "citations", "check_library", "literature_watch", "tools_scan",
                     "project_zip", "export_zip", "folder", "verify_zip", "rebuild_zip", "diff", "manuscript",
                     "research_record", "timeline", "paper_rename", "manuscript_back", "reader_close", "reader",
                     "auto_start", "chat"),
                     paint(canvas, s));
             s.edition = 1;
-            assertEquals(Set.of("check_library", "tools_scan", "project_zip", "export_zip", "folder",
+            assertEquals(Set.of("check_library", "literature_watch", "tools_scan", "project_zip", "export_zip", "folder",
                     "newer", "verify_zip", "rebuild_zip", "manuscript", "research_record", "timeline", "paper_rename",
                     "manuscript_back", "reader_close", "reader", "auto_start", "chat"), paint(canvas, s));
             s.edition = 2;
             s.kind = Notebook.Kind.IMPORTED;
-            assertEquals(Set.of("assistants", "check_library", "tools_scan", "project_zip", "export_zip", "folder",
+            assertEquals(Set.of("assistants", "check_library", "literature_watch", "tools_scan", "project_zip", "export_zip", "folder",
                     "verify_zip", "paper_rename", "manuscript_back", "chat"),
                     paint(canvas, s));
             s.kind = Notebook.Kind.COMPLETED;
-            assertEquals(Set.of("check_library", "tools_scan", "project_zip", "export_zip", "folder",
+            assertEquals(Set.of("check_library", "literature_watch", "tools_scan", "project_zip", "export_zip", "folder",
                     "verify_zip", "rebuild_zip", "diff", "manuscript", "research_record", "timeline", "paper_rename",
                     "manuscript_back", "reader_close", "reader", "chat"), paint(canvas, s));
         }
@@ -185,7 +185,7 @@ final class StudioPaperToolsTest {
             s.paper = new Paper("a", "Imported paper", home, List.of(missing));
             s.kind = Notebook.Kind.IMPORTED;
             s.edition = 1;
-            assertEquals(Set.of("assistants", "check_library", "tools_scan", "project_zip", "folder", "verify_zip",
+            assertEquals(Set.of("assistants", "check_library", "literature_watch", "tools_scan", "project_zip", "folder", "verify_zip",
                     "paper_rename", "manuscript_back", "chat"),
                     paint(canvas, s));
         }
@@ -202,11 +202,13 @@ final class StudioPaperToolsTest {
             assertEquals(1, s.edition);
             assertNull(s.pdf);
             assertNull(s.run);
-            assertEquals(Set.of("newer", "check_library", "tools_scan", "folder",
+            assertEquals(Set.of("newer", "check_library", "literature_watch", "tools_scan", "folder",
                     "project_zip", "export_zip", "verify_zip", "rebuild_zip", "paper_rename", "manuscript_back", "chat"),
                     paint(new StudioCanvas(), s));
             var original = s.paper;
-            assertThrows(IllegalArgumentException.class, () -> press(s, "literature_watch"));
+            press(s, "literature_watch");
+            assertEquals(ResearchSession.Screen.LITERATURE_WATCH, s.screen);
+            press(s, "watch_back");
             assertEquals(ResearchSession.Screen.PAPER_TOOLS, s.screen);
             assertSame(original, s.paper);
             assertEquals(1, s.edition);
@@ -247,7 +249,6 @@ final class StudioPaperToolsTest {
         var areas = new ArrayList<Rectangle>();
         for (var button : canvas.controls) {
             assertTrue(controls.add(button.id()));
-            assertNotEquals("literature_watch", button.id());
             assertEquals(Set.of("tools_scan", "project_zip", "export_zip", "folder", "rebuild_zip", "verify_zip",
                     "paper_rename", "auto_start", "chat").contains(button.id()), button.nativeOnly(), button.id());
             var rect = new Rectangle(button.x(), button.y(), button.w(), button.h());

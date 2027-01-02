@@ -48,7 +48,7 @@ final class StudioPreprintDesk {
     void press(String id) throws IOException {
         if (!active() || !s.preprintControls()) return;
         switch (id) {
-            case "preprint_ask" -> s.edit("和莱雯婷商量预印本  ·  不要在对话中填写令牌或本机路径", questionDraft, this::ask);
+            case "preprint_ask" -> s.edit(StudioPublicationTurn.editorTitle(s, true), questionDraft, this::ask);
             case "preprint_path" -> s.edit("预印本历史  ·  可复制本机目录",
                     thread.history().directory().toString(), ignored -> {});
             case "preprint_export" -> localPreview();
@@ -128,6 +128,13 @@ final class StudioPreprintDesk {
         });
     }
 
+    boolean answerDraft(String text) {
+        if (!active() || !s.preprintControls() || !questionDraft.isBlank() || !StudioPreprintThread.allowed(text)) return false;
+        questionDraft = text;
+        s.edit(StudioPublicationTurn.editorTitle(s, true), questionDraft, this::ask);
+        return true;
+    }
+
     private void ask(String value) {
         if (value == null || !active()) return;
         questionDraft = StudioPreprintThread.allowed(value) ? value : "";
@@ -148,8 +155,8 @@ final class StudioPreprintDesk {
             }
             return () -> {
                 if (!active()) return;
-                s.review("预印本对话", false).show(model.label()
-                        + "\n下列历史和资料将发给 Codex。此步不操作 Zenodo。", prompt.body(), approved -> {
+                s.review(s.language.texts().get("ui.room.preprintDialogue"), false).show(
+                        model.preview(s.language, true), prompt.body(), approved -> {
                     if (!active() || !prompt.body().equals(approved)) return;
                     new StudioPublicationTurn(s, model, this::active, thread::note, this::ask)
                             .start("莱雯婷正在核对预印本…", (send, progress) -> {

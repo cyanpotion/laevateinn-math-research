@@ -4,7 +4,17 @@
 
 在研究设置中点「检查 Codex」。本机探测会验证原版程序、读取内置音色目录并查看该进程的远程控制状态。结果随中英文切换。未支持相关接口的环境会显示音色目录不可用或远控状态未知。探测使用占位凭据，不登录、不推理、不配对、不开启麦克风。
 
-音色目录可读只说明本机接口可用。在线通话仍取决于服务、账号、费用和设备授权。桌面版没有内置实时通话、录音、播放或 WebRTC 终端。游戏现有的 Kokoro 本地朗读与原版实时音频相互独立。
+音色目录可读只说明本机接口可用。在线通话还需要服务资格、设备授权和单独计费的 OpenAI API 密钥。[Sign in with ChatGPT 的预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)不支持音频输入和转录。实时语音不会读取游戏中的 ChatGPT 登录令牌，也不会自动使用通用的 `OPENAI_API_KEY`。
+
+## 桌面实时语音
+
+1. 进入「研究设置 → 工具与扩展 → 实时语音」，或点击聊天页右上角的「语音」。选择麦克风和扬声器。列出设备时不会录音。建议佩戴耳机，避免麦克风回收扬声器的声音。
+2. 选择「开始通话」。在遮罩输入框粘贴本次使用的 API 密钥并选择「核对本次授权」。也可以在启动游戏前为该进程设置 `LAEVATEINN_REALTIME_API_KEY`，再点「使用环境变量」。单次输入的密钥不写入游戏配置。由玩家设置的环境变量仍由操作系统及启动环境管理。
+3. 核对设备、上传、播放、后台处理及费用说明后，点「允许并开始」。游戏会验证原版程序，使用当前网络设置建立新的 WebSocket v2 通话。原版确认会话就绪后才开启所选设备。语音模型由服务决定，原版处理委托时使用的后台线程模型为 `gpt-5.4`。可用性取决于 API 项目与服务权限。
+4. 「暂停」会停止采集和播放并释放设备。连接保持，已发送的内容仍可能继续处理、计费和返回字幕。此时可以刷新设备列表、切换设备并重新确认「继续通话」。窗口失焦会暂停通话或取消正在启动的通话。需要断开时点「结束通话」。
+5. 断线后可以点「重新连接」，重新选择密钥并确认。新会话不会收到上一通的音频或上下文。离开实时语音页会关闭通话并清空屏幕字幕。原版程序可能在档案的 `realtime/<会话编号>/` 目录内保留本机记录。
+
+输入使用 24 kHz 单声道 PCM16，客户端可转换常见设备采样率和声道数。Kokoro 本地朗读与通话相互独立。桌面版不提供 WebRTC 终端。自动化模式不能开启实时语音设备。
 
 ## 条件接入
 
@@ -19,12 +29,22 @@
 
 对照固定版 [0.180.0 参数与通知](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/realtime.rs)、[实际传输约束](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/realtime_conversation.rs)及[远控字段](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/remote_control.rs)。
 
-`CodexRealtimeTest` 通过模拟 stdio 检查显式授权、设备切换、跨线程或跨会话事件、字幕、音频、SDP、失败和关闭。设置 `laevateinn.codex.executable` 后，`CodexRealtimeProbeTest` 用原版程序和本机回环 WebSocket 实测 v2 启动、双向合成 PCM、字幕及关闭。占位凭据本机探测读到 v1、v2、v3 分别 9、10、26 个音色，远控关闭。`StudioRealtimeTest` 核对双语提示，设置 `laevateinn.codex.game` 后可连同设置页按钮和实际本机探测一起验证。未验证真实订阅、物理设备或外部 WebRTC 连接。
+`CodexRealtimeTest` 通过模拟 stdio 检查显式授权、设备切换、跨线程或跨会话事件、字幕、音频、SDP、失败和关闭。设置 `laevateinn.codex.executable` 后，`CodexRealtimeProbeTest` 用原版程序和本机回环 WebSocket 实测 v2 启动、双向合成 PCM、字幕及关闭。占位凭据本机探测读到 v1、v2、v3 分别 9、10、26 个音色，远控关闭。`StudioRealtimeTest` 核对双语提示，设置 `laevateinn.codex.game` 后可连同设置页按钮和实际本机探测一起验证。回环测试还会确认占位密钥出现在 WebSocket 授权头中，并核查启动参数和原版本机文件未出现明文密钥。`RealtimeAccountTest` 检查一次性密钥和取消行为。`StudioRealtimeAudioTest` 使用模拟设备检查采样率转换、字幕合并、暂停、设备拔出、阻塞退出和手动重连。`StudioRealtimePageTest` 验证遮罩输入、确认和失焦处理。未验证真实凭据、付费服务、物理设备或外部 WebRTC 连接。
 
 ## English
 
-In Settings, select **Check Codex** to read the bundled voice list and the local process's remote control status. This check uses a placeholder credential. It does not request inference, open the microphone, pair a device or enable remote control. A local voice list says nothing about online call eligibility. The desktop game has no built-in realtime call or audio device controls. Local Kokoro narration remains separate.
+In Settings, select **Check Codex** to read the bundled voice list and the local process's remote control status. This check uses a placeholder credential. It does not request inference, open the microphone, pair a device or enable remote control. A local voice list says nothing about online call eligibility. Local Kokoro narration remains separate.
+
+### Desktop voice calls
+
+1. Open **Settings → Tools & extensions → Voice call** or **Chat → Voice**. Choose a microphone and speaker. Listing devices leaves the microphone closed. Headphones help prevent feedback.
+2. Select **Start a call**. Enter a one-time OpenAI API key in the masked field and select **Review access**. Alternatively, set `LAEVATEINN_REALTIME_API_KEY` for the game process before launch and select **Use environment key**. API usage is billed separately. The [Sign in with ChatGPT preview](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) excludes audio input and transcription. The client never uses the game login or a general `OPENAI_API_KEY` for calls. The game does not save a manually entered key. Your launch environment controls the lifetime of any environment variable.
+3. Review microphone uploads, playback and background processing, then select **Allow and start**. The verified native program uses the current network settings and opens a fresh v2 WebSocket session. Capture starts only after the service confirms the session. The service selects the voice model. Native background turns use `gpt-5.4`. Access depends on your API project.
+4. **Pause** releases both audio devices and keeps the session connected. Earlier requests may continue to incur charges and return captions. Refresh or change devices while paused and confirm **Resume** when ready. Losing focus pauses an active call or cancels startup. Use **End call** to disconnect.
+5. **Reconnect** requires a new confirmation and key selection. The new session receives no earlier audio or history. Leaving the page disconnects and clears the on-screen captions. The native program may keep local records under `realtime/<session-id>/` in the profile.
+
+The desktop client converts common device formats to 24 kHz mono PCM16 for capture. Automation cannot start audio devices. The desktop client does not implement a WebRTC peer.
 
 Trusted hosts can call `CodexAppServer.openRealtime` after obtaining explicit permission for the account, service, costs, media and native background turns. Each session uses a fresh isolated process and chat without research tools or chat history. Wait for `State.ACTIVE` before sending input. WebSocket supports audio on v1–v3 and text output on v2. WebRTC offers and existing calls require v1 or v3 audio. Hosts manage the peer, capture and playback. Use `bindInput` with a separate capture grant each time the device changes. Call `revoke` immediately on withdrawal. For normal shutdown, call `stop`, read the terminal event and call `close`. No automatic redial or audio replay occurs.
 
-The tests cover the pinned native executable with synthetic PCM and transcripts over loopback, simulated stdio including SDP and permission changes, and bilingual status messages. Live subscriptions, physical devices and external WebRTC calls were not tested.
+Tests cover synthetic PCM and transcripts with the pinned executable over loopback, credential handling, simulated devices, pause, reconnect, blocking I/O during shutdown, simulated stdio including SDP, and bilingual status messages. Real credentials, paid services, physical devices and external WebRTC calls were not tested.

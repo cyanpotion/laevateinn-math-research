@@ -46,6 +46,10 @@ jobs:
         run: |
           python -I -B -X utf8 scripts/release_notes.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I -B -X utf8 scripts/check_codex_acceptance.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I -B -X utf8 scripts/test_codex_acceptance.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -I -B -X utf8 scripts/test_bulletin.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -I -B -X utf8 scripts/test_release.py
@@ -109,7 +113,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -I -B -X utf8 scripts/check_codex_coverage.py $schema
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $tests = 'codex.CodexQuestionsTest,StudioQuestionsTest,DoctorChatSteeringJourneyTest,SinglePaperSteeringJourneyTest,StudioInstructionsReopenTest,StudioChatTransportTest,codex.CodexPlansTest,codex.CodexRealtimeTest,codex.CodexRealtimeProbeTest,codex.CodexResearchToolsTest,codex.CodexRoundProbeTest,codex.CodexSearchConfigTest,codex.ResponseQuestionParityTest,StudioPublicationNativeJourneyTest,StudioRealtimeTest,codex.CodexThreadHistoryTest'
+          $tests = 'advisor.StudioCodexPlanProbeTest,codex.CodexAddonProbeTest,codex.CodexAgentsNativeTest,codex.CodexApprovalsTest,codex.CodexAppServerWorkspaceTest,codex.CodexChatMaterialsTest,codex.CodexContextWindowTest,codex.CodexConversationTest,codex.CodexDeviceLoginProbeTest,codex.CodexMcpServicesTest,codex.CodexMediaProbeTest,codex.CodexPlansTest,codex.CodexQuestionsTest,codex.CodexRealtimeProbeTest,codex.CodexRealtimeTest,codex.CodexResearchToolsTest,codex.CodexRoundProbeTest,codex.CodexSampleProbeTest,codex.CodexSearchConfigTest,codex.CodexSessionCapabilitiesTest,codex.CodexSettledSearchProbeTest,codex.CodexThreadHistoryTest,codex.CodexWebSearchProbeTest,codex.ResponseQuestionParityTest,CoordinatorCheckpointTest,DoctorChatSteeringJourneyTest,SinglePaperSteeringJourneyTest,StudioChatTransportTest,StudioExtensionsTest,StudioInstructionsReopenTest,StudioPublicationNativeJourneyTest,StudioQuestionsTest,StudioRealtimeTest'
+          python -I -B -X utf8 scripts/check_codex_acceptance.py --ci-tests $tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/invoke-maven-wrapper.ps1 -B -ntp -pl $game -am test "-Dtest=$tests" '-Dsurefire.failIfNoSpecifiedTests=false' "-Dlaevateinn.codex.game=$env:TMP" "-Dlaevateinn.codex.executable=$($codex[0].FullName)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($test in $tests.Split(',')) {

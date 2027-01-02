@@ -85,7 +85,11 @@ class CodexAppServerWorkspaceTest {
             });
             assertEquals(PAPER, result.text());
         });
-        assertEquals(List.of("公开摘要 核对条件。", "进度说明 查找原文。", "进度说明 找到定义。", "进度说明 再验算一次。"), events);
+        // 0.180.0 also emits public thread notices before and after the writer's messages.
+        var notices = List.of("Codex 已建立原生会话", "Codex 已核对原生会话设置", "Codex 原生会话有未读内容",
+                "会话状态 会话空闲，等待本轮回执。");
+        assertEquals(List.of("公开摘要 核对条件。", "进度说明 查找原文。", "进度说明 找到定义。", "进度说明 再验算一次。"),
+                events.stream().filter(event -> !notices.contains(event)).toList());
     }
 
     private static String message(int index, String phase, String text) {

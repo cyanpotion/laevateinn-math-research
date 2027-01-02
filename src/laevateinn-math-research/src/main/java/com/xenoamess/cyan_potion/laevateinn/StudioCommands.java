@@ -53,6 +53,9 @@ final class StudioCommands {
                     + "In ROOM, RIGHT and LEFT cycle available face, clip, greenbook and bookmark controls. "
                     + "ENTER taps the focused spot, ESCAPE clears focus. TAB opens the pool. "
                     + "In CARD_SKINS arrows select, TAB or SPACE cycles samples, ENTER applies and ESCAPE cancels. "
+                    + "In LIBRARY with state.bookshelf.active, TAB changes sections and arrows browse books. "
+                    + "ENTER reads a local edition. During reading use LEFT/RIGHT for pages, UP/DOWN for scrolling, "
+                    + "ZOOM_IN/ZOOM_OUT for zoom, HOME/END for first/last page and ESCAPE to return. "
                     + "On the research calendar LEFT/RIGHT change months and UP/DOWN page through the agenda. "
                     + "In DESK with state.deskConversation=true, UP/DOWN scroll, PAGE_UP/PAGE_DOWN scroll farther "
                     + "and END returns to the newest entry (state.deskStep=-1). "
@@ -66,6 +69,14 @@ final class StudioCommands {
                     + "Use deck_prev, deck_next, deck_row_0..5, card_detail and card_close. Use deck_draw, draw_pool_prev, draw_pool_next and draw_pool_back. Check drawPoolOpen, drawPool and drawSubjects. Draw requests require the desktop. filter_topics applies to this list while open, deck_clear clears it. "
                     + "Check deckOpen, deckPage (one-based), deckPages, deckCount, deckTab and deckFiltered. "
                     + "Use library to open LIBRARY and a visible book_<index> to open a paper. "
+                    + "For separate reading, bookshelf_open shows bookshelf_notes, bookshelf_itch, bookshelf_local, "
+                    + "bookshelf_favorites and bookshelf_recent. Use bookshelf_prev/next and bookshelf_row_0..5, "
+                    + "bookshelf_favorite, bookshelf_edition_prev/next, bookshelf_read or a local bookshelf_open_0..5. "
+                    + "Check state.bookshelf.busy, tab, count, listPage, listPages, edition, editions, favorite, reading, "
+                    + "page, pages, zoom and offset. Pages and editions are one-based when available. "
+                    + "Use bookshelf_page_prev/next, bookshelf_up/down, bookshelf_zoom_in/out, bookshelf_fit, "
+                    + "bookshelf_whole, bookshelf_close and bookshelf_papers. File selection, searches, account actions, "
+                    + "cloud sync, downloads, external links and rescanning require the desktop. "
                     + "Desktop-only import opens the system picker for one or more PDFs. "
                     + "Desktop-only import_legacy scans an old workspace before copying selected papers. "
                     + "Desktop-only paper_rename changes the shelf label for all editions of the open paper. "
@@ -97,6 +108,9 @@ final class StudioCommands {
                     + "preprint_report, the local draft export (preprint_export), browser actions and receipts are private. While either conversation is open, "
                     + "screenshots are masked and only quit is available through automation. "
                     + "In SETTINGS or PROLOGUE press language to switch state.language between en and zh-CN for this profile. "
+                    + "In SETTINGS or PAPER_TOOLS, literature_watch opens LITERATURE_WATCH and watch_back returns. "
+                    + "Only the desktop can use watch_settings, watch_history, watch_check, the SETTINGS controls "
+                    + "capabilities and execution_settings, or the CHAT controls chat_threads and realtime. "
                     + "In SETTINGS press network to inspect connection modes. Only desktop users "
                     + "may change network routes or run a plan check. Topic and account change approvals "
                     + "are private to the desktop. While pending only quit is available through automation. "
@@ -178,7 +192,8 @@ final class StudioCommands {
     private static Field controlId() {
         var field = text("id", 40, ID);
         field.schema.put("description", "Exact id from the latest state.controls with nativeOnly=false. "
-                + "Row and edition suffixes depend on the current view.");
+                + "Row and edition suffixes depend on the current view. In LIBRARY use bookshelf_open, "
+                + "then visible bookshelf_* controls. Never pass book titles, credentials or paths.");
         return field;
     }
 

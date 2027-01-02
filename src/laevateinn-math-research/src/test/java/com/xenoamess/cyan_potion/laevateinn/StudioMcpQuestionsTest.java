@@ -99,6 +99,11 @@ class StudioMcpQuestionsTest {
                     """), wire.sent(2).at("/result/content"));
             click(room, "questions_open");
             assertFalse(room.state().toString().contains("library.example.org"));
+            var browser = room.state().path("controls").valueStream()
+                    .filter(c -> "questions_mcp_open".equals(c.path("id").asText())).findFirst().orElseThrow();
+            assertTrue(browser.path("nativeOnly").asBoolean());
+            var point = JSON.createObjectNode().put("x", browser.path("x").asInt()).put("y", browser.path("y").asInt());
+            assertThrows(RuntimeException.class, () -> room.execute("ui_click", point));
             click(room, "questions_mcp_decline");
             awaitCount(room, 0);
             assertEquals("browser", wire.sent(3).path("id").textValue());
@@ -107,6 +112,42 @@ class StudioMcpQuestionsTest {
             wire.send(DONE);
             assertEquals("ok", completion.get(5, TimeUnit.SECONDS).text());
             assertTrue(texts.missing().isEmpty());
+        }
+    }
+
+    @org.junit.jupiter.api.Test @Timeout(30)
+    void explicitOpenHandsOffTheExactWebLinkWithoutSendingADecision(@TempDir Path home) throws Exception {
+        var profile = home.resolve("profile");
+        var advisor = SyntheticAdvisor.open(home, profile, 0);
+        try (var room = new ResearchSession(home, profile, false, advisor);
+             var wire = new SyntheticCodexPipe(); var server = wire.open(home, "")) {
+            room.accounts.refresh.close();
+            advisor.login(advisor.addAccount("Synthetic"));
+            assertTrue(advisor.followPriority());
+            var clicked = new java.util.concurrent.CompletableFuture<java.net.URI>();
+            var questions = new StudioQuestions(clicked::complete);
+            var output = questions.receive(room, advisor.selectedAccount().orElseThrow(), "Chat");
+            var shown = new CountDownLatch(1);
+            server.questions(card -> { output.accept(card); shown.countDown(); }, CodexQuestions.Send::run);
+            server.startRoundThread("chosen", "Local test");
+            server.startTurn("Check", "high");
+            server.mcp(Set.of(new CodexMcp.Server("fixture", null, Set.of(), Set.of("library.example.org"),
+                    Set.of(), Set.of())));
+            var completion = new FutureTask<>(() -> server.awaitCompletion(Duration.ofSeconds(20), ignored -> {}));
+            Thread.startVirtualThread(completion);
+            wire.send(URL);
+            assertTrue(shown.await(5, TimeUnit.SECONDS));
+            room.tick();
+            questions.press(room, "questions_open");
+            assertFalse(clicked.isDone());
+            questions.press(room, "questions_mcp_open");
+            assertEquals("https://library.example.org/?token=private", clicked.get(5, TimeUnit.SECONDS).toString());
+            assertEquals(1, questions.count());
+            questions.press(room, "questions_mcp_cancel");
+            assertEquals("cancel", wire.pendingControl().at("/result/action").asText());
+            wire.send(DONE);
+            assertEquals("ok", completion.get(5, TimeUnit.SECONDS).text());
+            questions.close(room);
         }
     }
 }

@@ -115,6 +115,36 @@ final class ProjectCodexTest {
         assertFalse(Files.exists(index(followUp)));
     }
 
+    @Test void coldResumeKeepsTheOriginalAndTheRevertedBranchUnderSeparateRequestIndexes() throws Exception {
+        var original = source(run, thread, FIRST + NEXT);
+        ProjectCodex.sync(paper, owner, request);
+        var id = UUID.randomUUID();
+        var later = run.resolveSibling(id.toString());
+        var branch = source(later, thread, FIRST + "different ending\n");
+        var checkpoints = Files.createDirectory(run.resolve("checkpoints"));
+        var descriptor = Files.writeString(checkpoints.resolve("local"), "verified checkpoint");
+        var digest = RecoveryFiles.digest(descriptor);
+        Files.move(descriptor, checkpoints.resolve(digest + ".json"));
+        var marker = later.resolve("resumed-from");
+        Files.writeString(marker, request + " " + UUID.randomUUID() + " " + digest);
+        assertThrows(IOException.class, () -> ProjectCodex.sync(paper, owner, id));
+        assertFalse(Files.exists(index(id)));
+        Files.writeString(marker, request + " " + thread + " " + digest);
+        ProjectCodex.sync(paper, owner, id);
+        var resumed = saved(thread).getParent().resolve("resumed-" + id).resolve(branch.getFileName());
+        assertEquals(paper.relativize(resumed).toString().replace('\\', '/'),
+                JSON.readTree(Files.readString(index(id))).get("session").textValue());
+        assertEquals(thread.toString(), JSON.readTree(Files.readString(index(id))).get("threadId").textValue());
+        Files.writeString(branch, NEXT, APPEND);
+        ProjectCodex.sync(paper);
+        ProjectCodex.sync(paper);
+        assertEquals(Files.readString(original), Files.readString(saved(thread)));
+        assertEquals(Files.readString(branch), Files.readString(resumed));
+        Files.writeString(branch, FIRST);
+        assertThrows(IOException.class, () -> ProjectCodex.sync(paper, owner, id));
+        assertEquals(FIRST + "different ending\n" + NEXT, Files.readString(resumed));
+    }
+
     @Test void acknowledgedFollowUpIsRecoveredWhenTheFirstSyncPrecedesTheRollout() throws Exception {
         var follow = UUID.randomUUID();
         var turn = UUID.randomUUID();

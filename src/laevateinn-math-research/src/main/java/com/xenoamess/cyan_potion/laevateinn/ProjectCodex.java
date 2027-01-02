@@ -164,6 +164,11 @@ final class ProjectCodex {
         String name = source.getFileName().toString();
         String thread = name.substring("rollout-YYYY-MM-DDTHH-mm-ss-".length(), name.length() - ".jsonl".length());
         String id = request.getFileName().toString();
+        // A cold resume retains the original native ID and filename. It may branch after a revert,
+        // so never append it to the previous process's archive or rewrite that process's index.
+        if (resumed(request, thread)) {
+            relative = relative.substring(0, relative.lastIndexOf('/') + 1) + "resumed-" + id + "/" + name;
+        }
         // All three values are canonical UUIDs or an allowlisted ASCII path.
         byte[] index = """
                 {"requestId":"%s","threadId":"%s","session":"%s"}
@@ -194,6 +199,22 @@ final class ProjectCodex {
     }
 
     private record Index(Path path, byte[] content, boolean existing) { }
+
+    private static boolean resumed(Path request, String thread) throws IOException {
+        byte[] bytes;
+        try {
+            bytes = RecoveryFiles.read(request.resolve("resumed-from"), TURN_RECEIPT_BYTES + 1 + 64);
+        } catch (NoSuchFileException absent) {
+            return false;
+        }
+        String[] fields = new String(bytes, UTF_8).split(" ", -1);
+        if (fields.length != 3 || !canonicalId(fields[0]) || !thread.equals(fields[1])
+                || request.getFileName().toString().equals(fields[0]) || !fields[2].matches("[a-f0-9]{64}"))
+            throw new IOException(CONFLICT);
+        var descriptor = request.resolveSibling(fields[0]).resolve("checkpoints").resolve(fields[2] + ".json");
+        if (!fields[2].equals(RecoveryFiles.digest(descriptor))) throw new IOException(CONFLICT);
+        return true;
+    }
 
     private Index prepareIndex(String id, byte[] bytes) throws IOException {
         Path metadata = destination(ProjectSessions.REQUESTS + "/" + id + ".json");

@@ -77,17 +77,15 @@ class StudioAccountDispatchTest {
         settings(room, false);
         press(room, "accounts");
         click(room, "account_add");
-        assertTrue(room.accounts.alias.active());
-        assertTrue(forms.isEmpty());
-        room.chatText("合成账号");
-        room.chatKey(GLFW_KEY_ENTER, 0);
         assertFalse(room.accounts.alias.active());
-        assertEquals("合成账号", room.advisor.profiles().getFirst().alias());
-        var owner = room.advisor.profiles().getFirst().id();
-        click(room, "account_login_0");
-        assertTrue(room.advisor.profiles().getFirst().identity().isEmpty());
+        assertTrue(room.accounts.login.active());
+        assertTrue(forms.isEmpty());
+        assertTrue(room.advisor.profiles().isEmpty());
         click(room, "account_login_default");
-        await(room, () -> room.progress.isEmpty() && owner.equals(room.advisor.selectedAccount().orElse(null)));
+        await(room, () -> room.progress.isEmpty() && room.advisor.selectedAccount().isPresent());
+        var owner = room.advisor.selectedAccount().orElseThrow();
+        assertEquals(owner, room.advisor.profiles().getFirst().id());
+        assertTrue(room.advisor.profiles().getFirst().automaticName());
         assertTrue(room.advisor.profiles().getFirst().identity().isPresent());
         assertTrue(room.advisor.profiles().getFirst().enabled());
         assertFalse(room.state().path("controls").valueStream()

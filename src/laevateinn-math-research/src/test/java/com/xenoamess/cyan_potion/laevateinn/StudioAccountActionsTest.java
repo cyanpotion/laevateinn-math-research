@@ -50,7 +50,8 @@ final class StudioAccountActionsTest {
 
     @Test void localAliasOnlyChangesTheChosenRegistration() throws IOException {
         try (var s = open()) {
-            for (int i = 1; i <= 5; i++) actions.saveAlias(s, null, "研究组 " + i);
+            for (int i = 1; i <= 5; i++) s.advisor.addAccount("研究组 " + i);
+            actions.press(s, "account_next");
             assertEquals(1, actions.page());
             var id = s.advisor.profiles().getFirst().id();
             actions.saveAlias(s, id, "研究组 2");
@@ -153,7 +154,9 @@ final class StudioAccountActionsTest {
             assertFalse(s.accounts.login.active());
             s.accounts.press(s, "account_down_0");
             assertFalse(s.accounts.saving());
-            s.accounts.saveAlias(s, null, "three");
+            s.accounts.press(s, "account_add");
+            assertFalse(s.accounts.login.active());
+            assertFalse(s.accounts.saveAlias(s, owner, "three"));
             assertEquals(List.of("one", "two"), aliases(s));
             s.accounts.press(s, "account_toggle_0");
             await(s, () -> !s.accounts.saving());
@@ -177,6 +180,43 @@ final class StudioAccountActionsTest {
             assertFalse(actions.saving());
             assertTrue(s.advisor.selectedAccount().isEmpty());
             assertTrue(s.progress.isEmpty());
+        }
+    }
+
+    @Test void deleteConfirmationCannotFollowAnotherAccountAndNeverRequiresAKeyboard() throws Exception {
+        try (var s = open()) {
+            accountsPage(s);
+            var shown = s.advisor.profiles().getFirst();
+            var other = s.advisor.profiles().get(1);
+            var remove = point(s, "account_delete_0");
+            click(s, remove);
+            assertNotNull(s.accounts.deletion);
+            assertFalse(s.accounts.alias.active());
+            click(s, remove); // A double click cannot also hit Confirm.
+            assertNotNull(s.accounts.deletion);
+            assertFalse(s.accounts.saving());
+            s.input("ui_key", JSON.createObjectNode().put("key", "ENTER"));
+            assertNotNull(s.accounts.deletion);
+            s.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE"));
+            assertNull(s.accounts.deletion);
+            assertEquals(shown, s.advisor.profiles().getFirst());
+            click(s, remove);
+            s.advisor.moveAccount(other.id(), 0);
+            click(s, point(s, "account_delete_confirm"));
+            assertNull(s.accounts.deletion);
+            assertFalse(s.accounts.saving());
+            assertEquals(other, s.advisor.profiles().getFirst());
+            assertEquals(shown, s.advisor.profiles().get(1));
+            assertTrue(s.message.contains("已变化"));
+
+            click(s, point(s, "account_next"));
+            click(s, point(s, "account_delete_4"));
+            click(s, point(s, "account_delete_confirm"));
+            await(s, () -> !s.accounts.saving());
+            assertEquals(0, s.accounts.page());
+            assertEquals(List.of("A1", "A0", "A2", "A3"), aliases(s));
+            assertTrue(s.message.contains("已删除本机账号"));
+            assertNotNull(point(s, "account_rename_0"));
         }
     }
 

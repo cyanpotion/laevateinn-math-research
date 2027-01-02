@@ -298,6 +298,20 @@ public final class ProfileFiles {
         return file(profile, "chat-history", "conversations.bin");
     }
 
+    /** Pending paper questions stay in this player's profile, separate from the manuscript repository. */
+    public static Optional<byte[]> readQuestions(Path profile, String scope) throws IOException {
+        return readComplete(questionFile(profile, scope));
+    }
+
+    public static void updateQuestions(Path profile, String scope, Edit edit) throws IOException {
+        updateFile(questionFile(profile, scope), edit, true);
+    }
+
+    private static Path questionFile(Path profile, String scope) throws IOException {
+        if (scope == null || !scope.matches("[0-9a-f]{64}")) throw new IOException("Invalid question scope");
+        return file(profile, "pending-questions", scope + ".txt");
+    }
+
     /** Read this PDF snapshot's translations. The separate reading position keeps its small fixed schema. */
     public static Optional<byte[]> readReadingArchive(Path profile, String key) throws IOException {
         return readComplete(readingFile(profile, key));

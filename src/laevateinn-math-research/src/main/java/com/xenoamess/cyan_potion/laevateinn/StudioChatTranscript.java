@@ -161,7 +161,7 @@ final class StudioChatTranscript {
         return keep;
     }
 
-    private void layout(StudioCanvas c, List<Turn> turns, String question, String partial) {
+    private void layout(StudioCanvas c, List<Turn> turns, String question, String partial, int extra) {
         // Reflow can bring the last pixel back into view without a scroll event.
         boolean follow = scrollPixel() == maximum;
         double gap = maximum - position;
@@ -187,7 +187,7 @@ final class StudioChatTranscript {
             prompt = question;
             preview = partial;
         }
-        long height = top(rows.size()) + 8 + (pending == null ? 0 : pending.height());
+        long height = top(rows.size()) + 8 + (pending == null ? 0 : pending.height()) + extra;
         maximum = Math.max(0, height - VIEW.height);
         if (restored >= 0) {
             position = Math.min(restored, maximum);
@@ -209,7 +209,12 @@ final class StudioChatTranscript {
 
     void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered,
                Details details) {
-        layout(c, turns, pendingQuestion, partial);
+        paint(c, turns, pendingQuestion, partial, busy, hovered, details, null);
+    }
+
+    void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered,
+               Details details, StudioInlineQuestions.Panel inline) {
+        layout(c, turns, pendingQuestion, partial, inline == null ? 0 : inline.height());
         var reading = details.reading();
         streaming = busy;
         if (selected != null && (selected != pending || busy)
@@ -263,6 +268,7 @@ final class StudioChatTranscript {
                 }
                 top += pair.height();
             }
+            if (inline != null && top < VIEW.y + VIEW.height) inline.paint(c, TEXT_X, top, REPLY_WIDTH);
             StudioMessageView.scroll(c, VIEW, position, maximum, "chat_bottom", scrollOwner,
                     pixel -> position = pixel);
         } finally {

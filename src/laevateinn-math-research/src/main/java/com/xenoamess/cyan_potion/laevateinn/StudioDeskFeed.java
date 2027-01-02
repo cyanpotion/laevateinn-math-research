@@ -34,7 +34,7 @@ final class StudioDeskFeed {
     private int width, requestedStep = -1;
     private double position;
     private long maximum;
-    private boolean following = true, dirty;
+    private boolean following = true, dirty, english;
     private String focus = "", jump = "";
 
     void scroll(double offset) {
@@ -104,11 +104,13 @@ final class StudioDeskFeed {
     }
 
     private void layout(StudioCanvas c, List<Entry> entries, int w) {
-        if (!dirty && width == w && snapshot.equals(entries)) return;
+        boolean sameLanguage = english == c.language.english();
+        if (!dirty && sameLanguage && width == w && snapshot.equals(entries)) return;
         // Receipts can be inserted above an older message. Keep that message at its screen pixel.
-        Row anchor = following || rows.isEmpty() ? null : rows.get(firstVisible());
+        int first = firstVisible();
+        Row anchor = following || first >= rows.size() ? null : rows.get(first);
         var previous = new HashMap<String, Row>();
-        if (width == w) for (var row : rows) previous.put(row.entry.id(), row);
+        if (sameLanguage && width == w) for (var row : rows) previous.put(row.entry.id(), row);
         rows.clear();
         long top = 6;
         for (var entry : entries) {
@@ -134,6 +136,7 @@ final class StudioDeskFeed {
             top = row.bottom();
         }
         width = w;
+        english = c.language.english();
         dirty = false;
         snapshot = List.copyOf(entries);
     }
@@ -160,7 +163,7 @@ final class StudioDeskFeed {
     }
 
     private void navigate(int height) {
-        maximum = rows.isEmpty() ? 0 : Math.max(0, rows.getLast().bottom() - height);
+        maximum = Math.max(0, bottom() - height);
         if (requestedStep >= 0) {
             // Use the latest visit after a revision. The original topic always starts the timeline.
             for (Row row : rows) {
@@ -185,9 +188,16 @@ final class StudioDeskFeed {
     }
 
     void paint(StudioCanvas c, List<Entry> entries, int x, int y, int width, int height) {
+        paint(c, entries, x, y, width, height, null);
+    }
+
+    private long bottom() { return rows.isEmpty() ? 0 : rows.getLast().bottom(); }
+
+    void paint(StudioCanvas c, List<Entry> entries, int x, int y, int width, int height,
+               StudioInlineQuestions.Panel inline) {
         if (width <= 0 || height <= 0) return;
         layout(c, entries, width);
-        navigate(height);
+        navigate(height - (inline == null ? 0 : inline.height()));
         Graphics2D original = c.g;
         c.g = (Graphics2D) original.create();
         try {
@@ -198,6 +208,9 @@ final class StudioDeskFeed {
                 if (at >= y + height) break;
                 paintRow(c, row, i, x, at);
             }
+            if (inline != null && bottom() - Math.round(position) < height)
+                inline.paint(c, x + StudioMessageView.LEFT, (int) (y + bottom() - Math.round(position)),
+                        width - StudioMessageView.LEFT - StudioMessageView.RIGHT);
             StudioMessageView.scroll(c, new Rectangle(x, y, width, height), position, maximum,
                     "desk_latest", this, this::seek);
         } finally {
@@ -217,7 +230,7 @@ final class StudioDeskFeed {
         }
         if (row.activity != null) {
             if (index == 0 || rows.get(index - 1).entry.step() != entry.step()) {
-                c.text(c.tr("ui.deskFeed.line") + entry.step() + c.tr("ui.deskFeed.step"), x + 3, y + 21, 15, GOLD);
+                c.text(c.format("deskLog.step", "step", entry.step()), x + 3, y + 21, 15, GOLD);
             }
             c.text(entry.time(), right - c.width(entry.time(), 15), y + 21, 15, MUTED);
             if (row.foldable) action(c, "desk_toggle_" + index, row.open ? c.tr("ui.calendarView.close") : c.tr("ui.deskFeed.expand"),
@@ -227,10 +240,11 @@ final class StudioDeskFeed {
         }
         String title = entry.title();
         int label = left;
-        if (!entry.player() && entry.id().startsWith("reply:") && title.startsWith("莱雯婷")) {
+        String assistant = c.tr("caption.birthday.laevateinn");
+        if (!entry.player() && entry.id().startsWith("reply:") && title.startsWith(assistant)) {
             StudioMessageView.assistant(c, left, y + 18);
-            label += 78;
-            title = title.substring("莱雯婷".length()).stripLeading();
+            label += c.width(assistant, 22) + 12;
+            title = title.substring(assistant.length()).stripLeading();
         } else if (!entry.player()) {
             c.g.setColor(EDGE);
             c.g.fillRoundRect(x + 22, y + 9, 3, 20, 3, 3);

@@ -47,7 +47,7 @@ final class StudioResearch {
 
     static boolean canStart(ResearchSession s, boolean automating) {
         if (automating || s.awaitingOpening() || !s.progress.isEmpty() || !hasRecord(s) || s.kind != Notebook.Kind.NOTES || s.run.step() < 1
-                || s.run.status() != ResearchRun.Status.READY || s.execution.legacy(s.activePaperMode)) return false;
+                || s.run.status() != ResearchRun.Status.READY) return false;
         var editions = s.paper.versions();
         return s.edition == editions.size() && (editions.isEmpty() || editions.getLast().number() == s.edition);
     }
@@ -70,12 +70,12 @@ final class StudioResearch {
                 };
         String version = saved ? c.format("library.edition", "edition", s.edition) + (latest ? c.tr("ui.assistants.latestVersion") : c.tr("ui.research.historicalVersionsReadOnly"))
                 : opening ? c.tr("ui.research.theFirstVersionHasNot") : c.tr("ui.research.noValidVersionIsSelected");
-        int metadataX = c.language.english() ? 275 : 256;
+        int metadataX = c.language.english() ? 294 : 256;
         c.lines(version, metadataX, 140, 473 - metadataX, 18, 1, GOLD);
-        boolean legacy = s.execution.legacy(s.activePaperMode);
-        String channel = legacy ? c.tr("ui.desk.previousVersionsOfTheResearch") : s.activePaperMode == null ? c.tr("caption.desk.thisChannelStillNeedsTo")
-                : c.tr("ui.research.backend") + s.activePaperMode.label();
-        c.text(channel, metadataX, 165, 17, INK);
+        String channel = s.activePaperMode == null ? c.tr("caption.desk.thisChannelStillNeedsTo")
+                : c.tr("ui.research.backend") + (s.activePaperMode == StudioExecution.Mode.DIRECT
+                        ? c.tr("ui.executionPage.direct") : s.activePaperMode.label());
+        c.boundedText(channel, metadataX, 165, 17, 473 - metadataX, INK);
         if (saved) c.button("assistants", c.tr("ui.assistants.researchAssistant"), 652, 123, 180, 48, false, false);
         boundedLines(c, s.paper.title(), 81, 194, 738, 19);
 
@@ -85,16 +85,17 @@ final class StudioResearch {
         boolean canStart = canStart(s, automating);
         boolean reconcile = idle && StudioReview.awaitingReceipt(s.run);
         boolean live = automating && !currentActivity(s.run, automationLine).isEmpty();
-        boolean transfer = !legacy && idle && s.handoff.available(s);
+        boolean transfer = idle && s.handoff.available(s);
         boolean discussionTransfer = transfer && s.handoff.discussion(s);
         String progress = "";
         if (current && StudioReview.awaitingReceipt(s.run) && (!live || s.run.phase() == ResearchRun.Status.UNKNOWN)) {
             // A completion notice can carry additional usage details, unlike the last live activity.
             if (reconcile && !automationLine.startsWith("第 ")) progress = automationLine;
-            if (progress.isBlank()) progress = StudioReview.interruptionNotice(s.run);
+            if (progress.isBlank()) progress = ReportText.display(c.language, () -> StudioReview.interruptionNotice(s.run));
             if (progress.isEmpty()) progress = c.tr("ui.research.noReceiptHasBeenReceived");
         } else if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
-            progress = c.tr("ui.research.inAutoResearch") + (live ? automationLine : c.tr("caption.desk.waitingForScheduling"));
+            progress = c.tr("ui.research.inAutoResearch") + (live
+                    ? StudioActivityStyle.round(c, s.run, automationLine) : c.tr("caption.desk.waitingForScheduling"));
         } else if (s.awaitingOpening()) {
             progress = automationLine;
         } else if (discussionTransfer) {
@@ -105,27 +106,22 @@ final class StudioResearch {
             progress = c.tr("ui.research.clickContinueResearchAndLaevateinn");
         }
         if (current && latest && (automating || canStart)) {
-            String caption = proofCaption(s.run, s.edition);
+            String caption = ReportText.display(c.language, () -> proofCaption(s.run, s.edition));
             if (!caption.isEmpty()) progress = caption + "  " + progress;
         }
         section(c, c.tr("ui.desk.researchProgress"), 259, progress);
         progressTools(c, s.run, live);
 
-        section(c, c.tr("ui.research.researchAndDecisionMaking"), 412, notice(s.run),
+        section(c, c.tr("ui.research.researchAndDecisionMaking"), 412, ReportText.display(c.language, () -> notice(s.run)),
                 transfer && canStart ? 478 : canStart || reconcile || transfer ? 625 : 833);
-        if (!legacy && idle && s.advisor.planEnabled() && !s.advisor.listModels().isEmpty()) {
+        if (idle && s.advisor.planEnabled() && !s.advisor.listModels().isEmpty()) {
             c.button("paper_models", c.tr("ui.research.thisModel"), 479, 123, 158, 48, false, true);
         }
         if (transfer) c.button("transfer_open", discussionTransfer ? c.tr("ui.room.discussionOnHandover") : c.tr("ui.research.transferringResearchResponsibilities"),
                 652, 375, 180, 48, true, true);
         if (canStart) c.button("auto_start", c.tr("ui.paperHeader.continueToStudy"), transfer ? 500 : 652, 375, transfer ? 138 : 180, 48, true, true);
         if (reconcile) c.button("reconcile", c.tr("ui.research.verifyTheRequest"), 652, 375, 180, 48, true, true);
-        boolean heldReceipt = legacy && idle && s.run.pending() != null && s.run.hold() != ResearchRun.Hold.NONE;
-        if (heldReceipt) {
-            // Only release the local hold so the original reservation can be reconciled.
-            c.button("resume", c.tr("ui.research.preparationForVerification"), 343, 438, 228, 48, true, false);
-        }
-        if (editable && !legacy) {
+        if (editable) {
             c.button("target_rate", c.tr("ui.desk.optimizationObjectives"), 82, 438, 228, 48, false, true);
             if (ready && idle && s.run.canReaudit()) {
                 c.button("manual_review", c.tr("ui.research.recheckCitations"), 604, 438, 228, 48, false, true);
@@ -138,16 +134,14 @@ final class StudioResearch {
         }
         if (s.run.awaitingReferenceChoice()) {
             c.button("reader_close", c.tr("ui.research.backToTheResearchDiscussion"), 343, 438, 228, 48, true, false);
-        } else if (editable && (!legacy || idle)) {
+        } else if (editable) {
             String decision = decisionLabel(s.run);
-            if (!decision.isEmpty()) c.button("manual_review", decision, 343, 438, 228, 48, true, true);
+            if (!decision.isEmpty()) c.button("manual_review", c.caption(decision), 343, 438, 228, 48, true, true);
         }
         String hint = transfer ? c.tr("ui.research.youCanFirstCheckThe")
-                : !legacy && s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
-                : reconcile ? receiptGuidance(s.run)
-                : heldReceipt ? c.tr("ui.research.clickPrepareForVerificationTo")
-                : legacy && editable ? StudioExecution.LEGACY_CHANNEL_NOTICE
-                : c.caption(guidance(s.run, saved && !latest, editable));
+                : s.handoff.needsUsageCheck(s) ? c.caption(StudioHandoff.CHECK_USAGE)
+                : reconcile ? c.caption(receiptGuidance(s.run))
+                : displayGuidance(c.language, s.run, saved && !latest, editable);
         var hintColor = c.find("manual_review") == null ? MUTED : GOLD;
         if (editable && s.run.status() == ResearchRun.Status.LIMIT) {
             c.lines(hint, 83, 504, 743, 15, 3, hintColor);
@@ -234,11 +228,13 @@ final class StudioResearch {
         }
         if (lastProof == null) return "";
         if (run.step() == 4 && edition == lastProof.revised())
-            return "第 " + lastProof.revisionStep() + (lastProof.localChange() ? " 步发现稿件已换为第 " : " 步修订为第 ")
-                    + edition + " 版，回到第 4 步补证。";
+            return ReportText.format(lastProof.localChange() ? "deskLog.changed" : "deskLog.revised",
+                    "第 " + lastProof.revisionStep() + (lastProof.localChange() ? " 步发现稿件已换为第 " : " 步修订为第 ")
+                            + edition + " 版，回到第 4 步补证。", "step", lastProof.revisionStep(), "version", "v" + edition);
         // A pass establishes the edition under review, not whether the last compile was reused.
         if (run.step() == 5 && lastProof.revised() == 0 && edition == lastProof.passed())
-            return "第 " + edition + " 版已通过第 4 步，第 5 步同版审稿。";
+            return ReportText.format("deskLog.reviewVersion", "第 " + edition + " 版已通过第 4 步，第 5 步同版审稿。",
+                    "edition", edition);
         return "";
     }
 
@@ -258,17 +254,19 @@ final class StudioResearch {
     static String notice(ResearchRun run) {
         if (run.status() == ResearchRun.Status.SHELVED) return "";
         var parts = new java.util.StringJoiner("   ·   ");
-        if (run.pending() != null) parts.add("第 " + run.pending().number() + " 轮已预留，未计入");
-        if (heldReply(run)) parts.add("本轮已计入，提案未采纳");
+        if (run.pending() != null) parts.add(ReportText.format("deskLog.reserved",
+                "第 " + run.pending().number() + " 轮已预留，未计入", "round", run.pending().number()));
+        if (heldReply(run)) parts.add(reportText("本轮已计入，提案未采纳"));
         // Retained gaps describe the previous settlement, never the delivery of this reservation.
         if (unknownCitation(run)) {
-            parts.add(UNKNOWN_CITATION);
+            parts.add(reportText(UNKNOWN_CITATION));
         } else if (!run.gaps().isEmpty()) {
             String notice = StudioReview.stepNotice(run);
-            parts.add(notice.isEmpty() ? "本步待核 " + run.gaps().size() + " 项" : notice);
+            parts.add(notice.isEmpty() ? ReportText.format("deskLog.remaining", "本步待核 " + run.gaps().size() + " 项",
+                    "count", run.gaps().size()) : notice);
         }
         String skipped = skippedSteps(run);
-        if (!skipped.isEmpty()) parts.add("跳过第 " + skipped + " 步，仍未核验");
+        if (!skipped.isEmpty()) parts.add(ReportText.format("deskLog.skipped", "跳过第 " + skipped + " 步，仍未核验", "steps", skipped));
         return parts.toString();
     }
 
@@ -289,51 +287,66 @@ final class StudioResearch {
     }
 
     private static String skippedSteps(ResearchRun run) {
-        return run.skipped().stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
+        return run.skipped().stream().sorted().map(String::valueOf).collect(Collectors.joining(reportText("、")));
     }
 
     static String limitMessage(ResearchRun run) {
-        return "本组轮次已用完。点「调整轮次」选择" + StudioReview.limitOptions(run) + "。"
+        return ReportText.format("deskLog.limit", "本组轮次已用完。点「调整轮次」选择" + StudioReview.limitOptions(run) + "。",
+                "choices", reportText(StudioReview.limitOptions(run)))
                 + extensionHint(run)
-                + (run.skipBlock().isEmpty() ? "" : "\n" + run.skipBlock());
+                + (run.skipBlock().isEmpty() ? "" : "\n" + reportText(run.skipBlock()));
     }
 
     static String extensionHint(ResearchRun run) {
         if (run.step() == 0 || run.status() != ResearchRun.Status.LIMIT) return "";
-        return "\n首行填「选择=续组 3」只给下一组 3 轮，「选择=续组」沿用开题的 "
-                + run.limitText() + " 轮。";
+        return ReportText.format("deskLog.nextLimit", "\n首行填「选择=续组 3」只给下一组 3 轮，「选择=续组」沿用开题的 "
+                + run.limitText() + " 轮。", "rounds", roundLimit(run.limit()));
+    }
+
+    private static String roundLimit(int limit) {
+        return limit == ResearchRun.UNLIMITED ? ReportText.format("deskLog.unlimited", ResearchRun.limitText(limit))
+                : ResearchRun.limitText(limit);
+    }
+
+    static String displayGuidance(StudioLanguage language, ResearchRun run, boolean historical, boolean editable) {
+        return ReportText.display(language, () -> reportText(guidance(run, historical, editable)));
     }
 
     static String guidance(ResearchRun run, boolean historical, boolean editable) {
-        String prefix = historical ? "历史稿只读。" : "";
-        if (run == null) return prefix + "没有可调整的本机研究任务。";
+        String prefix = historical ? reportText("历史稿只读。") : "";
+        if (run == null) return prefix + reportText("没有可调整的本机研究任务。");
         if (run.status() == ResearchRun.Status.SHELVED) {
             String skipped = skippedSteps(run);
-            return prefix + "本篇已上架。" + (skipped.isEmpty() ? "" : "人工跳过的第 " + skipped + " 步仍未核验。")
-                    + "\nPalomar 官方核验未执行。请在「研究历程」核对结论和引用。";
+            return prefix + reportText("本篇已上架。") + (skipped.isEmpty() ? "" : ReportText.format("deskLog.skipped",
+                    "人工跳过的第 " + skipped + " 步仍未核验。", "steps", skipped))
+                    + reportText("\nPalomar 官方核验未执行。请在「研究历程」核对结论和引用。");
         }
-        if (run.status() == ResearchRun.Status.FAILED) return prefix + "本篇研究已终止，未上架。可在「研究历程」查看记录。";
-        if (run.status() == ResearchRun.Status.POOL) return prefix + "本次选题已结束。请在思维池查看题卡。";
-        if (run.awaitingReferenceChoice()) return prefix + "本篇仍有引用未核实。点「回到研究对话」重试、保留缺口进入第 7 步，或告诉莱雯婷其他做法。";
+        if (run.status() == ResearchRun.Status.FAILED) return prefix + reportText("本篇研究已终止，未上架。可在「研究历程」查看记录。");
+        if (run.status() == ResearchRun.Status.POOL) return prefix + reportText("本次选题已结束。请在思维池查看题卡。");
+        if (run.awaitingReferenceChoice()) return prefix + reportText("本篇仍有引用未核实。点「回到研究对话」重试、保留缺口进入第 7 步，或告诉莱雯婷其他做法。");
         if (historical) return "历史稿只供查阅，进展显示本篇的当前状态。\n回到研究桌切换到最新版，才能处理当前任务。";
         if (!editable) return "只有进行中的研究笔记可以调整目标。";
         return switch (run.status()) {
-            case LIMIT -> limitMessage(run) + (run.skipBlock().isEmpty() ? "\n跳过的环节仍记为未核验。" : "");
-            case BLOCKED -> (StudioReview.budgetPause(run)
+            case LIMIT -> limitMessage(run) + (run.skipBlock().isEmpty() ? reportText("\n跳过的环节仍记为未核验。") : "");
+            case BLOCKED -> reportText(StudioReview.budgetPause(run)
                     ? "本机预算暂停。点「查看用量」核对本篇和全室的请求用量与上限。"
                     : "点「查看阻碍」核对本轮记录，再决定是否继续。")
-                    + (exhausted(run) ? "\n本组已达上限。继续前需决定" + StudioReview.limitOptions(run) + "。" : "");
+                    + (exhausted(run) ? ReportText.format("deskLog.limitBefore",
+                    "\n本组已达上限。继续前需决定" + StudioReview.limitOptions(run) + "。",
+                    "choices", reportText(StudioReview.limitOptions(run))) : "");
             case COLLISION -> "点「处理撞题」选择 A 另找衍生问题并重新查重，或 C 结束本篇。\n两种选择都保留原稿和记录。";
             case PENDING, UNKNOWN -> unknownCitation(run)
                     ? UNKNOWN_CITATION + "。\n确认后台已停止后，到「研究记录 → 核对请求」逐项核对。"
                     : "本次请求已预留。暂停只阻止后续派发，原请求的结果仍需核对。";
             case PAUSED, STOPPED -> switch (run.phase()) {
-                case LIMIT -> "本组已达上限。恢复研究后，仍需决定" + StudioReview.limitOptions(run) + "。"
-                        + (run.skipBlock().isEmpty() ? "" : "\n" + run.skipBlock());
+                case LIMIT -> ReportText.format("deskLog.limitAfter",
+                        "本组已达上限。恢复研究后，仍需决定" + StudioReview.limitOptions(run) + "。",
+                        "choices", reportText(StudioReview.limitOptions(run)))
+                        + (run.skipBlock().isEmpty() ? "" : "\n" + reportText(run.skipBlock()));
                 case BLOCKED -> "恢复研究后，先核对本轮遇到的阻碍。";
                 case COLLISION -> "恢复研究后，点「处理撞题」选择 A 或 C。";
                 case PENDING, UNKNOWN -> "恢复研究后保留原请求，不会重发。请先核对受理情况和回执。";
-                case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步。\n" + run.skipBlock()
+                case PAUSED -> run.needsNewPass() ? reportText("原回执须重新核验，恢复后留在本步。\n") + reportText(run.skipBlock())
                         : run.step() == 7 ? "本步已通过。恢复研究后将上架本篇。"
                         : "本步已通过。恢复研究后将进入下一步。";
                 default -> "进度和计数已保留。此处点「恢复研究」只恢复本机进度，不会发送请求。\n"
@@ -349,8 +362,9 @@ final class StudioResearch {
             if (last.action() == ResearchRun.Action.DERIVE) return "已选 A。请先另存衍生问题，再从第 1 步重新查重。";
             if (last.action() == ResearchRun.Action.EXTEND) {
                 int rounds = run.groupLimit(last.step(), last.group() + 1);
-                return "第 " + last.step() + " 步已续组 " + ResearchRun.limitText(rounds) + " 轮，未发送请求。"
-                        + (run.step() == last.step() ? "请按「研究历程」中的待核项继续本步。" : "请先在第 4 步补验新版。");
+                return ReportText.format("deskLog.extended", "第 " + last.step() + " 步已续组 " + ResearchRun.limitText(rounds)
+                        + " 轮，未发送请求。", "step", last.step(), "rounds", roundLimit(rounds))
+                        + reportText(run.step() == last.step() ? "请按「研究历程」中的待核项继续本步。" : "请先在第 4 步补验新版。");
             }
         }
         return switch (run.step()) {

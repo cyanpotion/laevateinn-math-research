@@ -17,7 +17,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** The supported subset of 0.180.0's form variants. No defaults, URL tokens or server metadata are copied. */
+/** Retain a verified URL only while the corresponding local card is open. */
 public final class CodexMcpForm {
     public enum Action { ACCEPT, DECLINE, CANCEL }
 
@@ -25,6 +25,8 @@ public final class CodexMcpForm {
     private final List<Field> fields = new ArrayList<>();
     private final String prompt;
     private final boolean url;
+    private volatile URI authorizationUrl;
+    private volatile java.util.function.BooleanSupplier allowed;
 
     CodexMcpForm(JsonNode params, CodexMcp.Server server) {
         var meta = params.path("_meta");
@@ -44,10 +46,11 @@ public final class CodexMcpForm {
                     && server.urlHosts().contains(address.getHost().toLowerCase(java.util.Locale.ROOT)));
             String origin = "https://" + address.getHost();
             // Authorization domains can contain "auth" and are deliberately excluded from public citations.
-            // The origin must come from this service's exact allowlist. Never open, log or retain the URL.
+            // The origin must come from this service's exact allowlist. The transcript never gets the URL.
             check(address.getHost().contains(".") && !address.getHost().matches("[0-9.]+")
                     && !address.getRawAuthority().endsWith(":"));
             prompt = heading + "\n" + origin + "\n" + message;
+            authorizationUrl = address;
             return;
         }
         check(Set.of("form", "openai/form", "openaiForm").contains(mode));
@@ -70,6 +73,14 @@ public final class CodexMcpForm {
 
     String prompt() { return prompt; }
     public boolean url() { return url; }
+    void allowUrl(java.util.function.BooleanSupplier current) { allowed = current; }
+    void expire() { authorizationUrl = null; allowed = null; }
+
+    /** For a local user's explicit Open action only. Never serialize, copy or log the returned URI. */
+    public URI authorizationUrl() {
+        var test = allowed;
+        return test != null && test.getAsBoolean() ? authorizationUrl : null;
+    }
     public boolean required(int index) { return fields.get(index).required; }
     public boolean multiple(int index) { return "array".equals(fields.get(index).type); }
     public String type(int index) {

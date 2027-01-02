@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.accounts;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Browser;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -32,9 +34,17 @@ public final class ChatGptAccounts {
      */
     public record Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
                           boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt,
-                          Optional<UsageWindows> windows, boolean enabled, boolean restoreBusy) {
+                          Optional<UsageWindows> windows, boolean enabled, boolean restoreBusy,
+                          @JsonIgnore String automaticDisplayName) {
         public Profile {
             restoreBusy = restoreBusy && identity.isEmpty();
+        }
+
+        public Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
+                       boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt,
+                       Optional<UsageWindows> windows, boolean enabled, boolean restoreBusy) {
+            this(id, alias, identity, lastVerifiedAt, selected, usageLimited, usageStoppedAt, windows, enabled,
+                    restoreBusy, null);
         }
 
         public Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
@@ -70,6 +80,16 @@ public final class ChatGptAccounts {
             return AccountStore.hasPrivateAlias(alias);
         }
 
+        public boolean automaticName() {
+            return automaticDisplayName != null;
+        }
+
+        /** For the local account picker only. Automatic labels can contain an email address. */
+        public String displayName() {
+            if (automaticName()) return automaticDisplayName;
+            return hasPrivateAlias() ? "" : alias;
+        }
+
         /** Only a service-supplied meter can label a window. Usage stops remain authoritative. */
         public String usageHint() {
             if (usageLimited) return "收到用量限制，已暂停。请在「管理用量」核对后恢复。";
@@ -91,6 +111,11 @@ public final class ChatGptAccounts {
         default BooleanSupplier tokenValidity(String issued) { return () -> false; }
         default BooleanSupplier tokenValidity(String issued, TokenUse use) { return tokenValidity(issued); }
         boolean logout();
+        default void delete(ChatGptAuth.LocalDeletion remove) throws IOException {
+            remove.check();
+            logout();
+            remove.remove();
+        }
         default boolean restore() { return false; }
         default boolean restoreBusy() { return false; }
         default boolean remembered() { return false; }
@@ -130,6 +155,10 @@ public final class ChatGptAccounts {
             return auth.logout();
         }
 
+        @Override public void delete(ChatGptAuth.LocalDeletion remove) throws IOException {
+            auth.delete(remove);
+        }
+
         public boolean restore() {
             return auth.restore();
         }
@@ -158,6 +187,7 @@ public final class ChatGptAccounts {
         UsageWindows windows;
         Account observedLogin;
         long revision;
+        long meterRevision;
 
         Slot(Session session, boolean limited) {
             this.session = session;
@@ -176,6 +206,7 @@ public final class ChatGptAccounts {
     private final AccountStore store;
     private final Function<Path, Session> factory;
     private final Map<UUID, Slot> slots = new HashMap<>();
+    private final Set<Session> pending = new HashSet<>();
     private UUID selected;
     private boolean disconnected;
     // Rendering must never wait on the local roster lock, even during a slow settings write.
@@ -234,6 +265,54 @@ public final class ChatGptAccounts {
         return id;
     }
 
+    /** Register only after browser authorization succeeds. Existing grants and selection stay untouched. */
+    public UUID loginNew(Browser browser) throws IOException, InterruptedException {
+        UUID id;
+        Session session;
+        synchronized (this) {
+            if (disconnected || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            id = store.prepareLogin();
+            try {
+                session = factory.apply(store.directory(id));
+            } catch (RuntimeException failure) {
+                store.discardLogin(id);
+                store.removeEmptyDirectory(id);
+                throw failure;
+            }
+            pending.add(session);
+        }
+        try {
+            if (browser == null) session.login();
+            else session.login(browser);
+            synchronized (this) {
+                if (disconnected || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                if (session.account().isEmpty()) throw new IOException("ChatGPT 登录未完成。");
+                store.addVerified(id);
+                Slot slot = new Slot(session, false);
+                slot.verified = true;
+                slots.put(id, slot);
+                pending.remove(session);
+                publish();
+                return id;
+            }
+        } catch (IOException | InterruptedException | RuntimeException failure) {
+            synchronized (this) {
+                if (!pending.remove(session)) throw failure;
+            }
+            boolean interrupted = Thread.interrupted();
+            try {
+                session.delete(() -> store.discardLogin(id));
+                store.removeEmptyDirectory(id);
+            } catch (IOException | RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+                session.disconnect();
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+            throw failure;
+        }
+    }
+
     /** Sets a distinct local display name. */
     public synchronized void rename(UUID id, String alias) throws IOException {
         store.rename(id, alias);
@@ -252,6 +331,7 @@ public final class ChatGptAccounts {
         Slot slot = slot(id);
         if (slot.signingIn || slot.signingOut) throw new IOException("此账号正在登录或退出。");
         store.setEnabled(id, enabled);
+        slot.meterRevision++;
         publish();
     }
 
@@ -267,6 +347,10 @@ public final class ChatGptAccounts {
 
     private void publish() {
         var remembered = new HashSet<UUID>();
+        var names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (var entry : store.entries()) {
+            if (!entry.automaticName()) names.add(AccountStore.displayName(entry.alias()));
+        }
         var profiles = store.entries().stream().map(entry -> {
             Slot slot = slots.get(entry.id());
             var identity = slot.identity();
@@ -281,7 +365,9 @@ public final class ChatGptAccounts {
             return new Profile(entry.id(), entry.alias(), identity, verified,
                     entry.id().equals(selected), slot.limited, stopped,
                     slot.observedLogin != null && slot.observedLogin == identity.orElse(null)
-                            ? Optional.ofNullable(slot.windows) : Optional.empty(), entry.enabled(), busy);
+                            ? Optional.ofNullable(slot.windows) : Optional.empty(), entry.enabled(), busy,
+                    entry.automaticName() ? AccountStore.uniqueName(names,
+                            identity.map(Account::displayName).filter(name -> !name.isBlank()).orElse(entry.alias())) : null);
         }).toList();
         snapshot = new Snapshot(profiles, Set.copyOf(remembered), selected == null ? -1 : slots.get(selected).revision);
     }
@@ -401,7 +487,8 @@ public final class ChatGptAccounts {
     }
 
     public synchronized BooleanSupplier tokenValidity(UUID owner, String issued, TokenUse use) {
-        return slot(owner).session.tokenValidity(issued, use);
+        Slot slot = slots.get(owner);
+        return slot == null || slot.signingOut ? () -> false : slot.session.tokenValidity(issued, use);
     }
 
     /** A read-only catalog/meter preflight uses a specific grant without selecting it for tasks. */
@@ -418,7 +505,7 @@ public final class ChatGptAccounts {
     /** Revalidate an information-only GET without selecting the registration or refreshing its token. */
     public synchronized MeterCheck meterCheck(UUID id, Account expected) throws IOException {
         if (expected == null) throw new IOException("请先登录并授权此账号。");
-        Slot slot = slot(id);
+        Slot slot = requestSlot(id);
         var request = new Request(store.entry(id), slot, slot.revision, expected);
         validate(request);
         return () -> {
@@ -429,13 +516,17 @@ public final class ChatGptAccounts {
         };
     }
 
-    private record Request(AccountStore.Entry entry, Slot slot, long revision, Account meter) {}
+    private record Request(AccountStore.Entry entry, Slot slot, long revision, Account meter, long meterRevision) {
+        Request(AccountStore.Entry entry, Slot slot, long revision, Account meter) {
+            this(entry, slot, revision, meter, slot.meterRevision);
+        }
+    }
 
     private String token(UUID owner, Account meter, TokenUse use) throws IOException, InterruptedException {
         Request request;
         synchronized (this) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            Slot slot = slot(owner);
+            Slot slot = requestSlot(owner);
             if (meter == null) clearExpiredSelection(owner, slot);
             request = new Request(store.entry(owner), slot, slot.revision, meter);
             validate(request);
@@ -459,11 +550,15 @@ public final class ChatGptAccounts {
     private void validate(Request request) throws IOException {
         Slot slot = request.slot();
         UUID owner = request.entry().id();
+        if (slots.get(owner) != slot) throw new IOException("账号状态已变更，请重新核对。");
         if (request.meter() == null) {
             if (slot.revision != request.revision() || !owner.equals(selected) || !slot.authorized()) {
                 throw new IOException("请确认任务绑定的账号已选中、已授权且未暂停。");
             }
-        } else if (!request.entry().enabled() || request.entry() != store.entry(owner)
+        // A rename replaces the roster entry while the initial catalog GET can still be in flight.
+        // Eligibility changes must invalidate that GET even if the player immediately re-enables it.
+        } else if (!request.entry().enabled() || !store.entry(owner).enabled()
+                || request.meterRevision() != slot.meterRevision
                 || !request.meter().planEnabled() || request.meter() != slot.identity().orElse(null)) {
             throw new IOException("账号状态已变更，无法查询用量。");
         }
@@ -481,6 +576,8 @@ public final class ChatGptAccounts {
             if (current.limited() || !current.enabled() && request.entry().enabled()) {
                 observeStatus(request, current);
                 validate(request);
+                if (request.meter() != null && !current.enabled())
+                    throw new IOException("账号状态已变更，无法查询用量。");
             }
         }
     }
@@ -515,7 +612,7 @@ public final class ChatGptAccounts {
 
     /** Only for explicit Responses or Codex usage stops on the requesting registration. True once per stop. */
     public synchronized boolean markUsageLimited(UUID id) throws IOException {
-        Slot slot = slot(id);
+        Slot slot = requestSlot(id);
         boolean first = !slot.limited;
         slot.limited = true; // Stop dispatch even if the disk is unavailable.
         // A different window may already have resumed the registration since the previous stop.
@@ -556,16 +653,8 @@ public final class ChatGptAccounts {
             if (slot.signingOut) {
                 throw new IllegalStateException("此账号正在退出。");
             }
-            slot.observedLogin = null;
-            slot.windows = null;
-            slot.signingOut = true;
-            slot.verified = false;
             slot.loginCancelled = true;
-            slot.revision++;
-            if (id.equals(selected)) {
-                selected = null;
-            }
-            publish();
+            retireGrant(id, slot);
         }
         try {
             return slot.session.logout();
@@ -576,6 +665,59 @@ public final class ChatGptAccounts {
         }
     }
 
+    private void retireGrant(UUID id, Slot slot) {
+        slot.observedLogin = null;
+        slot.windows = null;
+        slot.signingOut = true;
+        slot.verified = false;
+        slot.revision++;
+        if (id.equals(selected)) selected = null;
+        publish();
+    }
+
+    /** Remove one local registration. No other account inherits its grants or task bindings. */
+    public void delete(UUID id) throws IOException {
+        Slot slot;
+        boolean verified;
+        synchronized (this) {
+            slot = slot(id);
+            if (disconnected || slot.signingIn || slot.signingOut) throw new IOException("账号操作尚未结束。");
+            store.check(id);
+            verified = slot.verified;
+            retireGrant(id, slot);
+        }
+        try {
+            slot.session.delete(new ChatGptAuth.LocalDeletion() {
+                @Override public void check() throws IOException {
+                    // A different window could have completed a sign-in before we acquired the vault.
+                    synchronized (ChatGptAccounts.this) {
+                        store.check(id);
+                    }
+                }
+
+                @Override public void remove() throws IOException {
+                    synchronized (ChatGptAccounts.this) {
+                        store.delete(id);
+                        slots.remove(id);
+                        publish();
+                    }
+                }
+            });
+            store.removeEmptyDirectory(id);
+        } finally {
+            boolean release;
+            synchronized (this) {
+                slot.signingOut = false;
+                release = disconnected && slots.containsKey(id);
+                if (slots.containsKey(id)) {
+                    slot.verified = !disconnected && verified && slot.session.account().isPresent();
+                    publish();
+                }
+            }
+            if (release) slot.session.disconnect();
+        }
+    }
+
     /** Close this picker without revoking saved sign-ins. Invalidate every task before releasing any session. */
     public void disconnect() {
         var sessions = new ArrayList<Session>();
@@ -583,6 +725,7 @@ public final class ChatGptAccounts {
             if (disconnected) return;
             disconnected = true;
             selected = null;
+            sessions.addAll(pending);
             for (Slot slot : slots.values()) {
                 slot.verified = false;
                 slot.observedLogin = null;
@@ -600,6 +743,13 @@ public final class ChatGptAccounts {
         if (slot == null) {
             throw new IllegalArgumentException("找不到该 ChatGPT 注册。");
         }
+        return slot;
+    }
+
+    // A background preflight or a late response can outlive its registration.
+    private Slot requestSlot(UUID id) throws IOException {
+        Slot slot = slots.get(id);
+        if (slot == null) throw new IOException("账号状态已变更，请重新核对。");
         return slot;
     }
 }

@@ -2,15 +2,15 @@
 
 [游戏目录](../README.md) · [账号操作](client.md) · [自动研究](automatic-research.md) · [提供商扩展计划](research-providers.md) · [同题开题对照](harness-comparison.md)
 
-这份清单说明首版桌面客户端的玩家入口、后台请求和安装工具。双通道开放和正式对照延期。[内部直连与历史对照](#内部直连与历史对照)保留开发实现和旧记录。真实服务验收另计。
+这份清单说明桌面客户端的玩家入口、后台请求和安装工具。[两条通道的差异](#直连与原版-codex-对照)可用于核对请求、用量和旧记录。真实服务验收另计。
 
-**首版所有模型请求只用随包原版 Codex App Server 0.180.0。** [研究设置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioSettingsPage.java)显示固定版本，可点「检查 Codex」核对程序。玩家不能切换到 Responses 直连。程序缺失、校验不通过或请求失败时，游戏也不会改走直连。玩家使用在游戏里授权的 ChatGPT 方案，无需填写开发者 API Key。
+**新档默认使用随包原版 Codex App Server 0.180.0。** [研究设置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioSettingsPage.java)显示固定版本，可点「检查 Codex」核对程序。玩家可在「推理通道」分别为聊天、抽卡、新论文和方案测试选用 [Responses 直连](codex-direct.md)。程序缺失、校验不通过或请求失败时，游戏不会自动切换通道。玩家使用在游戏里授权的 ChatGPT 方案，无需填写开发者 API Key。
 
-**开题后看研究桌。** 单篇和批量开题均固定使用 Codex。未记通道的旧研究稿首次打开时登记为 Codex。已绑定直连的论文显示「旧版研究通道」，玩家可以查阅原稿与记录，不能继续委托研究、问莱雯婷、发起论文讨论或请求中文伴读。换号、重启和设置变更都不会改绑。导入的 PDF 用 Codex 伴读，不给导入稿绑定通道。伴读本身不会补写旧记录，无法核对研究稿的通道时停止。
+**开题后看研究桌。** 单篇和批量开题都固定本篇通道。未记通道的旧研究笔记首次打开时登记「新论文」偏好，打开归档论文不会补写绑定。已绑定直连的论文可继续使用直连，换号、重启和设置变更都不会改绑。导入 PDF 的伴读使用「新论文」偏好，不给导入稿绑定通道。伴读本身不会补写旧记录，无法核对研究稿的通道时停止。
 
-**谁在联网。** 游戏用标准输入输出和本机 `codex app-server` 子进程通信，子进程用 Responses 协议向 `https://api.openai.com/v1` 请求模型。看到 `/v1/responses` 并不意味着游戏切换了通道。账号登录、授权与续期、获取订阅模型列表和核对限额仍有独立的 HTTP 通信。网络代理只改变连接方式。
+**谁在联网。** 直连时由游戏向 Responses 服务发出请求。原版模式下，游戏用标准输入输出和本机 `codex app-server` 子进程通信，子进程用 Responses 协议向 `https://api.openai.com/v1` 请求模型。看到 `/v1/responses` 并不意味着游戏切换了通道。账号登录、授权与续期、获取订阅模型列表和核对限额仍有独立的 HTTP 通信。网络代理只改变连接方式。
 
-**哪些操作可能多次发送。** 游戏确认发起一轮后，Codex 仍可按[原版重试规则](agent-runtime.md#原版-codex-如何重试)向模型服务发出多次请求。重试和工具往返可能增加实际方案用量。游戏不会因此另启一轮研究或再抽一批题。
+**哪些操作可能多次发送。** 直连会在[授权范围内重试](agent-runtime.md#直连如何接续)。游戏确认发起一轮后，Codex 仍可按[原版重试规则](agent-runtime.md#原版-codex-如何重试)向模型服务发出多次请求。重试和工具往返可能增加实际方案用量。游戏不会因此另启一轮研究或再抽一批题。
 
 ## 游戏能开 Full Access 吗
 
@@ -18,7 +18,7 @@
 
 | 谁在操作 | 可以做什么 |
 | --- | --- |
-| 论文主笔 | 原版 Codex 可在获准的协调轮使用游戏提供的[研究工具](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)修改文件、运行命令、试编 Lean 并查看报错。命令可以联网和读写工作目录以外的文件。游戏另行检查交付并保存版本 |
+| 论文主笔 | 两条通道均可在获准的协调轮使用游戏提供的[研究工具](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)修改文件、运行命令、试编 Lean 并查看报错。命令可以联网和读写工作目录以外的文件。游戏另行检查交付并保存版本 |
 | 独立评审 | 可核对本轮提供的只读证据，按任务要求查公开资料。不能访问主笔工作目录或运行 Shell |
 | 玩家和莱雯婷聊天 | 可按需搜索公开网页，也可关闭搜索。只有随消息发送附件的这一轮可用只读工具 [`read_attachment`](#聊天附件允许读取什么)，不能浏览本机目录、写文件或执行命令 |
 
@@ -34,25 +34,25 @@
 
 | 认证操作 | 发往哪里 | 发起者 |
 | --- | --- | --- |
-| 「Continue with ChatGPT」「授权方案」 | `https://auth.openai.com/api/accounts/authorize` → 本机回调，游戏随后调用 `/api/accounts/oauth/token` 并核验身份 | 玩家可选打开默认浏览器或复制登录链接给同机其他浏览器。游戏负责交换授权码和校验身份 |
+| 「登录」「授权方案」 | `https://auth.openai.com/api/accounts/authorize` → 本机回调，游戏随后调用 `/api/accounts/oauth/token` 并核验身份 | 玩家可选打开默认浏览器或复制登录链接给同机其他浏览器。游戏负责交换授权码和校验身份 |
 | 续期、退出登录 | 同一授权服务的 `/api/accounts/oauth/token` 和 `/api/accounts/oauth/revoke` | 游戏使用相应账号的刷新令牌。Codex 不单独发起浏览器登录 |
 
 | 操作 | 实际执行 | 模型、内容与用量 |
 | --- | --- | --- |
-| [和莱雯婷聊聊、新对话、追问](manual/desk-and-chat.md#让莱雯婷接着上一轮回答) | 使用原版 Codex，从研究桌进入也一样。新对话默认「自动搜索」，可按对话关闭。打开聊天和选择附件不会发送推理请求 | 发送本条消息、允许参考的前文和[本轮所选的附件](#聊天附件允许读取什么)，不自动附上来源列表。模型与推理强度起初继承账号默认，可按对话调整。无法核对当前账号已接收全部可用前文时，需[确认共享](manual/desk-and-chat.md#哪些内容会随追问发送)。原版 Codex 可能压缩前文，额外消耗方案用量 |
-| [思维池单抽和连抽](thought-pool.md#确认一次抽卡请求) | 由 Codex 使用第 0 步模型，必须检索 | 发送请求编号、目标张数、选题方向与排除条件、排除题目和规范等。单抽、十连、三十连、一百连的目标依次为 1、10、30、100 张。四档均收录全部合格题卡，数量可多可少，也可能为零。已判重复、冻结等有完整题面的落选题可制成 F 废牌。检索失败只登记原因，不评分、不制卡 |
-| [旧档待核题](thought-pool.md#继续核查待核题)的「继续核查」 | 点「继续核查」后由 Codex 检索该题 | 先核对账号、原题和上次证据。每次只查这道原题，不补抽。仅查看旧卡或重播批次不会触发核查 |
+| [和莱雯婷聊聊、新对话、追问](manual/desk-and-chat.md#让莱雯婷接着上一轮回答) | 使用聊天偏好，从研究桌进入也一样。新对话默认「自动搜索」，可按对话关闭。打开聊天和选择附件不会发送推理请求 | 发送本条消息、允许参考的前文和[本轮所选的附件](#聊天附件允许读取什么)，不自动附上来源列表。模型与推理强度起初继承账号默认，可按对话调整。无法核对当前账号已接收全部可用前文时，需[确认共享](manual/desk-and-chat.md#哪些内容会随追问发送)。两条通道都可能压缩前文，额外消耗方案用量 |
+| [思维池单抽和连抽](thought-pool.md#确认一次抽卡请求) | 按「选题抽卡」偏好使用第 0 步模型，必须检索 | 发送请求编号、目标张数、选题方向与排除条件、排除题目和规范等。单抽、十连、三十连、一百连的目标依次为 1、10、30、100 张。四档均收录全部合格题卡，数量可多可少，也可能为零。已判重复、冻结等有完整题面的落选题可制成 F 废牌。检索失败只登记原因，不评分、不制卡 |
+| [旧档待核题](thought-pool.md#继续核查待核题)的「继续核查」 | 点「继续核查」后按「选题抽卡」偏好检索该题 | 先核对账号、原题和上次证据。每次只查这道原题，不补抽。仅查看旧卡或重播批次不会触发核查 |
 | 牌库和卡池浏览、灵感实录、回看实录、重播揭牌、查看或捞回 F 废牌、手动指定选题 | **本机** | 左右切换卡池只更新本机展示和选题偏好。提交方向后，选定卡池的方向偏好和玩家补充的要求随检索请求发送。实录读取同一次抽卡的公开输出，重播读取本批快照。捞回废牌保留原判和风险。手动指定选题在本机录入 |
-| 论文研究桌「问莱雯婷」 | 本篇固定使用 Codex。第 1 步开题和第 2 步选刊必须联网检索，第 3 至 7 步不检索 | 使用账号默认模型与强度，发送核准的题目、问题、稿件或手选摘录及本步规范。[手动选刊](venues-desktop.md#在研究桌手动选刊)使用公共规范时附整张期刊表和逐刊证据，私人规范仅附核准摘录。单次问答不可插话 |
-| 论文研究桌「论文讨论」 | 本篇固定使用 Codex，不检索 | 使用当前账号的默认模型与强度，发送确认框里的材料和本步规范。登记本次只读请求，可尝试即时插话 |
-| PDF 阅读页「中文伴读」 | **本机**提取文字、重读和修订译文。点翻译后通过原版 Codex 请求模型，不检索 | 按当前账号默认模型和推理强度，逐段发送[选定范围的原文](#中文伴读会发送什么)。逐段计入全室和本篇预算 |
-| 「交接讨论」 | 在本篇另开 Codex 请求 | 核对接手账号的默认模型与强度、原问题、获准材料、插话和未完成片段。任一方还有本篇待核对的讨论请求时不能交接。确认后重发可能再次计量 |
-| 单篇自动研究、研究队列、交接研究 | 由 Codex 按篇独立执行 | 本篇分步设置优先，其次为分步默认和账号默认。主笔能使用[文件工具和联网命令](agent-runtime.md#协调轮怎样使用本机工具)，工具结果可能发给模型。独立审稿、盲核、复核、协调和格式修正分别记账，Codex 单轮内的工具往返和重试不另外计入本机请求数 |
-| [帮我投稿](submission.md#帮我投稿) | 使用随包原版 Codex，按首选可用账号、模型和推理强度发起本轮对话。与主笔分开。没有本机命令和网页搜索 | 请求包含本篇历史、题名、版次、期刊、文件名、当前页面经筛选的控件和本轮输入。对话只发给 Codex。另行核准后，由本机浏览器填写、上传或点击 |
-| [发布预印本](zenodo.md)里的对话 | 同样使用随包 Codex。两类对话都能在回复中插话，按论文分开保存历史。新问题不复用上一轮的网页或发布授权 | 发送本篇预印本对话、版次、可用文件名、预检摘要、站点和拟公开的六项元数据。不会自动附上文件内容、署名表、本机账号别名、路径或 Zenodo 令牌。用户输入的内容也会参与续聊。采纳建议只打开本机草稿，另行确认才由游戏调用 Zenodo |
-| 「测试方案连接」 | 原版 Codex 单独开启一轮只读会话 | [首次用量提醒](desktop.md#在游戏内核对授权)已确认时直接发送三行四列例题，不附论文、聊天记录或研究规范，不搜索、不运行命令。Codex 可能在本轮内重试，消耗额外用量 |
+| 论文研究桌「问莱雯婷」 | 使用本篇通道。第 1 步开题和第 2 步选刊必须联网检索，第 3 至 7 步不检索 | 使用账号默认模型与强度，发送核准的题目、问题、稿件或手选摘录及本步规范。[手动选刊](venues-desktop.md#在研究桌手动选刊)使用公共规范时附整张期刊表和逐刊证据，私人规范仅附核准摘录。单次问答不可插话 |
+| 论文研究桌「论文讨论」 | 使用本篇通道，不检索 | 使用当前账号的默认模型与强度，发送确认框里的材料和本步规范。登记本次只读请求，Codex 可尝试即时插话 |
+| PDF 阅读页「中文伴读」 | **本机**提取文字、重读和修订译文。点翻译后，研究稿使用本篇通道，导入 PDF 使用「新论文」偏好，不检索 | 按当前账号默认模型和推理强度，逐段发送[选定范围的原文](#中文伴读会发送什么)。逐段计入全室和本篇预算 |
+| 「交接讨论」 | 用本篇通道另开请求 | 核对接手账号的默认模型与强度、原问题、获准材料、插话和未完成片段。任一方还有本篇待核对的讨论请求时不能交接。确认后重发可能再次计量 |
+| 单篇自动研究、研究队列、交接研究 | 用本篇通道按篇独立执行 | 本篇分步设置优先，其次为分步默认和账号默认。主笔能使用[文件工具和联网命令](agent-runtime.md#协调轮怎样使用本机工具)，工具结果可能发给模型。独立审稿、盲核、复核、协调和格式修正分别记账，直连每次工具回传和重试单独记账，Codex 单轮内的工具往返和重试不另外计入本机请求数 |
+| [帮我投稿](submission.md#帮我投稿) | 使用本篇通道，无绑定时用「新论文」偏好。按首选可用账号、模型和推理强度发起本轮对话。与主笔分开。没有本机命令和网页搜索 | 请求包含本篇历史、题名、版次、期刊、文件名、当前页面经筛选的控件和本轮输入。模型只接收对话所需的材料。另行核准后，由本机浏览器填写、上传或点击 |
+| [发布预印本](zenodo.md)里的对话 | 与投稿对话按同一规则选择通道，按论文分开保存历史。Codex 可在回复中插话，直连可排队发起下一轮。新问题不复用上一轮的网页或发布授权 | 发送本篇预印本对话、版次、可用文件名、预检摘要、站点和拟公开的六项元数据。不会自动附上文件内容、署名表、本机账号别名、路径或 Zenodo 令牌。用户输入的内容也会参与续聊。采纳建议只打开本机草稿，另行确认才由游戏调用 Zenodo |
+| 「测试方案连接」 | 按测试偏好或当次选择发送一次例题 | [首次用量提醒](desktop.md#在游戏内核对授权)已确认时直接发送三行四列例题，不附论文、聊天记录或研究规范，不搜索、不运行命令。两条通道都可能在本轮内重试，消耗额外用量 |
 | 「检查 Codex」 | **本机** | 用占位值核对固定版本、握手、目录和配置。不会用玩家令牌发例题，不能证明订阅可推理 |
-| 添加别名、排序、启停、修改模型偏好 | **本机设置** | 不发推理。登录与方案授权另走浏览器。可用账号变化会触发后台目录刷新 |
+| 改名、排序、启停、修改模型偏好 | **本机设置** | 不发推理。登录与方案授权另走浏览器。可用账号变化会触发后台目录刷新 |
 | 「研究设置 → 刷新」及模型目录后台轮询 | 游戏通过 HTTP 读取 `GET /v1/models` | 带该账号的访问令牌，不带稿件，不发起推理。首选和可用后备账号都排队，最多同时查两个。每次查询遇到临时 HTTP 5xx 最多重试 4 次，传输中断最多重连 5 次，等待和请求共用 5 秒。后台约 4 分钟后再查。响应头可能附带限额窗口读数 |
 | 「用量详情」和「用量记录」 | **本机** | [用量详情](client.md#用量详情能看到什么)显示计量窗口、本机研究预算累计，并分列本次运行中当前登录的聊天和抽卡用量。「用量记录」只读自动研究与中文伴读共用的预算记录。打开详情不会主动向服务查询账单 |
 | 「研究设置 → 管理用量」 | **系统浏览器** | 打开 [ChatGPT 用量设置](https://chatgpt.com/settings/usage)，使用浏览器自己的登录。多浏览器时须核对实际账号与工作区 |
@@ -92,28 +92,28 @@
 
 未检索或检索失败的单题记为 `search_failed`，在本批 `selection.txt` 中按候选编号登记「检索失败，未评分」。普通抽卡若收到旧式 `uncertain`，也按未完成检索处理，不会产生新待核题。若整批中断且无法确认结果，先[核对请求](thought-pool.md#请求中断后怎样核对)，不能按收录零张处理。
 
-游戏只调用一次 `turn/start`。[原版内部重试](agent-runtime.md#原版-codex-如何重试)可能向模型服务发送多次 POST，产生额外用量。不能保证从中断的文字处继续生成，也不能保证多次尝试只计费一次。一个抽卡编号或一对线程、轮次编号无法证明模型只收到一次请求。
+使用 Codex 时，游戏只调用一次 `turn/start`。[原版内部重试](agent-runtime.md#原版-codex-如何重试)可能向模型服务发送多次 POST，产生额外用量。不能保证从中断的文字处继续生成，也不能保证多次尝试只计费一次。一个抽卡编号或一对线程、轮次编号无法证明模型只收到一次请求。
 
-**旧版直连抽卡记录。** 以下关于直连的字段和接续规则仅供内部核对，首版只生成 Codex 抽卡请求。只有本轮仍在运行且授权有效，直连才会在等待后再次请求。临时 HTTP 5xx 重试与[流接续](agent-runtime.md#直连如何接续)分别计数，均沿用原账号、模型、`count` 和 `X-Client-Request-Id`。流接续时，可用的公开文字和已完成检索的公开来源会随原材料一起发给模型，请它交回一份完整 JSON。没有进度就沿用原输入。游戏仅审核最后一份经核验的完整答复。取消、权限变化、HTTP 429、明确拒绝、格式冲突或仅有 `[DONE]` 时停止。
+**直连抽卡记录。** 只有本轮仍在运行且授权有效，直连才会在等待后再次请求。临时 HTTP 5xx 重试与[流接续](agent-runtime.md#直连如何接续)分别计数，均沿用原账号、模型、`count` 和 `X-Client-Request-Id`。流接续时，可用的公开文字和已完成检索的公开来源会随原材料一起发给模型，请它交回一份完整 JSON。没有进度就沿用原输入。游戏仅审核最后一份经核验的完整答复。取消、权限变化、HTTP 429、明确拒绝、格式冲突或仅有 `[DONE]` 时停止。
 
 ### 抽卡回执里有什么
 
 [抽卡回执](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawRequest.java)主文件位于玩家档案 `draw-requests/<请求编号>`。每条记录有八列，用制表符分隔。识别不到的服务端编号留空，没有可用的事件序号时记为 `-1`。
 
-旧版直连有多次尝试时，主文件记录末次尝试，较早的回执按序号另存。回执中的重连次数合计 HTTP 重试和流接续。例如直连实际重连两次，首次 POST 的回执存为 `<请求编号>.http-1`，第一次重连的回执存为 `<请求编号>.http-2`，第二次重连的回执在无后缀的主文件里。等待重连时取消，没有发出新的 POST，就不增加重连次数。每次重连单独记录服务端编号和事件序号。
+直连有多次尝试时，主文件记录末次尝试，较早的回执按序号另存。回执中的重连次数合计 HTTP 重试和流接续。例如直连实际重连两次，首次 POST 的回执存为 `<请求编号>.http-1`，第一次重连的回执存为 `<请求编号>.http-2`，第二次重连的回执在无后缀的主文件里。等待重连时取消，没有发出新的 POST，就不增加重连次数。每次重连单独记录服务端编号和事件序号。
 
 | 列 | 字段 | 用途和限制 |
 | --- | --- | --- |
-| 1 | 客户端请求编号（UUID） | 用本机请求记录里的编号关联本批。旧版直连时，[发送端](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)还将它写入 `X-Client-Request-Id` 请求头。同一批内接续沿用该编号。可用于[向服务方核对请求](https://developers.openai.com/api/reference/overview)，不能据此推断服务端已去重、已受理或只计费一次 |
-| 2、3 | 通道、目标张数 | 首版为 `CODEX`，旧版也可能为 `DIRECT`，以及本批的 `count`。实收数另查本机审核报告 |
-| 4 | 旧版直连请求 ID | 来自服务端响应头 `x-request-id`。同一批可能有多次 POST，按尝试序号核对各次服务端编号 |
-| 5 | 旧版直连响应 ID | 从已核验的响应事件读取 `response.id` 或 `response_id`，用于识别同一份回复 |
-| 6 | 旧版直连最后事件序号 | 最近保存的 `sequence_number`，表示本机已核验到的事件位置。写盘可能滞后，不能凭序号判断已完成或推算用量 |
+| 1 | 客户端请求编号（UUID） | 用本机请求记录里的编号关联本批。直连时，[发送端](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)还将它写入 `X-Client-Request-Id` 请求头。同一批内接续沿用该编号。可用于[向服务方核对请求](https://developers.openai.com/api/reference/overview)，不能据此推断服务端已去重、已受理或只计费一次 |
+| 2、3 | 通道、目标张数 | 本次选择的 `CODEX` 或 `DIRECT`，以及本批的 `count`。实收数另查本机审核报告 |
+| 4 | 直连请求 ID | 来自服务端响应头 `x-request-id`。同一批可能有多次 POST，按尝试序号核对各次服务端编号 |
+| 5 | 直连响应 ID | 从已核验的响应事件读取 `response.id` 或 `response_id`，用于识别同一份回复 |
+| 6 | 直连最后事件序号 | 最近保存的 `sequence_number`，表示本机已核验到的事件位置。写盘可能滞后，不能凭序号判断已完成或推算用量 |
 | 7、8 | 原版 Codex 0.180.0 的 `threadId`、`turnId` | [本机进程](../src/main/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchAgent.java)确认的原线程与原轮次编号。二者只用于关联，不能凭编号重新启动生成 |
 
 游戏只把上述元数据写入抽卡回执。回执不含提示词、正文或凭据。Codex 在玩家档案的 `codex-draw/` 下另存原生会话，可能包含题目、检索过程和答复。[迁移检查](../src/main/java/com/xenoamess/cyan_potion/laevateinn/migration/ProfileRecords.java)排除 `draw-requests` 目录及可识别的回执记录。回执保存失败不会丢弃已核验的答复，也不会触发重新生成。
 
-旧版直连在检索或本机审核阶段停止时，另在 `draw-stops/<请求编号>` 写入一份本机终止记录。字段为版本、请求编号、末次尝试的受理标记、阶段、原因代码和关联主回执的校验值。有过接续时还会记录重连次数。只有明确收到受理事件才标为已受理，末次状态不代表此前各次均未送达。记录不含网页、题目、正文或原始报错，不会发给模型。旧档缺少记录、文件损坏或回执不匹配时，界面不会推断原因。两类目录均排除在论文迁移之外。
+直连在检索或本机审核阶段停止时，另在 `draw-stops/<请求编号>` 写入一份本机终止记录。字段为版本、请求编号、末次尝试的受理标记、阶段、原因代码和关联主回执的校验值。有过接续时还会记录重连次数。只有明确收到受理事件才标为已受理，末次状态不代表此前各次均未送达。记录不含网页、题目、正文或原始报错，不会发给模型。旧档缺少记录、文件损坏或回执不匹配时，界面不会推断原因。两类目录均排除在论文迁移之外。
 
 ### 中断后能否接收原结果
 
@@ -122,9 +122,9 @@
 | 抽卡通道 | 当前轮次仍在运行时 | 本轮终止或退出游戏后 |
 | --- | --- | --- |
 | 原版 [Codex App Server 0.180.0](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) | 抽卡也使用持久线程，`ephemeral=false`。原进程和本机通信仍在，原轮次与授权有效且未超时或取消时，游戏继续等待本轮事件。原版可以在这一轮内重连模型服务 | 本机记录和编号不能恢复已终止的生成。游戏不会调用 `thread/resume` 找回这轮抽卡，也不会另开一轮替代它 |
-| 旧版内部测试用 ChatGPT 登录（SIWC）的 [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) | 临时 HTTP 5xx、传输中断或可恢复的[流内失败](agent-runtime.md#十二组原版回环对照)可在本轮内触发新的 POST。通过核验的完整 `response.completed` 事件已足以结束等待，无须等 HTTP 连接关闭 | 不能凭响应编号重新下载结果，重开游戏不会自动重发 |
+| 使用 ChatGPT 登录（SIWC）的 [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) | 临时 HTTP 5xx、传输中断或可恢复的[流内失败](agent-runtime.md#十二组原版回环对照)可在本轮内触发新的 POST。通过核验的完整 `response.completed` 事件已足以结束等待，无须等 HTTP 连接关闭 | 不能凭响应编号重新下载结果，重开游戏不会自动重发 |
 
-**旧版直连的事件游标只用于核对。** [OpenAI 后台模式指南](https://developers.openai.com/api/docs/guides/background)说明，启用后台生成和流式传输后，可用响应 ID 和 `starting_after` 从已保存的事件位置续读。[SIWC 对 ChatGPT 方案的限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 HTTP 请求使用 `stream=true`、`store=false`，不支持 `background`，也不能用 `previous_response_id` 传递历史。直连把所需上下文放进新请求的 `input`，无法用后台接口轮询或续读断开的抽卡响应。
+**直连的事件游标只用于核对。** [OpenAI 后台模式指南](https://developers.openai.com/api/docs/guides/background)说明，启用后台生成和流式传输后，可用响应 ID 和 `starting_after` 从已保存的事件位置续读。[SIWC 对 ChatGPT 方案的限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 HTTP 请求使用 `stream=true`、`store=false`，不支持 `background`，也不能用 `previous_response_id` 传递历史。直连把所需上下文放进新请求的 `input`，无法用后台接口轮询或续读断开的抽卡响应。
 
 **原版 Codex 只在同一轮内核对终帧。** 原版 0.180.0 的[线程参数](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L124-L129)包含临时线程选项，[终帧](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/turn.rs#L600-L605)携带线程编号和本轮数据，[轮次摘要](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs#L390-L424)可能只含展示信息。
 
@@ -142,7 +142,7 @@
 
 下表的第 1 至 7 步专指**自动研究**。手动「问莱雯婷」的检索规则不同。第 0 步是思维池自己的入口。
 
-自动研究预览时，[StudioProviders](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProviders.java) 只向 [ResearchRoutes](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchRoutes.java) 登记本篇可用的 Codex 通道。表中的检索要求决定模型能使用的网页工具和须交回的证据。主笔用 Shell 访问网站不能替代检索证据。独立复核另开会话，仍用本篇通道。
+自动研究预览时，[StudioProviders](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProviders.java) 只向 [ResearchRoutes](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchRoutes.java) 登记本篇选定的通道。表中的检索要求决定模型能使用的网页工具和须交回的证据。主笔用 Shell 访问网站不能替代检索证据。独立复核另开会话，仍用本篇通道。
 
 第 5 步审稿和第 6 步补审时，主笔与独立审稿人都可按需读取[同版正文、PDF 文字层和构建摘要](delivery/05-review.md#审稿和补审能查哪些材料)。同版 Lean 可核验时还可读取结论映射、题面、解答和执行记录。另附第 1 至 4 步匿名轮次与可核实的核验用时，实际费用未知。独立审稿人的本机工具仅限 `read_evidence`，不能读写主笔工作区或运行命令。工具结果可能发给模型。第 6 步引用盲核的本机工具仅限 `publication_updates`，不能读取初核表、主笔查询记录或工作区，也不能运行命令。最终独立复核和选题抽卡不使用本机工具。聊天只可按[本轮授权读取附件](#聊天附件允许读取什么)。
 
@@ -183,7 +183,7 @@
 
 - **目录与授权**　游戏重新读取模型目录前向原登录会话取当前访问令牌。退出、同一账号重新登录或用量暂停后，旧请求不能借新授权继续。仅停用新任务时，已经绑定的任务仍可按原授权继续。
 - **重开游戏**　游戏用 `accounts/<UUID>/.renewal.lock` 防止两个窗口同时使用同一份续期凭据。重开只恢复本地续期信息，首次取用访问令牌时才联网续期，后台刷新模型目录就可能触发。关窗收进托盘仍可运行，退出游戏释放占用并保留已记住的登录。
-- **退出登录**　在账号行「退出登录」时，游戏会清理该项本机续期记录。有刷新令牌时，还会先核对授权服务公布的撤销地址，再尝试远程撤销。清理或撤销失败时不能据此断言两端都已失效。
+- **退出登录**　在账号行点「退出」并确认时，游戏会清理该项本机续期记录。有刷新令牌时，还会先核对授权服务公布的撤销地址，再尝试远程撤销。清理或撤销失败时不能据此断言两端都已失效。
 - **续期与重新授权**　确认授权失效时清除失效会话，要求重新登录。普通断网不等于授权失效。令牌轮换且授权范围不变时沿用原登录。重新通过浏览器登录或授权范围变化都会产生新的登录授权，即使账号别名和注册 UUID 相同，也不能沿用原委托。重启恢复账号后，仍要核对旧研究并重新授权。
 - **Codex 连续聊天和主笔续写**　借用空闲进程前，游戏只在内存检查启动时的令牌。原登录续期换发令牌、进入可续期的最后一分钟或令牌已失效时，下一轮使用新进程。聊天带回已确认的对话历史，主笔带上本轮准备的同篇材料。原进程内的临时状态不会转给新进程。已经发出的轮次不会为此被中断或补发。原版进程在单轮执行途中仍使用启动时的令牌。
 - **原生记录与登录分开**　所有 `thread/start` 都要求 `ephemeral=false`。访问令牌和刷新令牌仍按上表分别保管。关闭[游戏历史](manual/desk-and-chat.md#游戏历史与原生会话)或从历史中删除聊天后，原生记录仍在本机。请妥善保管论文库和玩家档案。
@@ -230,13 +230,13 @@
 | 谁选账号、记授权和用量 | [ChatGptAccounts](../src/main/java/com/xenoamess/cyan_potion/laevateinn/accounts/ChatGptAccounts.java)、[StudioConsent](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioConsent.java)、[StudioAccountRefresh](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioAccountRefresh.java)、[UsageWindows](../src/main/java/com/xenoamess/cyan_potion/laevateinn/accounts/UsageWindows.java)、[CodexRateLimits](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRateLimits.java)、[StudioBudget](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioBudget.java) |
 | 其他服务怎样接入 | [ZenodoCredentials](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ZenodoCredentials.java)、[ZenodoApi](../src/main/java/com/xenoamess/cyan_potion/laevateinn/zenodo/ZenodoApi.java)、[PublicLiteratureService](../src/main/java/com/xenoamess/cyan_potion/laevateinn/tracking/PublicLiteratureService.java)、[ZoteroBridge](../src/main/java/com/xenoamess/cyan_potion/laevateinn/bibdesk/ZoteroBridge.java)、[LeanToolchains](../src/main/java/com/xenoamess/cyan_potion/laevateinn/lean/LeanToolchains.java) |
 
-**扩展边界**　自动研究通过 [ResearchProvider](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchProvider.java) 执行本篇固定通道。普通聊天、抽卡、手动讨论及方案测试均使用原版 Codex。第三方模型服务、可编辑服务地址和分供应商的密钥管理见[后续任务](research-providers.md#多供应商接入任务清单)。只添加一个自动研究适配器，其他入口仍然走 OpenAI。
+**扩展边界**　自动研究通过 [ResearchProvider](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchProvider.java) 执行本篇固定通道。普通聊天、抽卡及方案测试按各自偏好执行，手动讨论用本篇通道。第三方模型服务、可编辑服务地址和分供应商的密钥管理见[后续任务](research-providers.md#多供应商接入任务清单)。只添加一个自动研究适配器，其他入口仍然走 OpenAI。
 
-## 内部直连与历史对照
+## 直连与原版 Codex 对照
 
-以下只供开发和核对旧记录。旧版的[推理通道设置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioExecutionPage.java)可分别指定聊天、选题抽卡、新论文和方案测试的执行方式。模型请求均需对应账号在游戏内授予 ChatGPT 方案权限。首版不开放这些切换操作。
+[推理通道设置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioExecutionPage.java)可分别指定聊天、选题抽卡、新论文和方案测试的执行方式。模型请求均需对应账号在游戏内授予 ChatGPT 方案权限。测试时可临时选择本次使用的通道。
 
-| 从哪一层看 | 内部 Responses 直连 | 原版 Codex 0.180.0（首版） |
+| 从哪一层看 | Responses 直连 | 原版 Codex 0.180.0 |
 | --- | --- | --- |
 | 谁发模型请求 | 游戏的 Java HTTP 客户端 | 游戏启动的本机 `codex app-server` 子进程，游戏通过标准输入输出与它通信 |
 | 请求去向 | `POST https://api.openai.com/v1/responses`，流式接收，`store=false` | 子进程的服务地址固定为 `https://api.openai.com/v1`，`wire_api='responses'`。这里的 Responses 指它使用的协议 |

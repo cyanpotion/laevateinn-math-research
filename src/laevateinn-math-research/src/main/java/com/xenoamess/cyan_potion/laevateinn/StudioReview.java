@@ -400,9 +400,14 @@ final class StudioReview {
             return "";
         }
         String gap = report.localGaps().getFirst();
-        if (ReferenceStage.citationMismatch(gap)) return "上轮 " + gap + "，来源 PDF 已登记";
+        if (ReferenceStage.citationMismatch(gap)) {
+            int split = gap.indexOf(' ');
+            return ReportText.format("deskLog.citationMismatch", "上轮 " + gap + "，来源 PDF 已登记",
+                    "item", gap.substring(0, split), "reason", reportText(gap.substring(split + 1)));
+        }
         var row = MISSING_SOURCE.matcher(gap);
-        return row.matches() ? "上轮 " + row.group(1) + " 的来源 PDF 已登记，引文与页码仍待核对" : "";
+        return row.matches() ? ReportText.format("deskLog.citationCheck",
+                "上轮 " + row.group(1) + " 的来源 PDF 已登记，引文与页码仍待核对", "item", row.group(1)) : "";
     }
 
     static boolean budgetPause(ResearchRun run) {
@@ -718,7 +723,7 @@ final class StudioReview {
         }
         if (!previousSupplementMatches(history, last)) return "";
         return StudioReviewScores.match(latest.report()) == StudioReviewScores.Match.ADJUDICATED
-                ? reportText("本版补审已通过。") + ADJUDICATED + reportText("。接着初核引用，再盲核")
+                ? reportText("本版补审已通过。") + reportText(ADJUDICATED) + reportText("。接着初核引用，再盲核")
                 : reportText("本版补审已通过，接下来先做引用初核，再做盲核");
     }
 
@@ -729,7 +734,7 @@ final class StudioReview {
         if (report.receipts().size() == 2) return reportText("已记录独立补审，未提出待修项");
         if (!previousSupplementMatches(history, index)) return "";
         return StudioReviewScores.match(report) == StudioReviewScores.Match.ADJUDICATED
-                ? reportText("同版两轮补审通过，") + ADJUDICATED : reportText("同版两轮补审通过，原分逐项相同");
+                ? reportText("同版两轮补审通过，") + reportText(ADJUDICATED) : reportText("同版两轮补审通过，原分逐项相同");
     }
 
     // The current seal binds both replies, but the comparison also needs the previous scorecard.
@@ -1033,7 +1038,8 @@ final class StudioReview {
             case LOCAL_IO -> "本机读写出错";
             case LOCAL_FAILURE -> "本机处理出错";
         };
-        return "本轮中断原因 · " + cause + "。受理情况仍须核对。";
+        return ReportText.format("deskLog.interrupted", "本轮中断原因 · " + cause + "。受理情况仍须核对。",
+                "cause", reportText(cause));
     }
 
     static boolean mayHaveTwoRequests(ResearchRun run) {

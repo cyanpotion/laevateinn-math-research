@@ -1,7 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
-import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 
 import java.awt.Color;
 import java.awt.FontMetrics;
@@ -22,7 +21,7 @@ final class StudioSettingsPage {
         boolean drawSettings = ready && !s.drawing();
         c.title(c.tr("caption.keymap.settings"), LEFT, 155, 36, INK);
         c.languageButton(LEFT + WIDTH + GAP, 120, WIDTH, HEIGHT);
-        if (s.execution.debugEnabled()) navigation(c, 2, 120, "literature_watch", c.tr("ui.paperTools.literatureWatch"), false);
+        navigation(c, 2, 120, "literature_watch", c.tr("ui.paperTools.literatureWatch"), false);
         action(c, 3, 120, "zenodo_settings", c.tr("ui.settingsPage.zenodoToken"), false, ready);
 
         section(c, "01", c.tr("ui.identityEditor.localProfile"), 195);
@@ -49,10 +48,8 @@ final class StudioSettingsPage {
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 654, LEFT + FULL, 654);
         int footer = 666;
-        String codex = c.tr("ui.settingsPage.codex") + CodexAppServer.REQUIRED_VERSION;
-        int size = c.width(codex, 18) <= WIDTH ? 18 : 16;
-        c.text(codex, LEFT, footer + HEIGHT / 2 + size * 3 / 8, size, GOLD);
-        if (s.execution.debugEnabled()) action(c, 1, footer, "execution_settings", c.tr("ui.executionPage.backend"), false, idle);
+        action(c, 0, footer, "capabilities", c.tr("ui.tools.title"), true, true);
+        action(c, 1, footer, "execution_settings", c.tr("ui.executionPage.backend"), false, idle);
         action(c, 2, footer, "account_test", c.tr("ui.settingsPage.testConnection"), false, idle && models.canTest());
         action(c, 3, footer, "verify_codex", c.tr("ui.settingsPage.checkCodex"), false, ready);
     }

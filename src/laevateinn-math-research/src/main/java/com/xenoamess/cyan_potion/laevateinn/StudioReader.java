@@ -39,7 +39,7 @@ final class StudioReader {
         return Math.clamp(page.row(baseline) - HEIGHT / 2, 0, page.limit());
     }
 
-    private static int wholeZoom(BufferedImage pdf) {
+    static int wholeZoom(BufferedImage pdf) {
         // A tall page may need less than one manual zoom step to fit.
         long height = (long) pdf.getHeight() * Math.min(WIDTH, pdf.getWidth());
         int zoom = Math.clamp((long) HEIGHT * FIT * pdf.getWidth() / height, 1, FIT);
@@ -57,12 +57,16 @@ final class StudioReader {
         if (s.pdf == null || s.reading != null) return;
         int min = StudioDeskPdf.active(s) ? Math.min(wholeZoom(s.pdf), ZOOM_STEP) : ZOOM_STEP;
         int zoom = direction == 0 ? FIT : Math.clamp(s.readZoom + Integer.signum(direction) * ZOOM_STEP, min, FIT);
-        var before = Page.scaled(s.pdf, s.readZoom);
-        var after = Page.scaled(s.pdf, zoom);
-        // When the whole page is visible, its centre is also the centre of the viewport.
-        double center = (Math.clamp(s.readOffset, 0, before.limit()) + before.visible() / 2.0) / before.height();
-        s.readOffset = Math.clamp(Math.round(center * after.height() - after.visible() / 2.0), 0, after.limit());
+        s.readOffset = zoomOffset(s.pdf, s.readZoom, s.readOffset, zoom);
         s.readZoom = zoom;
+    }
+
+    static int zoomOffset(BufferedImage image, int oldZoom, int offset, int zoom) {
+        var before = Page.scaled(image, oldZoom);
+        var after = Page.scaled(image, zoom);
+        // When the whole page is visible, its centre is also the centre of the viewport.
+        double center = (Math.clamp(offset, 0, before.limit()) + before.visible() / 2.0) / before.height();
+        return Math.clamp(Math.round(center * after.height() - after.visible() / 2.0), 0, after.limit());
     }
 
     static String position(int offset, int limit) {
@@ -88,16 +92,11 @@ final class StudioReader {
         }
         if (!visible) return;
 
-        var page = Page.scaled(s.pdf, s.readZoom);
-        int limit = page.limit();
+        int limit = maxOffset(s.pdf, s.readZoom);
         int offset = Math.clamp(s.readOffset, 0, limit);
         int origin = desk ? DESK_TOP : TOP;
-        drawPage(c.g, s.pdf, page, offset, s.readTools.baseline(s.page), origin);
-        if (limit > 0) {
-            // Keep the hit target inside the gutter, before the controls at x = 1276.
-            StudioScrollBar.paint(c, s.pdf, 1265, origin, HEIGHT, Math.max(16, HEIGHT * HEIGHT / page.height()),
-                    offset, limit, value -> s.readOffset = (int) Math.round(value), RULE, GOLD);
-        }
+        viewport(c, s.pdf, s.readZoom, offset, s.readTools.baseline(s.page), origin,
+                value -> s.readOffset = (int) Math.round(value));
         c.text(c.format("reader.version", "number", s.edition), 64, 217, 16, INK);
         c.g.setColor(RULE);
         for (int y : new int[]{193, 259, 495, 654}) c.g.drawLine(61, y, 163, y);
@@ -166,6 +165,15 @@ final class StudioReader {
             c.lines(relative.toString().replace('\\', '/'), 62, 697, 104, 13, 2, INK);
         });
         c.button("folder", imported ? c.tr("ui.reader.replicaDirectory") : c.tr("ui.reader.tableOfContents"), 1276, 676, 104, 40, false, true);
+    }
+
+    static void viewport(StudioCanvas c, BufferedImage image, int zoom, int offset, float baseline, int origin,
+                         java.util.function.DoubleConsumer seek) {
+        var page = Page.scaled(image, zoom);
+        drawPage(c.g, image, page, offset, baseline, origin);
+        // Keep the hit target inside the gutter, before the controls at x = 1276.
+        StudioScrollBar.paint(c, image, 1265, origin, HEIGHT, Math.max(16, HEIGHT * HEIGHT / page.height()),
+                offset, page.limit(), seek, RULE, GOLD);
     }
 
     private static void drawPage(Graphics2D canvas, BufferedImage pdf, Page page, int offset, float baseline, int origin) {

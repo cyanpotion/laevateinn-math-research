@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
@@ -78,6 +79,43 @@ class StudioPublicationTurnTest {
     private static void start(ResearchSession s, String open, String ask) throws Exception {
         preview(s, open, ask);
         click(s, "approval_confirm");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"help_submit, submit_ask", "preprint_open, preprint_ask"})
+    void directQueueDoesNotSteerOrSwitchRoutesOnRetry(String open, String ask) throws Exception {
+        try (var s = room()) {
+            var finish = new CountDownLatch(1);
+            var calls = new AtomicInteger();
+            var channel = new StudioPublicationTurn.Channel("Responses 直连", (i, p, d) -> {
+                calls.incrementAndGet();
+                var output = (ResponseActivity) d;
+                output.accept("未完成的回复");
+                output.activity(ResponseActivity.Phase.RETRYING);
+                finish.await();
+                throw new IOException("private diagnostic");
+            }, () -> true, text -> fail("Direct chat must not accept live steering"), true);
+            s.publicationModel = ignored -> channel;
+            boolean preprint = open.equals("preprint_open");
+            String preview = channel.preview(s.language, preprint);
+            assertTrue(preview.contains("Responses 直连") && preview.contains("下一轮"));
+            assertTrue(preview.contains(preprint ? "不操作 Zenodo" : "不操作期刊网站"));
+            assertFalse(preview.contains("Codex"));
+            start(s, open, ask);
+            try {
+                until(s, () -> s.progress.contains("直连正在接续"));
+                assertEquals("", s.publicationPartial());
+                assertFalse(visible(s, "steer"));
+                assertTrue(visible(s, "next_message"));
+            } finally {
+                finish.countDown();
+            }
+            until(s, () -> s.progress.isEmpty());
+            assertEquals(1, calls.get());
+            assertTrue(s.message.contains("未换通道") && s.message.contains("未操作网站"), s.message);
+            assertFalse(s.message.contains("private"));
+            assertFalse(Files.exists(s.profile.resolve("publications")));
+        }
     }
 
     @ParameterizedTest

@@ -590,7 +590,7 @@ final class StudioResearchTest {
             s.edition = 1;
             assertChannel(s, "本篇通道待核对");
             s.activePaperMode = StudioExecution.Mode.DIRECT;
-            assertChannel(s, "旧版研究通道");
+            assertChannel(s, "本篇通道  ·  直连");
             s.edition = 2;
             s.activePaperMode = StudioExecution.Mode.CODEX;
             assertChannel(s, "本篇通道  ·  Codex");
@@ -603,7 +603,7 @@ final class StudioResearchTest {
         }
     }
 
-    @Test void previousDirectPaperKeepsItsHistoryAndLocalExportsWithoutOfferingModelWork() throws Exception {
+    @Test void previousDirectPaperKeepsItsHistoryAndOffersResearchWithoutChangingRoutes() throws Exception {
         var profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);
         var topic = notebook.topics().add("Tree", "Which path?");
@@ -613,10 +613,12 @@ final class StudioResearchTest {
         try (var s = new ResearchSession(home, profile, false)) {
             openResearchRecord(s);
             assertEquals(StudioExecution.Mode.DIRECT, s.activePaperMode);
-            assertFalse(StudioResearch.canStart(s, false));
-            assertChannel(s, "旧版研究通道");
+            assertTrue(StudioResearch.canStart(s, false));
+            assertFalse(s.state().path("busy").asBoolean());
+            assertChannel(s, "本篇通道  ·  直连");
             assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                    "record_submission", "prepare_submission", "help_submit", "preprint_open"), paint(new StudioCanvas(), s));
+                    "record_submission", "prepare_submission", "help_submit", "preprint_open",
+                    "pause", "target_rate", "pin_lean", "auto_start"), paint(new StudioCanvas(), s));
             s.execute("press", JSON.createObjectNode().put("id", "timeline"));
             while (!s.progress.isEmpty()) {
                 s.tick();
@@ -660,27 +662,32 @@ final class StudioResearchTest {
             assertEquals(ResearchRun.Status.READY, s.run.status());
             assertEquals(1, s.run.used());
             assertNull(s.run.pending());
-            assertFalse(StudioResearch.canStart(s, false));
+            assertTrue(StudioResearch.canStart(s, false));
+            assertTrue(paint(new StudioCanvas(), s).contains("auto_start"));
             assertFalse(s.state().path("busy").asBoolean());
             assertEquals(s.run, notebook.run(id).orElseThrow());
         }
     }
 
-    @Test void previousDirectPaperNeverResumesAnActivePilotOrAnOrdinaryHold() throws IOException {
+    @ParameterizedTest @EnumSource(StudioExecution.Mode.class)
+    void resumeOffersTheExistingRunWithoutAllowingASecondStart(StudioExecution.Mode mode) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.paper = paper();
             s.kind = Notebook.Kind.NOTES;
             s.edition = 2;
-            s.activePaperMode = StudioExecution.Mode.DIRECT;
+            s.activePaperMode = mode;
             var ready = ResearchRun.start("p", 1);
             var canvas = new StudioCanvas();
-            for (var run : List.of(ready.pause(), ready.stop())) {
+            for (var run : List.of(ready.pause(), ready.stop(), ready.dispatch("v1", "rules").stop())) {
                 s.run = run;
-                assertFalse(paint(canvas, s).contains("resume"));
+                for (boolean active : List.of(false, true)) {
+                    var actions = paint(canvas, () -> StudioResearch.paint(canvas, s, active, ""));
+                    assertTrue(actions.contains("resume"));
+                    assertFalse(actions.contains("auto_start"));
+                    assertFalse(actions.contains("reconcile"));
+                    assertSame(run, s.run);
+                }
             }
-            s.run = ready.dispatch("v1", "rules").stop();
-            assertFalse(paint(canvas, () -> StudioResearch.paint(canvas, s, true, "")).contains("resume"));
-            assertTrue(paint(canvas, s).contains("resume"));
         }
     }
 

@@ -5,6 +5,8 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexCapabilities;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexMcpServices;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
@@ -46,7 +48,7 @@ final class CodexResearchProvider implements ResearchProvider {
 
     // No workspace handlers, approval callbacks or player messages are retained here.
     private record Scope(String model, String effort, WebSearch search, boolean proofInventory,
-                         List<ResearchTools.Definition> definitions) { }
+                         boolean proofSubmission, List<ResearchTools.Definition> definitions) { }
     private record Idle(Scope scope, ResearchAgent agent) { }
 
     CodexResearchProvider(Advisor advisor, UUID owner, CodexRuntime runtime, Path stateRoot, NetworkProxy network) {
@@ -61,22 +63,31 @@ final class CodexResearchProvider implements ResearchProvider {
     CodexResearchProvider(Advisor advisor, UUID owner, CodexRuntime runtime, State state, NetworkProxy network,
                           boolean webSearch) {
         this(request -> {
+            if (state instanceof StudioProviders.Manuscript paper && !owner.equals(paper.owner()))
+                throw new IOException("本篇研究授权已失效。");
             var model = advisor.modelInfo(owner, request.model()).orElse(null);
             var agent = advisor.codex(owner, runtime.verified(), state.directory(), request.id(),
                     new Advisor.Choice(request.model(), request.effort()), request.search());
-            if (!request.independent() && state instanceof StudioProviders.Manuscript paper) {
-                agent.receiveQuestions(paper.room().questions.receive(paper.room(), owner, paper.id(), paper.store()));
-            }
-            if (model != null && request.tools() != null) {
-                try {
-                    agent.useChatContext(model.contextWindow(), model.autoCompactTokenLimit());
-                } catch (IllegalStateException revoked) {
-                    agent.close();
-                    throw new IOException("本篇研究授权已失效。");
+            try {
+                if (!request.independent() && (request.tools() == null || !request.tools().readOnlyReview())
+                        && state instanceof StudioProviders.Manuscript paper) {
+                    agent.useMcp(new CodexMcpServices(paper.room().profile, owner));
+                    agent.capabilities(extensions(paper));
+                    agent.receiveQuestions(paper.room().questions.receive(paper.room(), owner, paper.id(), paper.store()));
                 }
+                if (model != null && request.tools() != null) {
+                    agent.useChatContext(model.contextWindow(), model.autoCompactTokenLimit());
+                }
+                return agent;
+            } catch (RuntimeException revoked) {
+                agent.close();
+                throw new IOException("本篇研究授权已失效。");
             }
-            return agent;
         }, network, webSearch, true, state);
+    }
+
+    private static CodexCapabilities extensions(StudioProviders.Manuscript paper) {
+        return paper.room().extensions.capabilities(paper.owner(), paper.id(), paper.store());
     }
 
     CodexResearchProvider(Binding binding, NetworkProxy network) {
@@ -256,8 +267,9 @@ final class CodexResearchProvider implements ResearchProvider {
             this.request = request;
             var tools = request.tools();
             scope = approvedRoute != null && !request.independent() && request.stageReply() && tools != null
+                    && !tools.readOnlyReview()
                     ? new Scope(request.model(), request.effort(), request.searchMode(), tools.proofInventory(),
-                            tools.definitions()) : null;
+                            tools.proofSubmission(), tools.definitions()) : null;
         }
 
         private Duration check(Control control) throws Unavailable {
@@ -336,7 +348,8 @@ final class CodexResearchProvider implements ResearchProvider {
             try {
                 check(control);
                 if (!mayContinue(control)) throw denied;
-                if (previous != null && (!scope.equals(previous.scope()) || !agent.canContinueCoordinator())) {
+                if (previous != null && (!scope.equals(previous.scope()) || !agent.canContinueCoordinator()
+                        || state instanceof StudioProviders.Manuscript paper && !agent.accepts(extensions(paper)))) {
                     agent.close();
                     agent = null;
                 }
@@ -346,6 +359,8 @@ final class CodexResearchProvider implements ResearchProvider {
                     agent.useNetwork(network);
                     if (scope != null && state != null) observeCoordinator(agent);
                 }
+                var checkpoint = scope != null && state instanceof StudioProviders.Manuscript paper
+                        ? CoordinatorCheckpoint.prepare(paper, request, agent, borrowed) : null;
                 if (scope == null) {
                     try {
                         agent.verifyBeforeSend(() -> beforeSend(control));
@@ -375,6 +390,7 @@ final class CodexResearchProvider implements ResearchProvider {
                 if (scope != null) {
                     boolean reusable = (request.searchMode() != WebSearch.REQUIRED || !result.searchSources().isEmpty())
                             && agent.canContinueCoordinator();
+                    if (reusable && checkpoint != null) checkpoint.save(agent);
                     // Retire the old control before the next request can borrow this agent.
                     synchronized (this) {
                         if (closed || ended || Thread.currentThread().isInterrupted()) {

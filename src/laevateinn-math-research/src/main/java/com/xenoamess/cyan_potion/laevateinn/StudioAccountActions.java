@@ -16,6 +16,7 @@ final class StudioAccountActions {
     final StudioChatUsage chatUsage = new StudioChatUsage();
     final StudioAccountInput alias = new StudioAccountInput();
     final StudioLoginChoice login = new StudioLoginChoice();
+    StudioAccountDeletion deletion;
     StudioPlanCheck test;
     private int page;
     private StudioAccountDrag drag;
@@ -42,6 +43,8 @@ final class StudioAccountActions {
 
     int page() { return page; }
 
+    void showAccount(int index) { page = index / StudioAccounts.PAGE_SIZE; }
+
     boolean cancelDrag() {
         if (drag == null) return false;
         drag = null;
@@ -67,6 +70,12 @@ final class StudioAccountActions {
 
     void press(ResearchSession s, String id) throws IOException {
         cancelDrag();
+        if (deletion != null) {
+            if (id.equals("account_delete_cancel")) deletion = null;
+            else if (id.equals("account_delete_confirm")) confirmDeletion(s);
+            else throw new IllegalArgumentException();
+            return;
+        }
         if (login.active()) {
             login.press(s, id);
             return;
@@ -84,7 +93,7 @@ final class StudioAccountActions {
                 return;
             }
             case "account_test_codex", "account_test_responses" -> {
-                if (!s.execution.debugEnabled() || test == null) throw new IllegalArgumentException();
+                if (test == null) throw new IllegalArgumentException();
                 test.chooseCodex(id.equals("account_test_codex"));
                 return;
             }
@@ -115,7 +124,7 @@ final class StudioAccountActions {
             return;
         }
         if (id.equals("account_add")) {
-            alias.open("", value -> saveAlias(s, null, value) ? "" : s.message);
+            if (!researchBusy(s)) login.showNew();
             return;
         }
 
@@ -140,10 +149,17 @@ final class StudioAccountActions {
                 int target = index + (parts[1].equals("up") ? -1 : 1);
                 if (target >= 0 && target < profiles.size()) move(s, owner, target);
             }
-            case "rename" -> alias.open(row.hasPrivateAlias() ? "" : row.alias(), value -> {
+            case "rename" -> alias.open(row.hasPrivateAlias() || row.automaticName() ? "" : row.alias(), value -> {
                 if (!stillCurrent(s, index, row)) return s.message;
                 return saveAlias(s, owner, value) ? "" : s.message;
             });
+            case "delete" -> {
+                if (row.restoreBusy()) {
+                    s.message = "另一个游戏窗口正在使用此登录。请从菜单退出该窗口，再重开游戏。";
+                    return;
+                }
+                if (!row.selected() || !researchBusy(s)) deletion = new StudioAccountDeletion(index, row);
+            }
             case "login" -> {
                 if (row.restoreBusy()) {
                     s.message = "另一个游戏窗口正在使用此登录。请从菜单退出该窗口，再重开游戏。";
@@ -164,10 +180,12 @@ final class StudioAccountActions {
             case "logout" -> {
                 if (row.identity().isEmpty()) throw new IllegalStateException();
                 if (row.selected() && researchBusy(s)) return;
-                String label = row.selected() ? "当前选中的" : "";
-                alias.openLogout("退出" + label + "第 " + (index + 1) + " 位账号", value -> {
+                String title = s.language.texts().format(row.selected()
+                        ? "ui.accountActions.signOutSelected" : "ui.accountActions.signOut", "number", index + 1);
+                alias.openLogout(title, value -> {
                     if (!stillCurrent(s, index, row)) return s.message;
-                    if (!"退出".equals(value.strip())) return "输入「退出」才能清除此账号的本机登录。";
+                    if (!"退出".equals(value) && !"exit".equalsIgnoreCase(value))
+                        return s.language.texts().get("ui.accountActions.signOutConfirm");
                     if (row.selected()) {
                         if (researchBusy(s)) return s.message;
                         clearReply(s);
@@ -182,6 +200,19 @@ final class StudioAccountActions {
             }
             default -> throw new IllegalArgumentException();
         }
+    }
+
+    private void confirmDeletion(ResearchSession s) {
+        var shown = deletion;
+        deletion = null;
+        Profile row = shown.row();
+        if (!stillCurrent(s, shown.index(), row) || row.selected() && researchBusy(s)) return;
+        int destination = Math.min(page, StudioAccounts.pageCount(s.advisor.profiles().size() - 1) - 1);
+        save(s, () -> s.advisor.deleteAccount(row.id()), destination, () -> {
+            if (row.selected()) clearReply(s);
+            refresh.tick(s, System.nanoTime());
+            s.message = s.language.texts().get("ui.accountActions.deleted");
+        }, s.language.texts().get("ui.accountActions.deleteFailed"));
     }
 
     // A negative result cannot distinguish failed local cleanup from unconfirmed remote revocation.
@@ -214,14 +245,8 @@ final class StudioAccountActions {
         cancelDrag();
         if (busy(s)) return false;
         try {
-            if (owner == null) {
-                s.advisor.addAccount(alias);
-                page = StudioAccounts.pageCount(s.advisor.profiles().size()) - 1;
-                s.message = "已添加本机别名。登录并授权后按优先级使用。";
-            } else {
-                s.advisor.renameAccount(owner, alias);
-                s.message = "已更新本机别名。";
-            }
+            s.advisor.renameAccount(owner, alias);
+            s.message = "已更新本机别名。";
             return true;
         } catch (Advisor.Notice failure) {
             s.message = failure.getMessage();
@@ -295,6 +320,7 @@ final class StudioAccountActions {
     static boolean sameProfile(Profile current, Profile shown) {
         // A new usage sample is informational. Changing a grant or its dispatch permissions is not.
         return current.id().equals(shown.id()) && current.alias().equals(shown.alias())
+                && current.automaticName() == shown.automaticName() && current.displayName().equals(shown.displayName())
                 && current.identity().orElse(null) == shown.identity().orElse(null)
                 && current.lastVerifiedAt().equals(shown.lastVerifiedAt())
                 && current.selected() == shown.selected() && current.enabled() == shown.enabled()
@@ -312,6 +338,10 @@ final class StudioAccountActions {
     // The profile lock can be held by another process. Do not wait on it in the frame loop,
     // and do not use the foreground research slot for an unrelated account edit.
     private void save(ResearchSession s, Edit edit, int destination, String confirmation) {
+        save(s, edit, destination, () -> updated(s, confirmation), "未保存账号设置，请核对账号状态和档案写入权限。");
+    }
+
+    private void save(ResearchSession s, Edit edit, int destination, Runnable success, String failure) {
         if (saving()) return;
         s.message = "正在保存账号设置…";
         writer = Thread.ofVirtual().name("Save account preferences").start(() -> {
@@ -320,12 +350,12 @@ final class StudioAccountActions {
                 s.accountUpdate(() -> {
                     writer = null;
                     page = destination;
-                    updated(s, confirmation);
+                    success.run();
                 });
             } catch (IOException | RuntimeException failed) {
                 s.accountUpdate(() -> {
                     writer = null;
-                    s.message = "未保存账号设置，请核对账号状态和档案写入权限。";
+                    s.message = failure;
                 });
             }
         });

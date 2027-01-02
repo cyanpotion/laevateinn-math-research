@@ -17,10 +17,12 @@ final class CodexToolActivity {
             "item/fileChange/outputDelta", "item/fileChange/patchUpdated");
 
     private final BiConsumer<String, String> display;
+    private final CodexApprovals approvals;
     private final Set<String> shown = new HashSet<>();
 
-    CodexToolActivity(BiConsumer<String, String> display) {
+    CodexToolActivity(BiConsumer<String, String> display, CodexApprovals approvals) {
         this.display = display;
+        this.approvals = approvals;
     }
 
     static boolean subscribed(String method) {
@@ -34,7 +36,14 @@ final class CodexToolActivity {
                 && !thread.equals(params.path("threadId").textValue())
                 || (TURN.contains(method) || params.has("turnId"))
                 && !turn.equals(params.path("turnId").textValue())) return true;
-        if (NativeToolProtocol.executionTraffic(method, params)) return conflict();
+        if (NativeToolProtocol.executionTraffic(method, params)) {
+            String type = method.startsWith("item/fileChange/") ? "fileChange" : "commandExecution";
+            return acknowledged && approvals.permits(type, params.path("itemId").textValue()) || conflict();
+        }
+        if (acknowledged && "item/fileChange/patchUpdated".equals(method)) {
+            approvals.preview(params.path("itemId").textValue(),
+                    CodexAppServer.visibleProgress(params) ? params.path("changes") : null);
+        }
         if (display == null || !acknowledged) return true;
         String caption = switch (method) {
             case "item/autoApprovalReview/started" -> "正在自动复核请求";
@@ -77,13 +86,19 @@ final class CodexToolActivity {
             return true;
         }
         boolean command = "commandExecution".equals(item.path("type").textValue());
-        if (!item.path("id").isTextual() || item.path("id").textValue().isBlank()
-                || NativeToolProtocol.executionResult(item)) return conflict();
+        if (!item.path("id").isTextual() || item.path("id").textValue().isBlank()) return conflict();
+        boolean ran = NativeToolProtocol.executionResult(item);
+        if (ran && (started || "declined".equals(item.path("status").textValue())
+                || !approvals.permits(item))) return conflict();
         if (NativeToolProtocol.declined(item)) {
             show(command ? "原生命令已被拒绝" : "原生文件修改已被拒绝");
         } else if (started && "inProgress".equals(item.path("status").textValue())) {
             // The app-server can synthesize a start before asking permission.
+            if (CodexAppServer.visibleProgress(item)) approvals.start(item);
             show(command ? "收到原生命令提案" : "收到原生文件修改提案");
+        } else if (!started && "completed".equals(item.path("status").textValue())
+                && approvals.permits(item)) {
+            show(command ? "原生命令已完成" : "原生文件修改已完成");
         } else if (!started && "failed".equals(item.path("status").textValue())) {
             // A review timeout may synthesize a failure without executing the command.
             show("原生工具报告失败");

@@ -22,9 +22,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioSettingsPageTest {
     private static final Rectangle PANEL = new Rectangle(58, 115, 807, 598);
-    private static final Set<String> ALWAYS = Set.of("language", "accounts", "network", "usage");
+    private static final Set<String> ALWAYS = Set.of("language", "accounts", "network", "usage", "literature_watch", "capabilities");
     private static final Set<String> OFFLINE = Set.of("identity", "collection", "copy_collection",
-            "zenodo_settings", "proof_settings", "lean", "schedule", "verify_codex");
+            "zenodo_settings", "proof_settings", "lean", "schedule", "verify_codex", "execution_settings");
 
     @Test void inProgressSettingsKeepNavigationAndDimLockedActionsInPlace(@TempDir Path home) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
@@ -33,10 +33,9 @@ final class StudioSettingsPageTest {
             var actions = new HashSet<>(OFFLINE);
             actions.addAll(ALWAYS);
             var open = paint(s, actions);
-            centeredVersion(open);
             assertNull(open.find("releases"));
             assertNull(open.find("legacy_preview"));
-            assertNull(open.find("literature_watch"));
+            assertNotNull(open.find("literature_watch"));
             aligned(open, "zenodo_settings", "copy_collection");
             aligned(open, "identity", "lean");
             aligned(open, "collection", "schedule");
@@ -46,7 +45,7 @@ final class StudioSettingsPageTest {
             neighbors(open, "collection", "copy_collection");
             // An update remains queued until tick(), so the research lock is deterministic.
             s.async("", () -> () -> { });
-            var locked = Set.of("proof_settings", "copy_collection");
+            var locked = Set.of("proof_settings", "copy_collection", "execution_settings");
             actions.removeAll(locked);
             var background = paint(s, actions);
             for (String id : locked) disabled(background, open.find(id));
@@ -60,16 +59,13 @@ final class StudioSettingsPageTest {
         }
     }
 
-    @Test void debugSettingsKeepTheirLocalButtonUntilResearchStarts(@TempDir Path home) throws IOException {
+    @Test void executionSettingsStayAvailableUntilResearchStarts(@TempDir Path home) throws IOException {
         var profile = home.resolve("profile");
         new StudioExecution(profile).saveAll(StudioExecution.Mode.CODEX);
         try (var s = new ResearchSession(home, profile, false)) {
             var actions = new HashSet<>(OFFLINE);
             actions.addAll(ALWAYS);
-            actions.add("execution_settings");
-            actions.add("literature_watch");
             var open = paint(s, actions);
-            centeredVersion(open);
             aligned(open, "network", "execution_settings");
             s.async("", () -> () -> { });
             actions.removeAll(Set.of("proof_settings", "copy_collection", "execution_settings"));
@@ -159,20 +155,6 @@ final class StudioSettingsPageTest {
         }
     }
 
-    private static void centeredVersion(StudioCanvas c) {
-        var row = c.find("verify_codex");
-        var column = c.find("accounts");
-        var ink = new Rectangle(-1, -1);
-        for (int y = row.y(); y < row.y() + row.h(); y++) {
-            for (int x = column.x(); x < c.find("network").x(); x++) {
-                if (c.frame.getRGB(x, y) >>> 24 != 0) ink.add(x, y);
-            }
-        }
-        assertTrue(ink.width > 0 && ink.x + ink.width <= column.x() + column.w());
-        assertTrue(ink.height < row.h() * 2 / 3, "Only the version line belongs here");
-        assertEquals(row.y() + row.h() / 2.0, ink.getCenterY(), 4);
-    }
-
     private static void disabled(StudioCanvas busy, StudioCanvas.Control original) {
         String id = original.id();
         assertNull(busy.find(id), id);
@@ -229,7 +211,7 @@ final class StudioSettingsPageTest {
         assertEquals(expected, controls);
         assertNull(c.find("rule_library"));
         assertEquals("language", c.hit(363, 141));
-        if (!s.execution.debugEnabled()) assertEquals("", c.hit(363, 687), "Former channel selector");
+        assertEquals("capabilities", c.hit(168, 687));
         neighbors(c, "accounts", "network");
         for (int y = 0; y < c.frame.getHeight(); y++) {
             for (int x = 0; x < c.frame.getWidth(); x++) {

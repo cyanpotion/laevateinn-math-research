@@ -22,7 +22,7 @@
 | --- | --- |
 | 研究进行到哪里 | `private/handoff/timeline.md` 按研究桌顺序列出已有的题面、进度和插话。有些轮次只有摘要。步骤状态见 `research/workflow/state.json` |
 | 主笔和复核者收到什么、答了什么 | `private/handoff/dialogue.md` 按请求开始时间列出已保存的指令、输入、公开答复、状态与来源。对应 JSON 在 `private/conversation/`。一轮研究可能有多次请求，分批输入可能只有首段和续读提示 |
-| 怎样查原版 Codex 的记录 | `private/codex/requests/<请求 UUID>.json` 给出请求编号 `requestId`、线程编号 `threadId` 和记录路径 `session`。按路径打开 `private/codex/sessions/YYYY/MM/DD/rollout-*.jsonl`。同一线程的连续多轮共用这份记录。主笔续聊收到 Codex 回执后，续聊索引还会列出首次请求 `firstRequestId` 和本轮 `turnId`。旧档没有回执时只列已知关联 |
+| 怎样查原版 Codex 的记录 | `private/codex/requests/<请求 UUID>.json` 给出请求编号 `requestId`、线程编号 `threadId` 和记录路径 `session`。按路径打开 `private/codex/sessions/YYYY/MM/DD/` 下的 `rollout-*.jsonl`。同一进程中的连续多轮共用这份记录。跨进程恢复时，新记录单独放在该日期下的 `resumed-<新请求 UUID>/`，可能包含与旧记录相同的前几轮。主笔续聊收到 Codex 回执后，续聊索引还会列出本进程首次请求 `firstRequestId` 和本轮 `turnId`。旧档没有回执时只列已知关联 |
 | 插话附了哪些资料 | 按 `research/workflow/state.json` 中的研究附件组编号，在 `private/attachments/<编号>/index.json` 查文件名、类型、顺序和页码。同目录保存正文、PDF 和图片快照 |
 | 哪一份是正式稿 | `paper.json` 列出版本，`manuscript/` 是最近存档，`editions/v001/` 等保存各版材料。只导入 PDF 不会生成可编辑的 TeX 正文 |
 | 主笔还留下了什么 | `private/workspace/` 下按实际进度查找 `manuscript/`、`lean/`、`history/`、脚本和笔记。工作稿可能比存档新，也可能尚未核验 |
@@ -56,6 +56,8 @@
 换机或换库前，请先在原游戏目录、原论文库和原玩家档案下打开已停止写入的旧研究稿。游戏会尝试把匹配的旧工作文件、插话时间和进度记录归入本篇，保留原件。已有的篇内记录优先。首次迁入旧工作稿时，可在研究桌查看进度或点「取消」。等迁入结束再导出。若中途取消，可重开本篇再试。旧版还能核对的部分开题答复及第 4 至 6 步历史可在 `private/handoff/stages.md` 查阅。旧版临时线程退出后没有可找回的原生记录。已有的 `private/conversation/`、`private/handoff/timeline.md` 和 `private/handoff/dialogue.md` 仍随包导出，缺失的轮次、工具过程或未收到的答复无法补回。
 
 研究请求的本机副本与「和莱雯婷聊聊」的聊天历史分开保存。游戏不会自动把这份副本放进下一次模型请求。若提示某轮私有对话未保存，请核对本篇目录及磁盘空间，研究进度以研究记录为准。重开或导出不会自动恢复原生线程、重发未完成的请求或核验数学结论。
+
+再次授权自动研究后，主笔会核对本机保存的原生会话。账号、论文、稿件、规范、模型和工具权限匹配时，主笔可从已完成的轮次继续。要从新对话开始，请在授权前打开研究桌的「核对会话」，选择「下次新开主笔」并确认。原生记录、稿件和研究进度都会保留。独立复核单独开会话。
 
 ## 只想交付部分材料
 

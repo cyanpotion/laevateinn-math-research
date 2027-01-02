@@ -134,7 +134,9 @@ final class OpenAiOidc {
         return json("/api/accounts/oauth/token", form);
     }
 
-    record Identity(String subject, String email) {}
+    record Identity(String subject, String email, String name) {
+        @Override public String toString() { return "ChatGPT identity"; }
+    }
 
     Identity verify(String token, String client, String nonce) throws IOException, InterruptedException {
         var keys = json("/.well-known/jwks.json", Map.of()).path("keys");
@@ -156,7 +158,7 @@ final class OpenAiOidc {
                         && !client.equals(jwt.getClaim("azp").asString()))) {
                 throw new IllegalArgumentException();
             }
-            return new Identity(subject, jwt.getClaim("email").asString());
+            return new Identity(subject, jwt.getClaim("email").asString(), jwt.getClaim("name").asString());
         } catch (GeneralSecurityException | RuntimeException e) {
             throw new ChatGptAuth.LoginFailure("ChatGPT 身份验证失败，请核对系统时间和登录账号。");
         }

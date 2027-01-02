@@ -30,26 +30,29 @@ final class StudioLegacyPaperDeskTest {
         assertTrue(room.input("ui_click", point).path("ok").asBoolean(), id);
     }
 
-    private static void assertLocalDesk(ResearchSession room) {
+    private static void assertDirectDesk(ResearchSession room) {
         assertEquals(ResearchSession.Screen.DESK, room.screen);
         assertEquals(StudioExecution.Mode.DIRECT, room.activePaperMode);
-        assertFalse(room.execution.debugEnabled());
+        assertTrue(room.execution.codex(StudioExecution.Feature.RESEARCH));
         var controls = room.state().path("controls").valueStream().map(c -> c.path("id").asText()).toList();
         assertTrue(controls.containsAll(List.of("reader", "paper_tools", "research_record")));
-        for (String id : List.of("auto_start", "target_rate", "discuss", "codex", "note", "transfer_open",
-                "manual_review", "pause", "resume", "desk_resume", "desk_retry", "desk_input", "desk_send")) {
-            assertFalse(controls.contains(id), id);
+        if (room.manuscriptTools) {
+            boolean ready = room.edition == room.paper.versions().size() && room.run.status() == ResearchRun.Status.READY;
+            for (String id : List.of("target_rate", "discuss", "codex")) assertEquals(ready, controls.contains(id), id);
+        } else if (room.run.status() == ResearchRun.Status.READY) {
+            assertTrue(controls.contains("auto_start"));
         }
+        assertFalse(room.approval.showing());
         assertFalse(room.researchInProgress());
     }
 
     private static void manuscript(ResearchSession room) {
-        assertLocalDesk(room);
+        assertDirectDesk(room);
         assertFalse(room.manuscriptTools);
         click(room, "paper_tools");
         click(room, "manuscript");
         assertTrue(room.manuscriptTools);
-        assertLocalDesk(room);
+        assertDirectDesk(room);
     }
 
     @Test void previousBindingSurvivesLocalEditingReopeningAndExport() throws Exception {
@@ -85,11 +88,10 @@ final class StudioLegacyPaperDeskTest {
             room.nativeEditor();
             click(room, "library");
             click(room, "book_0");
-            assertLocalDesk(room);
+            assertDirectDesk(room);
             assertEquals(2, room.edition);
             assertEquals("Fix a tree. Let it have n vertices.", room.notebook.draft(id, 2).orElseThrow().body());
-            assertEquals(StudioExecution.LEGACY_CHANNEL_NOTICE,
-                    assertThrows(StudioConsent.Unavailable.class, () -> room.paperMode(id)).getMessage());
+            assertEquals(StudioExecution.Mode.DIRECT, room.paperMode(id));
             click(room, "paper_tools");
             var snapshot = home.resolve("local.zip");
             room.fileChooser = (kind, reply) -> {
@@ -137,7 +139,7 @@ final class StudioLegacyPaperDeskTest {
         }
     }
 
-    @Test void aStoppedDiscussionCannotOfferAnAccountTransferOrChangeTheOriginalBinding() throws Exception {
+    @Test void aStoppedDiscussionCanOfferHandoffWithoutChangingTheOriginalBinding() throws Exception {
         Path profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var topic = book.topics().add("Paths", "How many edges are there?");
@@ -156,8 +158,8 @@ final class StudioLegacyPaperDeskTest {
         roster.markUsageLimited(first);
         roster.disconnect();
 
-        for (boolean debug : List.of(false, true)) {
-            if (debug) new StudioExecution(profile).saveAll(StudioExecution.Mode.CODEX);
+        for (boolean explicitDefault : List.of(false, true)) {
+            if (explicitDefault) new StudioExecution(profile).saveAll(StudioExecution.Mode.CODEX);
             try (var room = new ResearchSession(home, profile, false, SyntheticAdvisor.remembered(home, profile, 0))) {
                 room.accounts.refresh.close();
                 click(room, "library");
@@ -167,17 +169,12 @@ final class StudioLegacyPaperDeskTest {
                         "Check the path.", "", "A partial reply.", true);
                 room.accountUpdate(() -> room.handoff.stopped(stopped));
                 room.tick();
-                assertEquals(debug, room.handoff.available(room));
-                if (!debug) assertLocalDesk(room);
+                assertTrue(room.handoff.available(room));
+                assertDirectDesk(room);
                 click(room, "research_record");
-                assertEquals(debug, room.state().path("controls").valueStream()
+                assertTrue(room.state().path("controls").valueStream()
                         .anyMatch(c -> c.path("id").asText().equals("transfer_open")));
-                if (!debug) {
-                    assertFalse(room.handoff.needsUsageCheck(room));
-                    room.handoff.press(room, "transfer_open");
-                    assertEquals(StudioExecution.LEGACY_CHANNEL_NOTICE, room.message);
-                    assertFalse(room.handoff.showing());
-                }
+                assertFalse(room.handoff.showing());
                 assertEquals(first, consent.binding(id));
                 assertEquals(Notebook.Harness.DIRECT, room.notebook.harness(id).orElseThrow());
                 assertEquals(stopped.run(), book.run(id).orElseThrow());

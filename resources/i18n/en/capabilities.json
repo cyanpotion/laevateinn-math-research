@@ -1,0 +1,12 @@
+{
+  "ui.tools.title": "Tools & extensions",
+  "ui.tools.enable": "Enable approvals",
+  "ui.tools.disable": "Disable approvals",
+  "ui.tools.disabled": "For this session, Codex can ask to run commands, edit files or use permissions. Trusted read-only operations may run without prompting.",
+  "ui.tools.enabled": "Approvals are on. Review each command, path and permission. Disabling approvals stops sessions using this access.",
+  "ui.tools.mcp": "Set up servers, sign in or revoke access. Check the server and what data you will share before connecting.",
+  "ui.tools.extensions": "Choose skills, plugins and collaborating agents for your work. Inspect their activity and manage access.",
+  "ui.tools.media": "Image tools",
+  "ui.tools.mediaInfo": "Inspect or generate images. Generation requires separate authorization and a supported account and model.",
+  "ui.tools.voice": "Talk with the doctor using your microphone. Requires a separate OpenAI API key. API usage is billed separately."
+}

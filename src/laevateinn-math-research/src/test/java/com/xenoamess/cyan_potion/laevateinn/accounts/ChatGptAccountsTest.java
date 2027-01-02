@@ -49,6 +49,7 @@ class ChatGptAccountsTest {
         private final String token = "synthetic-token-" + UUID.randomUUID();
         private final String researchToken = "synthetic-token-research-" + UUID.randomUUID();
         private Account current;
+        private String displayName;
         private boolean enabled = true;
         private boolean confirmed = true;
         private boolean expired;
@@ -79,7 +80,7 @@ class ChatGptAccountsTest {
                 record.put("subjectHash", "same-subject");
                 JSON.writeValue(file.toFile(), record);
             }
-            current = new Account("same@example.test", enabled);
+            current = new Account("same@example.test", enabled, displayName);
             // The UI can interrupt after the provider's last cancellation check.
             if (cancelOnLoginReturn) Thread.currentThread().interrupt();
             return current;
@@ -127,6 +128,204 @@ class ChatGptAccountsTest {
             revocations++;
             return confirmed;
         }
+    }
+
+    @Test
+    void automaticNamesStayLocalAndAPlayerAliasWinsAcrossLoginsAndRestarts() throws Exception {
+        var accounts = new ChatGptAccounts(directory, path -> {
+            var session = new Fake(path.resolve(FILE));
+            session.displayName = "  研究\u202e员\n甲  ";
+            return session;
+        });
+        var first = accounts.loginNew(null);
+        var second = accounts.loginNew(null);
+        var row = accounts.profiles().getFirst();
+        assertTrue(row.automaticName());
+        assertEquals("研究员 甲", row.displayName());
+        assertEquals("研究员 甲 (2)", accounts.profiles().getLast().displayName());
+        assertFalse(row.alias().contains("研究员"));
+        assertFalse(row.toString().contains("研究员"));
+        assertFalse(new ObjectMapper().findAndRegisterModules().writeValueAsString(row).contains("研究员"));
+        var roster = Files.readString(directory.resolve("accounts/roster.json"));
+        assertFalse(roster.contains("研究员"));
+        assertFalse(roster.contains("same@example.test"));
+        accounts.rename(second, "组内");
+        accounts.logout(first);
+        assertEquals(row.alias(), accounts.profiles().getFirst().displayName());
+        var reopened = SyntheticAccounts.restore(directory, id -> SyntheticAccounts.Refresh.OK);
+        assertEquals("same@example.test", reopened.profiles().getFirst().displayName());
+        reopened.login(second);
+        assertEquals("组内", reopened.profiles().getLast().displayName());
+        assertFalse(reopened.profiles().getLast().automaticName());
+    }
+
+    @Test
+    void failedOrCancelledNewLoginCreatesNoRowOrDirectory() throws Exception {
+        var accounts = new ChatGptAccounts(directory);
+        var root = directory.resolve("accounts");
+        var roster = Files.readAllBytes(root.resolve("roster.json"));
+        assertThrows(ChatGptAuth.LoginFailure.class, () -> accounts.loginNew(uri -> {
+            assertTrue(accounts.profiles().isEmpty());
+            throw new IOException("clipboard error");
+        }));
+        assertThrows(InterruptedException.class, () -> accounts.loginNew(uri -> {
+            throw new CancellationException();
+        }));
+        var late = new ChatGptAccounts(directory, path -> {
+            var session = new Fake(path.resolve(FILE));
+            session.cancelOnLoginReturn = true;
+            return session;
+        });
+        try {
+            assertThrows(InterruptedException.class, () -> late.loginNew(null));
+        } finally {
+            Thread.interrupted();
+        }
+        assertTrue(late.profiles().isEmpty());
+        assertArrayEquals(roster, Files.readAllBytes(root.resolve("roster.json")));
+        try (var children = Files.list(root)) {
+            assertEquals(List.of(), children.filter(Files::isDirectory).toList());
+        }
+    }
+
+    @Test
+    void aStaleNewLoginIsDiscardedWithoutRewritingTheOtherWindowsRoster() throws Exception {
+        var other = open();
+        var pending = SyntheticAccounts.open(directory, (owner, browser) -> other.add("另一窗口"));
+        assertThrows(IOException.class, () -> pending.loginNew(uri -> fail()));
+        assertTrue(pending.profiles().isEmpty());
+        assertEquals(other.profiles(), open().profiles());
+        try (var children = Files.list(directory.resolve("accounts"))) {
+            assertEquals(1, children.filter(Files::isDirectory).count());
+        }
+    }
+
+    @Test
+    void aDuplicateClientIsRejectedWithoutTouchingTheExistingRegistration() throws Exception {
+        var first = open().loginNew(null);
+        var original = sessions.get(first).file;
+        var accounts = SyntheticAccounts.open(directory, (owner, browser) -> {
+            if (!owner.equals(first)) {
+                Path pending = directory.resolve("accounts").resolve(owner.toString()).resolve(FILE);
+                Files.write(pending, Files.readAllBytes(original));
+            }
+        });
+        accounts.login(first);
+        accounts.select(first);
+        assertThrows(IOException.class, () -> accounts.loginNew(uri -> fail()));
+        assertEquals("synthetic-" + first, accounts.accessToken(first));
+        assertEquals(List.of(first), open().profiles().stream().map(ChatGptAccounts.Profile::id).toList());
+        try (var children = Files.list(directory.resolve("accounts"))) {
+            assertEquals(1, children.filter(Files::isDirectory).count());
+        }
+    }
+
+    @Test
+    void disconnectDuringNewLoginDiscardsALateGrant() throws Exception {
+        var start = new CountDownLatch(1);
+        var proceed = new CountDownLatch(1);
+        var accounts = SyntheticAccounts.open(directory, (owner, browser) -> {
+            start.countDown();
+            proceed.await();
+        });
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var pending = pool.submit(() -> accounts.loginNew(uri -> fail()));
+            try {
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                assertTrue(accounts.profiles().isEmpty());
+                assertTrue(open().profiles().isEmpty());
+                accounts.disconnect();
+            } finally {
+                proceed.countDown();
+            }
+            assertInstanceOf(InterruptedException.class, assertThrows(ExecutionException.class, pending::get).getCause());
+        }
+        assertTrue(open().profiles().isEmpty());
+        try (var children = Files.list(directory.resolve("accounts"))) {
+            assertEquals(0, children.filter(Files::isDirectory).count());
+        }
+    }
+
+    @Test
+    void deletionCannotRaceAnInteractiveLoginOrReleaseAnInFlightMeterToken() throws Exception {
+        var accounts = open();
+        var id = accounts.add("待登录");
+        var session = sessions.get(id);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            session.loggingIn = new CountDownLatch(1);
+            session.proceed = new CountDownLatch(1);
+            var login = pool.submit(() -> accounts.login(id));
+            try {
+                assertTrue(session.loggingIn.await(5, TimeUnit.SECONDS));
+                assertThrows(IOException.class, () -> accounts.delete(id));
+            } finally {
+                session.proceed.countDown();
+            }
+            var identity = login.get();
+            session.refreshing = new CountDownLatch(1);
+            session.proceed = new CountDownLatch(1);
+            var meter = pool.submit(() -> accounts.meterToken(id, identity));
+            try {
+                assertTrue(session.refreshing.await(5, TimeUnit.SECONDS));
+                accounts.delete(id);
+            } finally {
+                session.proceed.countDown();
+            }
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, meter::get).getCause());
+        }
+        assertTrue(open().profiles().isEmpty());
+    }
+
+    @Test
+    void deletingOneLoginNeverTouchesHistoryOrSelectsTheNextAccount() throws Exception {
+        var accounts = open();
+        var id = accounts.loginNew(null);
+        var other = accounts.loginNew(null);
+        var session = sessions.get(id);
+        var file = Files.writeString(session.file.resolveSibling("unrelated.txt"), "keep");
+        var history = Files.writeString(directory.resolve("send-accounts.json"), id.toString());
+        accounts.select(id);
+        var check = accounts.meterCheck(id, session.current);
+        var login = session.current;
+        var valid = accounts.tokenValidity(id, accounts.accessToken(id));
+        accounts.delete(id);
+        assertFalse(valid.getAsBoolean());
+        assertFalse(accounts.tokenValidity(id, session.token).getAsBoolean());
+        assertThrows(IOException.class, () -> accounts.accessToken(id));
+        assertThrows(IOException.class, () -> accounts.meterToken(id, login));
+        assertThrows(IOException.class, () -> accounts.meterCheck(id, login));
+        assertThrows(IOException.class, () -> accounts.markUsageLimited(id));
+        assertThrows(IOException.class, check::check);
+        assertFalse(Files.exists(session.file));
+        assertEquals("keep", Files.readString(file));
+        assertEquals(id.toString(), Files.readString(history));
+        assertEquals(1, session.revocations);
+        assertEquals(0, sessions.get(other).revocations);
+        assertEquals(other, accounts.preferredForNewTask().orElseThrow());
+        assertFalse(accounts.profiles().getFirst().selected());
+        assertThrows(IOException.class, () -> accounts.accessToken(other));
+        assertEquals(List.of(other), open().profiles().stream().map(ChatGptAccounts.Profile::id).toList());
+    }
+
+    @Test
+    void deletingAnUnusedLocalRegistrationRespectsTheVaultAndOtherWindows() throws Exception {
+        var accounts = new ChatGptAccounts(directory);
+        var id = accounts.add("未登录");
+        var path = directory.resolve("accounts").resolve(id.toString());
+        try (var channel = java.nio.channels.FileChannel.open(path.resolve(".renewal.lock"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+             var held = channel.lock()) {
+            assertTrue(held.isValid());
+            assertThrows(IOException.class, () -> accounts.delete(id));
+            assertTrue(Files.exists(path.resolve(FILE)));
+        }
+        var other = new ChatGptAccounts(directory);
+        other.rename(id, "另一窗口");
+        assertThrows(IOException.class, () -> accounts.delete(id));
+        assertTrue(Files.exists(path.resolve(FILE)));
+        other.delete(id);
+        assertFalse(Files.exists(path));
+        assertTrue(new ChatGptAccounts(directory).profiles().isEmpty());
     }
 
     @Test
@@ -310,6 +509,20 @@ class ChatGptAccountsTest {
         assertFalse(loggedIn.availableForNewTask());
         assertEquals(latest, loggedIn.usageStoppedAt());
         assertTrue(SyntheticAccounts.open(directory).profiles().getFirst().enabled());
+    }
+
+    @Test
+    void renamingDuringTheInitialCatalogLookupKeepsTheGrantButTogglingDoesNot() throws Exception {
+        var accounts = open();
+        var id = accounts.loginNew(null);
+        var login = sessions.get(id).current;
+        var check = accounts.meterCheck(id, login);
+        accounts.rename(id, "实验室");
+        check.check();
+        accounts.setEnabled(id, false);
+        accounts.setEnabled(id, true);
+        assertThrows(IOException.class, check::check);
+        accounts.meterCheck(id, login).check();
     }
 
     @Test

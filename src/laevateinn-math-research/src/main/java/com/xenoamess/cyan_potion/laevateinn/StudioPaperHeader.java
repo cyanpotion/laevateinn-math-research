@@ -49,7 +49,7 @@ final class StudioPaperHeader {
     }
 
     private static void primary(StudioCanvas c, ResearchSession s) {
-        if (s.kind != Notebook.Kind.NOTES || s.execution.legacy(s.activePaperMode)) return;
+        if (s.kind != Notebook.Kind.NOTES) return;
         var run = s.run;
         if (run.awaitingReferenceChoice()) return;
         var status = run.status();

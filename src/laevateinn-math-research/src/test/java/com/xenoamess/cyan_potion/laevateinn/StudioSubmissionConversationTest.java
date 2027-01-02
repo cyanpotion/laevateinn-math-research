@@ -18,6 +18,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.nio.charset.Charset;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
@@ -82,7 +83,8 @@ class StudioSubmissionConversationTest {
         assertEquals(reply, preview.toString());
         assertEquals(1, posts.size());
         var request = posts.getFirst();
-        CodexRoundProbeTest.checkRequest(root, request, StudioSubmissionThread.INSTRUCTIONS, prompt.body());
+        CodexRoundProbeTest.checkRequest(root, request,
+                room.language.researchInstructions(StudioSubmissionThread.INSTRUCTIONS), prompt.body());
         assertFalse(request.hasNonNull("previous_response_id") || request.hasNonNull("conversation"));
         String payload = request.toString();
         for (String local : List.of("omitted-", token, owner.toString(), thread.id, "same@example.test",
@@ -124,7 +126,11 @@ class StudioSubmissionConversationTest {
         var child = builder.start();
         try {
             assertTrue(child.waitFor(60, TimeUnit.SECONDS));
-            assertEquals(0, child.exitValue(), Files.readString(output));
+            // On Windows the launcher may emit diagnostics in the system code page before Java starts.
+            if (child.exitValue() != 0) {
+                var charset = Charset.forName(System.getProperty("native.encoding", "UTF-8"));
+                fail("First turn exited " + child.exitValue() + "\n" + new String(Files.readAllBytes(output), charset));
+            }
         } finally {
             if (child.isAlive()) child.destroyForcibly().waitFor();
         }

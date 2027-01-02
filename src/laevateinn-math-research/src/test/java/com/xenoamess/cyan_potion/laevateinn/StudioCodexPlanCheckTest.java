@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -48,11 +49,7 @@ final class StudioCodexPlanCheckTest {
     private ResearchSession room;
     private UUID owner;
     private byte[] mask;
-
-    private void openDebug() throws Exception {
-        new StudioExecution(home.resolve("profile")).saveAll(StudioExecution.Mode.CODEX);
-        open();
-    }
+    private volatile Runnable breakStream;
 
     private void open() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -64,7 +61,10 @@ final class StudioCodexPlanCheckTest {
                     bodies.add(JSON.readTree(exchange.getRequestBody()));
                     exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 }
-                byte[] data = (path.equals("/v1/models") ? CATALOG : COMPLETE).getBytes(UTF_8);
+                boolean interrupted = path.equals("/v1/responses") && breakStream != null;
+                if (interrupted) breakStream.run();
+                byte[] data = (path.equals("/v1/models") ? CATALOG : interrupted
+                        ? "data: {\"type\":\"response.in_progress\"}\n\n" : COMPLETE).getBytes(UTF_8);
                 exchange.sendResponseHeaders(200, data.length);
                 exchange.getResponseBody().write(data);
             }
@@ -152,26 +152,23 @@ final class StudioCodexPlanCheckTest {
         }
     }
 
-    @Test void missingCodexInOrdinarySettingsCannotEnableAOneTimeDirectRequest() throws Exception {
+    @Test void missingCodexNeverSendsOrChangesTheDefaultWhenThePanelIsDismissed() throws Exception {
         open();
         click("account_test");
-        panel("account_test_back");
+        panel("account_test_back", "account_test_responses");
         assertNotice("尚未发送例题。若文件缺失，请重新解压完整发行包。", 555, 19);
-        for (String id : List.of("account_test_responses", "account_test_codex")) {
-            assertThrows(IllegalArgumentException.class, () -> room.accounts.press(room, id));
-            assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", id)));
-        }
-        assertThrows(IllegalArgumentException.class, () -> room.accounts.test.chooseCodex(false));
         assertThrows(IllegalStateException.class, () -> room.accounts.test.confirm(room));
-        assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", 520).put("y", 225)).path("ok").asBoolean());
-        panel("account_test_back");
+        assertThrows(IllegalStateException.class, () -> room.accounts.test.chooseCodex(true));
+        click("account_test_responses");
+        panel("account_test_back", "account_test_send");
         click("account_test_back");
+        assertTrue(new StudioExecution(room.profile).codex(StudioExecution.Feature.TEST));
         assertFalse(room.researchInProgress());
         assertTrue(requests.isEmpty());
     }
 
     @Test void directPreferenceAllowsAOneTimeCodexChoice() throws Exception {
-        openDebug();
+        open();
         click("execution_settings");
         click("execution_test_direct");
         click("execution_back");
@@ -195,14 +192,14 @@ final class StudioCodexPlanCheckTest {
         assertEquals(StudioExecution.Mode.DIRECT, new StudioExecution(room.profile).mode(StudioExecution.Feature.TEST));
     }
 
-    @Test void missingCodexInDebugRequiresAnExplicitOneTimeSwitchToDirect() throws Exception {
-        openDebug();
+    @Test void missingCodexRequiresAnExplicitOneTimeSwitchToDirect() throws Exception {
+        open();
         click("account_test");
         panel("account_test_back", "account_test_responses");
         assertThrows(IllegalStateException.class, () -> room.accounts.test.confirm(room));
         click("account_test_responses");
         panel("account_test_send", "account_test_back");
-        assertNotice("本次只调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 555, 19);
+        assertNotice("本轮直连可能自动接续，每次追加请求都可能消耗方案用量。", 555, 19);
         assertFalse(room.researchInProgress());
         assertTrue(requests.isEmpty());
         click("account_test_send");
@@ -214,7 +211,7 @@ final class StudioCodexPlanCheckTest {
         click("account_test_send");
         panel("approval_confirm", "approval_cancel");
         click("approval_confirm");
-        assertNotice("不会自动重试。停止等待后，已发送的请求仍可能计入用量。", 516, 20);
+        assertNotice("断线后可能自动重连。停止等待后，已发请求仍可能计入用量。", 516, 20);
         await(() -> !room.researchInProgress());
         panel("account_test_back", "account_usage");
         assertTrue(room.accounts.test.detail().contains("核对通过"), room.accounts.test::detail);
@@ -232,7 +229,7 @@ final class StudioCodexPlanCheckTest {
     @ParameterizedTest @ValueSource(booleans = {true, false})
     void changingSettingsAndSwitchingBackCannotRestoreThePreview(boolean anotherWindow) throws Exception {
         StudioUsageNotice.remember(home.resolve("profile"));
-        openDebug();
+        open();
         installUnverifiedCodex();
         room.execution.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
         click("account_test");
@@ -253,8 +250,35 @@ final class StudioCodexPlanCheckTest {
         } else panel("account_test_send", "account_test_back", "account_test_codex");
     }
 
+    @Test void anExternalProxyChangeInvalidatesTheApprovedTestBeforeItsFirstPost() throws Exception {
+        StudioUsageNotice.remember(home.resolve("profile"));
+        open();
+        click("account_test");
+        click("account_test_responses");
+        new NetworkProxy(room.profile).save("直连");
+        click("account_test_send");
+        await(() -> !room.researchInProgress());
+        panel("account_test_back", "account_usage");
+        assertTrue(room.accounts.test.detail().contains("设置"), room.accounts.test::detail);
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test void aNewRouteAfterAStreamBreakCannotInheritTheOneTimeSwitch() throws Exception {
+        StudioUsageNotice.remember(home.resolve("profile"));
+        open();
+        click("account_test");
+        click("account_test_responses");
+        breakStream = () -> assertDoesNotThrow(() -> new StudioExecution(room.profile).saveAll(StudioExecution.Mode.CODEX));
+        click("account_test_send");
+        await(() -> !room.researchInProgress());
+        panel("account_test_back", "account_usage");
+        assertFalse(room.accounts.test.detail().contains("核对通过"), room.accounts.test::detail);
+        assertFalse(room.execution.current());
+        assertEquals(List.of("/v1/responses"), requests);
+    }
+
     @Test void damagedPreferencesCannotAuthorizeEitherRoute() throws Exception {
-        openDebug();
+        open();
         room.execution.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
         Files.writeString(room.profile.resolve("execution/debug-modes.tsv"), "invalid");
         click("account_test");
@@ -268,10 +292,12 @@ final class StudioCodexPlanCheckTest {
         if (remembered) StudioUsageNotice.remember(home.resolve("profile"));
         open();
         installUnverifiedCodex();
-        var send = point("account_test");
         click("account_test");
+        panel("account_test_send", "account_test_back", "account_test_responses");
+        assertTrue(requests.isEmpty());
+        var send = point("account_test_send");
+        click("account_test_send");
         if (!remembered) {
-            assertNull(room.accounts.test);
             assertTrue(room.input("ui_click", send).path("ok").asBoolean());
             panel("approval_confirm", "approval_cancel");
             assertFalse(room.researchInProgress());

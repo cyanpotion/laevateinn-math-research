@@ -43,18 +43,21 @@ final class StudioDesk {
         return mode == StudioExecution.Mode.CODEX ? "本篇固定 · Codex" : "本篇固定 · Responses 直连";
     }
 
-    static String manualPreview(StudioExecution.Mode mode, boolean discussion, int step) {
+    static String manualPreview(StudioLanguage language, StudioExecution.Mode mode, boolean discussion, int step) {
         boolean codex = mode == StudioExecution.Mode.CODEX;
-        if (discussion) {
-            return codex ? "论文讨论 · Codex 只读讨论 · 不联网检索，可插话，保留本机会话"
-                    : "论文讨论 · Responses 直连 · 只读，不联网检索，不可插话，保留本机请求登记";
-        }
-        return "问莱雯婷 · " + (codex ? "Codex 保留本机会话" : "Responses 直连")
-                + (ResearchPrompt.requiresAdviceSearch(step) ? " · 本轮必须联网检索" : " · 本轮不联网检索") + "，不可插话";
+        var texts = language.texts();
+        if (discussion) return texts.get(codex ? "caption.desk.paperDiscussionCodexReadOnly"
+                : "caption.desk.paperDiscussionResponsesAreDirectly");
+        return texts.get("caption.desk.askLaevateinn")
+                + texts.get(codex ? "caption.desk.codexReservesThisOpportunityFor" : "caption.chat.responsesDirectConnection")
+                + texts.get(ResearchPrompt.requiresAdviceSearch(step)
+                ? "caption.desk.thisRoundRequiresOnlineRetrieval" : "caption.desk.thisRoundIsANon")
+                + texts.get("caption.desk.doNotSteerInBetween");
     }
 
     private static void manualButtons(StudioCanvas c, StudioExecution.Mode mode, int discussionX) {
-        String suffix = mode == null ? "" : "·" + mode.label();
+        String suffix = mode == null ? "" : "·" + (mode == StudioExecution.Mode.DIRECT
+                ? c.tr("ui.executionPage.direct") : mode.label());
         c.button("discuss", c.tr("ui.desk.ask") + suffix, 1240, 578, 118, 52, false, true);
         c.button("codex", c.tr("ui.desk.discuss") + suffix, discussionX, 643, 179, 45, false, true);
     }
@@ -93,9 +96,8 @@ final class StudioDesk {
             return;
         }
         c.title(c.tr("ui.desk.researchQuestion"), 764, 303, 23, GOLD);
-        boolean legacy = s.execution.legacy(s.activePaperMode);
         if (s.kind == Notebook.Kind.NOTES) {
-            String channel = legacy ? c.tr("ui.desk.previousVersionsOfTheResearch") : c.caption(paperChannel(s.activePaperMode));
+            String channel = c.caption(paperChannel(s.activePaperMode));
             c.text(channel, 1358 - c.width(channel, 16), 303, 16, INK);
         }
         preview(c, s.question.isBlank() ? c.tr("caption.deskGraph.thisArticleDoesNotHave") : s.question, 764, 342, 594, 20, 3);
@@ -117,22 +119,22 @@ final class StudioDesk {
                 c.button("timeline", c.tr("caption.researchSession.researchProcess"), 890, 428, 140, 45, false, false);
             }
         }
-        boolean active = editable && !legacy && run.id().equals(s.paper.id()) && s.automating();
-        String progress = legacy && status == ResearchRun.Status.READY ? c.tr("ui.desk.onlyAvailableForLocalOperations") : c.caption(deskStatus(run, active));
-        c.text(c.tr("caption.accountActions.line") + run.step() + c.tr("ui.desk.step") + c.caption(STEPS[run.step()]) + "   ·   " + progress,
+        boolean active = editable && run.id().equals(s.paper.id()) && s.automating();
+        String progress = c.caption(deskStatus(run, active));
+        c.text(c.format("deskLog.step", "step", run.step()) + "   " + c.caption(STEPS[run.step()]) + "   ·   " + progress,
                 764, 501, 21, INK);
-        c.text(StudioResearch.attempts(run) + c.tr("ui.desk.researchRequirements") + run.requirementCount() + c.tr("caption.chat.entries"),
+        c.text(StudioResearch.attempts(c, run) + c.tr("ui.desk.researchRequirements") + run.requirementCount() + c.tr("caption.chat.entries"),
                 764, 537, 17, MUTED);
         String notice = active && run.step() == 5
                 ? reviewScores(s.notebook, s.profile, run, s.edition).getNow("") : "";
-        if (notice.isEmpty() && latest) notice = StudioReview.stepNotice(run);
+        if (notice.isEmpty() && latest) notice = ReportText.display(c.language, () -> StudioReview.stepNotice(run));
         if (!notice.isEmpty()) c.lines(notice, 764, 563, 594, 17, 1, INK);
         if (!editable) {
             if (latest && status == ResearchRun.Status.SHELVED) {
-                c.lines(StudioResearch.guidance(run, false, false), 764, 595, 594, 19, 2, INK);
+                c.lines(StudioResearch.displayGuidance(c.language, run, false, false), 764, 595, 594, 19, 2, INK);
                 c.text(c.tr("ui.desk.shelvingOnlyIndicatesThatThe"), 764, 673, 17, MUTED);
             } else {
-                c.lines(StudioResearch.guidance(run, !latest, false), 764, 617, 594, 19, 2, MUTED);
+                c.lines(StudioResearch.displayGuidance(c.language, run, !latest, false), 764, 617, 594, 19, 2, MUTED);
             }
             return;
         }
@@ -144,7 +146,7 @@ final class StudioDesk {
             c.button("edit", s.formalArticle ? c.tr("ui.desk.editTheFinalDraft") : c.tr("ui.desk.quickNoteTaking"), 764, 578, 170, 52, true, true);
             if (!s.formalArticle) c.button("compile_article", c.tr("ui.desk.finalLayoutPreparation"), 945, 578, 151, 52, false, true);
         }
-        if (!legacy && status == ResearchRun.Status.READY && s.progress.isEmpty()) {
+        if (status == ResearchRun.Status.READY && s.progress.isEmpty()) {
             c.button("target_rate", c.tr("ui.desk.optimizationObjectives"), 1108, 578, 120, 52, false, true);
             manualButtons(c, s.activePaperMode, 1179);
         }
@@ -161,12 +163,13 @@ final class StudioDesk {
             activity = reviewActivity(run, activity);
             previous = reviewProgress(run, edition);
         } else {
-            previous = proofProgress(run);
+            previous = ReportText.display(c.language, () -> proofProgress(run));
             if (previous.isEmpty() || run.gaps().equals(List.of(ResearchRun.REVISION_PROOF_GAP))) {
-                String caption = StudioResearch.proofCaption(run, edition);
+                String caption = ReportText.display(c.language, () -> StudioResearch.proofCaption(run, edition));
                 if (!caption.isEmpty()) previous = caption;
             }
         }
+        activity = StudioActivityStyle.round(c, run, activity);
         if (previous.isEmpty()) {
             c.lines(activity, 764, 671, 585, 18, 2, INK);
         } else {
@@ -299,6 +302,7 @@ final class StudioDesk {
             + "(?![A-Za-z0-9_/\\\\-]|\\.[0-9])");
     private static final Pattern HIDDEN = Pattern.compile("[\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}\\p{Cc}&&[^\\n\\r\\t]]");
     private static WeakReference<ResearchRun> lastProof = new WeakReference<>(null);
+    private static boolean proofEnglish;
     private static String lastProgress = "";
     private static String lastStatus = "";
 
@@ -311,10 +315,11 @@ final class StudioDesk {
     static synchronized String proofProgress(ResearchRun run) {
         if (run.step() != 4 || run.status() != ResearchRun.Status.PENDING
                 && run.status() != ResearchRun.Status.READY) return "";
-        if (!lastProof.refersTo(run)) {
+        if (!lastProof.refersTo(run) || proofEnglish != ReportText.english()) {
             lastProgress = previousProof(run);
             lastStatus = pendingProofStatus(run);
             lastProof = new WeakReference<>(run);
+            proofEnglish = ReportText.english();
         }
         return lastProgress;
     }
@@ -344,8 +349,9 @@ final class StudioDesk {
             if (intervening) continue;
             if (revised && event.action() == ResearchRun.Action.REPROVE) {
                 if (run.pending() != null && !event.proofRevision().equals(run.pending().revision())) return "";
-                return "第 " + event.step() + " 步发现稿件已换版，"
-                        + (run.pending() == null ? "新版待补证。" : "正在为新版补证。");
+                return ReportText.format(run.pending() == null ? "deskLog.reproofPending" : "deskLog.reproofRunning",
+                        "第 " + event.step() + " 步发现稿件已换版，" + (run.pending() == null ? "新版待补证。" : "正在为新版补证。"),
+                        "step", event.step());
             }
             var report = event.report();
             if (event.action() != ResearchRun.Action.RETRY || report == null || event.attempt() == null
@@ -353,11 +359,12 @@ final class StudioDesk {
             if (event.step() != 4) {
                 if (!revised || !ResearchRun.requiresRevisionProof(event)) return "";
                 String reason = event.step() == 5 ? "第 5 步审稿时修改了正文" : "第 6 步核验引用时修订了稿件";
-                return reason + (run.pending() == null ? "，新版待补证。" : "，正在为新版补证。");
+                return ReportText.format(run.pending() == null ? "deskLog.editPending" : "deskLog.editRunning",
+                        reason + (run.pending() == null ? "，新版待补证。" : "，正在为新版补证。"), "step", event.step());
             }
             var local = report.localGaps();
             String opinion = ProofStage.previousOpinion(report);
-            if (!opinion.isEmpty()) return opinion + proofNotes(local);
+            if (!opinion.isEmpty()) return ReportText.reportText(opinion) + proofNotes(local);
             if (report.receipts().isEmpty()) {
                 if (local.size() == 1) {
                     String batch = ProofStage.batchHint(local.getFirst());
@@ -370,13 +377,16 @@ final class StudioDesk {
             int notes = report.unresolved().size() - local.size();
             if (notes > 0) {
                 String source = local.isEmpty() ? "上轮反馈 " : "上轮模型反馈 ";
-                return source + notes + " 条，尚未通过全文核验。" + proofNotes(report.unresolved().subList(0, notes));
+                return ReportText.format(local.isEmpty() ? "deskLog.feedback" : "deskLog.modelFeedback",
+                        source + notes + " 条，尚未通过全文核验。", "count", notes)
+                        + proofNotes(report.unresolved().subList(0, notes));
             }
             for (String gap : local) {
                 String advice = ProofStage.nativeFailureAdvice(gap);
                 if (!advice.isEmpty()) return "上轮本机检查 · " + advice;
             }
-            return "上轮未通过全文核验，待核记录 " + event.gaps().size() + " 条。";
+            return ReportText.format("deskLog.failedProof", "上轮未通过全文核验，待核记录 " + event.gaps().size() + " 条。",
+                    "count", event.gaps().size());
         }
         return "";
     }
@@ -399,7 +409,7 @@ final class StudioDesk {
             }
             if (length >= 64) break;
         }
-        return positions.isEmpty() ? "" : POSITIONS + String.join("、", positions);
+        return positions.isEmpty() ? "" : ReportText.reportText(POSITIONS) + String.join(ReportText.reportText("、"), positions);
     }
 
     // Use the same composite font to measure and draw fallback glyphs. Keep tall combining

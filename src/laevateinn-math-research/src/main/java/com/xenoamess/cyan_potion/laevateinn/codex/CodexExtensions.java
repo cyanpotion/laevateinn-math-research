@@ -20,6 +20,16 @@ public final class CodexExtensions {
         SLEEPING("正在等待新输入或计时结束"),
         AWAKE("等待已结束"),
         SKILLS("技能列表有变动，游戏未加载这些技能"),
+        ACTIVE_SKILLS("技能列表有变动，仍只使用已授权的技能"),
+        ACTIVE_APPS("应用列表已更新，仍只使用已授权的应用"),
+        ACTIVE_PLUGINS("检测到插件信息，仍只使用已授权的插件"),
+        NATIVE_START("正在派发子代理任务"),
+        NATIVE_CHILD("子代理已启动"),
+        NATIVE_WAIT("正在等待子代理"),
+        NATIVE_READY("子代理已完成任务"),
+        NATIVE_CHANGE("协作状态已更新"),
+        NATIVE_STOPPED("子代理任务已中断"),
+        NATIVE_FAILURE("代理协作请求失败"),
         APPS("应用列表已更新，游戏未启用应用"),
         PLUGINS("检测到插件信息，游戏未启用插件"),
         CONFIG_PROGRESS("收到外部配置导入进度，游戏未应用配置"),
@@ -55,16 +65,28 @@ public final class CodexExtensions {
     private final String thread;
     private final String turn;
     private final BiConsumer<String, String> display;
+    private final CodexCapabilities capabilities;
+    private final CodexCollaboration collaboration;
     private record Update(String id, Notice notice) { }
     private final Set<Update> shown = new HashSet<>();
 
     CodexExtensions(String thread, String turn, BiConsumer<String, String> display) {
+        this(thread, turn, display, CodexCapabilities.NONE, new CodexCollaboration());
+    }
+
+    CodexExtensions(String thread, String turn, BiConsumer<String, String> display,
+                    CodexCapabilities capabilities, CodexCollaboration collaboration) {
         this.thread = thread;
         this.turn = turn;
         this.display = display;
+        this.capabilities = capabilities;
+        this.collaboration = collaboration;
     }
 
     private void show(String id, Notice notice) {
+        if (notice == Notice.SKILLS && !capabilities.addons().items.isEmpty()) notice = Notice.ACTIVE_SKILLS;
+        if (notice == Notice.APPS && capabilities.addons().feature("apps")) notice = Notice.ACTIVE_APPS;
+        if (notice == Notice.PLUGINS && capabilities.addons().feature("plugins")) notice = Notice.ACTIVE_PLUGINS;
         if (display != null && notice != null && shown.add(new Update(id, notice))) {
             display.accept("Codex", notice.label);
         }
@@ -126,6 +148,28 @@ public final class CodexExtensions {
     }
 
     boolean item(JsonNode item, String method, boolean visible) {
+        String type = item.path("type").asText("");
+        if (capabilities.multiAgent() && ("collabAgentToolCall".equals(type) || "subAgentActivity".equals(type))) {
+            if (!capabilities.valid() || !collaboration.observe(thread, item)) return false;
+            if (visible) {
+                Notice notice = switch ("subAgentActivity".equals(type)
+                        ? item.path("kind").asText("") : item.path("status").asText("")) {
+                    case "started" -> Notice.NATIVE_CHILD;
+                    case "interrupted" -> Notice.NATIVE_STOPPED;
+                    case "failed" -> Notice.NATIVE_FAILURE;
+                    case "completed" -> "subAgentActivity".equals(type) ? Notice.NATIVE_READY
+                            : "spawnAgent".equals(item.path("tool").textValue()) ? Notice.NATIVE_CHILD : Notice.NATIVE_CHANGE;
+                    case "inProgress" -> switch (item.path("tool").asText("")) {
+                        case "spawnAgent" -> Notice.NATIVE_START;
+                        case "wait" -> Notice.NATIVE_WAIT;
+                        default -> Notice.NATIVE_CHANGE;
+                    };
+                    default -> Notice.NATIVE_CHANGE;
+                };
+                show(item.path("id").textValue(), notice);
+            }
+            return true;
+        }
         var notice = classify(item, thread, "item/started".equals(method));
         if (notice == null) return false;
         if (visible) show(item.path("id").textValue(), notice);
@@ -134,6 +178,19 @@ public final class CodexExtensions {
 
     private static boolean present(JsonNode node, String field) {
         return node.path(field).isTextual() && !node.path(field).textValue().isBlank();
+    }
+
+    // The 0.180.0 V2 wait item omits the timeout. Use the advertised maximum only while
+    // this dedicated parent is waiting on the mailbox. Steers and completion can end it early.
+    static long waitMillis(JsonNode item, String thread, boolean agentWait) {
+        if (agentWait && "collabAgentToolCall".equals(item.path("type").textValue())
+                && present(item, "id") && thread.equals(item.path("senderThreadId").textValue())
+                && "wait".equals(item.path("tool").textValue())
+                && "inProgress".equals(item.path("status").textValue()) && !item.hasNonNull("prompt")
+                && item.path("receiverThreadIds").isArray() && item.path("receiverThreadIds").isEmpty()
+                && item.path("agentsStates").isObject() && item.path("agentsStates").isEmpty())
+            return 3_600_000;
+        return sleepMillis(item);
     }
 
     // core/src/tools/handlers/sleep.rs uses 1 ms through 12 h, including for interrupted waits.

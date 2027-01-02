@@ -32,7 +32,8 @@ final class DesktopPrivacyTest {
             for (var shortcut : List.of(new Shortcut("account_add", "CTRL+V"),
                     new Shortcut("account_down_0", "ENTER"), new Shortcut("account_up_1", "SPACE"),
                     new Shortcut("account_drag_1", "UP"), new Shortcut("account_down_1", "DOWN"),
-                    new Shortcut("account_rename_0", "LEFT"), new Shortcut("account_next", "RIGHT"))) {
+                    new Shortcut("account_rename_0", "LEFT"), new Shortcut("account_delete_0", "ENTER"),
+                    new Shortcut("account_next", "RIGHT"))) {
                 var button = control(session.state(), shortcut.control());
                 session.hover(button.get("x").intValue(), button.get("y").intValue());
                 for (boolean local : List.of(false, true)) {
@@ -97,16 +98,35 @@ final class DesktopPrivacyTest {
                 assertEquals(frame.getRGB(0, 0), screenshot.getRGB(0, 0), page);
             }
 
-            var owner = advisor.addAccount("Private lab");
-            accounts(session);
             session.nativeCapture(() -> fail("Private account screens must bypass native capture"));
+            assertTrue(session.input("ui_click", point(control(session.state(), "account_add"))).path("ok").asBoolean());
+            assertTrue(session.accounts.login.active());
+            assertTrue(advisor.profiles().isEmpty());
             var mask = session.screenshot();
             assertNotNull(ImageIO.read(new ByteArrayInputStream(mask)));
+            assertTrue(session.input("ui_key", key("ESCAPE")).path("ok").asBoolean());
+            assertFalse(session.accounts.login.active());
+            assertTrue(advisor.profiles().isEmpty());
+
+            var owner = advisor.addAccount("Private lab");
+            accounts(session);
+            assertArrayEquals(mask, session.screenshot());
             advisor.login(owner);
             session.execute("press", id("settings"));
             assertArrayEquals(mask, session.screenshot());
             session.execute("press", id("accounts"));
             assertArrayEquals(mask, session.screenshot());
+            var delete = control(session.state(), "account_delete_0");
+            assertTrue(session.input("ui_click", point(delete)).path("ok").asBoolean());
+            var confirmation = session.state();
+            for (String sensitive : List.of("Private lab", "same@example.test", owner.toString())) {
+                assertFalse(confirmation.toString().contains(sensitive));
+            }
+            assertArrayEquals(mask, session.screenshot());
+            var cancel = control(confirmation, "account_delete_cancel");
+            assertTrue(session.input("ui_click", point(cancel)).path("ok").asBoolean());
+            assertEquals(owner, advisor.profiles().getFirst().id());
+            assertTrue(advisor.profiles().getFirst().identity().isPresent());
             var usage = control(session.state(), "account_limits");
             assertTrue(usage.path("nativeOnly").asBoolean());
             assertThrows(IllegalArgumentException.class, () -> session.execute("ui_click", point(usage)));

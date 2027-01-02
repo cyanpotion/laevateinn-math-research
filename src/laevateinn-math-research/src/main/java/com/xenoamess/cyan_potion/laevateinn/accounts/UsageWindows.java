@@ -169,6 +169,16 @@ public final class UsageWindows {
         return current(now).map(w -> w.label() + "  " + w.resetLabel()).toList();
     }
 
+    /** The native picker supplies localized labels without parsing the canonical report text. */
+    @FunctionalInterface public interface RowFormatter {
+        String format(int minutes, int remaining, String localReset);
+    }
+
+    public List<String> rows(Instant now, RowFormatter formatter) {
+        return current(now).map(w -> formatter.format(w.minutes(), w.remaining(),
+                w.reset() == null ? "" : STAMP.format(w.reset()))).toList();
+    }
+
     /** Reset times are local. Omit expired samples instead of estimating the new window. */
     public List<String> details(Instant now) {
         return current(now).map(w -> w.detail() + w.receipt()).toList();

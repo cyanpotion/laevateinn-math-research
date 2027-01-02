@@ -34,7 +34,7 @@ public final class CodexQuestions implements AutoCloseable {
     @FunctionalInterface public interface Guard { void checked(Send reply) throws IOException; }
     @FunctionalInterface interface Steer { void send(String text) throws IOException; }
 
-    private enum Kind { NATIVE, PLAN, MCP, MCP_NOTICE, DIRECT }
+    private enum Kind { NATIVE, PLAN, MCP, MCP_NOTICE, DIRECT, APPROVAL }
 
     public static final class Card {
         private final Kind kind;
@@ -46,6 +46,7 @@ public final class CodexQuestions implements AutoCloseable {
         private final AtomicReference<Status> status = new AtomicReference<>(Status.OPEN);
         private volatile Answer reply;
         private CodexMcpForm mcp;
+        private CodexApprovals.Prompt approval;
         private Predicate<String> filter = value -> true;
 
         private Card(Kind kind, List<Question> questions, boolean async, boolean blocking, String notice, Answer reply) {
@@ -57,6 +58,26 @@ public final class CodexQuestions implements AutoCloseable {
             this.reply = reply;
         }
 
+        // Keep native grants outside the answer/draft and MCP form paths. Only the
+        // original pending request can authorize a reply, including after a turn ends.
+        static Card approval(CodexApprovals.Prompt prompt) {
+            var card = new Card(Kind.APPROVAL, List.of(), false, true, "", null);
+            card.approval = java.util.Objects.requireNonNull(prompt);
+            return card;
+        }
+
+        public CodexApprovals.Prompt approval() { return approval; }
+        public String itemId() { return itemId; }
+
+        /** A local draft has no transport, RPC id, grant or confirmation callback. */
+        public static Card restored(String itemId, List<Question> questions, boolean async, boolean blocking) {
+            if (itemId == null || itemId.isBlank() || questions.isEmpty() || questions.stream().anyMatch(Question::secret))
+                throw new IllegalArgumentException();
+            var card = new Card(Kind.NATIVE, questions, async, blocking, "", null);
+            card.itemId = itemId;
+            card.expire();
+            return card;
+        }
         public List<Question> questions() { return questions; }
         public boolean async() { return async; }
         public boolean blocking() { return blocking; }
@@ -65,7 +86,7 @@ public final class CodexQuestions implements AutoCloseable {
         public boolean plan() { return kind == Kind.PLAN; }
         public boolean direct() { return kind == Kind.DIRECT; }
         public boolean permitted(String value) { return filter.test(value); }
-        public Status status() { return status.get(); }
+        public Status status() { return approval == null ? status.get() : approval.status(); }
         public CodexMcpForm mcp() { return mcp; }
         public boolean mcpNotice() { return kind == Kind.MCP_NOTICE; }
 
@@ -91,31 +112,47 @@ public final class CodexQuestions implements AutoCloseable {
             return "<send_user_message_question_reply>\n" + replies + "\n</send_user_message_question_reply>";
         }
 
-        private void acknowledge(List<String> answers) {
-            var listener = confirmed;
-            confirmed = null;
-            if (answers.isEmpty() || listener == null) return;
+        /** An expired synchronous request may only become a quoted, ordinary user message. */
+        public String draft(List<String> answers) {
+            if (status() != Status.EXPIRED || mcp != null || approval != null || questions.isEmpty()
+                    || answers.size() != questions.size() || questions.stream().anyMatch(Question::secret)
+                    || invalidAnswer(answers) >= 0)
+                throw new IllegalStateException();
+            return async ? followUp(answers) : quoted(answers);
+        }
+
+        /** Apply identical field and privacy rules to both fresh and recovered answers. */
+        public int invalidAnswer(List<String> answers) {
+            if (questions.size() != answers.size()) return 0;
+            for (int i = 0; i < answers.size(); i++) {
+                var question = questions.get(i);
+                String value = answers.get(i);
+                if (value.isBlank() || !permitted(value) || !question.other() && !question.options().isEmpty()
+                        && question.options().stream().noneMatch(option -> option.label().equals(value))) return i;
+            }
+            return -1;
+        }
+
+        private String quoted(List<String> answers) {
             var text = new StringBuilder();
             for (int i = 0; i < questions.size(); i++) {
                 if (i > 0) text.append("\n\n");
                 text.append("> ").append(questions.get(i).title()).append("\n\n").append(answers.get(i));
             }
-            listener.accept(text.toString());
+            return text.toString();
+        }
+
+        private void acknowledge(List<String> answers) {
+            var listener = confirmed;
+            confirmed = null;
+            if (!answers.isEmpty() && listener != null) listener.accept(quoted(answers));
         }
 
         /** The caller supplies one explicit answer per question. An empty list dismisses the whole card. */
         public boolean submit(List<String> values) {
             if (mcp != null || questions.isEmpty()) return false;
             var answers = List.copyOf(values);
-            if (!answers.isEmpty()) {
-                if (questions.size() != answers.size()) return false;
-                for (int i = 0; i < answers.size(); i++) {
-                    var question = questions.get(i);
-                    String value = answers.get(i);
-                    if (value.isBlank() || !permitted(value) || !question.other() && !question.options().isEmpty()
-                            && question.options().stream().noneMatch(option -> option.label().equals(value))) return false;
-                }
-            }
+            if (!answers.isEmpty() && invalidAnswer(answers) >= 0) return false;
             return dispatch(answers, null);
         }
 
@@ -154,12 +191,14 @@ public final class CodexQuestions implements AutoCloseable {
                 return false;
             } finally {
                 reply = null;
+                if (mcp != null) mcp.expire();
                 if (!direct() || answers.isEmpty()) confirmed = null;
             }
         }
 
         private void expire() {
             reply = null;
+            if (mcp != null) mcp.expire();
             if (status.compareAndSet(Status.OPEN, Status.EXPIRED)) confirmed = null;
         }
     }
@@ -216,6 +255,7 @@ public final class CodexQuestions implements AutoCloseable {
     private final Steer steer;
     private final Map<JsonNode, Card> requests = new LinkedHashMap<>();
     private final Set<JsonNode> mcpRequests = new HashSet<>();
+    private final Set<JsonNode> approvalRequests = new HashSet<>();
     private final Map<String, Card> messages = new LinkedHashMap<>();
     private final Set<String> asynchronous = new HashSet<>();
     private volatile boolean closed;
@@ -267,7 +307,7 @@ public final class CodexQuestions implements AutoCloseable {
 
     void request(JsonNode id, JsonNode params, boolean active) throws IOException {
         if (!id.isTextual() && !id.isIntegralNumber()) throw new IOException("Invalid request id");
-        if (requests.containsKey(id) || mcpRequests.contains(id)) return;
+        if (requests.containsKey(id) || mcpRequests.contains(id) || approvalRequests.contains(id)) return;
         List<Question> questions;
         try {
             questions = parse(params.path("questions"), false);
@@ -292,6 +332,7 @@ public final class CodexQuestions implements AutoCloseable {
                 source.acknowledge(values);
             });
         });
+        card.itemId = required(params.path("itemId"));
         requests.put(id, card);
         rpc.questionPending(id, true);
         display.accept(card);
@@ -320,7 +361,13 @@ public final class CodexQuestions implements AutoCloseable {
         rpc.questionPending(id, false);
     }
 
-    boolean reserveMcp(JsonNode id) { return !requests.containsKey(id) && mcpRequests.add(id); }
+    boolean reserveMcp(JsonNode id) {
+        return !requests.containsKey(id) && !approvalRequests.contains(id) && mcpRequests.add(id);
+    }
+
+    boolean reserveApproval(JsonNode id) {
+        return !requests.containsKey(id) && !mcpRequests.contains(id) && approvalRequests.add(id);
+    }
     boolean canAsk() { return !closed && display != null && guard != null; }
     void cancelMcp(JsonNode id) throws IOException { CodexMcp.cancel(rpc, id); }
 
@@ -337,6 +384,19 @@ public final class CodexQuestions implements AutoCloseable {
                     CodexMcp.reply(rpc, id, action, action == CodexMcpForm.Action.ACCEPT ? form.content(values) : null);
                 }));
         card.mcp = form;
+        if (form.url()) form.allowUrl(() -> {
+            if (card.status() != Status.OPEN || !active.getAsBoolean()) return false;
+            var approved = new java.util.concurrent.atomic.AtomicBoolean();
+            try {
+                guard.checked(() -> {
+                    live(card);
+                    approved.set(card.status() == Status.OPEN && active.getAsBoolean());
+                });
+            } catch (IOException | RuntimeException expired) {
+                return false;
+            }
+            return approved.get();
+        });
         requests.put(id, card);
         rpc.questionPending(id, true);
         display.accept(card);

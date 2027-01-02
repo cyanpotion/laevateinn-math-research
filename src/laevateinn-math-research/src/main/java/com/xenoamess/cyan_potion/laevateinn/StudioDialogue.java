@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexConversation.Binding;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 
@@ -143,6 +144,8 @@ final class StudioDialogue {
         // Skip the game's archive only. This conversation remains selectable until the game exits.
         boolean temporary;
         StudioChatArchive.Entry saved;
+        List<StudioQuestionRecord> questions = List.of();
+        Binding binding;
         Instant updatedAt = startedAt;
         Advisor.Choice choice;
         boolean restoredWithoutChoice;
@@ -179,7 +182,7 @@ final class StudioDialogue {
                     : recipient.equals(StudioChatArchive.recipient(selected.id()));
         }
 
-        boolean inHistory() { return !turns.isEmpty() || running(id) || !blankDraft(draft); }
+        boolean inHistory() { return !turns.isEmpty() || running(id) || !blankDraft(draft) || !questions.isEmpty(); }
 
         ThreadInfo info() {
             boolean draftOnly = turns.isEmpty() && !running(id);
@@ -288,6 +291,8 @@ final class StudioDialogue {
             thread.autoSearch = entry.autoSearch();
             thread.includeHistory = entry.includeHistory();
             thread.recipient = entry.recipient();
+            thread.binding = entry.binding();
+            thread.questions = entry.pending();
             thread.draft = thread.recovery = entry.draft();
             thread.saved = entry;
             threads.add(thread);
@@ -315,9 +320,11 @@ final class StudioDialogue {
     void toggleTemporary() {
         if (current.turns.isEmpty() && !running(current.id)) {
             current.temporary = !current.temporary;
+            if (current.temporary) current.binding = null;
             if (current.temporary && current.saved != null) {
                 current.saved = null;
                 current.recovery = "";
+                current.questions = List.of();
                 save();
             }
             threadInfo = null;
@@ -326,7 +333,9 @@ final class StudioDialogue {
 
     private void remember(Conversation thread) {
         if (store == null || thread.temporary) return;
-        if (thread.turns.size() == thread.privatePairs.cardinality() && thread.recovery.isEmpty()) {
+        if (!thread.gaps.isEmpty()) thread.questions = List.of();
+        if (thread.turns.size() == thread.privatePairs.cardinality() && thread.recovery.isEmpty()
+                && thread.questions.isEmpty()) {
             if (thread.saved != null) {
                 thread.saved = null;
                 save();
@@ -337,8 +346,35 @@ final class StudioDialogue {
         thread.saved = new StudioChatArchive.Entry(thread.startedAt, thread.updatedAt, choice,
                 thread.includeHistory, thread.autoSearch, thread.retained(thread.turns),
                 thread.retained(thread.sourcesByTurn), thread.retained(thread.timesByTurn), thread.gaps,
-                thread.retained(thread.completedActivity), thread.recipient, thread.recovery);
+                thread.retained(thread.completedActivity), thread.recipient, thread.recovery,
+                choice == null ? null : thread.binding, thread.questions);
         save();
+    }
+
+    boolean exists(int id) { return threads.stream().anyMatch(thread -> thread.id == id); }
+
+    void restoreQuestions(java.util.function.BiConsumer<Integer, StudioQuestionRecord> restore) {
+        for (var thread : threads) {
+            for (var record : thread.questions) restore.accept(thread.id, record);
+        }
+    }
+
+    /** Keep cards on their own conversation even when another tab is active or the first turn is interrupted. */
+    void question(int id, StudioQuestionRecord record, boolean remove) {
+        for (var thread : threads) {
+            if (thread.id != id || thread.temporary || !thread.gaps.isEmpty()) continue;
+            var next = new ArrayList<>(thread.questions);
+            int index = 0;
+            while (index < next.size() && !next.get(index).key().equals(record.key())) index++;
+            if (index < next.size()) next.remove(index);
+            if (!remove) next.add(index, record);
+            if (!next.equals(thread.questions)) {
+                thread.questions = List.copyOf(next);
+                threadInfo = null;
+                remember(thread);
+            }
+            return;
+        }
     }
 
     private void save() {
@@ -521,6 +557,8 @@ final class StudioDialogue {
         return true;
     }
 
+    StudioChatStore saveQueueDraft() { return saveDraft() ? store : null; }
+
     void checkpoint(Object ticket, String text) {
         var pending = request(ticket);
         if (pending == null || pending.thread.temporary) return;
@@ -538,6 +576,55 @@ final class StudioDialogue {
 
     List<Turn> turns() { return current.turns; }
     List<Turn> context() { return current.context; }
+
+    Binding binding() { return current.binding; }
+    Instant startedAt() { return current.startedAt; }
+
+    boolean canRestore(ResearchSession room) {
+        var account = selected(room);
+        return current.binding != null && current.includeHistory && !current.temporary && current.gaps.isEmpty()
+                && !running(current.id) && !current.attachments.privateContent() && !current.attachments.busy()
+                && account != null && current.knownTo(account)
+                && StudioChatArchive.recipient(account.id()).equals(current.recipient);
+    }
+
+    /** Rollback always opens a separate branch. The original transcript and its draft remain intact. */
+    void branch(int keep, Instant startedAt, Binding binding) {
+        var from = current;
+        if (running(from.id) || keep < 0 || keep >= from.turns.size()
+                || binding != null && (from.binding == null || !from.gaps.isEmpty() || from.temporary))
+            throw new IllegalStateException();
+        create();
+        current.startedAt = current.updatedAt = startedAt;
+        current.temporary = from.temporary;
+        current.choice = from.choice;
+        current.restoredWithoutChoice = from.restoredWithoutChoice;
+        current.autoSearch = from.autoSearch;
+        current.includeHistory = from.includeHistory;
+        int retained = 0;
+        for (int index = 0; index < keep; index++) {
+            if (from.gaps.contains(retained)) current.gap();
+            var pair = from.turns.get(index);
+            // New instances keep the transcript's append-only snapshot identity local to this branch.
+            current.append(new Turn(pair.question(), pair.answer()), from.sourcesByTurn.get(index),
+                    from.timesByTurn.get(index));
+            if (!from.privatePairs.get(index)) retained++;
+            var events = from.completedActivity.get(index);
+            current.completedActivity.add(events);
+            if (!events.isEmpty()) current.activities.put(index, StudioChatActivity.Log.restore(events));
+        }
+        if (from.gaps.contains(retained)) current.gap();
+        if (from.gaps.isEmpty()) {
+            current.recipient = from.recipient;
+            current.lastLogin = from.lastLogin;
+            current.binding = binding;
+        }
+        // Drafts and attachment grants belong to the old conversation. Only copy the selected question.
+        var question = from.turns.get(keep).question();
+        if (safe(question)) current.draft(question);
+        if (binding != null && keep == 0) current.recovery = current.draft;
+        remember(current);
+    }
 
     StudioChatActivity.Log activity(int index) { return current.activities.get(index); }
 
@@ -651,6 +738,11 @@ final class StudioDialogue {
 
     boolean completed(ResearchSession s, Object ticket, String answer, List<String> sources,
                       boolean finishActivity, String remaining) {
+        return completed(s, ticket, answer, sources, finishActivity, remaining, null);
+    }
+
+    boolean completed(ResearchSession s, Object ticket, String answer, List<String> sources,
+                      boolean finishActivity, String remaining, Binding binding) {
         var selected = selected(s);
         sync(selected);
         var pending = request(ticket);
@@ -678,6 +770,8 @@ final class StudioDialogue {
         thread.lastLogin = login;
         thread.restoredWithoutChoice = false;
         thread.recipient = shared && !thread.context.isEmpty() ? StudioChatArchive.recipient(selected.id()) : null;
+        thread.binding = pending.sentHistory && !thread.temporary && thread.gaps.isEmpty()
+                && thread.recipient != null && !thread.attachments.privateContent() ? binding : null;
         remember(thread);
         return true;
     }

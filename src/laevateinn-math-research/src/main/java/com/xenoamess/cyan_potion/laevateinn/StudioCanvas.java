@@ -177,12 +177,35 @@ final class StudioCanvas {
     }
 
     void button(String id, String label, int x, int y, int w, int h, boolean gold, boolean nativeOnly) {
+        raisedButton(id, label, x, y, w, h, nativeOnly, gold ? ButtonTone.GOLD : ButtonTone.GREEN);
+    }
+
+    void dangerButton(String id, String label, int x, int y, int w, int h) {
+        raisedButton(id, label, x, y, w, h, true, ButtonTone.RED);
+    }
+
+    private enum ButtonTone {
+        GREEN(INK, 0x112e2a, new Color(0x327064), PAPER),
+        GOLD(StudioCanvas.GOLD, 0xeab766, PAPER, INK),
+        RED(new Color(0x893f34), 0x602922, new Color(0xa04a38), PAPER);
+
+        final Color top, bottom, hover, text;
+
+        ButtonTone(Color top, int bottom, Color hover, Color text) {
+            this.top = top;
+            this.bottom = new Color(bottom);
+            this.hover = hover;
+            this.text = text;
+        }
+    }
+
+    private void raisedButton(String id, String label, int x, int y, int w, int h,
+                              boolean nativeOnly, ButtonTone tone) {
         area(id, x, y, w, h, nativeOnly);
         boolean hot = hover.equals(id);
         g.setColor(new Color(26, 15, 6, 60));
         g.fillRoundRect(x, y + 3, w, h, 14, 14);
-        g.setPaint(new GradientPaint(x, y, gold ? hot ? PAPER : GOLD : hot ? new Color(0x327064) : INK,
-                x, y + h, gold ? new Color(0xeab766) : new Color(0x112e2a)));
+        g.setPaint(new GradientPaint(x, y, hot ? tone.hover : tone.top, x, y + h, tone.bottom));
         g.fillRoundRect(x, y, w, h, 14, 14);
         g.setColor(hot ? Color.WHITE : new Color(0xc79b54));
         g.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 14, 14);
@@ -190,7 +213,7 @@ final class StudioCanvas {
         while (size > 12 && g.getFontMetrics(sans.deriveFont((float) size)).stringWidth(label) > w - 18) size--;
         label = fitLabel(label, size, w - 8);
         int dx = (w - g.getFontMetrics(sans.deriveFont((float) size)).stringWidth(label)) / 2;
-        text(label, x + dx, y + h / 2 + size * 3 / 8, size, gold ? INK : PAPER);
+        text(label, x + dx, y + h / 2 + size * 3 / 8, size, tone.text);
     }
 
     String fitLabel(String label, int size, int width) {
@@ -308,9 +331,11 @@ final class StudioCanvas {
                 return;
             }
             paintBackdrop(portrait(s.expression()));
-            if (s.questions.showing()) {
+            if (s.deviceLogin.showing()) {
+                s.deviceLogin.paint(this);
+            } else if (s.questions.showing()) {
                 s.questions.paint(this);
-            } else if (s.executionOpen && s.execution.debugEnabled()) {
+            } else if (s.executionOpen) {
                 StudioExecutionPage.paint(this, s);
             } else if (s.drawVisible()) {
                 s.drawWait.paint(this, s, System.nanoTime());
@@ -324,8 +349,22 @@ final class StudioCanvas {
                 s.approval.paint(this);
             } else if (s.handoff.showing()) {
                 s.handoff.paint(this, s::accountUpdate);
+            } else if (s.threads.showing()) {
+                s.threads.paint(this, s);
+            } else if (s.realtime.showing()) {
+                s.realtime.paint(this);
+            } else if (s.mcpSettings.showing()) {
+                s.mcpSettings.paint(this);
+            } else if (s.extensions.showing()) {
+                s.extensions.paint(this, s);
+            } else if (s.media.showing()) {
+                s.media.paint(this, s);
+            } else if (s.capabilitiesOpen()) {
+                StudioCapabilitiesPage.paint(this, s);
             } else if (s.accounts.alias.active()) {
                 s.accounts.alias.paint(this);
+            } else if (s.accounts.deletion != null) {
+                s.accounts.deletion.paint(this);
             } else if (s.accounts.login.active()) {
                 s.accounts.login.paint(this, s.progress);
             } else if (s.accounts.test != null) {
@@ -445,6 +484,7 @@ final class StudioCanvas {
 
     private static boolean fullDesk(ResearchSession s) {
         return StudioConversationDesk.active(s) || StudioDeskPdf.active(s)
+                || s.screen == ResearchSession.Screen.LIBRARY && s.bookshelf.active()
                 || s.screen == ResearchSession.Screen.PAPER_TOOLS;
     }
 
@@ -452,6 +492,7 @@ final class StudioCanvas {
         g.setColor(new Color(5, 23, 19, 49));
         g.fillRect(0, 0, 1440, 900);
         int w = switch (s.screen) {
+            case LIBRARY -> s.bookshelf.active() ? 1370 : 852;
             case DESK, READER, PAPER_TOOLS, CARD, DIFF -> 1370;
             case REPORT -> s.knowledge.comparison() == null && !s.submissionOpen() && !s.preprintOpen() ? 852 : 1370;
             default -> 852;
@@ -563,6 +604,7 @@ final class StudioCanvas {
         text((page + 1) + "  /  " + pages, 415, 691, 18, HONEY);
         if (page > 0) button(report ? "report_prev" : "previous", tr("ui.accounts.prev"), 80, 659, 155, 45, false, false);
         if (page + 1 < pages) button(report ? "report_next" : "next", tr("ui.accounts.next"), 661, 659, 155, 45, false, false);
+        if (!report) StudioInlineQuestions.discussion(this, s);
     }
 
     static boolean explainsPaper(ResearchSession s) {

@@ -36,6 +36,8 @@ final class SessionVault implements AutoCloseable {
     private static final String FILE = "renewal.bin";
     private static final int LIMIT = 65536;
     private static final byte[] EMPTY = new byte[0];
+    // A pending keyring removal must never match the 32-byte marker required by load().
+    private static final byte[] CLEAR_PENDING = {1};
     private final Path directory;
     private final Path bindingDirectory;
     private final FileChannel channel;
@@ -139,10 +141,24 @@ final class SessionVault implements AutoCloseable {
     }
 
     void clear(String host, String client, String subject) throws IOException {
+        clear(host, client, subject, linux ? LinuxSessionKeyring::clear : null);
+    }
+
+    @FunctionalInterface
+    interface KeyringRemoval {
+        void clear(String key) throws IOException;
+    }
+
+    void clear(String host, String client, String subject, KeyringRemoval keyring) throws IOException {
         byte[] entropy = binding(bindingDirectory, host, client, subject);
         if (readRecord().isEmpty()) return;
+        if (keyring != null) {
+            // Invalidate local restoration first. A locked desktop or interrupted clear must leave
+            // enough information for another deletion attempt, even after the game restarts.
+            ProfileFiles.write(directory, CATEGORY, FILE, CLEAR_PENDING);
+            keyring.clear(HexFormat.of().formatHex(entropy));
+        }
         ProfileFiles.write(directory, CATEGORY, FILE, EMPTY);
-        if (linux) LinuxSessionKeyring.clear(HexFormat.of().formatHex(entropy));
     }
 
     @Override public void close() {

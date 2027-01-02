@@ -23,6 +23,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.format;
+import static com.xenoamess.cyan_potion.laevateinn.ReportText.reportText;
+
 /** Local desk conversation projected from a single immutable paper checkpoint, in journal order. */
 final class StudioDeskEntries {
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("MM-dd HH:mm")
@@ -45,8 +48,8 @@ final class StudioDeskEntries {
     }
 
     static List<Entry> build(ResearchSession s, Set<UUID> delivered) {
-        return build(s.paper, s.run, s.deskOrigin, s.question, s.deskTimes,
-                s.automating() ? s.automationLine() : "", delivered);
+        return ReportText.project(s.language, () -> build(s.paper, s.run, s.deskOrigin, s.question, s.deskTimes,
+                s.automating() ? s.automationLine() : "", delivered));
     }
 
     static List<Entry> build(Paper paper, ResearchRun run, Card origin, String question,
@@ -64,7 +67,7 @@ final class StudioDeskEntries {
         boolean referenceChoice = run.awaitingReferenceChoice();
         int referenceVersion = 0;
         String current = run.status() == ResearchRun.Status.PENDING ? StudioResearch.currentActivity(run, activity) : "";
-        String waiting = waitingReason(run, current);
+        String waiting = reportText(waitingReason(run, current));
         Set<String> confirmed = run.phase() == ResearchRun.Status.PENDING && !delivered.isEmpty()
                 ? delivered.stream().map(UUID::toString).collect(Collectors.toSet()) : Set.of();
         // Screen each answer once even when several messages point to the same reply.
@@ -76,12 +79,13 @@ final class StudioDeskEntries {
         }
         var notes = StudioInstructions.notes(run, i -> !replies[i].isEmpty());
         var decisions = new java.util.HashMap<String, ResearchRun.Instruction>();
+        var accepted = new java.util.HashMap<String, ResearchRun.Proposal>();
         for (var item : run.instructions()) if (item.reference() != null) decisions.put(item.reference(), item);
         int instruction = 0;
         for (int i = 0; i < history.size(); i++) {
             var event = history.get(i);
             int version = pdf(paper, event);
-            String step = "第 " + event.step() + " 步";
+            String step = step(event.step());
             if (event.action() == Action.INSTRUCT) {
                 var note = notes.get(instruction++);
                 var message = event.instruction();
@@ -92,73 +96,92 @@ final class StudioDeskEntries {
                     var change = message.proposal();
                     if (change != null) {
                         var choice = decisions.get(message.id());
+                        if (choice != null && choice.kind() == ResearchRun.MessageKind.ACCEPT
+                                && ResearchRun.changeText(message).equals(choice.text())) accepted.put(choice.id(), change);
                         String label = choice == null ? "变更建议" : choice.kind() == ResearchRun.MessageKind.ACCEPT
                                 ? "已确认变更" : "已保留原要求";
-                        body += "\n\n" + label + " · " + change.scope() + "\n原话　" + change.quote()
+                        body += "\n\n" + reportText(label) + " · " + change.scope() + reportText("\n原话　") + change.quote()
                                 + "\n" + change.before() + " → " + change.after();
                     }
-                    entries.add(new Entry(message.id(), event.step(), version, "莱雯婷 · " + step + " · 对话回复",
+                    entries.add(new Entry(message.id(), event.step(), version, reportText("莱雯婷") + " · " + step + reportText(" · 对话回复"),
                             "", visible(body), false));
                     continue;
                 }
                 if (message.kind() != null && !message.message()) {
-                    entries.add(new Entry(message.id(), event.step(), version, "研究记录 · " + step,
-                            "", visible(message.text()), false));
+                    String text = message.text();
+                    var change = accepted.get(message.id());
+                    if (change != null) {
+                        text = format("deskLog.applied", text, "scope", change.scope(), "change", change.after());
+                    } else if (message.kind() == ResearchRun.MessageKind.WITHDRAW && "已撤回排队消息".equals(text)
+                            || message.kind() == ResearchRun.MessageKind.DISMISS && "保留原研究要求".equals(text)) {
+                        text = reportText(text);
+                    }
+                    entries.add(new Entry(message.id(), event.step(), version, reportText("研究记录 · ") + step,
+                            "", visible(text), false));
                     continue;
                 }
                 // Earlier targets are retained for reading, but their instructions won't be resent.
                 boolean canWait = i >= target && (run.pending() == null || run.pending().equals(event.attempt()));
-                String status = note.delivery(canWait ? waiting : "", canWait ? confirmed : Set.of());
+                Set<String> receipts = canWait ? confirmed : Set.of();
+                String status = note.delivery(canWait ? waiting : "", receipts);
                 String link = "";
                 if (message.message()) {
                     var response = decisions.get(message.id());
                     if (response != null && response.kind() == ResearchRun.MessageKind.ANSWER) {
-                        status = "已回应";
+                        status = reportText("已回应");
                         link = response.id();
-                    } else if (response != null) status = "已撤回";
+                    } else if (response != null) status = reportText("已撤回");
                     else if (message.kind() == ResearchRun.MessageKind.QUEUED && canWait)
-                        status = "已排队 · 等待下一轮主笔";
-                    else if (status.contains("已送达")) status += " · 等待答复";
-                    else if (!waiting.isEmpty() && canWait) status = "已记录 · " + waiting + "，等待主笔";
+                        status = reportText("已排队 · 等待下一轮主笔");
+                    else if (note.delivered(receipts)) status += reportText(" · 等待答复");
+                    else if (!waiting.isEmpty() && canWait) status = reportText("已记录 · ") + waiting + reportText("，等待主笔");
                 } else if (note.replyIndex() >= 0) {
-                    status += " · 已回应";
+                    status += reportText(" · 已回应");
                     link = "reply:" + note.replyIndex();
                 }
-                entries.add(new Entry(message.id(), event.step(), version, "你 · " + step + " · " + status,
+                entries.add(new Entry(message.id(), event.step(), version, reportText("你 · ") + step + " · " + status,
                         stamp == null ? "" : CLOCK.format(stamp), visible(StudioInstructionMaterials.forDisplay(message.text())), true, link));
                 continue;
             }
             if (!replies[i].isEmpty()) {
                 String label = event.action() == Action.QUARANTINE ? "莱雯婷 · 旧答复已隔离" : "莱雯婷";
-                entries.add(new Entry("reply:" + i, event.step(), version, label + " · " + step, "", replies[i], false));
+                entries.add(new Entry("reply:" + i, event.step(), version, reportText(label) + " · " + step, "", replies[i], false));
             }
             // Present the final block as the question itself, keeping its PDF link and round number.
             if (referenceChoice && i + 1 == history.size() && ResearchRun.referenceChoice(event)) {
                 referenceVersion = version;
                 continue;
             }
-            String round = event.attempt() == null ? step : step + " · 第 " + event.group()
-                    + " 组 · 第 " + event.attempt().number() + " 轮";
+            String round = event.attempt() == null ? step : round(step, event.group(), event.attempt().number());
             String details = description(run, i);
             if (event.action() == Action.DISPATCH && current.isEmpty() && run.status() == ResearchRun.Status.PENDING
-                    && run.pending().equals(event.attempt())) details += "。原请求待核对。";
-            entries.add(new Entry("event:" + i, event.step(), version, "研究记录 · " + round, "", details, false));
+                    && run.pending().equals(event.attempt())) details += reportText("。原请求待核对。");
+            entries.add(new Entry("event:" + i, event.step(), version, reportText("研究记录 · ") + round, "", details, false));
         }
         if (run.phase() == ResearchRun.Status.SHELVED) {
-            entries.add(new Entry("shelf", 7, 0, "第 7 步 · 本机书架", "", run.skipped().isEmpty()
-                    ? "本篇论文已上架。" : "本篇论文已上架，人工跳过的步骤仍未核验。", false));
+            entries.add(new Entry("shelf", 7, 0, reportText("第 7 步 · 本机书架"), "", reportText(run.skipped().isEmpty()
+                    ? "本篇论文已上架。" : "本篇论文已上架，人工跳过的步骤仍未核验。"), false));
         } else if (referenceChoice) {
             String reason = run.referenceChoiceReason();
-            if (reason.isBlank()) reason = "核验暂时没有进展。";
-            reason = StudioDialogue.safe(reason) ? visible(reason) : HIDDEN;
-            String title = "第 6 步 · 第 " + run.group() + " 组 · 第 " + run.used() + " 轮 · 引用尚未核实，接下来怎么做？";
+            if (reason.isBlank()) reason = reportText("核验暂时没有进展。");
+            reason = StudioDialogue.safe(reason) ? visible(reason) : reportText(HIDDEN);
+            String title = round(step(6), run.group(), run.used()) + reportText(" · 引用尚未核实，接下来怎么做？");
             entries.add(new Entry("reference-choice", 6, referenceVersion, title, "",
-                    HIDDEN.equals(reason) ? "核验详情含私人信息，已隐藏。" : reason, false));
+                    reportText(HIDDEN).equals(reason) ? reportText("核验详情含私人信息，已隐藏。") : reason, false));
         } else if (!current.isEmpty()) {
-            entries.add(new Entry("live", run.step(), 0, "当前操作 · 第 " + run.step() + " 步", "",
+            entries.add(new Entry("live", run.step(), 0, reportText("当前操作 · ") + step(run.step()), "",
                     visible(current), false));
         }
         return List.copyOf(entries);
+    }
+
+    private static String step(int step) {
+        return format("deskLog.step", "第 " + step + " 步", "step", step);
+    }
+
+    private static String round(String step, int group, int round) {
+        return format("deskLog.round", step + " · 第 " + group + " 组 · 第 " + round + " 轮",
+                "step", step, "group", group, "round", round);
     }
 
     // Use the pilot's own progress labels. A step number alone cannot distinguish the two roles.
@@ -184,23 +207,26 @@ final class StudioDeskEntries {
         if (card != null) question = card.question();
         if (question == null || question.isBlank()) return;
         String label = card != null && card.manual() ? "自拟题" : "选题";
-        entries.add(new Entry("topic", 0, 0, "第 0 步 · " + label, "", visible(question), false));
+        entries.add(new Entry("topic", 0, 0, step(0) + " · " + reportText(label), "", visible(question), false));
         if (card == null) return;
         var evidence = new StringBuilder();
-        field(evidence, "来源", card.source());
+        field(evidence, "来源", card.manual() && "手录".equals(card.source()) ? reportText("手录") : card.source());
         field(evidence, "检索与查重", card.evidence());
-        field(evidence, "评级", card.grade());
+        field(evidence, "评级", switch (card.grade()) {
+            case "待评", "冻结", "待核" -> reportText(card.grade());
+            case null, default -> card.grade();
+        });
         field(evidence, "取舍依据", card.reason());
         field(evidence, "复评条件", card.condition());
         if (!evidence.isEmpty()) {
-            entries.add(new Entry("topic-evidence", 0, 0, "第 0 步 · 选题依据", "", evidence.toString(), false));
+            entries.add(new Entry("topic-evidence", 0, 0, reportText("第 0 步 · 选题依据"), "", evidence.toString(), false));
         }
     }
 
     private static void field(StringBuilder text, String label, String value) {
         if (value == null || value.isBlank()) return;
         if (!text.isEmpty()) text.append('\n');
-        text.append(label).append(" · ").append(visible(value));
+        text.append(reportText(label)).append(" · ").append(visible(value));
     }
 
     private static int pdf(Paper paper, Event event) {
@@ -216,13 +242,13 @@ final class StudioDeskEntries {
         var event = run.history().get(index);
         if (event.action() == Action.UNKNOWN && event.attempt() != null && event.attempt().equals(run.pending())) {
             String cause = StudioReview.interruptionNotice(run);
-            return "原请求待核对。" + (cause.isEmpty() ? "没有收到本轮结束回执。" : cause);
+            return reportText("原请求待核对。") + (cause.isEmpty() ? reportText("没有收到本轮结束回执。") : cause);
         }
         if (index == run.history().size() - 1 && !run.awaitingReferenceChoice() && ResearchPilot.awaitingChoice(run))
-            return "已保留当前稿件。请在这里回答莱雯婷的问题，发送后自动继续。";
+            return reportText("已保留当前稿件。请在这里回答莱雯婷的问题，发送后自动继续。");
         String text = StudioTimeline.describe(run.history(), index, 0);
         if (event.action() == Action.QUARANTINE || event.report() == null) return text;
-        if (ResearchRun.requiresRevisionProof(event)) text += "\n" + ResearchRun.REVISION_PROOF_GAP;
+        if (ResearchRun.requiresRevisionProof(event)) text += "\n" + reportText(ResearchRun.REVISION_PROOF_GAP);
         // Sources, locations and arbitrary gap text can contain private data. Only show check labels
         // with exactly one receipt and the same full revision as this round's output.
         var verified = EnumSet.noneOf(StepReport.Check.class);
@@ -233,9 +259,9 @@ final class StudioDeskEntries {
             }
         }
         verified.removeAll(invalid);
-        if (!verified.isEmpty()) text += "\n本版回执 · " + verified.stream().map(StepReport.Check::description)
-                .collect(Collectors.joining("、"));
-        if (!invalid.isEmpty()) text += "\n回执重复或版本不符，需重新核对。";
+        if (!verified.isEmpty()) text += reportText("\n本版回执 · ") + verified.stream()
+                .map(check -> reportText(check.description())).collect(Collectors.joining(reportText("、")));
+        if (!invalid.isEmpty()) text += reportText("\n回执重复或版本不符，需重新核对。");
         return text;
     }
 
@@ -245,15 +271,15 @@ final class StudioDeskEntries {
         if (report == null || report.localRetryOnly() || report.quote().isBlank()
                 || !report.reply().contains(report.quote())) return "";
         String text = visible(report.reply());
-        return HIDDEN.equals(text) ? "" : text;
+        return reportText(HIDDEN).equals(text) ? "" : text;
     }
 
     private static String visible(String text) {
         try {
             OutboundMaterial.check(text, true);
-            return ResponsesClient.publicProgress(text).orElse(HIDDEN);
+            return ResponsesClient.publicProgress(text).orElseGet(() -> reportText(HIDDEN));
         } catch (IOException privateText) {
-            return HIDDEN;
+            return reportText(HIDDEN);
         }
     }
 }

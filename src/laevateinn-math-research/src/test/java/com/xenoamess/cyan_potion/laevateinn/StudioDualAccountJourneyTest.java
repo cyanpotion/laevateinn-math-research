@@ -110,19 +110,36 @@ class StudioDualAccountJourneyTest {
         click(room, "account_login_default");
     }
 
-    private static UUID register(ResearchSession room, String alias, int row) throws InterruptedException {
+    private static UUID register(ResearchSession room, int row) throws InterruptedException {
         click(room, "account_add");
-        assertTrue(room.accounts.alias.active());
-        room.chatText(alias);
-        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertTrue(room.accounts.login.active());
         assertFalse(room.accounts.alias.active());
-        login(room, row);
+        assertEquals(row, room.advisor.profiles().size());
+        click(room, "account_login_default");
+        assertFalse(room.accounts.login.active());
+        assertEquals(row + 1, room.advisor.profiles().size());
         var profile = room.advisor.profiles().get(row);
-        assertEquals(alias, profile.alias());
+        assertTrue(profile.automaticName());
         assertTrue(profile.enabled());
         assertTrue(profile.availableForNewTask());
         assertEquals(row == 0, profile.selected());
         return profile.id();
+    }
+
+    private static void rename(ResearchSession room, int row, String alias) throws InterruptedException {
+        var owner = room.advisor.profiles().get(row);
+        click(room, "account_rename_" + row);
+        assertTrue(room.accounts.alias.active());
+        room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+        room.chatText(alias);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertFalse(room.accounts.alias.active());
+        var renamed = room.advisor.profiles().get(row);
+        assertEquals(owner.id(), renamed.id());
+        assertSame(owner.identity().orElseThrow(), renamed.identity().orElseThrow());
+        assertFalse(renamed.automaticName());
+        assertEquals(alias, renamed.alias());
+        assertEquals(alias, renamed.displayName());
     }
 
     private void firstMessage(ResearchSession room, String text, String auth, int count) throws InterruptedException {
@@ -165,7 +182,7 @@ class StudioDualAccountJourneyTest {
             room.nativeAccountInput(new GameWindow(manager));
             click(room, "settings");
             click(room, "accounts");
-            UUID a = register(room, "个人", 0);
+            UUID a = register(room, 0);
             String first = "Bearer synthetic-" + a;
             await(room, "first catalog request", () -> !catalogs.isEmpty());
             assertEquals(List.of(first), catalogs);
@@ -175,9 +192,14 @@ class StudioDualAccountJourneyTest {
             assertFalse(room.researchInProgress());
             releaseCatalog.complete(null);
             ready(room, a);
-            UUID b = register(room, "实验室", 1);
+            UUID b = register(room, 1);
             assertNotEquals(a, b);
             assertEquals(advisor.profiles().getFirst().identity(), advisor.profiles().getLast().identity());
+            assertEquals(List.of("same@example.test", "same@example.test (2)"),
+                    advisor.profiles().stream().map(Profile::displayName).toList());
+            assertFalse(room.state().toString().contains("same@example.test"));
+            rename(room, 0, "个人");
+            rename(room, 1, "实验室");
             String second = "Bearer synthetic-" + b;
             assertEquals(a, advisor.selectedAccount().orElseThrow());
             click(room, "chat");
@@ -281,6 +303,8 @@ class StudioDualAccountJourneyTest {
                 assertEquals("联合实验室", advisor.profiles().getFirst().alias());
                 assertEquals(a, advisor.selectedAccount().orElseThrow());
                 login(room, 0);
+                assertEquals("联合实验室", advisor.profiles().getFirst().displayName());
+                assertFalse(advisor.profiles().getFirst().automaticName());
                 assertTrue(advisor.profiles().getFirst().usageLimited());
                 assertEquals(a, advisor.selectedAccount().orElseThrow());
                 assertEquals(beforeLogin, catalogs);
@@ -333,6 +357,24 @@ class StudioDualAccountJourneyTest {
                                 .map(row -> row.path("content").textValue()).toList());
                 assertEquals(personal, room.chat.dialogue.current());
                 assertFalse(room.chat.dialogue.needsConsent(room));
+
+                // Removing B locally keeps the draft and history private when A takes over.
+                room.chatText("Unsent B draft");
+                click(room, "chat_close");
+                click(room, "account_delete_0");
+                assertEquals(b, advisor.selectedAccount().orElseThrow());
+                saveAccountChange(room, "account_delete_confirm");
+                ready(room, a);
+                assertEquals(List.of(a), advisor.profiles().stream().map(Profile::id).toList());
+                click(room, "chat");
+                assertEquals(personal, room.chat.dialogue.current());
+                assertEquals("Unsent B draft", room.chat.input.text());
+                assertTrue(room.chat.dialogue.needsConsent(room));
+                click(room, "chat_send");
+                assertTrue(room.approval.showing());
+                assertEquals(6, turns.size());
+                click(room, "approval_cancel");
+                assertEquals("Unsent B draft", room.chat.input.text());
             }
         } finally {
             releaseCatalog.complete(null);

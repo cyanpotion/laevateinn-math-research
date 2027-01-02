@@ -14,22 +14,34 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioDeskChannelLayoutTest {
     @ParameterizedTest
+    @CsvSource({"DIRECT, Responses direct", "CODEX, Codex"})
+    void englishPreviewShowsWhichActionsSupportSteering(StudioExecution.Mode mode, String label) {
+        var language = new StudioLanguage();
+        assertTrue(language.texts().setLanguage("en"));
+        String advice = StudioDesk.manualPreview(language, mode, false, 1);
+        String discussion = StudioDesk.manualPreview(language, mode, true, 1);
+        assertTrue(advice.contains(label) && advice.contains("No steering"), advice);
+        assertTrue(discussion.contains(label) && discussion.contains("no web search"), discussion);
+        assertEquals(mode == StudioExecution.Mode.CODEX, discussion.contains("You can steer"), discussion);
+    }
+
+    @ParameterizedTest
     @CsvSource({"CODEX, false", "DIRECT, false", "CODEX, true", "DIRECT, true"})
-    void savedChannelAndReaderButtonStayLegibleAfterReopening(StudioExecution.Mode mode, boolean debug,
+    void savedChannelAndReaderButtonStayLegibleAfterReopening(StudioExecution.Mode mode, boolean changedDefault,
                                                              @TempDir Path home) throws Exception {
         Path profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);
         var topic = notebook.topics().add("Finite paths", "How many edges can a simple path contain?");
         var paper = notebook.startReviewed(topic, "stable", 10, Notebook.Harness.valueOf(mode.name()));
         notebook.saveDraft(paper.id(), "Finite paths", "Let the graph have n vertices.");
-        if (debug) new StudioExecution(profile).saveAll(mode == StudioExecution.Mode.CODEX
+        if (changedDefault) new StudioExecution(profile).saveAll(mode == StudioExecution.Mode.CODEX
                 ? StudioExecution.Mode.DIRECT : StudioExecution.Mode.CODEX);
 
         try (var s = new ResearchSession(home, profile, false, SyntheticAdvisor.open(home, profile, 0))) {
             s.execute("press", JSON.createObjectNode().put("id", "library"));
             s.execute("press", JSON.createObjectNode().put("id", "book_0"));
             assertEquals(mode, s.activePaperMode);
-            assertEquals(debug, s.execution.debugEnabled());
+            if (changedDefault) assertNotEquals(mode, s.execution.mode(StudioExecution.Feature.RESEARCH));
             assertNotNull(s.pdf);
             var actual = new StudioCanvas();
             var expected = new StudioCanvas();
@@ -49,9 +61,8 @@ final class StudioDeskChannelLayoutTest {
                 assertNotNull(reader);
                 expected.button("reader", "论文 PDF", reader.x(), reader.y(), reader.w(), reader.h(), false, false);
                 assertRegion(expected, actual, reader.x(), reader.y(), reader.w(), reader.h());
-                boolean legacy = !debug && mode == StudioExecution.Mode.DIRECT;
-                assertEquals(!legacy, actual.find("auto_start") != null);
-                assertEquals(!legacy, actual.find("desk_input") != null);
+                assertNotNull(actual.find("auto_start"));
+                assertNotNull(actual.find("desk_input"));
                 for (String id : new String[]{"discuss", "codex", "note", "target_rate", "pause"}) {
                     assertNull(actual.find(id), id);
                 }
@@ -63,22 +74,18 @@ final class StudioDeskChannelLayoutTest {
                 assertTrue(s.manuscriptTools);
                 clear(actual);
                 StudioDesk.paint(actual, s);
-                String channel = legacy ? "旧版研究通道" : StudioDesk.paperChannel(mode);
+                String channel = StudioDesk.paperChannel(mode);
                 expected.text(channel, 1358 - expected.width(channel, 16), 303, 16, new Color(0x143e37));
                 assertRegion(expected, actual, 1000, 274, 362, 42);
                 for (String id : new String[]{"discuss", "codex", "target_rate"}) {
-                    assertEquals(!legacy, actual.find(id) != null, id);
+                    assertNotNull(actual.find(id), id);
                 }
                 s.execute("press", JSON.createObjectNode().put("id", "research_record"));
                 assertEquals(ResearchSession.Screen.RESEARCH, s.screen);
                 clear(actual);
                 StudioResearch.paint(actual, s);
-                if (legacy) {
-                    expected.lines(StudioExecution.LEGACY_CHANNEL_NOTICE, 83, 512, 743, 18, 2, new Color(0x57685f));
-                    assertRegion(expected, actual, 80, 490, 750, 56);
-                }
                 for (String id : new String[]{"auto_start", "target_rate", "pause"}) {
-                    assertEquals(!legacy, actual.find(id) != null, id);
+                    assertNotNull(actual.find(id), id);
                 }
             } finally {
                 actual.g.dispose();

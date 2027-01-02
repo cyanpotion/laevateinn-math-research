@@ -8,7 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
@@ -37,8 +37,8 @@ final class StudioDirectQuestionsTest {
         room.nativeRelease(x, y);
     }
 
-    @ParameterizedTest @ValueSource(strings = {"en", "zh-CN"})
-    void explicitAnswerStaysInTheApprovedConversation(String language, @TempDir Path home) throws Exception {
+    @ParameterizedTest @CsvSource({"en,false", "zh-CN,false", "en,true", "zh-CN,true"})
+    void explicitAnswerStaysInTheApprovedConversation(String language, boolean inline, @TempDir Path home) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var posts = new ConcurrentLinkedQueue<JsonNode>();
         server.createContext("/v1/responses", exchange -> {
@@ -85,16 +85,21 @@ final class StudioDirectQuestionsTest {
             assertEquals(1, posts.size(), () -> room.chat.hint);
             assertEquals(1, room.questions.count(), () -> room.chat.hint);
             assertFalse(room.state().toString().contains("Which tree?"));
-            click(room, "questions_open");
+            click(room, inline ? "questions_inline_full" : "questions_open");
             room.chatText("token: hidden");
             click(room, "questions_send");
             room.tick();
             assertEquals(1, posts.size());
             assertFalse(room.state().toString().contains("hidden"));
-            click(room, "questions_choice_0");
+            if (!inline) click(room, "questions_choice_0");
             click(room, "questions_later");
-            click(room, "questions_open");
-            click(room, "questions_send");
+            if (inline) {
+                click(room, "questions_inline_choice_0");
+                click(room, "questions_inline_send");
+            } else {
+                click(room, "questions_open");
+                click(room, "questions_send");
+            }
             while (room.chat.busy()) {
                 room.tick();
                 Thread.sleep(5);

@@ -30,7 +30,7 @@ final class StudioPaperTools {
                     : hasRecord && s.paper.versions().isEmpty() ? c.tr("ui.paperTools.theFirstVersionHasNot") : c.tr("ui.paperTools.noSavedVersionsHaveBeen");
             c.title(status, 68, 213, 23, INK);
         }
-        if (s.execution.debugEnabled()) c.button("literature_watch", c.tr("ui.paperTools.literatureWatch"), 824, 182, 150, 45, false, false);
+        c.button("literature_watch", c.tr("ui.paperTools.literatureWatch"), 824, 182, 150, 45, false, false);
         if (s.paper != null) {
             if (!imported || saved)
                 c.button("folder", imported ? c.tr("ui.paperTools.openTheReplicaDirectory") : c.tr("ui.paperTools.openThePaperCatalog"), 989, 182, 184, 45, false, true);

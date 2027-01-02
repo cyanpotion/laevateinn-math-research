@@ -90,6 +90,55 @@ class StudioLoginChoiceTest {
         assertThrows(IOException.class, () -> callback.open(LINK));
     }
 
+    @Test void newAccountCancellationNeverCreatesAnEmptyRowOrChangesTheClipboardBeforeConsent() throws Exception {
+        try (var room = open(clipboard)) {
+            clipboard.setContents(new StringSelection("draft"), null);
+            click(room, "settings");
+            click(room, "accounts");
+            click(room, "account_add");
+            assertTrue(room.accounts.login.active());
+            assertFalse(room.accounts.alias.active());
+            assertNull(callback);
+            click(room, "account_login_cancel");
+            assertFalse(room.accounts.login.active());
+            assertEquals("draft", clipboard.getData(DataFlavor.stringFlavor));
+            assertTrue(room.advisor.profiles().isEmpty());
+            click(room, "account_add");
+            click(room, "account_login_copy");
+            assertTrue(opened.await(20, TimeUnit.SECONDS));
+            assertTrue(room.advisor.profiles().isEmpty());
+            click(room, "cancel");
+            awaitClosed(room);
+            assertTrue(room.advisor.profiles().isEmpty());
+            assertEquals("", clipboard.getData(DataFlavor.stringFlavor));
+        }
+    }
+
+    @Test void newLoginOpensItsPageOnlyAfterAuthorizationAndKeepsTheDisplayNameOffAutomation() throws Exception {
+        try (var room = open(clipboard)) {
+            for (int i = 0; i < StudioAccounts.PAGE_SIZE; i++) room.advisor.addAccount("Team " + i);
+            click(room, "settings");
+            click(room, "accounts");
+            click(room, "account_add");
+            click(room, "account_login_copy");
+            assertTrue(opened.await(20, TimeUnit.SECONDS));
+            assertEquals(0, room.accounts.page());
+            assertEquals(StudioAccounts.PAGE_SIZE, room.advisor.profiles().size());
+            grant.countDown();
+            awaitClosed(room);
+            assertEquals(1, room.accounts.page());
+            var account = room.advisor.profiles().getLast();
+            assertEquals(registration, account.id());
+            assertTrue(account.automaticName());
+            assertEquals("same@example.test", account.displayName());
+            assertFalse(room.state().toString().contains("same@example.test"));
+            assertFalse(StudioAccounts.usageReport(account, java.time.Instant.now()).contains("same@example.test"));
+            click(room, "account_delete_" + StudioAccounts.PAGE_SIZE);
+            click(room, "account_delete_cancel");
+            assertEquals(account.id(), room.advisor.profiles().getLast().id());
+        }
+    }
+
     @Test void loginFormHidesPrivateAliasesFromOlderRosters() throws IOException {
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();

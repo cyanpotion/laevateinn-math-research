@@ -48,6 +48,7 @@ class StudioAccountsTest {
                 "account_limits", "account_logout_2", "account_resume_3", "account_logout_3")));
         for (int i = 0; i < rows.size(); i++) {
             assertTrue(controls.contains("account_rename_" + i));
+            assertTrue(controls.contains("account_delete_" + i));
             assertEquals(i > 0, controls.contains("account_up_" + i));
             assertEquals(i < rows.size() - 1, controls.contains("account_down_" + i));
             assertFalse(controls.contains("account_select_" + i));
@@ -59,7 +60,7 @@ class StudioAccountsTest {
         assertFalse(controls.contains("account_next"));
         var active = paint(canvas, List.of(profile("当前", AUTHORIZED, true, false)), 0);
         assertEquals(Set.of("account_add", "account_limits", "account_toggle_0",
-                "account_logout_0", "account_rename_0"), active);
+                "account_logout_0", "account_rename_0", "account_delete_0"), active);
     }
 
     @Test
@@ -98,9 +99,10 @@ class StudioAccountsTest {
         for (var button : canvas.controls) {
             if (!button.id().startsWith("account_drag_")) assertEquals(resume.h(), button.h(), button.id());
         }
-        assertEquals(resume.x(), login.x());
-        assertEquals(login.x() + login.w() + 8, canvas.find("account_rename_4").x());
-        int x = resume.x() + resume.w() + 8;
+        assertEquals(canvas.find("account_logout_6").x(), login.x());
+        assertEquals(canvas.find("account_logout_6").w(), login.w());
+        assertEquals(login.x() + login.w() + 6, canvas.find("account_rename_4").x());
+        int x = resume.x() + resume.w() + 6;
         for (String name : List.of("toggle", "logout", "rename", "up", "down")) {
             var button = canvas.find("account_" + name + "_6");
             var above = canvas.find("account_" + name + "_5");
@@ -108,13 +110,19 @@ class StudioAccountsTest {
             assertEquals(above.x(), button.x());
             assertEquals(resume.y(), button.y());
             assertEquals(x, button.x());
-            x += button.w() + 8;
+            x += button.w() + 6;
         }
-        assertEquals(StudioAccounts.RIGHT, x);
+        var deletion = canvas.find("account_delete_6");
+        assertEquals(x, deletion.x());
+        assertEquals(canvas.find("account_rename_6").w(), deletion.w());
+        assertEquals(canvas.find("account_logout_6").w(), deletion.w());
+        assertEquals(deletion.x(), canvas.find("account_delete_4").x());
+        assertEquals(StudioAccounts.RIGHT, deletion.x() + deletion.w() + 8);
         var details = canvas.find("account_limits");
         assertEquals(canvas.find("account_previous").x() + details.w() + 8, details.x());
-        assertEquals(details.x() + details.w() + 8, canvas.find("account_next").x());
-        assertEquals(canvas.find("account_next").x(), canvas.find("account_add").x());
+        var add = canvas.find("account_add");
+        assertEquals(details.x() + details.w() + 8, add.x());
+        assertEquals(StudioAccounts.RIGHT, add.x() + add.w());
     }
 
     @Test
@@ -127,6 +135,65 @@ class StudioAccountsTest {
         assertFalse(Arrays.equals(original, pixels(canvas, profile("实验室", AUTHORIZED, false, true))));
         assertArrayEquals(pixels(canvas, profile("private@example.test", AUTHORIZED, false, false)),
                 pixels(canvas, profile("someone＠example.test", another, false, false)));
+    }
+
+    @Test void automaticNamesKeepBothEndsAndExplicitLocalAliasesStillHideLegacyEmails() throws IOException {
+        var canvas = new StudioCanvas();
+        String address = "researcher-" + "example".repeat(50) + "@mail.test (2)";
+        var automatic = new Profile(UUID.randomUUID(), "ChatGPT 1234", Optional.of(AUTHORIZED),
+                Optional.empty(), true, false, Optional.empty(), Optional.empty(), true, false, address);
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            var metrics = canvas.metrics(20);
+            String name = StudioAccounts.accountAlias(automatic, metrics);
+            assertTrue(name.contains("…") && name.endsWith("(2)"));
+            assertTrue(StudioAccounts.aliasWidth(name, metrics) <= 158);
+            assertTrue(StudioAccounts.settingsStatus(canvas, List.of(automatic), metrics).contains(name));
+            assertTrue(StudioAccounts.accountLabel(canvas, 0, automatic).endsWith("@mail.test (2)"));
+            assertEquals("", StudioAccounts.accountAlias(profile(address, AUTHORIZED, true, false), metrics));
+        } finally {
+            canvas.g.dispose();
+        }
+    }
+
+    @Test void shortActionLabelsShareTheButtonSizeAndDeletionAlwaysHasASeparateConfirmation() throws IOException {
+        var c = new StudioCanvas();
+        var one = profile("工作室", AUTHORIZED, true, false);
+        for (String language : List.of("zh-CN", "en")) {
+            c.language.texts().setLanguage(language);
+            boolean chinese = language.equals("zh-CN");
+            assertEquals(chinese ? "登录" : "Login", c.tr("ui.accountActions.login"));
+            assertEquals(chinese ? "退出" : "Sign out", c.tr("ui.accountActions.logout"));
+            assertEquals(chinese ? "删除" : "Remove", c.tr("ui.accountActions.delete"));
+            assertTrue(c.tr("ui.accountActions.policy").contains(c.tr("ui.accountActions.logout")));
+            for (var rows : List.of(List.of(one), List.of(one, profile("备用", null, false, false)))) {
+                paint(c, rows, 0);
+                var delete = c.find("account_delete_0");
+                c.g = c.frame.createGraphics();
+                try {
+                    for (String action : List.of("toggle", "logout", "rename")) {
+                        var button = c.find("account_" + action + "_0");
+                        assertEquals(button.y(), delete.y());
+                        assertEquals(button.w(), delete.w());
+                        assertEquals(button.h(), delete.h());
+                    }
+                    for (String label : List.of("login", "logout", "delete", "disable")) {
+                        int size = chinese ? 20 : 12;
+                        assertTrue(c.width(c.tr("ui.accountActions." + label), size) <= delete.w() - (chinese ? 18 : 8));
+                    }
+                    new StudioAccountDeletion(0, one).paint(c);
+                    assertEquals(2, c.controls.size());
+                    assertTrue(c.controls.stream().allMatch(StudioCanvas.Control::nativeOnly));
+                    assertNotNull(c.find("account_delete_cancel"));
+                    assertTrue(c.find("account_delete_confirm").y() > StudioAccounts.TOP
+                            + (StudioAccounts.PAGE_SIZE - 1) * StudioAccounts.STEP + StudioAccounts.HEIGHT);
+                    for (String label : List.of("deleteEffect", "deleteRetained"))
+                        assertTrue(c.wrap(c.tr("ui.accountActions." + label), 730, 20, 3).size() <= 2);
+                } finally {
+                    c.g.dispose();
+                }
+            }
+        }
     }
 
     @Test
@@ -251,7 +318,7 @@ class StudioAccountsTest {
         }
         canvas.g = canvas.frame.createGraphics();
         try {
-            assertTrue(canvas.width(StudioAccounts.LOGIN_POLICY, 15) < 547 - 81);
+            assertTrue(canvas.width(canvas.tr("ui.accountActions.policy"), 15) < 547 - 81);
         } finally {
             canvas.g.dispose();
         }
@@ -414,7 +481,7 @@ class StudioAccountsTest {
         assertFalse(Arrays.equals(signedIn, canvas.frame.getRGB(81, 639, 463, 25, null, 0, 463)));
         canvas.g = canvas.frame.createGraphics();
         try {
-            assertTrue(canvas.width(StudioAccounts.LOGIN_REMINDER, 16) < canvas.find("account_previous").x() - 81);
+            assertTrue(canvas.width(canvas.tr("ui.accountActions.checkBrowser"), 16) < canvas.find("account_previous").x() - 81);
         } finally {
             canvas.g.dispose();
         }
@@ -465,7 +532,7 @@ class StudioAccountsTest {
         var row = twoWindows(now, "15", 1);
         paint(canvas, List.of(first, row, last), 0);
         int y = canvas.find("account_toggle_1").y();
-        int x = canvas.find("account_login_2").x();
+        int x = canvas.find("account_toggle_1").x();
         int[] firstLine = canvas.frame.getRGB(147, y, x - 147, 24, null, 0, x - 147);
         int[] secondLine = canvas.frame.getRGB(147, y + 24, x - 147, 24, null, 0, x - 147);
         int[] controls = canvas.frame.getRGB(x, y, 844 - x, 48, null, 0, 844 - x);
@@ -686,7 +753,7 @@ class StudioAccountsTest {
             var saved = profile("实验室", AUTHORIZED, false, false);
             var current = profile("个人", AUTHORIZED, true, false);
             var restricted = profile("暂停", AUTHORIZED, true, true);
-            assertTrue(StudioAccounts.settingsStatus(List.of(), metrics).contains("添加账号"));
+            assertTrue(StudioAccounts.settingsStatus(List.of(), metrics).contains("点「登录」"));
             assertTrue(StudioAccounts.settingsStatus(List.of(none), metrics).contains("尚未登录"));
             assertTrue(StudioAccounts.settingsStatus(List.of(none, saved), metrics).contains("第 2 位"));
             var line = StudioAccounts.settingsStatus(List.of(saved, current), metrics);

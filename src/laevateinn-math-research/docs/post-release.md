@@ -2,14 +2,16 @@
 
 **0.3.0 已发布**　[十个内部批次](codex-roadmap.md)合并为一个公开版本。[博士来信、恢复与条件接入](codex-inbox.md) · [原版对照](codex-protocol-audit.md) · [发行与验收](../../../docs/store/release-0.3.0.md)。下文保留历史安排。
 
+当前源码的 [0.3.x 功能验收表](codex-acceptance.md)与[书架和阅读验收表](reading-acceptance.md)另列支持条件。玩家可在设置中选择 [Responses 直连](codex-direct.md)。[实服例题](direct-live-check.md)和同题论文的效果、费用对照分开验收。
+
 2026 年 12 月 31 日更新。[首版范围](release-scope.md)规定本次交付，[验收清单](first-release-status.md)记录能否交付。本页记录明确推迟的事项和未排期的设想。开发中发现的故障仍归首版验收跟踪，除非另有决定。
 
 ## 已明确延期
 
 | 事项 | 时间 | 当前决定与恢复条件 |
 | --- | --- | --- |
-| Responses 直连正式开放 | 下一版 | 首版只向玩家提供原版 Codex 0.180.0，直连保留内部调试。恢复时检查设置入口、旧稿兼容、每篇论文固定通道及断流恢复。见[接入清单](access-inventory.md) |
-| 同题双通道数学效果对照 | 下一版 | 等直连功能齐备后，用同一开题材料分别跑两套实现，按真实研究结果比较。保留此前的[试跑记录](harness-comparison.md) |
+| Responses 直连正式开放 | 开发版已开放 | [操作指南](codex-direct.md)说明设置入口、旧稿兼容、每篇论文固定通道和断流恢复。真实服务和同题数学效果分别验收 |
+| 同题双通道数学效果对照 | 下一版 | 用同一开题材料分别跑两套实现，按真实研究结果比较。保留此前的[试跑记录](harness-comparison.md) |
 | 单独的商业许可协议 | 日后再议 | 五款游戏的自有代码当前采用 AGPL-3.0-only。商业协议待另行决定。见[发行许可](distribution-license.md) |
 
 ## 后续计划与待评估项

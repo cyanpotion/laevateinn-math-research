@@ -195,9 +195,9 @@ final class StudioChatPageChoicesTest {
         click("chat_search");
         assertHeader("ChatGPT 方案  ·  原版 Codex  ·  会话保存在本机  ·  已关闭搜索");
         room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
-        assertHeader("ChatGPT 方案  ·  调试  ·  Responses 直连  ·  已关闭搜索");
+        assertHeader("ChatGPT 方案  ·  Responses 直连  ·  已关闭搜索");
         click("chat_search");
-        assertHeader("ChatGPT 方案  ·  调试  ·  Responses 直连  ·  按需搜索公开资料");
+        assertHeader("ChatGPT 方案  ·  Responses 直连  ·  按需搜索公开资料");
         assertFalse(button("chat_model").intersects(button("chat_effort")));
         click("chat_history");
         assertHeader("仅管理游戏历史。Codex 原生会话均保存在本机。登录密钥不写入会话目录。", true);

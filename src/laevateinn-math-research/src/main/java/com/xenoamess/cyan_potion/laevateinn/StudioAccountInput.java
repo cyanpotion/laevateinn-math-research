@@ -60,7 +60,7 @@ final class StudioAccountInput {
     String text() { return active() ? box.getContentString() : ""; }
 
     void open(String initial, Save save) {
-        begin(initial.isEmpty() ? "添加账号" : "修改账号别名", initial, false, save);
+        begin("修改账号别名", initial, false, save);
     }
 
     void openLogout(String title, Save save) { begin(title, "", true, save); }
@@ -264,20 +264,20 @@ final class StudioAccountInput {
         Graphics2D g = c.g;
         c.text(c.tr("ui.accountInput.chatgptAccountManagement"), LEFT, 233, 19, GOLD);
         g.setColor(RULE);
-        g.drawLine(290, 226, LEFT + WIDTH, 226);
-        c.title(title, LEFT - 2, 302, 38, INK);
-        c.text(logout ? c.tr("ui.accountInput.onlyTheSignInOf")
-                : c.tr("ui.accountInput.theAliasIsOnlyUsed"), LEFT, 345, 20, MUTED);
-        c.text(logout ? c.tr("ui.accountInput.enterExitToConfirmThe") : c.tr("ui.accountInput.localMachineAlias"), LEFT, 391, 20, logout ? ALERT : INK);
+        g.drawLine(LEFT + c.width(c.tr("ui.accountInput.chatgptAccountManagement"), 19) + 18, 226, LEFT + WIDTH, 226);
+        c.boundedTitle(c.caption(title), LEFT - 2, 302, 38, WIDTH, INK);
+        c.boundedText(logout ? c.tr("ui.accountActions.signOutEffect")
+                : c.tr("ui.accountActions.renameHelp"), LEFT, 345, 20, WIDTH, MUTED);
+        c.text(logout ? c.tr("ui.accountActions.signOutConfirm") : c.tr("ui.accountInput.localMachineAlias"), LEFT, 391, 20, logout ? ALERT : INK);
         field(c);
         if (error.isEmpty()) {
-            c.text(logout ? c.tr("ui.accountInput.afterCancellationTheSignIn") : c.tr("ui.accountInput.pleaseUseASingleLine"), LEFT, 508, 18, MUTED);
-        } else c.lines(error, LEFT, 508, WIDTH, 18, 2, ALERT);
+            c.boundedText(logout ? c.tr("ui.accountInput.afterCancellationTheSignIn") : c.tr("ui.accountInput.pleaseUseASingleLine"), LEFT, 508, 18, WIDTH, MUTED);
+        } else c.lines(c.caption(error), LEFT, 508, WIDTH, 18, 2, ALERT);
         g.setColor(RULE);
         g.drawLine(LEFT, 575, LEFT + WIDTH, 575);
         c.text(c.tr("ui.accountInput.enterConfirmEscCancel"), LEFT, 651, 18, GOLD);
         c.button("account_alias_cancel", c.tr("ui.accountInput.cancel"), 476, 616, 166, 54, false, true);
-        c.button("account_alias_save", logout ? c.tr("ui.accountInput.confirmToExit") : c.tr("ui.accountInput.saveTheAlias"), 660, 616, 166, 54, true, true);
+        c.button("account_alias_save", logout ? c.tr("ui.accounts.signOut") : c.tr("ui.accountInput.saveTheAlias"), 660, 616, 166, 54, true, true);
     }
 
     /** The scene is a single Java2D texture. Share one layout for its selection, caret and pointer. */

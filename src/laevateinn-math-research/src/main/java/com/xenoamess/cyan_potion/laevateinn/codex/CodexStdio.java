@@ -76,9 +76,12 @@ final class CodexStdio implements AutoCloseable {
     private volatile TurnProgress progress;
     private final Object shutdown = new Object();
     private volatile Reason disconnected;
+    final CodexDeviceLogin.Pending deviceLogin = new CodexDeviceLogin.Pending();
     private volatile boolean watchRateLimits;
     private volatile boolean nativeAccountChanged;
     private volatile boolean chatCitations;
+    volatile boolean approvalRequests;
+    volatile boolean agentWait;
     private volatile CodexResearchTools researchTools;
     private volatile ObjectReader reader = STANDARD;
     private int nextId;
@@ -163,6 +166,7 @@ final class CodexStdio implements AutoCloseable {
                 }
                 if (CodexServiceActivity.handles(method, message.has("id"))) {
                     var params = message.path("params");
+                    if (!message.has("id") && deviceLogin.handle(method, params)) continue;
                     if (message.has("id")) send(CodexServiceActivity.unavailable(method, message.get("id")));
                     if (CodexServiceActivity.identityChanged(method, params)) nativeAccountChanged = true;
                     var notice = CodexServiceActivity.project(method, params);
@@ -178,6 +182,7 @@ final class CodexStdio implements AutoCloseable {
                     // Startup can be waiting on us before any turn exists. No player grant can apply.
                     CodexMcp.cancel(this, message.get("id"));
                 } else if (message.has("id") && (CodexMcp.REQUEST.equals(method) || CodexQuestions.request(method)
+                        || approvalRequests && CodexApprovalRequest.handles(method)
                         || researchTools != null && CodexResearchTools.CALL.equals(method))) {
                     if (!events.offer(new Frame(++sequence, message))) {
                         reason = Reason.OVERFLOW;
@@ -412,7 +417,7 @@ final class CodexStdio implements AutoCloseable {
             if (advanced) {
                 renew();
                 if ("item/started".equals(method)) {
-                    long millis = CodexExtensions.sleepMillis(params.path("item"));
+                    long millis = CodexExtensions.waitMillis(params.path("item"), thread, agentWait);
                     if (millis > 0 && !seen.contains("item/completed/" + params.at("/item/id").textValue())) {
                         sleepId = params.at("/item/id").textValue();
                         sleepUntil = lastProgress + TimeUnit.MILLISECONDS.toNanos(millis);
@@ -474,6 +479,7 @@ final class CodexStdio implements AutoCloseable {
             // EOF alone cannot prove an exit. Check before stop() can terminate a live child.
             disconnected = (reason == Reason.DISCONNECTED || reason == Reason.WRITE_FAILED) && !process.isAlive()
                     ? Reason.PROCESS_EXITED : reason;
+            deviceLogin.close();
             if (realtime != null) realtime.disconnected();
             if (reason != Reason.CLOSED) history.disconnected();
             if (researchTools != null) researchTools.cancel();

@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 final class CodexProcess {
     static final String PROVIDER = "openai_chatgpt_plan";
     private static final String API = "https://api.openai.com/v1";
+    private static final String CODEX_API = "https://chatgpt.com/backend-api/codex";
     // Match unmodified Codex 0.180.0. Transport recovery stays inside the authorized turn.
     private static final int REQUEST_RETRIES = 4;
     private static final int STREAM_RETRIES = 5;
@@ -35,9 +36,21 @@ final class CodexProcess {
             "multi_agent", "multi_agent_v2", "browser_use", "computer_use", "memories", "image_generation",
             "remote_control", "remote_plugin", "skill_mcp_dependency_install", "goals", "system_proxy_fallback");
     // The native release otherwise injects its bundled skill catalogue, including the absolute home path.
-    private static final List<String> BUNDLED_SKILLS = List.of("imagegen", "openai-docs", "skill-creator", "skill-installer");
+    static final List<String> BUNDLED_SKILLS = List.of("imagegen", "openai-docs", "skill-creator", "skill-installer");
 
     private CodexProcess() {
+    }
+
+    // Per-thread overrides follow CLI defaults in the bundled app-server. Keep the child itself
+    // deny-only for diagnostics, background reviews and every thread without a live player opt-in.
+    static void nativeApprovalTools(Map<String, Object> config) {
+        config.put("features.shell_tool", true);
+        config.put("features.unified_exec", true);
+        config.put("features.request_permissions_tool", true);
+        // Windows PowerShell needs the system directory even in a clean shell environment.
+        String systemRoot = System.getenv("SystemRoot");
+        if (java.io.File.separatorChar == '\\' && systemRoot != null && !systemRoot.isBlank())
+            config.put("shell_environment_policy.set", Map.of("SystemRoot", systemRoot));
     }
 
     static ProcessBuilder prepare(Path executable, Path root, String token) throws IOException {
@@ -50,6 +63,15 @@ final class CodexProcess {
 
     static ProcessBuilder prepare(Path executable, Path root, String token, CodexNetwork network, boolean webSearch)
             throws IOException {
+        return prepare(executable, root, token, network, webSearch, CodexCapabilities.NONE);
+    }
+
+    static ProcessBuilder prepare(Path executable, Path root, String token, CodexNetwork network, boolean webSearch,
+                                  CodexCapabilities capabilities) throws IOException {
+        capabilities.requireValid();
+        var media = capabilities.media();
+        if (media != null && (webSearch || capabilities.multiAgent() || capabilities.addons() != CodexAddons.Selection.NONE))
+            throw new IOException("Expected isolated media capabilities");
         if (!executable.isAbsolute() || !Files.isRegularFile(executable) || !Files.isExecutable(executable)
                 || !executable.getFileName().toString().matches("(?i)codex(\\.exe)?")) {
             throw new IOException("An absolute path to the native Codex executable is required");
@@ -89,18 +111,24 @@ final class CodexProcess {
                 provider + "request_max_retries=" + REQUEST_RETRIES, provider + "stream_max_retries=" + STREAM_RETRIES,
                 "cli_auth_credentials_store='ephemeral'", "mcp_oauth_credentials_store='file'",
                 "shell_environment_policy.inherit='none'", "shell_environment_policy.exclude=['*']",
-                "sandbox_mode='read-only'", "approval_policy='never'",
+                media == null ? "sandbox_mode='read-only'" : "default_permissions='media'", "approval_policy='never'",
                 "web_search='" + searchMode(webSearch) + "'",
                 "allow_login_shell=false", "include_environment_context=false", "project_doc_max_bytes=0",
                 "check_for_update_on_startup=false", "feedback.enabled=false", "analytics.enabled=false",
                 "features.respect_system_proxy=" + network.system, "mcp_servers={}")) {
             command.addAll(List.of("-c", setting));
         }
-        for (String feature : DISABLED) {
-            command.addAll(List.of("-c", "features." + feature + "=false"));
+        if (media != null) {
+            media.prepare(work);
+            command.addAll(List.of("-c", "permissions.media.filesystem={':workspace_roots'='read'}"));
         }
+        for (String feature : DISABLED) {
+            command.addAll(List.of("-c", "features." + feature + "=" + enabled(capabilities, feature)));
+        }
+        if (capabilities.multiAgent()) command.addAll(List.of("-c", "features.multi_agent_v2_dynamic_tools=false"));
         command.addAll(List.of("-c", BUNDLED_SKILLS.stream().map(name -> "{name='" + name + "',enabled=false}")
                 .collect(Collectors.joining(",", "skills.config=[", "]"))));
+        capabilities.addons().configure(command, home);
         var builder = new ProcessBuilder(command).directory(work.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
         Map<String, String> env = builder.environment();
         String systemRoot = env.get("SystemRoot");
@@ -110,7 +138,8 @@ final class CodexProcess {
             env.put("SystemRoot", systemRoot);
         }
         env.put("CODEX_HOME", home.toString());
-        env.put("ACCESS_TOKEN", token);
+        if (requiresLogin(capabilities)) deviceLogin(builder);
+        else env.put("ACCESS_TOKEN", token);
         String profile = directory(state, "profile").toString();
         Path scratch = state;
         // Windows SQLite creates journals and temp files via legacy MAX_PATH APIs. Keep the
@@ -137,6 +166,38 @@ final class CodexProcess {
             env.put(key, tmp);
         }
         return builder;
+    }
+
+    static boolean requiresLogin(CodexCapabilities capabilities) {
+        return capabilities.media() != null && capabilities.media().generation() || capabilities.addons().requiresLogin();
+    }
+
+    /** A separate, ephemeral device login must never inherit the subscription credential. */
+    static void deviceLogin(ProcessBuilder builder) throws IOException {
+        builder.environment().remove("ACCESS_TOKEN");
+        String provider = "model_providers." + PROVIDER + ".";
+        var command = builder.command();
+        int env = command.indexOf(provider + "env_key='ACCESS_TOKEN'");
+        if (env < 1 || !"-c".equals(command.get(env - 1))) throw new IOException("Invalid native provider");
+        command.subList(env - 1, env + 1).clear();
+        command.replaceAll(setting -> {
+            if (setting.startsWith(provider + "name=")) return provider + "name='OpenAI'";
+            if (setting.startsWith(provider + "base_url=")) return provider + "base_url='" + CODEX_API + "'";
+            if (setting.startsWith(provider + "requires_openai_auth=")) return provider + "requires_openai_auth=true";
+            return setting;
+        });
+    }
+
+    static void verifyDeviceLogin(JsonNode config) throws IOException {
+        JsonNode provider = config.path("model_providers").path(PROVIDER);
+        if (!PROVIDER.equals(config.path("model_provider").textValue())
+                || !"ephemeral".equals(config.path("cli_auth_credentials_store").textValue())
+                || !"OpenAI".equals(provider.path("name").textValue())
+                || !CODEX_API.equals(provider.path("base_url").textValue()) || provider.hasNonNull("env_key")
+                || provider.hasNonNull("experimental_bearer_token") || provider.hasNonNull("auth")
+                || provider.hasNonNull("http_headers") || provider.hasNonNull("env_http_headers")
+                || !provider.path("requires_openai_auth").booleanValue())
+            throw new IOException("Codex did not confirm the isolated device login");
     }
 
     /** Probe the CLI in the same isolated directories before exposing the app token to any process. */
@@ -271,9 +332,26 @@ final class CodexProcess {
         return webSearch ? "live" : "disabled";
     }
 
+    private static boolean enabled(CodexCapabilities capabilities, String key) {
+        return capabilities.multiAgent() && ("multi_agent".equals(key) || "multi_agent_v2".equals(key))
+                || capabilities.media() != null && capabilities.media().enables(key);
+    }
+
     static void verify(JsonNode config, CodexNetwork network, boolean webSearch) throws IOException {
+        verify(config, network, webSearch, CodexCapabilities.NONE);
+    }
+
+    static void verify(JsonNode config, CodexNetwork network, boolean webSearch, CodexCapabilities capabilities)
+            throws IOException {
+        capabilities.requireValid();
+        var media = capabilities.media();
         JsonNode provider = config.path("model_providers").path(PROVIDER);
         verifyRetryPolicy(provider);
+        if (requiresLogin(capabilities)) verifyDeviceLogin(config);
+        else if (!API.equals(provider.path("base_url").textValue())
+                || !"ACCESS_TOKEN".equals(provider.path("env_key").textValue())
+                || !isFalse(provider.path("requires_openai_auth")))
+            throw new IOException("Codex did not confirm the subscription provider");
         JsonNode shell = config.path("shell_environment_policy");
         JsonNode system = config.at("/features/respect_system_proxy");
         // 0.180.0 uses the explicit top-level mode. Reject legacy overrides, even on an opted-in turn.
@@ -281,21 +359,22 @@ final class CodexProcess {
         if (!system.isBoolean() || system.booleanValue() != network.system
                 || features.has("web_search") || features.has("web_search_request") || features.has("web_search_cached")
                 || !PROVIDER.equals(config.path("model_provider").textValue())
-                || !API.equals(provider.path("base_url").textValue())
-                || !"ACCESS_TOKEN".equals(provider.path("env_key").textValue())
                 || !"responses".equals(provider.path("wire_api").textValue())
-                || !isFalse(provider.path("requires_openai_auth")) || !isFalse(provider.path("supports_websockets"))
+                || !isFalse(provider.path("supports_websockets"))
                 || !"ephemeral".equals(config.path("cli_auth_credentials_store").textValue())
                 || !"none".equals(shell.path("inherit").textValue()) || !shell.path("set").isEmpty()
                 || !"*".equals(shell.path("exclude").path(0).textValue())
-                || !"read-only".equals(config.path("sandbox_mode").textValue())
+                || (media == null ? !"read-only".equals(config.path("sandbox_mode").textValue()) : !media.verified(config))
                 || !"never".equals(config.path("approval_policy").textValue())
                 || !searchMode(webSearch).equals(config.path("web_search").textValue())
                 || !isFalse(config.path("allow_login_shell")) || !isFalse(config.path("include_environment_context"))
-                || !bundledSkillsDisabled(config.at("/skills/config")) || !config.path("mcp_servers").isObject()
-                || !config.path("mcp_servers").isEmpty() || !config.path("plugins").isEmpty()
+                || !capabilities.addons().verify(config) || !config.path("mcp_servers").isObject()
+                || !config.path("mcp_servers").isEmpty()
                 || !config.path("hooks").isEmpty() || !config.path("notify").isEmpty()
-                || DISABLED.stream().anyMatch(key -> !isFalse(config.path("features").path(key)))) {
+                || capabilities.multiAgent() && !isFalse(features.path("multi_agent_v2_dynamic_tools"))
+                || DISABLED.stream().filter(key -> !capabilities.addons().feature(key))
+                        .anyMatch(key -> !features.path(key).isBoolean()
+                                || features.path(key).booleanValue() != enabled(capabilities, key))) {
             throw new IOException("Codex did not confirm the required isolated configuration");
         }
     }
@@ -316,7 +395,7 @@ final class CodexProcess {
         return node.isBoolean() && !node.booleanValue();
     }
 
-    private static boolean bundledSkillsDisabled(JsonNode entries) {
+    static boolean bundledSkillsDisabled(JsonNode entries) {
         if (!entries.isArray() || entries.size() != BUNDLED_SKILLS.size()) return false;
         var remaining = new HashSet<>(BUNDLED_SKILLS);
         for (var entry : entries) {

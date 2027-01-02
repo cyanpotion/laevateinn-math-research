@@ -70,8 +70,10 @@ final class KokoroPack {
             Path archive = work.resolve(MODEL + ".tar.bz2");
             fetch(http, "tts-models/", archive, "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62");
             String tar = WINDOWS ? Path.of(System.getenv("SystemRoot"), "System32", "tar.exe").toString() : "/usr/bin/tar";
-            var extract = new ProcessBuilder(tar, "-xjf", archive.getFileName().toString())
-                    .directory(work.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            var command = new ProcessBuilder(tar, "-xjf", archive.getFileName().toString())
+                    .directory(work.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
+            command.environment().remove("LAEVATEINN_REALTIME_API_KEY");
+            var extract = command.start();
             try {
                 if (!extract.waitFor(5, TimeUnit.MINUTES) || extract.exitValue() != 0)
                     throw new IOException("Could not unpack speech model");

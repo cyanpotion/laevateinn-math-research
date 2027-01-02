@@ -27,6 +27,9 @@ final class StudioPublicationTimeline {
     private StudioOpeningPages pages, live;
     private int shown;
     private boolean follow = true;
+    private boolean inline;
+
+    boolean hasInline() { return inline; }
 
     // Only the local picker receipt gets a short display label. Preserve full hashes on upload approvals.
     static String copySummary(String receipt) {
@@ -117,6 +120,8 @@ final class StudioPublicationTimeline {
         return pages.count() + (live == null ? 0 : live.count() - 1);
     }
 
+    private int totalPages() { return count() + (inline ? 1 : 0); }
+
     private void update(Log log, String partial, int edition, FontMetrics metrics) {
         if (visible != log) {
             visible = log;
@@ -166,14 +171,25 @@ final class StudioPublicationTimeline {
         c.g.fillRoundRect(74, 188, 880, 445, 20, 20);
         var metrics = c.metrics(19);
         // Only navigation resumes following. A reconnect can temporarily shorten the transcript.
-        if (visible != null && s.reportPage != shown) follow = s.reportPage >= count() - 1;
-        if (visible != log || !partial.equals(snapshot)) {
+        if (visible != null && s.reportPage != shown) follow = s.reportPage >= totalPages() - 1;
+        var panel = s.questions.inline.current(s);
+        boolean changed = inline != (panel != null);
+        inline = panel != null;
+        if (visible != log || !partial.equals(snapshot) || changed) {
             update(log, partial, s.edition, metrics);
-            if (follow) s.reportPage = count() - 1;
+            if (follow) s.reportPage = totalPages() - 1;
         }
-        int page = s.reportPage = Math.clamp(s.reportPage, 0, count() - 1);
+        int total = totalPages();
+        int page = s.reportPage = Math.clamp(s.reportPage, 0, total - 1);
         shown = page;
-        if (log.size() == 0 && live == null && preprint) {
+        if (panel != null && page == total - 1) {
+            // The extra page repeats the latest lines for context. All original pages remain readable.
+            var rows = viewport(count() - 1, metrics);
+            int end = 626 - panel.height();
+            int start = Math.max(0, rows.size() - (end - 202) / 26);
+            for (int i = start; i < rows.size(); i++) c.text(rows.get(i), 102, 220 + 26 * (i - start), 19, INK);
+            panel.paint(c, 102, end, WIDTH);
+        } else if (log.size() == 0 && live == null && preprint) {
             c.title(c.tr("ui.publicationTimeline.whatElseNeedsToBe"), 133, 295, 32, INK);
             c.text(c.tr("ui.publicationTimeline.weCanWorkTogetherTo"), 134, 355, 22, MUTED);
             c.text(c.tr("ui.publicationTimeline.iCanAlsoHelpYou"), 134, 397, 22, MUTED);
@@ -187,7 +203,7 @@ final class StudioPublicationTimeline {
             }
         }
         if (page > 0) c.button("report_prev", c.tr("ui.accounts.prev"), 76, 657, 130, 47, false, false);
-        c.text((page + 1) + " / " + count(), 224, 688, 18, MUTED);
-        if (page + 1 < count()) c.button("report_next", c.tr("ui.accounts.next"), 339, 657, 130, 47, false, false);
+        c.text((page + 1) + " / " + total, 224, 688, 18, MUTED);
+        if (page + 1 < total) c.button("report_next", c.tr("ui.accounts.next"), 339, 657, 130, 47, false, false);
     }
 }

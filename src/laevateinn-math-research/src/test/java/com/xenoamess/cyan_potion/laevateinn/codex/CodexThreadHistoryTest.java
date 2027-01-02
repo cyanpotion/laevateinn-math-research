@@ -180,7 +180,7 @@ final class CodexThreadHistoryTest {
                 exchange.sendResponseHeaders(400, -1);
             }
         }, server -> {
-            // Only the fixture enqueues native work. Production never makes this request.
+            // Only this fixture adds to a loaded thread. Game queue edits use an unloaded copy.
             var field = CodexAppServer.class.getDeclaredField("rpc");
             field.setAccessible(true);
             var rpc = (CodexStdio) field.get(server);

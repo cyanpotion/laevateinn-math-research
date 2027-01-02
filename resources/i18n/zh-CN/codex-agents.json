@@ -1,0 +1,12 @@
+{
+  "caption.codex.agents.skills": "技能列表有变动，仍只使用已授权的技能",
+  "caption.codex.agents.apps": "应用列表已更新，仍只使用已授权的应用",
+  "caption.codex.agents.plugins": "检测到插件信息，仍只使用已授权的插件",
+  "caption.codex.agents.spawn": "正在派发子代理任务",
+  "caption.codex.agents.child": "子代理已启动",
+  "caption.codex.agents.wait": "正在等待子代理",
+  "caption.codex.agents.ready": "子代理已完成任务",
+  "caption.codex.agents.change": "协作状态已更新",
+  "caption.codex.agents.stop": "子代理任务已中断",
+  "caption.codex.agents.fail": "代理协作请求失败"
+}

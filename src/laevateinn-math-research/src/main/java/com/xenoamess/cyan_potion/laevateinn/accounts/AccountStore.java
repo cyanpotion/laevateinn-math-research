@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.text.Normalizer;
@@ -14,7 +15,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /** Only the roster and ChatGptAuth registration metadata belong on disk. */
@@ -36,18 +40,18 @@ final class AccountStore {
     // token refresh in a different window can detect a pause followed by a resume.
     // stoppedAt is the local receipt time only. Older rosters deserialize it as zero (unknown).
     record Entry(UUID id, String alias, String client, String subjectHash, long verifiedAt, boolean limited,
-                 UUID lastStop, long stoppedAt, Boolean enabled) {
+                 UUID lastStop, long stoppedAt, Boolean enabled, boolean automaticName) {
         Entry {
             // Rosters written before the switch was added allowed every registration.
             if (enabled == null) enabled = true;
         }
 
         Entry withEnabled(boolean value) {
-            return new Entry(id, alias, client, subjectHash, verifiedAt, limited, lastStop, stoppedAt, value);
+            return new Entry(id, alias, client, subjectHash, verifiedAt, limited, lastStop, stoppedAt, value, automaticName);
         }
 
         Entry withLimit(boolean value, UUID stop, long receivedAt) {
-            return new Entry(id, alias, client, subjectHash, verifiedAt, value, stop, receivedAt, enabled);
+            return new Entry(id, alias, client, subjectHash, verifiedAt, value, stop, receivedAt, enabled, automaticName);
         }
     }
 
@@ -69,7 +73,7 @@ final class AccountStore {
                     var id = UUID.randomUUID();
                     register(id, first);
                     initial = List.of(new Entry(id, "已有 ChatGPT 账号", first.client(), first.subjectHash(),
-                            0, false, null, 0, true));
+                            0, false, null, 0, true, false));
                 }
                 return JSON.writeValueAsBytes(new Roster(first.host(), initial));
             });
@@ -114,7 +118,7 @@ final class AccountStore {
     }
 
     UUID add(String alias) throws IOException {
-        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), null, null, 0, false, null, 0, true);
+        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), null, null, 0, false, null, 0, true, false);
         var updated = new ArrayList<>(entries);
         updated.add(entry);
         ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
@@ -131,10 +135,86 @@ final class AccountStore {
         Files.write(directory.resolve(FILE), JSON.writeValueAsBytes(binding), StandardOpenOption.CREATE_NEW);
     }
 
+    // A pending login needs the shared host ID, but does not yet belong to the roster.
+    UUID prepareLogin() throws IOException {
+        requireCurrent(read());
+        UUID id = UUID.randomUUID();
+        register(id, new Binding(host, null, null));
+        return id;
+    }
+
+    void addVerified(UUID id) throws IOException {
+        var names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        entries.forEach(e -> names.add(displayName(e.alias())));
+        String alias = uniqueName(names, "ChatGPT " + id.toString().substring(0, 8));
+        var pending = new Entry(id, alias, null, null, 0, false, null, 0, true, true);
+        var updated = new ArrayList<>(entries);
+        updated.add(verified(pending));
+        save(updated);
+    }
+
+    // Called under the session vault lock, after the saved renewal is gone. Keep every unrelated file.
+    void delete(UUID id) throws IOException {
+        Entry owner = entry(id);
+        var updated = new ArrayList<>(entries);
+        updated.remove(owner);
+        Path registration = directory(id).resolve(FILE);
+        var removed = new AtomicReference<Binding>();
+        try {
+            ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
+                requireCurrent(current);
+                Binding original = binding(owner);
+                byte[] next = JSON.writeValueAsBytes(new Roster(host, updated));
+                Files.delete(registration);
+                removed.set(original);
+                return next;
+            });
+        } catch (IOException failure) {
+            // A failed atomic replacement must leave a signed-out registration that can be retried.
+            if (removed.get() != null) {
+                try {
+                    RecoveryFiles.attributes(directory(id));
+                    Files.write(registration, JSON.writeValueAsBytes(removed.get()), StandardOpenOption.CREATE_NEW);
+                } catch (IOException restore) {
+                    failure.addSuppressed(restore);
+                }
+            }
+            throw failure;
+        }
+        entries = List.copyOf(updated);
+    }
+
+    void discardLogin(UUID id) throws IOException {
+        Path registration = directory(id).resolve(FILE);
+        if (host.equals(readBinding(registration).host())) Files.delete(registration);
+    }
+
+    // The vault has closed. Remove only empty lock/renewal files and empty directories.
+    void removeEmptyDirectory(UUID id) {
+        Path root = directory(id);
+        Path session = root.resolve("session");
+        try {
+            if (!RecoveryFiles.attributes(root).isDirectory() || !Files.notExists(root.resolve(FILE))) return;
+            for (Path file : List.of(root.resolve(".renewal.lock"), session.resolve("renewal.bin"),
+                    session.resolve(".profile.lock"))) {
+                try {
+                    RecoveryFiles.read(file, 0);
+                    Files.delete(file);
+                } catch (NoSuchFileException absent) {
+                    // A login without a saved renewal may never have created any of these files.
+                }
+            }
+            if (!Files.notExists(session) && RecoveryFiles.attributes(session).isDirectory()) Files.delete(session);
+            Files.delete(root);
+        } catch (IOException | SecurityException ignored) {
+            // Never recurse or discard an unknown file just to clean up a retired directory.
+        }
+    }
+
     void rename(UUID id, String alias) throws IOException {
         Entry e = entry(id);
         replace(new Entry(id, checkedAlias(alias, id), e.client(), e.subjectHash(), e.verifiedAt(),
-                e.limited(), e.lastStop(), e.stoppedAt(), e.enabled()));
+                e.limited(), e.lastStop(), e.stoppedAt(), e.enabled(), false));
     }
 
     void setEnabled(UUID id, boolean enabled) throws IOException {
@@ -158,8 +238,14 @@ final class AccountStore {
     }
 
     // The account card normalizes before stripping spaces. Keep the player's spelling on disk.
-    private static String displayName(String alias) {
+    static String displayName(String alias) {
         return Normalizer.normalize(alias, Normalizer.Form.NFKC).strip();
+    }
+
+    static String uniqueName(Set<String> names, String base) {
+        String name = base;
+        for (int suffix = 2; !names.add(displayName(name)); suffix++) name = base + " (" + suffix + ")";
+        return name;
     }
 
     static boolean hasPrivateAlias(String alias) {
@@ -175,13 +261,16 @@ final class AccountStore {
     }
 
     void verified(UUID id) throws IOException {
-        Entry e = entry(id);
+        replace(verified(entry(id)));
+    }
+
+    private Entry verified(Entry e) throws IOException {
         Binding binding = binding(e);
         if (binding.client() == null) {
             throw new IOException("请使用独立的 ChatGPT 注册。");
         }
-        replace(new Entry(id, e.alias(), binding.client(), binding.subjectHash(), System.currentTimeMillis(),
-                e.limited(), e.lastStop(), e.stoppedAt(), true));
+        return new Entry(e.id(), e.alias(), binding.client(), binding.subjectHash(), System.currentTimeMillis(),
+                e.limited(), e.lastStop(), e.stoppedAt(), true, e.automaticName());
     }
 
     void limit(UUID id, boolean value) throws IOException {

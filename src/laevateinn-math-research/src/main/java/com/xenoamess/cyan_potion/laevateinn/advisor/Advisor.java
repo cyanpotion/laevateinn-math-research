@@ -5,6 +5,8 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.DrawProblem;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAddons;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAgents;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseQuestions;
@@ -153,6 +155,7 @@ public final class Advisor implements AutoCloseable {
     // Object identity distinguishes successive turns even when a worker and registration are reused.
     private record Request(UUID owner) {}
     private final Map<Thread, Request> active = new HashMap<>();
+    private final Set<UUID> deleting = new HashSet<>();
     private Request fetching;
     private final Set<ResearchAgent> agents = new HashSet<>();
     private Catalog catalog = Catalog.EMPTY;
@@ -239,6 +242,30 @@ public final class Advisor implements AutoCloseable {
         return !closed && accounts != null && id != null && accounts.remembered(id);
     }
 
+    /** An extension visit cannot survive reselecting or signing in again with the same registration. */
+    private BooleanSupplier extensionGrant(ChatGptAccounts list, UUID registration, BooleanSupplier authorized) {
+        long revision = list.selectedGrantRevision();
+        return () -> !closed && registration.equals(selectedId) && list.selectedGrantRevision() == revision
+                && authorized.getAsBoolean();
+    }
+
+    public synchronized CodexAddons addons(UUID registration, Path executable, Path profile, NetworkProxy network,
+                                           BooleanSupplier authorized) throws IOException {
+        requirePlan(registration);
+        var list = roster();
+        var identity = selectedProfile().flatMap(Profile::identity).map(ChatGptAuth.Account::label).orElse("");
+        return new CodexAddons(registration, executable, profile, network,
+                extensionGrant(list, registration, authorized), identity);
+    }
+
+    public synchronized CodexAgents agents(UUID registration, UUID paper, Path executable, Path profile,
+                                           NetworkProxy network, BooleanSupplier authorized) throws IOException {
+        var selected = resolveChoice(registration, null);
+        var list = roster();
+        return new CodexAgents(list, registration, paper, executable, profile, network, selected.slug(),
+                selected.effort(), extensionGrant(list, registration, authorized));
+    }
+
     /** Capture this ID when the player approves a request. */
     public Optional<UUID> selectedAccount() {
         return selectedProfile().map(Profile::id);
@@ -287,6 +314,39 @@ public final class Advisor implements AutoCloseable {
         return edit(list -> list.add(alias));
     }
 
+    /** A new registration becomes visible only after a verified sign-in. */
+    public UUID loginNewAccount(ChatGptAuth.Browser browser) throws IOException, InterruptedException {
+        var list = roster();
+        return run(null, false, "ChatGPT 登录未完成，请检查浏览器授权和网络后重试。",
+                () -> list.loginNew(browser));
+    }
+
+    /** Remove a local login without transferring any task or disrupting another owner's request. */
+    public void deleteAccount(UUID id) throws IOException {
+        var list = roster();
+        synchronized (this) {
+            if (closed || id == null || switching != null || deleting.contains(id)
+                    || active.values().stream().anyMatch(request -> id.equals(request.owner()))
+                    || id.equals(selectedId) && hasActiveAgent()) {
+                throw new Notice("请先结束此账号的请求和研究，再删除账号。");
+            }
+            if (id.equals(selectedId)) clearSelection();
+            deleting.add(id);
+        }
+        try {
+            list.delete(id);
+            synchronized (this) {
+                pins.remove(id);
+            }
+        } catch (IOException | RuntimeException failure) {
+            throw new Notice("未能删除此账号，请检查本机账号档案并关闭使用此账号的其他窗口后重试。");
+        } finally {
+            synchronized (this) {
+                deleting.remove(id);
+            }
+        }
+    }
+
     /** Changes only the local alias, leaving task ownership intact. */
     public synchronized void renameAccount(UUID id, String alias) throws IOException {
         edit(list -> { list.rename(id, alias); return null; });
@@ -314,7 +374,8 @@ public final class Advisor implements AutoCloseable {
 
     /** Called only at a task boundary. Never move a live request, its grants or its catalog. */
     public synchronized boolean followPriority() {
-        if (closed || accounts == null || switching != null || !active.isEmpty() || hasActiveAgent()) return false;
+        if (closed || accounts == null || switching != null || !deleting.isEmpty()
+                || !active.isEmpty() || hasActiveAgent()) return false;
         var current = selectedProfile().orElse(null);
         UUID next = accounts.preferredForNewTask().orElse(null);
         // With no alternative, retain the original pause diagnosis for the recovery controls.
@@ -409,9 +470,9 @@ public final class Advisor implements AutoCloseable {
                 if (profiles.size() > 1) {
                     throw new Notice("请选择要登录的账号。");
                 }
-                id = profiles.isEmpty() ? addAccount("本机 ChatGPT 账号") : profiles.getFirst().id();
+                id = profiles.isEmpty() ? loginNewAccount(null) : profiles.getFirst().id();
             }
-            login(id);
+            if (!profiles.isEmpty()) login(id);
             if (service.apply(id).account().map(ChatGptAuth.Account::planEnabled).orElse(false)) {
                 selectAccount(id);
             }
@@ -682,8 +743,18 @@ public final class Advisor implements AutoCloseable {
 
     /** One explicitly approved, isolated example. Only the final answer is compared, never returned. */
     public boolean checkPlan(Profile expected, Choice choice) throws IOException, InterruptedException {
+        return checkPlan(expected, choice, () -> {});
+    }
+
+    /** The desktop's reviewed route must still match before each direct POST, including reconnects. */
+    public boolean checkPlan(Profile expected, Choice choice, Runnable verifyRoute)
+            throws IOException, InterruptedException {
+        Objects.requireNonNull(verifyRoute);
         return checkPlan(expected, choice, verify -> send(expected.id(), "", List.of(), CHECK_INPUT,
-                Lookup.OFF, ignored -> {}, null, choice, verify).text());
+                Lookup.OFF, ignored -> {}, null, choice, () -> {
+                    verify.run();
+                    verifyRoute.run();
+                }).text());
     }
 
     /** One fixed example using the desktop's verified Codex executable and a fresh private thread. */
@@ -738,6 +809,21 @@ public final class Advisor implements AutoCloseable {
             // A stale model or a withdrawn plan invalidates the same approval.
         }
         throw new CancellationException();
+    }
+
+    /** Only the reviewed submission exchange. No ordinary chat history, attachment grant or search. */
+    public String publication(UUID owner, ResearchInstructions.Message message, Choice choice,
+                              ResponseActivity preview, Runnable verify) throws IOException, InterruptedException {
+        Objects.requireNonNull(owner);
+        Objects.requireNonNull(message);
+        Objects.requireNonNull(choice);
+        Objects.requireNonNull(preview);
+        Objects.requireNonNull(verify);
+        return run(owner, true, "未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。", () -> {
+            verify.run();
+            return send(owner, message.instructions(), List.of(), message.input(), Lookup.OFF,
+                    preview, null, choice, verify).text();
+        });
     }
 
     /** One isolated conversation turn, with no tools, rules, history or local document access. */
@@ -1700,7 +1786,7 @@ public final class Advisor implements AutoCloseable {
             }
             if (needsPlan) {
                 requirePlan(owner);
-            } else if (!active.isEmpty() || hasActiveAgent()) {
+            } else if (!active.isEmpty() || !deleting.isEmpty() || hasActiveAgent()) {
                 throw new Notice("请先结束当前请求和 Codex 研究，再操作账号。");
             } else {
                 switching = Thread.currentThread();
@@ -1875,7 +1961,7 @@ public final class Advisor implements AutoCloseable {
                 logout();
                 if (accounts != null) {
                     for (Profile profile : accounts.profiles()) {
-                        if (!profile.id().equals(previous)) {
+                        if (!profile.id().equals(previous) && !deleting.contains(profile.id())) {
                             accounts.logout(profile.id());
                         }
                     }

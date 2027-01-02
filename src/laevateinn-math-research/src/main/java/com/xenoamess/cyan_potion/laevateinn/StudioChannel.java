@@ -335,7 +335,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     .append("在有效委托内自动补查，可能额外消耗用量。");
         }
         if (mode == StudioExecution.Mode.CODEX) {
-            text.append("\n本次授权内，同一篇论文的主笔可沿用当前 Codex 对话和工具记录。独立复核另开对话。");
+            text.append("\n同一篇论文的主笔可沿用当前 Codex 对话和工具记录。再次授权时，若账号、稿件、规范、模型和工具权限均匹配，主笔会自动续读上次保存的原生对话。如需新对话，请先在研究桌的「核对会话」选择「下次新开主笔」。独立复核另开对话。");
         }
         text.append("""
 

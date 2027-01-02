@@ -28,6 +28,11 @@ final class StudioLibrary {
     private StudioLibrary() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
+        if (s.bookshelf.active()) {
+            s.bookshelf.paint(c);
+            return;
+        }
+        StudioBookshelfView.invitation(c);
         int count = s.papers.size();
         c.title(c.tr("caption.keymap.bookshelf"), 90, 146, 27, INK);
         c.text(c.format(s.unavailable == 0 ? "library.count" : "library.visible", "count", count), 91, 171, 16, GOLD);

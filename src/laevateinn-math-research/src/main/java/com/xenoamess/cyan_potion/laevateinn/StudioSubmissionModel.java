@@ -5,7 +5,9 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions.Card;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseQuestions;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -44,17 +46,20 @@ final class StudioSubmissionModel {
 
     private final ResearchSession room;
     private final Manuscript manuscript;
+    private final StudioQuestionScope questionScope;
     private final Profile account;
     private final long grant;
     private final Advisor.Choice choice;
     private final Model model;
     private final String route;
+    private final StudioExecution settings;
+    private final StudioExecution.Mode mode;
     private final UUID request = UUID.randomUUID();
     private final AtomicBoolean sent = new AtomicBoolean();
     private final AtomicBoolean steering = new AtomicBoolean();
     private volatile ResearchAgent active;
 
-    // Codex startup can outlive both a version change and a journal registration in another window.
+    // A turn can outlive both a version change and a journal registration in another window.
     private record Manuscript(Notebook book, String id, int edition, String registration) {
         static Manuscript capture(ResearchSession room) throws IOException {
             var book = room.notebook;
@@ -70,14 +75,17 @@ final class StudioSubmissionModel {
     }
 
     private StudioSubmissionModel(ResearchSession room, Manuscript manuscript, Profile account, long grant, Advisor.Choice choice,
-                                  Model model, String route) {
+                                  Model model, String route, StudioExecution settings, StudioExecution.Mode mode) {
         this.room = room;
         this.manuscript = manuscript;
+        questionScope = room.preprintOpen() ? StudioQuestionScope.PREPRINT : StudioQuestionScope.SUBMISSION;
         this.account = account;
         this.grant = grant;
         this.choice = choice;
         this.model = model;
         this.route = route;
+        this.settings = settings;
+        this.mode = mode;
     }
 
     /** Authors, affiliations, contact addresses and manuscript numbers may be explicitly approved here. */
@@ -113,6 +121,14 @@ final class StudioSubmissionModel {
     static StudioSubmissionModel prepare(ResearchSession room) throws IOException {
         if (room.accounts.saving()) throw new IOException("正在保存账号设置，请稍候。");
         var manuscript = Manuscript.capture(room);
+        // Keep the paper's original channel. A preview never binds or migrates an imported paper.
+        var settings = new StudioExecution(room.profile);
+        if (!room.execution.current() || !settings.current()) throw new IOException(CHANGED);
+        var preferred = settings.mode(StudioExecution.Feature.RESEARCH);
+        var mode = manuscript.id() == null ? preferred : manuscript.book().harness(manuscript.id())
+                .map(binding -> StudioExecution.Mode.valueOf(binding.name())).orElse(preferred);
+        if (manuscript.id() != null && room.activePaperMode != null && room.activePaperMode != mode)
+            throw new IOException(CHANGED);
         var advisor = room.advisor;
         synchronized (advisor) {
             if (advisor.refreshUsagePause()) throw new IOException("用量已暂停，请在账号管理中核对。");
@@ -127,19 +143,25 @@ final class StudioSubmissionModel {
             var saved = new NetworkProxy(room.profile);
             if (saved.damaged() || room.network.damaged() || !saved.setting().equals(room.network.setting()))
                 throw new IOException("网络设置已变化或损坏，请在研究设置中核对。");
-            return new StudioSubmissionModel(room, manuscript, account, grant, choice, model, saved.setting());
+            return new StudioSubmissionModel(room, manuscript, account, grant, choice, model, saved.setting(), settings, mode);
         }
     }
 
+    boolean direct() { return mode == StudioExecution.Mode.DIRECT; }
+
     String label() {
-        return "账号「" + account.alias() + "」 · " + choice.slug() + " · " + choice.effort() + " · 原版 Codex";
+        boolean english = room.language.english();
+        String owner = english ? "Account “" + account.alias() + "”" : "账号「" + account.alias() + "」";
+        String channel = direct() ? (english ? "Responses direct" : "Responses 直连") : (english ? "Codex" : "原版 Codex");
+        return owner + " · " + choice.slug() + " · " + choice.effort() + " · " + channel;
     }
 
     private void verify() throws IOException {
         var now = prepare(room);
-        if (!manuscript.equals(now.manuscript))
+        if (!manuscript.equals(now.manuscript) || questionScope != now.questionScope)
             throw new IOException("论文、版次或投稿登记已变化，请重新核对本次投稿对话。");
-        if (grant != now.grant || !StudioAccountActions.sameProfile(account, now.account)
+        if (mode != now.mode || !settings.current()
+                || grant != now.grant || !StudioAccountActions.sameProfile(account, now.account)
                 || !choice.equals(now.choice) || !model.equals(now.model) || !route.equals(now.route))
             throw new IOException(CHANGED);
     }
@@ -159,7 +181,7 @@ final class StudioSubmissionModel {
     }
 
     void steer(String text) throws IOException {
-        if (!safe(text)) throw new IOException("请核对插话内容，移除凭据、本机路径或内部标记。");
+        if (!allowed(text)) throw new IOException("请核对插话内容，移除凭据、本机路径或内部标记。");
         var agent = active;
         if (agent == null || !agent.running() || !steering.compareAndSet(false, true))
             throw new IOException("当前没有可插话的对话。");
@@ -184,25 +206,57 @@ final class StudioSubmissionModel {
             throws IOException, InterruptedException {
         if (!sent.compareAndSet(false, true)) throw new IOException("本次确认已使用，请重新预览。");
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        if (!safe(instructions) || !safe(prompt) || delta == null)
+        if (!allowed(instructions) || !allowed(prompt) || delta == null)
             throw new IOException("请核对投稿消息，移除凭据、本机路径或内部标记后重新预览。");
         verify();
         var preview = new Preview(delta);
-        String answer;
+        var message = new Message(instructions, prompt);
+        String answer = direct() ? sendDirect(message, preview) : sendCodex(message, preview, codex);
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (!safeAnswer(answer, this::allowed)) throw new IOException("回复可能含凭据、本机路径或内部标记，未采用。");
+        try {
+            preview.flush();
+        } catch (RuntimeException rejected) {
+            throw new IOException("无法安全显示本轮回复，未采用。");
+        }
+        verify();
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        return answer;
+    }
+
+    private boolean allowed(String text) {
+        return questionScope == StudioQuestionScope.PREPRINT ? StudioPreprintThread.allowed(text) : safe(text);
+    }
+
+    private Consumer<Card> questions() {
+        return room.questions.submission(room, account.id(),
+                manuscript.id() == null ? (room.language.english() ? "Submission" : "投稿") : manuscript.id(),
+                manuscript.id() == null ? null : manuscript.book().store(), questionScope, manuscript.edition());
+    }
+
+    private String sendDirect(Message message, Preview preview) throws IOException, InterruptedException {
+        try {
+            return room.advisor.publication(account.id(), message, choice, preview, this::checkTurn);
+        } catch (IOException | RuntimeException failure) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            throw new IOException("未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。");
+        }
+    }
+
+    private String sendCodex(Message message, Preview preview, StudioChatTransport.Codex codex)
+            throws IOException, InterruptedException {
         var archive = manuscript.id() == null ? null
                 : new StudioProviders.Manuscript(room, manuscript.book().store(), manuscript.id(), account.id());
         Path state = archive == null ? room.profile.resolve("submission-codex") : archive.directory();
         try (var agent = codex.open(account.id(), state, request, choice, false)) {
-            agent.receiveQuestions(room.questions.submission(room, account.id(),
-                    archive == null ? (room.language.english() ? "Submission" : "投稿") : archive.id(),
-                    archive == null ? null : archive.store()));
+            agent.receiveQuestions(questions());
             agent.useChatContext(model.contextWindow(), model.autoCompactTokenLimit());
             synchronized (room.network) {
                 if (room.network.damaged() || !room.network.setting().equals(route)) throw new IOException(CHANGED);
                 agent.useNetwork(room.network);
             }
             active = agent;
-            answer = agent.executePublicationTurn(new Message(instructions, prompt), ResearchAgent.UNTIL_COMPLETION,
+            return agent.executePublicationTurn(message, ResearchAgent.UNTIL_COMPLETION,
                     preview, this::checkTurn).text();
         } catch (ResearchAgent.RoundFailure failure) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -216,25 +270,28 @@ final class StudioSubmissionModel {
             active = null;
             if (archive != null) archive.archive(request);
         }
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        if (!safeAnswer(answer, StudioSubmissionModel::safe)) throw new IOException("回复可能含凭据、本机路径或内部标记，未采用。");
-        try {
-            preview.flush();
-        } catch (RuntimeException rejected) {
-            throw new IOException("无法安全显示本轮回复，未采用。");
-        }
-        verify();
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        return answer;
     }
 
-    /** Check complete phrases so a credential split across native deltas never passes as separate words. */
-    private static final class Preview implements ResponseActivity {
+    /** Check complete phrases so a credential split across deltas never passes as separate words. */
+    private final class Preview implements ResponseActivity {
         private final Consumer<String> output;
         private final StringBuilder pending = new StringBuilder();
         private boolean started, structured;
 
         Preview(Consumer<String> output) { this.output = output; }
+
+        @Override public ResponseQuestions.Channel questions() {
+            return direct() ? new ResponseQuestions.Channel(StudioSubmissionModel.this.questions(),
+                    StudioSubmissionModel.this::allowed, StudioSubmissionModel.this::checkTurn,
+                    room.language.texts().get("questions.directUnsupported")) : null;
+        }
+
+        @Override public UUID clientRequestId() { return request; }
+
+        @Override public UUID beforeReconnect(UUID current, boolean accepted) {
+            checkTurn();
+            return current;
+        }
 
         @Override public void accept(String part) {
             for (int i = 0; i < part.length(); i++) {
@@ -251,6 +308,7 @@ final class StudioSubmissionModel {
 
         @Override public void activity(Phase phase) {
             if (phase == Phase.RETRYING) {
+                if (direct()) checkPhrase(pending.toString());
                 pending.setLength(0);
                 started = structured = false;
             }
@@ -260,11 +318,15 @@ final class StudioSubmissionModel {
         void flush() {
             if (pending.isEmpty()) return;
             String text = pending.toString();
-            // Phrases can end inside a JSON string. Keep the original bytes for the streaming decoder.
-            if (!text.isBlank() && !safe(text) && !(structured && safe(text.replace("\\\\", "\\"))))
-                throw new CancellationException();
+            checkPhrase(text);
             output.accept(text);
             pending.setLength(0);
+        }
+
+        private void checkPhrase(String text) {
+            // Phrases can end inside a JSON string. Keep the original bytes for the streaming decoder.
+            if (!text.isBlank() && !allowed(text) && !(structured && allowed(text.replace("\\\\", "\\"))))
+                throw new CancellationException();
         }
     }
 }

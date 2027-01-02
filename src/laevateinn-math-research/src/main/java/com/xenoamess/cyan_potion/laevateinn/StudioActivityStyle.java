@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+
 import java.awt.Color;
 import java.awt.font.LineBreakMeasurer;
 import java.awt.font.TextLayout;
@@ -7,6 +9,7 @@ import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /** Shared presentation of already public activity. The original messages remain in their logs. */
 final class StudioActivityStyle {
@@ -15,6 +18,33 @@ final class StudioActivityStyle {
             LIGHT = new Color(0xfffbed), WARNING = new Color(0x8b3c27);
 
     private StudioActivityStyle() {}
+
+    private static final Pattern PROOF = Pattern.compile("本机核验第 ([0-9]+) 版的 ([0-9]+) 项数学结论");
+    private static final Pattern REUSED = Pattern.compile("沿用第 ([0-9]+) 版核验记录，正在独立复核全文和证明");
+    private static final Pattern CARRIED = Pattern.compile("已沿用 ([0-9]+) 份本机资料登记，新稿引用将重新核对。");
+    private static final Pattern REPAIR = Pattern.compile("正在修正交付格式 ([0-9]+) / ([0-9]+)");
+
+    static String round(StudioCanvas c, ResearchRun run, String activity) {
+        if (!c.language.english()) return activity;
+        String detail = StudioResearch.currentActivity(run, activity);
+        if (detail.isEmpty()) return c.caption(activity);
+        return c.format("deskLog.round", "step", c.format("deskLog.step", "step", run.step()),
+                "group", run.group(), "round", run.used() + 1) + " · " + progress(c.language, detail);
+    }
+
+    // These are local pilot messages. Keep the contents of model notes, tool arguments and searches verbatim.
+    static String progress(StudioLanguage language, String text) {
+        if (!language.english()) return text;
+        var proof = PROOF.matcher(text);
+        if (proof.matches()) return language.texts().format("deskLog.proof", "edition", proof.group(1), "count", proof.group(2));
+        var reused = REUSED.matcher(text);
+        if (reused.matches()) return language.texts().format("deskLog.reused", "edition", reused.group(1));
+        var carried = CARRIED.matcher(text);
+        if (carried.matches()) return language.texts().format("deskLog.carried", "count", carried.group(1));
+        var repair = REPAIR.matcher(text);
+        if (repair.matches()) return language.texts().format("deskLog.formatRepair", "attempt", repair.group(1), "limit", repair.group(2));
+        return language.caption(text);
+    }
 
     enum Tone {
         SERVICE("服务", 0xe6ecf0),
@@ -64,7 +94,7 @@ final class StudioActivityStyle {
             String action = text.substring(0, split);
             if (tone(action) != Tone.INFO) return layout(c, action, text.substring(split + 3), width);
         }
-        return layout(c, "", text, width);
+        return layout(c, "", progress(c.language, text), width);
     }
 
     /** Translate only the local label. Never look up the text or model ID following the separator. */
@@ -149,6 +179,11 @@ final class StudioActivityStyle {
 
     private static void badge(StudioCanvas c, int x, int top, Tone tone, String label) {
         int size = tone.model() ? 15 : 13;
+        if (tone != Tone.INFO || label.equals(Tone.INFO.label)) label = c.caption(label);
+        if (c.width(label, size) > 69) {
+            size = 12;
+            label = c.fitLabel(label, size, 69);
+        }
         c.g.setColor(tone.tint);
         c.g.fillRoundRect(x, top + 2, 73, 23, 9, 9);
         c.text(label, x + (73 - c.width(label, size)) / 2, top + 19, size, tone.model() ? LIGHT : tone.ink());

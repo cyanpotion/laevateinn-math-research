@@ -1,0 +1,12 @@
+{
+  "ui.tools.title": "工具与扩展",
+  "ui.tools.enable": "开启交互审批",
+  "ui.tools.disable": "关闭交互审批",
+  "ui.tools.disabled": "仅本次游戏有效。开启后，Codex 可请求运行命令、修改文件或获取权限。可信只读操作可能直接执行。",
+  "ui.tools.enabled": "本次游戏已开启交互审批。请核对请求的命令、路径和权限。关闭会中止使用此授权的会话。",
+  "ui.tools.mcp": "配置工具服务器、登录和撤销授权。连接前请核对服务器来源和要分享的数据。",
+  "ui.tools.extensions": "管理技能、插件和协作代理。选择本次研究可以使用的工具并查看执行情况。",
+  "ui.tools.media": "图片工具",
+  "ui.tools.mediaInfo": "查看或生成图片。生成图片需要单独授权，是否可用取决于账号和模型。",
+  "ui.tools.voice": "使用麦克风与博士实时对话。需要独立的 OpenAI API 密钥，费用另计。"
+}

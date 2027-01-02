@@ -5,6 +5,8 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.TokenUse;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexCapabilities;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexMcpServices;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatMaterials;
@@ -22,7 +24,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/** An isolated server for one proposal, a live chat or one approved coordinator. No resume or retry path. */
+/** One isolated server. Only a new authorized request may import a verified native checkpoint. */
 interface ResearchSession extends AutoCloseable {
     /** Separating token refresh from process creation permits a deadline check between them. */
     @FunctionalInterface
@@ -34,6 +36,11 @@ interface ResearchSession extends AutoCloseable {
     @FunctionalInterface
     interface Launcher {
         ResearchSession open(Path directory) throws IOException, InterruptedException;
+
+        default ResearchSession open(Path directory, CodexMcpServices services, CodexCapabilities capabilities)
+                throws IOException, InterruptedException {
+            return open(directory);
+        }
     }
 
     /** Recheck the same local grant, without refreshing tokens or reusing a newer login. */
@@ -126,10 +133,20 @@ interface ResearchSession extends AutoCloseable {
                 var grant = grant(() -> current.get().filter(login -> login == approved));
                 String token = source.accessToken(use);
                 var reusableToken = validity.apply(token, use);
-                return directory -> {
-                    if (!grant.getAsBoolean()) throw new IOException("本次研究的 ChatGPT 授权已失效。");
-                    return new Native(CodexAppServer.open(executable, directory, token, network, webSearch),
-                            stop, grant, reusableToken);
+                return new Launcher() {
+                    @Override public ResearchSession open(Path directory) throws IOException {
+                        return open(directory, null, CodexCapabilities.NONE);
+                    }
+
+                    @Override public ResearchSession open(Path directory, CodexMcpServices services,
+                                                         CodexCapabilities capabilities) throws IOException {
+                        if (!grant.getAsBoolean()) throw new IOException("本次研究的 ChatGPT 授权已失效。");
+                        capabilities.requireValid();
+                        var server = services == null
+                                ? CodexAppServer.open(executable, directory, token, network, webSearch, capabilities)
+                                : services.open(executable, directory, token, network, webSearch, capabilities);
+                        return new Native(server, capabilities.deviceLogin() ? () -> {} : stop, grant, reusableToken);
+                    }
                 };
             }
         };

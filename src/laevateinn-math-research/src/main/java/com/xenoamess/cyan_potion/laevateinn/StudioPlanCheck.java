@@ -3,11 +3,13 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 
 import java.awt.Color;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.concurrent.CancellationException;
 
 /** One fixed example, bound to the account, model and connection selected on the desktop. */
 final class StudioPlanCheck {
@@ -18,6 +20,8 @@ final class StudioPlanCheck {
     private final Advisor.Choice model;
     private final boolean codexInstalled;
     private final StudioExecution reviewedSettings;
+    private final String network;
+    private final long grant;
     private boolean codex;
     private boolean submitted;
     private boolean stopped;
@@ -25,12 +29,14 @@ final class StudioPlanCheck {
     private String detail = "";
 
     private StudioPlanCheck(Profile owner, int position, Advisor.Choice model, boolean codexInstalled,
-                            StudioExecution settings) {
+                            StudioExecution settings, String network, long grant) {
         this.owner = owner;
         this.position = position;
         this.model = model;
         this.codexInstalled = codexInstalled;
         reviewedSettings = settings;
+        this.network = network;
+        this.grant = grant;
         codex = settings.codex(StudioExecution.Feature.TEST);
     }
 
@@ -48,29 +54,33 @@ final class StudioPlanCheck {
         try {
             // Keep the exact settings in case they change while the notice or route picker is open.
             var settings = new StudioExecution(room.profile);
-            if (settings.damaged() || !room.execution.current()) {
+            if (settings.damaged() || !room.execution.current() || room.network.damaged()) {
                 room.message = "推理设置已变化或损坏。请重新打开游戏后核对。未发送测试。";
                 return null;
             }
             var rows = room.advisor.profiles();
             return new StudioPlanCheck(StudioConsent.previewAccount(rows), StudioAccounts.chatPosition(rows),
-                    room.advisor.resolveChoice(null), room.codex.installed(), settings);
+                    room.advisor.resolveChoice(null), room.codex.installed(), settings, room.network.setting(),
+                    room.advisor.selectedGrantRevision());
         } catch (Advisor.Notice | StudioConsent.Unavailable invalid) {
             room.message = invalid.getMessage();
             return null;
         }
     }
 
-    private boolean canChooseRoute() {
-        return reviewedSettings.debugEnabled() && (codexInstalled || codex);
+    private boolean current(ResearchSession room) throws Advisor.Notice {
+        var saved = new NetworkProxy(room.profile);
+        return reviewedSettings.current() && room.execution.current()
+                && !saved.damaged() && !room.network.damaged()
+                && network.equals(saved.setting()) && network.equals(room.network.setting())
+                && grant == room.advisor.selectedGrantRevision();
     }
 
     boolean needsPanel() {
-        return codex && !codexInstalled || canChooseRoute();
+        return codexInstalled || codex;
     }
 
     void chooseCodex(boolean enabled) {
-        if (!reviewedSettings.debugEnabled()) throw new IllegalArgumentException();
         if (submitted || enabled && !codexInstalled) throw new IllegalStateException();
         codex = enabled;
     }
@@ -99,11 +109,19 @@ final class StudioPlanCheck {
                     }
                 }
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                if (!reviewedSettings.current() || !codex && !room.execution.debugEnabled()) {
+                if (!current(room)) {
                     return () -> finish("未发送测试", "推理设置已变化或无法读取。请重新打开游戏后再测试。");
                 }
                 boolean correct = codex ? room.advisor.checkCodexPlan(owner, model, executable,
-                        room.profile.resolve("codex-checks"), room.network) : room.advisor.checkPlan(owner, model);
+                        room.profile.resolve("codex-checks"), room.network)
+                        : room.advisor.checkPlan(owner, model, () -> {
+                            try {
+                                if (current(room)) return;
+                            } catch (Advisor.Notice unavailable) {
+                                // A revoked login invalidates this preview even if the account alias is unchanged.
+                            }
+                            throw new CancellationException();
+                        });
                 return () -> finish("已收到完整回复", correct ? "例题核对通过，回答为 12。" : "返回内容与预期的整数 12 不符。");
             } catch (ResearchAgent.RoundFailure failure) {
                 String message = failure.usageLimited() ? "已达到用量上限。请在「管理用量」核对原账号。"
@@ -132,7 +150,7 @@ final class StudioPlanCheck {
         c.accountPanel();
         c.text(c.tr("ui.planCheck.chatgptPlanConnection"), 96, 231, 19, GOLD);
         c.g.setColor(RULE);
-        if (!submitted && canChooseRoute()) {
+        if (!submitted && needsPanel()) {
             c.text(c.tr("ui.planCheck.onlyThisTime"), 340, 231, 17, MUTED);
             method(c, 428, c.tr("ui.planCheck.directlyConnectToResponses"), "account_test_responses", !codex);
             method(c, 636, c.tr("caption.chat.originalCodex"), "account_test_codex", codex);
@@ -142,9 +160,9 @@ final class StudioPlanCheck {
             c.text(route, 826 - c.width(route, 20), 231, 20, GOLD);
         }
         boolean missing = codex && !codexInstalled;
-        c.title(missing ? c.tr("ui.planCheck.theOriginalCodexWasNot") : !submitted ? c.tr("ui.planCheck.useASampleProblemTo")
-                        : pending() ? stopped ? c.tr("ui.planCheck.stoppingNow") : c.tr("ui.planCheck.waitingForACompleteResponse") : result,
-                94, 298, 36, INK);
+        c.boundedTitle(missing ? c.tr("ui.planCheck.theOriginalCodexWasNot") : !submitted ? c.tr("ui.planCheck.useASampleProblemTo")
+                        : pending() ? stopped ? c.tr("ui.planCheck.stoppingNow") : c.tr("ui.planCheck.waitingForACompleteResponse") : c.caption(result),
+                94, 298, 36, 732, INK);
         String alias = StudioAccounts.accountAlias(owner, c.metrics(21));
         c.lines(c.tr("caption.accountActions.line") + position + c.tr("caption.accountActions.theAccount") + (alias.isEmpty() ? "" : "    /    " + alias),
                 96, 343, 720, 21, 1, GOLD);
@@ -172,7 +190,7 @@ final class StudioPlanCheck {
             if (!stopped) c.button("account_test_stop", c.tr("ui.planCheck.stopAndWait"), 474, 613, 352, 54, false, true);
             return;
         } else {
-            c.lines(detail(), 96, 505, 720, 20, 2, INK);
+            c.lines(c.caption(detail()), 96, 505, 720, 20, 2, INK);
             // Keep both actions clear of the previous send and stop buttons on a double click.
             c.button("account_usage", c.tr("ui.planCheck.usage"), 96, 551, 352, 54, false, true);
             c.text(codex ? c.tr("ui.planCheck.onlyOneReadOnlyInference")

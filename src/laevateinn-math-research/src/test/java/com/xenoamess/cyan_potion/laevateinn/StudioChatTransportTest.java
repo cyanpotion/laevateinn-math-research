@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexConversation.Binding;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexRoundProbeTest;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexWebSearchProbeTest;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
@@ -316,6 +317,53 @@ final class StudioChatTransportTest {
         assertFalse(first.isAlive());
     }
 
+    @Test void explicitRestoreIsBoundToTheOriginalConversationHistoryAndRoute() throws Exception {
+        approve();
+        var grant = room.chat.approved;
+        var history = List.of(new Turn(QUESTION, ANSWER));
+        var settings = StudioThreadBackend.settings(room, grant.account(), CHOICE, false, grant.startedAt());
+        var binding = new Binding(UUID.randomUUID(), UUID.randomUUID(), "a".repeat(64), settings);
+        var conversation = room.chat.conversation;
+        conversation.restore(binding, grant.thread(), history);
+        assertThrows(StudioChatTransport.Unavailable.class, () -> send(List.of()));
+        conversation.restore(binding, grant.thread() + 1, history);
+        assertThrows(StudioChatTransport.Unavailable.class, () -> send(history));
+        conversation.restore(binding, grant.thread(), history);
+        room.chat.approved = new StudioChatTransport.Approval(grant.account(), grant.mode(), false, grant.thread(),
+                List.of(), null, grant.startedAt().plusSeconds(1), grant.capabilities());
+        assertThrows(StudioChatTransport.Unavailable.class, () -> send(history));
+        conversation.restore(binding, grant.thread(), history);
+        room.execution.save(CHAT, DIRECT);
+        approve();
+        assertDoesNotThrow(() -> room.chat.approved.verify(room, owner, CHOICE));
+        assertThrows(StudioChatTransport.Unavailable.class, () -> send(history));
+        assertNull(codex.pipe);
+        assertTrue(preview.isEmpty());
+    }
+
+    @Test void enablingAnExtensionRequiresAFreshApprovalAndAFreshProcess() throws Exception {
+        approve();
+        assertEquals(ANSWER, send(List.of()));
+        var first = codex.pipe;
+        approve();
+        var grant = room.chat.approved;
+        var history = List.of(new Turn(QUESTION, ANSWER));
+        try (var scope = new StudioExtensionScope(room)) {
+            field(room.extensions, "scope", scope);
+            scope.authorize(true, grant.capabilities().addons());
+            assertTrue(room.extensions.capabilities().multiAgent());
+            assertThrows(StudioChatTransport.Unavailable.class, () -> send(history));
+            room.chat.approved = new StudioChatTransport.Approval(grant.account(), grant.mode(), false, grant.thread(),
+                    List.of(), null, grant.startedAt(), room.extensions.capabilities());
+            codex.historyReply = HISTORY_ACK;
+            assertEquals(ANSWER, send(history));
+            assertNotSame(first, codex.pipe);
+            assertFalse(first.isAlive());
+            assertRestored(QUESTION, ANSWER);
+            assertNull(room.chat.conversation.binding(room.chat.approved));
+        }
+    }
+
     @Test void anExplicitGrantCannotBeReplacedByAnEqualGrantAtDispatch() throws Exception {
         approve();
         var captured = room.chat.approved;
@@ -377,7 +425,8 @@ final class StudioChatTransportTest {
         var ticket = chat.dialogue.begin(room, QUESTION);
         chat.question = QUESTION;
         chat.approved = new StudioChatTransport.Approval(StudioConsent.previewAccount(room.advisor.profiles()),
-                room.execution.mode(CHAT), false, chat.dialogue.current());
+                room.execution.mode(CHAT), false, chat.dialogue.current(), List.of(), null,
+                chat.dialogue.startedAt(), room.extensions.capabilities());
         // Bind the same UI ticket as submit(), with an in-memory app-server instead of a live account.
         field(chat, "ticket", ticket);
         var stream = StudioChat.class.getDeclaredMethod("stream", Object.class);
@@ -523,6 +572,41 @@ final class StudioChatTransportTest {
 
     @Test
     @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
+    void nativeRestoreContinuesInANewProcessWithoutDuplicatingTheFirstTurn(@TempDir Path root) throws Exception {
+        var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
+        accounts.select(owner);
+        var posts = new CopyOnWriteArrayList<JsonNode>();
+        HttpHandler responses = exchange -> {
+            try (exchange) {
+                posts.add(JSON.readTree(exchange.getRequestBody()));
+                CodexRoundProbeTest.stream(exchange, CodexWebSearchProbeTest.chatResponse(
+                        "Synthetic answer " + posts.size(), null, null));
+            }
+        };
+        var dialogue = room.chat.dialogue;
+        dialogue.toggleSearch();
+        var conversation = room.chat.conversation;
+        Binding original = null;
+        for (int n : List.of(1, 2)) {
+            var requestId = UUID.randomUUID();
+            runLocal(root.resolve(requestId.toString()), accounts.accessToken(owner), false, responses, server ->
+                    nativeTurn(root, (id, state, request, model, search) ->
+                            SyntheticDiscussion.bind(accounts, id, state.resolve(id.toString()), request,
+                                    new RuleLoader(root.resolve("unused")), server, search), posts, n, false));
+            var binding = conversation.binding(room.chat.approved);
+            assertNotNull(binding);
+            assertEquals(requestId, binding.request());
+            conversation.close();
+            if (original == null) {
+                original = binding;
+                conversation.restore(binding, dialogue.current(), dialogue.context());
+            } else assertEquals(original.thread(), binding.thread());
+        }
+        assertEquals(2, posts.size());
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
     void nativeChatReplacesTheThreadWhenSearchChangesAndRestoresOnlyText(@TempDir Path root) throws Exception {
         var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
         accounts.select(owner);
@@ -576,7 +660,8 @@ final class StudioChatTransportTest {
         var dialogue = room.chat.dialogue;
         assertEquals(search, dialogue.autoSearch());
         room.chat.approved = new StudioChatTransport.Approval(StudioConsent.previewAccount(room.advisor.profiles()),
-                room.execution.mode(CHAT), dialogue.autoSearch(), dialogue.current());
+                room.execution.mode(CHAT), dialogue.autoSearch(), dialogue.current(), List.of(), null,
+                dialogue.startedAt(), room.extensions.capabilities());
         var question = "Question " + n;
         var history = List.copyOf(dialogue.context());
         assertEquals(n - 1, history.size());
@@ -660,8 +745,8 @@ final class StudioChatTransportTest {
         assertNull(codex.pipe);
     }
 
-    @Test void aDirectApprovalCannotEnableDebugChat() throws Exception {
-        assertFalse(room.execution.debugEnabled());
+    @Test void aDirectApprovalCannotOverrideTheSelectedCodexRoute() throws Exception {
+        assertTrue(room.execution.codex(CHAT));
         room.chat.approved = new StudioChatTransport.Approval(
                 StudioConsent.previewAccount(room.advisor.profiles()), DIRECT, false);
         assertThrows(StudioChatTransport.Unavailable.class, () -> send(List.of()));

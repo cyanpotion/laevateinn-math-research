@@ -52,6 +52,7 @@ final class StudioConversationDesk implements AutoCloseable {
         private Paper paper;
         private Object times;
         private String activity;
+        private boolean english;
         private List<StudioDeskEntries.Entry> entries;
         private long revision;
         private Set<UUID> receipts = Set.of();
@@ -65,9 +66,10 @@ final class StudioConversationDesk implements AutoCloseable {
             String live = s.automating() ? s.automationLine() : "";
             long change = events.revision();
             Set<UUID> delivered = s.confirmedInstructions();
-            if (checkpoint != s.run || paper != s.paper || times != s.deskTimes
+            if (checkpoint != s.run || paper != s.paper || times != s.deskTimes || english != s.language.english()
                     || !live.equals(activity) || change != revision || !receipts.equals(delivered)) {
                 entries = events.merge(StudioDeskEntries.build(s, delivered));
+                english = s.language.english();
                 receipts = delivered;
                 revision = change;
                 checkpoint = s.run;
@@ -95,7 +97,7 @@ final class StudioConversationDesk implements AutoCloseable {
     }
 
     static boolean editableAfterReading(ResearchSession s) {
-        return s.kind == Notebook.Kind.NOTES && !s.execution.legacy(s.activePaperMode)
+        return s.kind == Notebook.Kind.NOTES
                 && switch (s.run.phase()) {
                     case POOL, SHELVED, FAILED -> false;
                     default -> true;
@@ -127,17 +129,21 @@ final class StudioConversationDesk implements AutoCloseable {
         String info = !v.notice.isBlank() ? v.notice : s.automationLine();
         if (choice && v.notice.isBlank()) info = references
                 ? c.tr("ui.conversationDesk.evenAfterLeavingOneWill") : c.tr("ui.conversationDesk.pleaseAnswerBelowAfterSubmission");
-        if (info.isBlank()) info = StudioReview.interruptionNotice(s.run);
-        if (info.isBlank()) info = StudioResearch.attempts(s.run);
+        if (info.isBlank()) info = ReportText.display(c.language, () -> StudioReview.interruptionNotice(s.run));
+        if (info.isBlank()) info = StudioResearch.attempts(c, s.run);
         int width = v.collapsed ? 1306 : 846;
-        boolean longNotice = !v.notice.isBlank() && (info.contains("\n") || c.width(info, 16) > width - 415);
+        boolean thread = editable(s) && !s.automating() && s.progress.isEmpty()
+                && s.activePaperMode == StudioExecution.Mode.CODEX;
+        int infoWidth = width - 409 - (thread ? 109 : 0);
+        boolean longNotice = !v.notice.isBlank() && (info.contains("\n") || c.width(info, 16) > infoWidth - 6);
         if (live && !choice && v.notice.isBlank()) {
             String activity = StudioResearch.currentActivity(s.run, info);
             String timing = v.clock.show(c.language, System.nanoTime());
             c.boundedText(timing, 350, 184, 14, width - 409, GOLD);
-            c.boundedText(c.caption(activity), 350, 204, 15, width - 409, INK);
-        } else if (longNotice) c.lines(c.caption(info), 350, 185, width - 409, 14, 2, GOLD);
-        else c.lines(c.caption(info), 350, 200, width - 409, 16, 1, GOLD);
+            c.boundedText(StudioActivityStyle.progress(c.language, activity), 350, 204, 15, width - 409, INK);
+        } else if (longNotice) c.lines(c.caption(info), 350, 185, infoWidth, 14, 2, GOLD);
+        else c.lines(c.caption(info), 350, 200, infoWidth, 16, 1, GOLD);
+        if (thread) c.button("desk_threads", c.tr("threads.writer"), 68 + width - 218, 176, 100, 32, false, true);
         c.button("desk_graph", v.collapsed ? c.tr("ui.conversationDesk.showSteps") : c.tr("ui.conversationDesk.hideSteps"), 68 + width - 109, 176, 109, 32, false, false);
         if (!v.collapsed) {
             c.g.setColor(RULE);
@@ -149,7 +155,7 @@ final class StudioConversationDesk implements AutoCloseable {
         boolean proposal = edit && !references && s.run.proposal().isPresent();
         boolean queued = edit && !references && s.run.queuedMessage().isPresent();
         if (edit && (references || proposal || queued)) feedHeight -= 58;
-        v.feed.paint(c, v.rows(s), 68, 215, width, feedHeight);
+        v.feed.paint(c, v.rows(s), 68, 215, width, feedHeight, s.questions.inline.current(s));
         if (edit) {
             boolean canSend = !references || s.progress.isEmpty() && !s.automating();
             if (references) {

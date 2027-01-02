@@ -29,6 +29,10 @@ final class StudioSubmissionDesk implements AutoCloseable {
     }
 
     static void open(ResearchSession room) {
+        open(room, () -> {});
+    }
+
+    static void open(ResearchSession room, Runnable ready) {
         if (room.screen != RESEARCH || room.paper == null || room.edition < 1
                 || room.edition != room.paper.versions().size() || !room.progress.isEmpty()) return;
         var selected = room.paper;
@@ -49,6 +53,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
                 room.reportTitle = TITLE;
                 room.message = desk.thread.uncertain() ? "上次操作的结果待核对，请先查看期刊网站。" :
                         "从本篇历史接着聊。每次操作网站前，都由你确认。";
+                ready.run();
             };
         });
     }
@@ -63,7 +68,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
     void press(String id) throws IOException {
         if (!active() || !s.progress.isEmpty()) return;
         switch (id) {
-            case "submit_ask" -> s.edit("和莱雯婷商量投稿  ·  请勿填写登录凭据", questionDraft, this::ask);
+            case "submit_ask" -> s.edit(StudioPublicationTurn.editorTitle(s, false), questionDraft, this::ask);
             case "submit_browser" -> {
                 if (linked()) disconnect();
                 else s.edit("在独立浏览器中打开期刊官方投稿网址  ·  请在浏览器登录", "", this::connect);
@@ -179,6 +184,13 @@ final class StudioSubmissionDesk implements AutoCloseable {
         });
     }
 
+    boolean answerDraft(String text) {
+        if (!active() || !questionDraft.isBlank() || !StudioSubmissionModel.safe(text)) return false;
+        questionDraft = text;
+        s.edit(StudioPublicationTurn.editorTitle(s, false), questionDraft, this::ask);
+        return true;
+    }
+
     private void ask(String question) {
         if (question == null || !active()) return;
         questionDraft = StudioSubmissionModel.safe(question) ? question : "";
@@ -198,13 +210,13 @@ final class StudioSubmissionDesk implements AutoCloseable {
             }
             return () -> {
                 if (!active()) return;
-                s.review("投稿对话", false).show(model.label() + "\n本篇投稿历史和下列资料会发给 Codex。此步不操作期刊网站。",
+                s.review(s.language.texts().get("ui.room.submissionDialogue"), false).show(model.preview(s.language, false),
                         prompt.body(), approved -> {
                     if (!active() || !prompt.body().equals(approved)) return;
                     new StudioPublicationTurn(s, model, this::active,
                             (kind, text) -> thread.supplement(prompt, kind, text), this::ask)
                             .start("莱雯婷正在核对本次投稿…", (send, progress) -> {
-                                // PLAYER is the first write, even when saving PAGE or calling Codex fails.
+                                // PLAYER is the first write, even if saving PAGE or sending the request fails.
                                 int before = thread.history().size();
                                 try {
                                     thread.answer(prompt, approved, send, progress);
@@ -296,7 +308,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
         c.publicationButton(s, "submit_path", c.tr("ui.preprintDesk.historicalDirectory"), 1043, 119, 147, 45, false);
         c.button("report_close", c.tr("ui.form.back"), 1205, 119, 147, 45, false, false);
         timeline.paint(c, s, log, s.publicationPartial(), false);
-        if (log.size() == 0) {
+        if (log.size() == 0 && !timeline.hasInline()) {
             c.title(c.tr("ui.submissionDesk.whichJournalShouldWeSubmit"), 133, 295, 32, INK);
             c.text(c.tr("ui.submissionDesk.pleaseTellMeTheTarget"), 134, 355, 22, MUTED);
             c.text(c.tr("ui.submissionDesk.afterOpeningTheJournalS"), 134, 397, 22, MUTED);

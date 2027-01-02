@@ -59,19 +59,18 @@ class StudioExecutionTest {
         assertTrue(settings.current());
     }
 
-    @Test void previousDirectChoicesNeverOptAPlayerIntoDeveloperMode() throws IOException {
+    @Test void obsoleteDefaultsStayIgnoredButPreviouslyBoundPapersCanUseDirect() throws IOException {
         new StudioExecution(profile()).saveAll(DIRECT);
         Path old = Files.move(file(), file().resolveSibling("modes.tsv"));
         var previous = Files.readAllBytes(old);
         var player = new StudioExecution(profile());
-        assertFalse(player.debugEnabled());
         assertTrue(player.current());
         all(player, CODEX);
         assertEquals(CODEX, player.requireAvailable(CODEX));
-        assertThrows(StudioConsent.Unavailable.class, () -> player.requireAvailable(DIRECT));
+        assertEquals(DIRECT, player.requireAvailable(DIRECT));
         assertTrue(Files.notExists(file()));
         player.saveAll(DIRECT);
-        assertTrue(player.debugEnabled());
+        all(player, DIRECT);
         assertEquals(DIRECT, player.requireAvailable(DIRECT));
         Files.delete(file());
         assertThrows(StudioConsent.Unavailable.class, () -> player.requireAvailable(DIRECT));
@@ -113,6 +112,7 @@ class StudioExecutionTest {
             var damaged = new StudioExecution(profile());
             assertTrue(damaged.damaged());
             assertFalse(damaged.current());
+            assertThrows(StudioConsent.Unavailable.class, () -> damaged.requireAvailable(DIRECT));
             assertFalse(editor.current());
             assertThrows(IOException.class, () -> damaged.save(CHAT, DIRECT));
             assertThrows(IOException.class, () -> damaged.saveAll(CODEX));

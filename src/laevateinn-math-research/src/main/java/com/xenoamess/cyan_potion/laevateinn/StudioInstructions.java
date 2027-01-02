@@ -116,10 +116,18 @@ final class StudioInstructions {
         }
 
         String delivery(String waiting, Set<String> confirmed) {
-            if (sameTurn || liveId != null && confirmed.contains(liveId)) return reportText("本轮已送达");
+            if (sentThisRound(confirmed)) return reportText("本轮已送达");
             if (later != null) return reportText("后续轮已送达");
             if (!waiting.isEmpty()) return reportText("已记录 · ") + waiting + reportText("，下一轮送达");
             return liveId != null || unknown ? reportText("已记录 · 送达待核对") : reportText("已记录");
+        }
+
+        private boolean sentThisRound(Set<String> confirmed) {
+            return sameTurn || liveId != null && confirmed.contains(liveId);
+        }
+
+        boolean delivered(Set<String> confirmed) {
+            return sentThisRound(confirmed) || later != null;
         }
 
         String status() {

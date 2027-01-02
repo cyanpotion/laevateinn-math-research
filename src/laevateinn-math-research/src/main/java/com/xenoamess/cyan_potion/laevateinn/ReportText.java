@@ -12,12 +12,22 @@ public final class ReportText {
 
     static <X extends Throwable> String display(StudioLanguage language, ScopedValue.CallableOp<String, X> build)
             throws X {
+        return project(language, build);
+    }
+
+    static <T, X extends Throwable> T project(StudioLanguage language, ScopedValue.CallableOp<T, X> build)
+            throws X {
         return ScopedValue.where(LANGUAGE, language).call(build);
     }
 
     /** The assistant inventory validates the same canonical excerpts sent by the editor. */
     static <X extends Throwable> String canonical(ScopedValue.CallableOp<String, X> build) throws X {
         return ScopedValue.where(LANGUAGE, null).call(build);
+    }
+
+    static boolean english() {
+        StudioLanguage language = LANGUAGE.isBound() ? LANGUAGE.get() : null;
+        return language != null && language.english();
     }
 
     /** Named parameters keep the order of counts and labels specific to each language. */

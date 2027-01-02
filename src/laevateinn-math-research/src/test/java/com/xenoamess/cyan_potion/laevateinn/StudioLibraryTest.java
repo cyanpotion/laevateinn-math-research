@@ -80,13 +80,13 @@ final class StudioLibraryTest {
                     Kind.NOTES, Kind.COMPLETED, Kind.IMPORTED);
             session.hovered = "book_0";
             var canvas = new StudioCanvas();
-            assertEquals(Set.of("import", "import_legacy", "next", "book_0", "book_1", "book_2", "book_3",
+            assertEquals(Set.of("import", "import_legacy", "bookshelf_open", "next", "book_0", "book_1", "book_2", "book_3",
                             "book_4", "book_5"),
                     paint(canvas, session));
             assertEquals("book_0", canvas.hit(135, 207));
             session.shelf = 1;
             session.hovered = "book_6";
-            assertEquals(Set.of("import", "import_legacy", "previous", "book_6"), paint(canvas, session));
+            assertEquals(Set.of("import", "import_legacy", "bookshelf_open", "previous", "book_6"), paint(canvas, session));
             assertEquals("book_6", canvas.hit(135, 212));
         }
     }
@@ -159,7 +159,7 @@ final class StudioLibraryTest {
             assertFalse(s.message.contains("导出原稿快照"));
             assertTrue(s.papers.isEmpty());
             var canvas = new StudioCanvas();
-            assertEquals(Set.of("verify_zip", "import", "import_legacy"), paint(canvas, s));
+            assertEquals(Set.of("verify_zip", "import", "import_legacy", "bookshelf_open"), paint(canvas, s));
             assertTrue(canvas.find("verify_zip").nativeOnly());
             assertEquals("verify_zip", canvas.hit(520, 151));
             assertNull(canvas.find("check_library"));

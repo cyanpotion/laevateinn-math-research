@@ -331,6 +331,23 @@ final class StudioChat {
         sync(s);
     }
 
+    /** Only the player's explicit late-answer action may switch back. Do not attach the currently visible page. */
+    boolean reopenForAnswer(ResearchSession room, int expected) {
+        if (!dialogue.exists(expected) || dialogue.running(expected)) return false;
+        if (!room.chatOpen()) {
+            origin = room.screen;
+            room.screen = ResearchSession.Screen.CHAT;
+        }
+        deselect();
+        select(expected);
+        sync(room);
+        sources.close();
+        activity.close();
+        attachments().close();
+        wake();
+        return room.chatInputScope() == expected;
+    }
+
     boolean answerDraft(int expected, String text) {
         if (thread != expected || dialogue.current() != expected || busy() || !blankDraft()
                 || !StudioDialogue.safe(text) || attachments().busy()) return false;
@@ -679,6 +696,7 @@ final class StudioChat {
     private boolean sameScope(ResearchSession s, Stream stream) throws IOException {
         var grant = stream.grant;
         return thread == grant.thread() && thread == dialogue.current() && !s.accounts.saving()
+                && grant.startedAt().equals(dialogue.startedAt()) && grant.sameExtensions(s)
                 && !s.network.damaged() && s.network.setting().equals(stream.route)
                 && grant.mode() == s.execution.mode(StudioExecution.Feature.CHAT) && s.execution.current()
                 && grant.autoSearch() == dialogue.autoSearch() && sendBlock(s).isEmpty()
@@ -741,7 +759,7 @@ final class StudioChat {
             var account = StudioConsent.previewAccount(s.advisor.profiles());
             var approval = new StudioChatTransport.Approval(account, s.execution.mode(StudioExecution.Feature.CHAT),
                     dialogue.autoSearch(), dialogue.current(), attachments().documents(),
-                    attachments().manuscript(s, account.id()));
+                    attachments().manuscript(s, account.id()), dialogue.startedAt(), s.extensions.capabilities());
             boolean confirmHistory = dialogue.needsConsent(s);
             boolean include = dialogue.includeHistory(), temporary = dialogue.temporary();
             var history = include ? dialogue.context() : List.<Turn>of();
@@ -749,6 +767,7 @@ final class StudioChat {
             Runnable send = () -> {
                 try {
                     if (!s.chatOpen() || thread != approval.thread() || thread != dialogue.current()
+                            || !approval.startedAt().equals(dialogue.startedAt()) || !approval.sameExtensions(s)
                             || !text.equals(input.text()) || approval.autoSearch() != dialogue.autoSearch()
                             || include != dialogue.includeHistory() || include && !history.equals(dialogue.context())
                             || temporary != dialogue.temporary() || !route.equals(s.network.setting())
@@ -966,7 +985,8 @@ final class StudioChat {
         // Store the answer and remove its pending question in the same archive snapshot.
         String rest = remaining(stream);
         if (!dialogue.completed(s, expected, answer, visible, true,
-                stream.grant != null && stream.grant.documents().isEmpty() ? rest : "")) {
+                stream.grant != null && stream.grant.documents().isEmpty() ? rest : "",
+                stream.transport.binding(stream.grant))) {
             finish(stream, "没有收到完整回复。");
             return false;
         }
@@ -1010,7 +1030,7 @@ final class StudioChat {
                     String draft = input.text();
                     var old = stream.grant;
                     var grant = new StudioChatTransport.Approval(old.account(), old.mode(), old.autoSearch(),
-                            old.thread(), old.documents(), old.manuscript());
+                            old.thread(), old.documents(), old.manuscript(), old.startedAt(), old.capabilities());
                     submit(s, queue.getFirst().text, grant, stream.model,
                             dialogue.includeHistory() ? dialogue.context() : List.of());
                     input.replace(draft);

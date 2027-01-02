@@ -9,9 +9,10 @@ public final class ProjectSessions {
     public static final String SESSIONS = ROOT + "/sessions";
     public static final String REQUESTS = ROOT + "/requests";
     private static final String UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
-    private static final Pattern FOLDER = Pattern.compile(SESSIONS + "(?:/\\d{4}(?:/\\d{2}(?:/\\d{2})?)?)?");
-    private static final Pattern ROLLOUT = Pattern.compile(SESSIONS + "/\\d{4}/\\d{2}/\\d{2}/"
-            + "rollout-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-" + UUID + "\\.jsonl");
+    private static final String RESUMED = "(?:/resumed-" + UUID + ")?";
+    private static final Pattern FOLDER = Pattern.compile(SESSIONS + "(?:/\\d{4}(?:/\\d{2}(?:/\\d{2}" + RESUMED + ")?)?)?");
+    private static final Pattern ROLLOUT = Pattern.compile(SESSIONS + "/\\d{4}/\\d{2}/\\d{2}" + RESUMED
+            + "/rollout-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-" + UUID + "\\.jsonl");
     private static final Pattern INDEX = Pattern.compile(REQUESTS + "/" + UUID + "\\.json");
 
     private ProjectSessions() {}

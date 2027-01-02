@@ -66,6 +66,7 @@ class ChatGptAuthTest {
     private volatile Map<String, String> revoked;
     private volatile String issuedIdToken;
     private volatile String subject = "fixture-subject";
+    private volatile Map<String, ?> profile = Map.of("email", "a@example.test");
     private volatile String scope = "openid resource.invoke chatgpt.tokens.use.direct";
     private volatile int revokeStatus = 200;
     private volatile int lifetime = 3600;
@@ -151,7 +152,7 @@ class ChatGptAuthTest {
         } else {
             String jwt = JWT.create().withKeyId("fixture").withSubject(subject).withAudience(CLIENT)
                     .withIssuer(OpenAiOidc.ISSUER).withIssuedAt(Instant.now()).withExpiresAt(Instant.now().plusSeconds(60))
-                    .withClaim("nonce", params.get("nonce")).withClaim("email", "a@example.test").sign(signer);
+                    .withClaim("nonce", params.get("nonce")).withPayload(profile).sign(signer);
             issuedIdToken = jwt;
             var tokens = new HashMap<String, Object>(Map.of("token_type", "Bearer", "id_token", jwt,
                     "expires_in", lifetime, "access_token", "first-access", "scope", scope));
@@ -189,7 +190,7 @@ class ChatGptAuthTest {
                 // Preserve bytes in binary files and catch both ASCII and UTF-16 strings.
                 String content = new String(Files.readAllBytes(file), ISO_8859_1).replace("\0", "");
                 for (String secret : List.of("first-access", "first-refresh", "new-access", "new-refresh",
-                        "rotated-access", "rotated-refresh", issuedIdToken, subject, "a@example.test")) {
+                        "rotated-access", "rotated-refresh", issuedIdToken, subject, "a@example.test", "Fixture Player")) {
                     assertFalse(content.contains(secret), "A local file contains a plaintext login field");
                 }
             }
@@ -244,6 +245,7 @@ class ChatGptAuthTest {
 
     @ParameterizedTest @ValueSource(ints = {200, 400}) @EnabledOnOs(OS.WINDOWS)
     void reopensOfflineRefreshesOnFirstUseAndForgetsOnExplicitLogout(int status) throws Exception {
+        profile = Map.of("name", "Fixture Player", "email", "a@example.test");
         auth = remembering();
         var identity = auth.login();
         assertTrue(auth.remembered());
@@ -259,6 +261,8 @@ class ChatGptAuthTest {
         reopen(true);
         var restored = auth.account().orElseThrow();
         assertEquals(identity, restored);
+        assertEquals("Fixture Player", restored.displayName());
+        assertEquals("a@example.test", restored.label());
         assertNotSame(identity, restored);
         assertEquals("new-access", auth.accessToken());
         assertEquals("new-access", auth.accessToken());
@@ -274,6 +278,21 @@ class ChatGptAuthTest {
         reopen(false);
         assertThrows(IOException.class, auth::accessToken);
         assertNoPlaintextCredentials();
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void subjectOnlyDisplayNameStaysProtectedAndOutOfRefreshAndRevocation() throws Exception {
+        profile = Map.of();
+        auth = remembering();
+        assertEquals(subject, auth.login().displayName());
+        auth.disconnect();
+        reopen(true);
+        assertEquals(subject, auth.account().orElseThrow().displayName());
+        assertEquals("new-access", auth.accessToken());
+        assertNoPlaintextCredentials();
+        assertTrue(auth.logout());
+        assertFalse(grants.toString().contains(subject));
+        assertFalse(revoked.toString().contains(subject));
     }
 
     @Test @EnabledOnOs(OS.WINDOWS)
@@ -395,6 +414,46 @@ class ChatGptAuthTest {
         }
         assertTrue(auth.login().planEnabled());
         assertEquals(2, links.size());
+    }
+
+    @Test
+    void verifiedNameIsLocalSingleLineTextAndCannotReplaceTheDeviceEmailOrRegistration() throws Exception {
+        profile = Map.of("name", " 研究\u202e员\u0000\t 甲\u2028乙\u2029 ", "email", "a@example.test");
+        var first = auth.login();
+        assertEquals("研究员 甲 乙", first.displayName());
+        assertEquals("a@example.test", first.label());
+        var registration = Files.readString(directory.resolve("chatgpt-registration.json"));
+        for (var text : List.of(registration, first.toString(), JSON.writeValueAsString(first))) {
+            assertFalse(text.contains("研究"));
+            assertFalse(text.contains(first.label()));
+        }
+
+        subject = "same-name-different-account";
+        var error = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertFalse(error.getMessage().contains("研究"));
+        assertSame(first, auth.account().orElseThrow());
+    }
+
+    @Test
+    void missingOrUnsafeProfileFieldsFallBackToEmailThenStableLocalIdentifier() throws Exception {
+        profile = Map.of("name", List.of("unusable"), "nickname", "unrelated", "email", "a@example.test");
+        assertEquals("a@example.test", auth.login().displayName());
+        profile = Map.of("name", "\t\u2066\u2028 ", "email", "a@example.test");
+        assertEquals("a@example.test", auth.login().displayName());
+        profile = Map.of("nickname", "unrelated", "preferred_username", "unrelated");
+        var fallback = auth.login();
+        assertEquals(subject, fallback.displayName());
+        assertEquals("ChatGPT " + LoopbackLogin.digest(params.get("ext_agent_host_id") + ":" + subject).substring(0, 8),
+                fallback.label());
+        assertFalse(Files.readString(directory.resolve("chatgpt-registration.json")).contains(subject));
+        assertFalse(fallback.toString().contains(subject));
+        assertFalse(JSON.writeValueAsString(fallback).contains(subject));
+        profile = Map.of("email", "a\u200b@example.test");
+        assertEquals(fallback, auth.login());
+        profile = Map.of("name", "Fixture Player");
+        var named = auth.login();
+        assertEquals("Fixture Player", named.displayName());
+        assertEquals(fallback.label(), named.label());
     }
 
     @Test
@@ -652,6 +711,94 @@ class ChatGptAuthTest {
         assertEquals(issued, renewed, "The fixture rotates the grant but repeats the access token text");
         assertFalse(expiring.getAsBoolean());
         assertTrue(auth.tokenValidity(renewed).getAsBoolean());
+    }
+
+    @Test
+    void deletionHonorsTheRegistrationLockAndFinishesLocallyEvenIfRemoteRevocationFails() throws Exception {
+        var original = auth.login();
+        var valid = auth.tokenValidity(auth.accessToken());
+        try (var occupied = new SessionVault(directory)) {
+            assertThrows(IOException.class, () -> auth.delete(() -> fail("Cannot remove a busy account")));
+            assertTrue(auth.restoreBusy());
+            assertSame(original, auth.account().orElseThrow());
+            assertTrue(valid.getAsBoolean());
+            assertNull(revoked);
+        }
+        revokeStatus = 400;
+        Path registration = directory.resolve("chatgpt-registration.json");
+        Path other = Files.writeString(directory.resolve("keep.txt"), "unrelated");
+        auth.delete(() -> {
+            assertThrows(SessionVault.Busy.class, () -> new SessionVault(directory));
+            assertTrue(auth.account().isEmpty());
+            assertFalse(valid.getAsBoolean());
+            Files.delete(registration);
+        });
+        assertFalse(auth.restoreBusy());
+        assertFalse(Files.exists(registration));
+        assertEquals("unrelated", Files.readString(other));
+        assertEquals("first-refresh", revoked.get("token"));
+    }
+
+    @Test
+    void staleDeletionIsRejectedUnderTheLockBeforeTouchingTheGrant() throws Exception {
+        var original = auth.login();
+        var deletion = new ChatGptAuth.LocalDeletion() {
+            @Override public void check() throws IOException {
+                assertThrows(SessionVault.Busy.class, () -> new SessionVault(directory));
+                throw new IOException("Stale roster");
+            }
+            @Override public void remove() {
+                fail("A newer registration must be preserved");
+            }
+        };
+        assertThrows(IOException.class, () -> auth.delete(deletion));
+        assertSame(original, auth.account().orElseThrow());
+        assertNull(revoked);
+    }
+
+    @Test
+    void deletionRefusesAReplacedBindingWithoutRevokingTheCurrentGrant() throws Exception {
+        var original = auth.login();
+        var file = directory.resolve("chatgpt-registration.json");
+        var replaced = Files.readString(file).replace(CLIENT, "other-client");
+        Files.writeString(file, replaced);
+        assertThrows(ChatGptAuth.LoginFailure.class, () -> auth.delete(() -> fail("Binding changed")));
+        assertEquals(replaced, Files.readString(file));
+        assertSame(original, auth.account().orElseThrow());
+        assertNull(revoked);
+    }
+
+    @Test
+    void cancelledRegistrationCanBeRemovedAndAFailedRosterWriteCanBeRetried() throws Exception {
+        callback = "error=access_denied";
+        assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        Path registration = directory.resolve("chatgpt-registration.json");
+        assertThrows(IOException.class, () -> auth.delete(() -> { throw new IOException(); }));
+        assertTrue(Files.exists(registration));
+        auth.delete(() -> Files.delete(registration));
+        assertFalse(Files.exists(registration));
+        assertNull(revoked);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false}) @EnabledOnOs(OS.WINDOWS)
+    void deletingClearsProtectedRenewalsWithOrWithoutRestoringTheSession(boolean active) throws Exception {
+        auth = remembering();
+        auth.login();
+        assertTrue(auth.remembered());
+        if (!active) {
+            auth.disconnect();
+            auth = new ChatGptAuth(directory, this::browse, base);
+        }
+        int before = requests.get();
+        auth.delete(() -> {
+            assertThrows(SessionVault.Busy.class, () -> new SessionVault(directory));
+            assertFalse(auth.remembered());
+            assertEquals(0, Files.size(directory.resolve("session/renewal.bin")));
+        });
+        if (active) assertEquals("first-refresh", revoked.get("token"));
+        else assertEquals(before, requests.get());
+        auth.disconnect();
+        reopen(false);
     }
 
     @Test

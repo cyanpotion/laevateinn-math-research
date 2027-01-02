@@ -87,6 +87,7 @@ final class CollectionHistory {
         command.addAll(List.of(args));
         var builder = new ProcessBuilder(command).directory(paper.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
         var env = builder.environment();
+        env.remove("LAEVATEINN_REALTIME_API_KEY");
         env.keySet().removeIf(name -> name.toUpperCase(Locale.ROOT).startsWith("GIT_"));
         env.put("GIT_CONFIG_GLOBAL", "/dev/null");
         env.put("GIT_CONFIG_NOSYSTEM", "1");

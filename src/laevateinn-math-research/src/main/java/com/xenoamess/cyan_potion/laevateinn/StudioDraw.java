@@ -311,7 +311,7 @@ final class StudioDraw {
         }
         var route = room.network.setting();
         BooleanSupplier current = () -> approved.current() && room.execution.codex(feature) == codex
-                && (codex ? room.codex.installed() : room.execution.debugEnabled())
+                && (!codex || room.codex.installed())
                 && route.equals(room.network.setting()) && room.notebook == notebook && collection.equals(room.collection)
                 && advisor.profiles().stream().anyMatch(account -> account.selected()
                 && owner.equals(account.id()) && account.identity().orElse(null) == identity);

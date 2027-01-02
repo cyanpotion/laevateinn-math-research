@@ -1,32 +1,49 @@
 # Codex 0.180.0 · 协作、等待、扩展与媒体
 
-[English](#collaboration-waits-extensions-and-media) · [原版差异记录](codex-differences.md)
+[English](#collaboration-waits-extensions-and-media) · [原版差异记录](codex-differences.md) · [技能、应用与插件](codex-skills-plugins.md) · [图片](codex-media.md)
 
-0.3.0 的聊天活动和研究桌能显示以下原生状态。游戏仍按本轮授权运行，独立复核不向研究桌转发这些事件。
+## 在「Codex 扩展」中使用多代理
+
+**派遣代理**会把确认框中的任务通过当前账号交给单独的 Codex 线程。每个代理有自己的对话、工作目录和进程。它看不到其他对话和论文文件，不继承研究工具、插件、额外的协作授权或独立审稿材料。派遣和后续消息可能消耗方案用量。
+
+- 选择代理后，运行中的消息作为本轮插话发送，已答复后的消息另开一轮。确认时的轮次已变更，消息会留待重新核对。
+- **等待回复**可以随时停止等待。代理仍继续运行。要终止当前工作，请使用中断操作。只有完整、已核对的最终答复才会显示。
+- 断线或中断后可以在本次扩展会话内重新连接原线程。重新连接不发送推理请求，不重放之前的任务。重新连接失败时不会悄悄换用别的线程。
+- 关闭代理会停止其进程。更换账号、论文、书库或模型，授权失效，或结束扩展会话后，原来的控制句柄失效。即使切回同一个账号也需要重新授权。磁盘上的原生会话文件保留在玩家档案的 `codex-agents` 下。
+
+**允许主会话协作**是另一项授权，默认关闭。开启后，普通聊天和对应论文的主笔可以使用原版 Codex 提供的 `collaboration` 工具。原生子代理可接收该主会话已有的上下文和已批准材料，并额外消耗用量。独立复核保持隔离。关闭主会话协作不会关闭单独派遣的代理。
+
+原版 V2 的子代理由主线程调用 `spawn_agent`、`wait_agent`、`list_agents`、`send_message`、`followup_task` 和 `interrupt_agent` 协调。App Server 不允许客户端向这种子代理直接插话。因此，玩家可直接控制的代理使用独立的 `thread/start` 和 `thread/resume`，不复制主线程，也不从玩家输入解析原生线程编号。主线程不会把子代理的问题投递给玩家或把它的答复直接当作主答。原生协作不自动授予子代理研究工作区动态工具。
+
+## 状态与权限
 
 | 原版报告 | 游戏处理 |
 |---|---|
-| `sleep` | 显示等待开始和结束。仅本线程本轮首次出现的有效开始事件能延长断流检测，范围沿用原版的 1 毫秒至 12 小时。等待完成或原生重试后取消这段宽限，保留调用方的超时和中断。 |
-| `collabAgentToolCall`、`subAgentActivity` | 显示等待、列表、失败、中断和子代理活动状态。游戏未启用协作。不会采用子代理的回答、转发问题或把文件交给其他线程。发送方与本线程不符，或检测到正在执行或已完成的代理派发、交互或控制操作时，停止本轮。 |
-| `hook/started`、`hook/completed`、`hookPrompt` | 区分启动、结束、失败和拦截。游戏未启用钩子，不执行提示或展示输出。 |
-| `skills/changed`、`app/list/updated`、`externalAgentConfig/import/progress`、`externalAgentConfig/import/completed` | 提示技能、应用、插件或外部配置发生变化，区分导入进度、结束和失败。不会刷新外部目录、打开链接、安装插件或应用配置。 |
-| `imageView`、`imageGeneration` | 只显示通知或失败状态。游戏不读取路径、不下载或解码图片，也不使用生图提示。报告已写入本地图片路径会触发只读隔离检查并停止本轮。普通聊天已获准的附件仍走原有通道。 |
+| `sleep`、协作等待 | 只为本轮有效的首次等待延长断流检测。计时等待沿用原版的 1 毫秒至 12 小时。原生协作等待事件不含时长，按随包工具公布的上界 1 小时识别。结束或原生重试会取消宽限，调用方的超时和中断仍生效。 |
+| `collabAgentToolCall`、`subAgentActivity` | 显示派发、启动、等待、完成、中断和失败状态。发送方不匹配、跨线程控制和未授权执行会停止本轮。状态卡隐藏代理编号、原始提示和回复。 |
+| `hook/started`、`hook/completed`、`hookPrompt` | 区分启动、结束、失败和拦截。状态通知不执行钩子提示或展示输出。 |
+| `skills/changed`、`app/list/updated`、`externalAgentConfig/import/progress`、`externalAgentConfig/import/completed` | 显示技能、应用、插件和外部配置变化。列表变化不会扩大已有的选择，也不会触发安装或导入。 |
+| `imageView`、`imageGeneration` | 媒体面板单独核验授权。普通通知不打开文件、下载或解码图片。未授权的本地图片写入会停止本轮。 |
 
-状态使用固定的中英文文案，不成为回复正文、问题、检索证据或执行授权。实时事件与终态快照共用判定，相同编号和状态只显示一次。仅有状态、没有有效最终答案时，本轮仍缺少答复。带 RPC 编号的扩展请求不能冒充通知，未知工具不放行。
+状态通知使用固定的双语文案。实时事件和终态快照共用判定，重复的编号和状态只显示一次。状态不能充当最终答复、检索证据或执行授权。
 
 ## Collaboration, waits, extensions and media
 
-In 0.3.0, chat activity and the research desk show fixed, localized notices from the bundled Codex 0.180.0 process. Independent reviews keep these events private.
+Open **Codex extensions → Agents** and choose **New agent**. Confirm the text that will go to the selected account. Each agent has its own process, working directory and conversation. It receives only the confirmed task and its own history. Dispatch and follow-ups may consume plan usage.
 
-- A valid wait in the current thread and turn can extend the idle timer once per item. Codex accepts 1 millisecond to 12 hours. Completion or a native retry clears the extra time. The caller's deadline and interrupts still apply.
-- Agent waits, list requests, failures, interruptions and subagent activity can appear as status updates. The game keeps collaboration disabled and never forwards questions, materials or replies between agents. A mismatched sender or an active or successful attempt to dispatch work, send a message or control another agent stops the turn.
-- Hook notifications, changes to skills or apps, plugin metadata and external settings imports are informational. The game does not run hook prompts, load these extensions or apply imported settings.
-- Image notices never open a path, decode an image, fetch a file or reveal a prompt. A reported local image write stops the turn under the read-only policy. Approved chat attachments follow their existing access rules.
+- **Send message** steers a running turn or starts a follow-up after a reply. If the confirmed turn changes before dispatch, review the message again.
+- **Stop waiting** leaves the agent running. **Interrupt turn** stops its current work. Only verified final answers appear in this conversation.
+- **Reconnect** restores the same native thread during this extension session. It does not resend a task or start another model request.
+- **Close agent** stops the process. Changing the account, paper, library or model, revoking access or ending the extension session retires the old controls. Native conversation files remain under `codex-agents` in the player profile.
 
-Repeated notices in a terminal snapshot are shown only once. Progress cannot complete a turn, supply search evidence or grant access. Unknown tools and extension RPCs remain blocked.
+**Allow delegation** is a separate opt-in for chat and the corresponding paper's lead writer. Codex may share approved context with its own workers and consume additional plan usage. Independent reviews stay separate. Turning delegation off leaves individually dispatched agents running.
+
+The native V2 protocol reserves direct control of subagents for the parent model. The player panel therefore uses separate app-server threads. Native collaboration does not automatically grant the research workspace tools to workers. Child questions and replies do not become the parent’s input requests or final answer.
+
+Activity notices hide prompts, replies, paths and identifiers. They cannot grant access, complete a turn, install extensions or import media. See [skills, apps and plugins](codex-skills-plugins.md) and [media](codex-media.md) for the separate controls.
 
 ## 对照与验证 / Verification
 
-- [ThreadItem](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem.ts) · [ServerNotification](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/schema/typescript/ServerNotification.ts) · [clock.sleep](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tools/handlers/sleep.rs)
-- [CodexExtensionsTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexExtensionsTest.java) 使用合成标准输入输出、独立账号与论文标识、模拟时钟和双语资源，覆盖上表状态、单独快照、重复事件、越权、错投与独审隔离。没有调用真实账号或外部扩展。
-- The tests replay synthetic stdio frames with separate registration and paper identifiers, a simulated clock and both language packs. They exercise the live collector and approval audit without using a real account or invoking extensions.
+- Codex 0.180.0 [ThreadItem](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem.ts) · [ServerNotification](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/schema/typescript/ServerNotification.ts) · [V2 thread input](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/tests/suite/v2/turn_start.rs) · [clock.sleep](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tools/handlers/sleep.rs)
+- [CodexAgentsNativeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAgentsNativeTest.java) 使用随包原版和本机模拟 Responses，验证真实子代理派发、等待、列表、主答隔离和独立代理的原线程恢复。The bundled executable talks only to a loopback model fixture. No real subscription is involved.
+- [CodexAgentsTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAgentsTest.java) 和 [CodexExtensionsTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexExtensionsTest.java) 使用合成标准输入输出、模拟时钟及独立注册标识。Synthetic tests cover stale actions, cancellation, registration changes, isolation, idle time, snapshots and bilingual notices.

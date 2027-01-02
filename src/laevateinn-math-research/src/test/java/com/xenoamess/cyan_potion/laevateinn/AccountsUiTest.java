@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -74,24 +75,56 @@ final class AccountsUiTest {
     }
 
     @Test
-    void automationCannotLogInEditOrDragByNameOrCoordinates() throws IOException {
-        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+    void automationCannotLogInEditDeleteOrDragByNameOrCoordinates() throws IOException {
+        var profile = home.resolve("profile");
+        try (var advisor = SyntheticAdvisor.open(home, profile, 0);
+             var session = new ResearchSession(home, profile, false, advisor)) {
             openAccounts(session);
             for (String id : List.of("account_add", "account_rename_0", "account_down_0", "account_up_1",
-                    "account_drag_0", "account_login_1")) {
-                var position = point(session, id);
-                assertTrue(control(session, id).path("nativeOnly").asBoolean(), id);
-                assertThrows(IllegalArgumentException.class,
-                        () -> session.execute("press", JSON.createObjectNode().put("id", id)), id);
-                assertThrows(IllegalArgumentException.class, () -> session.execute("ui_click", position), id);
-                assertFalse(session.state().path("busy").asBoolean(), id);
+                    "account_drag_0", "account_login_1", "account_delete_0")) {
+                assertDesktopOnly(session, id);
             }
             release(session, point(session, "account_drag_1"));
+            click(session, "account_add");
+            for (String id : List.of("account_login_default", "account_login_copy", "account_login_cancel")) {
+                assertDesktopOnly(session, id);
+            }
+            click(session, "account_login_cancel");
+            click(session, "account_delete_0");
+            assertDesktopOnly(session, "account_delete_confirm");
+            assertDesktopOnly(session, "account_delete_cancel");
+            click(session, "account_delete_cancel");
             assertOrder(session, FIRST, SECOND);
             String state = session.state().toString();
             assertFalse(state.contains(FIRST));
             assertFalse(state.contains(SECOND));
         }
+    }
+
+    @Test
+    void deletingASignedOutRowKeepsItsNeighbourAfterRestart() throws Exception {
+        var profile = home.resolve("profile");
+        try (var session = new ResearchSession(home, profile, false)) {
+            openAccounts(session);
+            click(session, "account_delete_0");
+            assertOrder(session, FIRST, SECOND);
+            click(session, "account_delete_confirm");
+            awaitSave(session);
+            assertOrder(session, SECOND);
+            assertNull(control(session, "account_delete_1"));
+        }
+        try (var reopened = new ResearchSession(home, profile, false)) {
+            assertOrder(reopened, SECOND);
+        }
+    }
+
+    private static void assertDesktopOnly(ResearchSession session, String id) {
+        var position = point(session, id);
+        assertTrue(control(session, id).path("nativeOnly").asBoolean(), id);
+        assertThrows(IllegalArgumentException.class,
+                () -> session.execute("press", JSON.createObjectNode().put("id", id)), id);
+        assertThrows(IllegalArgumentException.class, () -> session.execute("ui_click", position), id);
+        assertFalse(session.state().path("busy").asBoolean(), id);
     }
 
     private static void openAccounts(ResearchSession session) throws IOException {
@@ -116,10 +149,10 @@ final class AccountsUiTest {
         fail("Account save timed out. " + session.message);
     }
 
-    private static void assertOrder(ResearchSession session, String first, String second) {
+    private static void assertOrder(ResearchSession session, String... expected) {
         assertFalse(session.accounts.saving(), () -> session.message);
         var profiles = session.advisor.profiles();
-        assertEquals(List.of(first, second), profiles.stream().map(Profile::alias).toList());
+        assertEquals(List.of(expected), profiles.stream().map(Profile::alias).toList());
         assertTrue(profiles.stream().allMatch(p -> p.identity().isEmpty() && !p.selected()));
     }
 

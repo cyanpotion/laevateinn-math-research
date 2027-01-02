@@ -103,7 +103,7 @@ final class StudioDrawSettingsTest {
         settings();
         click("accounts");
         for (String id : List.of("account_drag_0", "account_down_0", "account_up_1", "account_login_2",
-                "account_logout_0", "models")) {
+                "account_logout_0", "account_delete_0", "models")) {
             assertNull(control(id), id);
             room.message = "";
             room.accounts.press(room, id);
@@ -116,6 +116,12 @@ final class StudioDrawSettingsTest {
         assertNull(control("account_usage"));
         for (String id : List.of("account_limits", "account_add", "account_rename_0",
                 "account_toggle_1", "account_logout_1")) assertNotNull(control(id), id);
+        room.message = "";
+        click("account_add");
+        assertTrue(room.message.contains("抽卡"));
+        assertFalse(room.accounts.login.active() || room.accounts.alias.active() || room.accounts.saving());
+        assertNull(control("account_delete_confirm"));
+        assertEquals(before, room.advisor.profiles());
         assertTrue(room.accounts.saveAlias(room, before.getFirst().id(), "图论"));
         assertEquals(before.getFirst().id(), room.advisor.selectedAccount().orElseThrow());
     }

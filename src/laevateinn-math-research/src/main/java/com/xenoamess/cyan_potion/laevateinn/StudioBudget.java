@@ -76,12 +76,12 @@ final class StudioBudget {
         refresh();
     }
 
-    private boolean debugEnabled() {
-        return execution != null && execution.debugEnabled() && execution.current();
+    private boolean directAvailable() {
+        return execution != null && execution.current();
     }
 
     private String transportCosts() {
-        return debugEnabled() ? DIRECT_RECONNECT + "\n" + DIRECT_REVIEW + "\n" + CODEX_RECONNECT : CODEX_RECONNECT;
+        return directAvailable() ? DIRECT_RECONNECT + "\n" + DIRECT_REVIEW + "\n" + CODEX_RECONNECT : CODEX_RECONNECT;
     }
 
     private void refresh() {
@@ -451,10 +451,10 @@ final class StudioBudget {
         }
     }
 
-    record Preview(UUID revision, Allowance room, Allowance paper, String roomLine, String paperLine, boolean debug) {
+    record Preview(UUID revision, Allowance room, Allowance paper, String roomLine, String paperLine, boolean directAvailable) {
         boolean matches(Preview current) {
             return revision.equals(current.revision) && room.equals(current.room) && paper.equals(current.paper)
-                    && debug == current.debug;
+                    && directAvailable == current.directAvailable;
         }
 
         // Single-paper approval and account handoff must only describe steps still in scope.
@@ -463,8 +463,8 @@ final class StudioBudget {
                     修稿后按需回到第 4 步核验证明。第 6 步先盲核再对照引用。
                     各自通过本机验收后，另发 1 次独立只读模型复核请求。
                     """ + CORRECTION_COST;
-            if (debug && mode == StudioExecution.Mode.DIRECT && firstStep <= 6) costs += "\n" + DIRECT_REVIEW;
-            return new Preview(revision, room, paper, roomLine, paperLine + "\n" + costs, debug);
+            if (directAvailable && mode == StudioExecution.Mode.DIRECT && firstStep <= 6) costs += "\n" + DIRECT_REVIEW;
+            return new Preview(revision, room, paper, roomLine, paperLine + "\n" + costs, directAvailable);
         }
     }
 
@@ -474,7 +474,7 @@ final class StudioBudget {
         var all = meter.summary(Scope.ROOM);
         var one = meter.summary(Scope.paper(paper));
         return new Preview(log.revision(), Allowance.at(all, log.room()), Allowance.at(one, paperLimit(paper)),
-                line(null, all, log), line(paper, one, log), debugEnabled());
+                line(null, all, log), line(paper, one, log), directAvailable());
     }
 
     private static String tokens(long known, int missing, int ended) {

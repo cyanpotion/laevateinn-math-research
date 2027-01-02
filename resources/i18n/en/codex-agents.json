@@ -1,0 +1,12 @@
+{
+  "caption.codex.agents.skills": "The skill list changed. Only approved skills remain available.",
+  "caption.codex.agents.apps": "The app list changed. Only approved apps remain available.",
+  "caption.codex.agents.plugins": "Plugin information received. Only approved plugins remain available.",
+  "caption.codex.agents.spawn": "Dispatching a task to a subagent",
+  "caption.codex.agents.child": "Subagent started",
+  "caption.codex.agents.wait": "Waiting for a subagent",
+  "caption.codex.agents.ready": "Subagent finished its task",
+  "caption.codex.agents.change": "Collaboration status updated",
+  "caption.codex.agents.stop": "Subagent task interrupted",
+  "caption.codex.agents.fail": "Agent collaboration request failed"
+}

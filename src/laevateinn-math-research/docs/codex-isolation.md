@@ -2,7 +2,7 @@
 
 [执行方案](agent-runtime.md) · [权限](research-desk.md) · [订阅](client.md)
 
-**首版范围。** 所有模型请求只经随包原版 Codex 0.180.0 发出，不提供 Responses 直连切换或故障回退。旧直连稿保留原稿与绑定，仍可在本机查看。账号、模型列表和限额仍有独立的 HTTP 通信。双通道开放和正式对照延期。下文的直连说明和旧版实验只供内部核对。
+**本页介绍随包原版 Codex 0.180.0 的进程和工作目录。** 玩家也可选择 [Responses 直连](codex-direct.md)，由游戏发送模型请求。两条通道均须登录和授权，账号、模型列表和限额仍有独立的 HTTP 通信。
 
 **App Server 的只读策略只约束原生工具。** 原生 Shell 关闭，手动讨论也没有本机工具。自动研究中，获授权的主笔通过[游戏提供的命令工具](agent-runtime.md#协调轮怎样使用本机工具)以启动游戏的系统用户权限执行命令，可以联网及读写工作目录外该用户有权访问的文件。独立审稿和复核没有 Shell。正式核验另用离线隔离环境。
 
@@ -37,7 +37,7 @@
 
 复用空闲主笔前只做本机判断。需要续期时，通过原注册账号为下一轮取得有效授权，重新检查绑定和暂停状态。运行中的请求不因空闲检查被打断。单次研究仍可能超过有效期。服务明确报告已受理后失败时，保留该轮记录，不自动重发。若受理状态不明，先在[研究桌](research-desk.md)核对。
 
-- [StudioProviders](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProviders.java)按开题时固定的通道只装配一种研究服务。首版每次启动前校验原版 Codex。程序缺失、校验失败或检索凭据不足时不会改走直连。已绑定直连的旧稿不能启动自动研究，也不会改绑到 Codex。
+- [StudioProviders](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProviders.java)按开题时固定的通道只装配一种研究服务。使用 Codex 时每次启动前校验随包程序。程序缺失、校验失败或检索凭据不足时不会改走直连。已绑定直连的旧稿可在原通道继续研究。
 - [StudioChannel](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)按[步骤和角色](workflow.md#自动研究的执行顺序)为每次请求设置检索权限。需要检索时，Codex 还须在本轮回答前取得打开公开网页或页内查找的[工具回执](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java)。回复中的网址不能代替回执。
 - **原生只读配置与游戏工具分开核对。** 游戏在 `thread/start` 提供 `dynamicTools`，仅处理与本轮授权匹配的 `research_tools` 调用。游戏在执行工具和回传结果前分别核对继续执行的权限。暂停后不再启动新工具或回传结果。真实论文库不作为 App Server 的工作目录。游戏另行保存稿件、编译并核验。第 4 步在工作目录里试编 Lean 不等于完成[正式证明检查](local-proof-checks.md)。
 - 即使本轮关闭检索，访问推理服务仍需要网络。「检查 Codex」不会登录玩家日常使用的 CLI，也不会读取订阅余量。[原生用量读取接口](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRateLimits.java)要求另行授权的原生登录和可核对的账号身份，不能把游戏传入的 `ACCESS_TOKEN` 当作该登录。用量读数本身不能授权切号、续发或恢复委托。
@@ -55,7 +55,7 @@
 **主笔命令、托管网页检索和正式核验各有用途。** 服务端检索按步骤和角色开关。主笔即使在关闭托管检索的步骤，也能让本机命令联网。正式核验则在隔离环境中离线重放，独立审稿、补审、盲核和独立复核均无 Shell。
 
 - 主笔从本篇论文目录下的 `private/workspace/` 开始工作。重启、切换步骤和换账号后，后续主笔仍能看到这里的资料。**请勿在其中存放凭据。** 脚本能访问用户权限内的其他文件并直接向外站发送数据，游戏的工具回传检查无法阻止这种发送。
-- 允许网页搜索的轮次，游戏在[原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)启用 `web_search='live'`。内部开发分支在[直连 Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)注册 `web_search`。[OpenAI 的网页搜索工具](https://developers.openai.com/api/docs/guides/tools-web-search/)接收查询并返回公开来源。查询可能透露研究方向。搜到来源不代表原件已下载到本篇工作目录，也不代表核验已经通过。
+- 允许网页搜索的轮次，游戏在[原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)启用 `web_search='live'`。游戏在[直连 Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)注册 `web_search`。[OpenAI 的网页搜索工具](https://developers.openai.com/api/docs/guides/tools-web-search/)接收查询并返回公开来源。查询可能透露研究方向。搜到来源不代表原件已下载到本篇工作目录，也不代表核验已经通过。
 - 第 5、6 步获准的主笔和第 6 步引用盲核者可在各自的请求中按公开期刊 DOI 调用 [`publication_updates`](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/PublicationUpdates.java)。游戏向 Crossref 查更正、撤稿等记录。该入口不能请求任意网址。其他网络操作见[接入清单](access-inventory.md)。
 
 [Windows 普通用户实测](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsAuthorSessionTest.java)在独立测试目录中核对 `cmd`、Git、Python 和 PowerShell 的名称与绝对路径调用、撤权后的进程回收、关闭后保留文件和重新打开。该测试不登录或使用真实稿件。

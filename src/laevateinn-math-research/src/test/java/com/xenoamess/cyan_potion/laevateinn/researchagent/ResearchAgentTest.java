@@ -6,14 +6,24 @@ import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAddons;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.ConnectionFailure;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexApprovals;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexCapabilities;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexConversation.Binding;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexDeviceLogin;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexMcpServices;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexMedia;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions;
 import com.xenoamess.cyan_potion.laevateinn.codex.SyntheticCodexPipe;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.FailureDiagnostic;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.RoundFailure;
@@ -30,6 +40,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -72,6 +83,103 @@ class ResearchAgentTest {
             server.directory = directory;
             return server;
         }, unused -> server.released++);
+    }
+
+    @Test void interactiveGrantsReachTheOriginalDisplayAndCannotBeChangedOrReusedAfterRevocation() throws Exception {
+        var allowed = new AtomicBoolean(true);
+        var grants = new CodexCapabilities(CodexAddons.Selection.NONE, true, null, allowed::get);
+        var registry = new CodexMcpServices(home, UUID.randomUUID());
+        CodexApprovals.Display display = card -> fail("unexpected question");
+        var launcher = new ResearchSession.Launcher() {
+            @Override public ResearchSession open(Path directory) { return fail("lost the interactive grant"); }
+            @Override public ResearchSession open(Path directory, CodexMcpServices services, CodexCapabilities selected) {
+                assertSame(registry, services);
+                assertSame(grants, selected);
+                return session;
+            }
+        };
+        var message = new ResearchInstructions.Message("role", "input");
+        try (var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "high", launcher,
+                ignored -> {})) {
+            assertFalse(agent.accepts(grants));
+            agent.capabilities(grants);
+            agent.useMcp(registry);
+            agent.receiveQuestions(display);
+            agent.executeChatTurn(message, LIMIT, IGNORE, () -> {});
+            assertSame(display, session.display);
+            assertTrue(agent.canContinueChat());
+            assertTrue(agent.accepts(grants));
+            assertFalse(agent.checkpointAllowed());
+            assertThrows(IllegalStateException.class, () -> agent.capabilities(CodexCapabilities.NONE));
+            assertThrows(IllegalStateException.class, () -> agent.useMcp(registry));
+            allowed.set(false);
+            assertFalse(agent.accepts(grants));
+            assertFalse(agent.canContinueChat());
+            assertEquals(Delivery.REJECTED, assertThrows(RoundFailure.class,
+                    () -> agent.executeChatTurn(message, LIMIT, IGNORE, () -> {})).delivery());
+            assertEquals(1, session.events.stream().filter("turn:high"::equals).count());
+        }
+    }
+
+    @Test void revocationDuringTokenRefreshDoesNotOpenAProcess() {
+        var allowed = new AtomicBoolean(true);
+        var selected = new CodexCapabilities(CodexAddons.Selection.NONE, true, null, allowed::get);
+        try (var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "high", () -> {
+            allowed.set(false);
+            return directory -> fail("expired grant");
+        }, ignored -> {})) {
+            agent.capabilities(selected);
+            assertEquals(Delivery.REJECTED, assertThrows(RoundFailure.class, () -> agent.executeChatTurn(
+                    new ResearchInstructions.Message("role", "input"), LIMIT, IGNORE, () -> {})).delivery());
+        }
+    }
+
+    @Test void deviceUsageDoesNotPauseThePlayersSubscriptionOrUpdateItsMeter() {
+        var media = new CodexMedia(List.of(), new CodexDeviceLogin(code -> fail(), account -> fail()));
+        var selected = new CodexCapabilities(CodexAddons.Selection.NONE, false, media, () -> true);
+        session.result = new Completion("failed", "", FailureKind.USAGE_LIMIT, 429);
+        try (var agent = bind(request, session)) {
+            agent.capabilities(selected);
+            agent.observeWindows(usage -> fail("foreign meter"));
+            var failure = assertThrows(RoundFailure.class, () -> agent.executeChatTurn(
+                    new ResearchInstructions.Message("role", "input"), LIMIT, IGNORE, () -> {}));
+            assertTrue(failure.rateLimited());
+            assertFalse(failure.usageLimited());
+            assertFalse(session.limited);
+            assertNull(session.meter);
+        }
+    }
+
+    @Test void publicationAndBlindReviewNeverInheritAChatToolGrant() {
+        var message = new ResearchInstructions.Message("role", "input");
+        try (var agent = bind(request, session)) {
+            agent.useMcp(new CodexMcpServices(home, UUID.randomUUID()));
+            agent.receiveQuestions(card -> {});
+            assertEquals(Delivery.REJECTED, assertThrows(RoundFailure.class,
+                    () -> agent.executePublicationTurn(message, LIMIT, IGNORE, () -> {})).delivery());
+            var review = ResearchTools.reviewEvidence(Map.of("article.txt", "review"), () -> true);
+            assertEquals(Delivery.REJECTED, assertThrows(RoundFailure.class,
+                    () -> agent.executeMeteredRound(message, LIMIT, IGNORE, review, true)).delivery());
+            assertEquals(0, session.opens);
+        }
+    }
+
+    @Test void nativeCheckpointIsBoundToOneRoleAndCannotDuplicateTheLocalHistory() throws Exception {
+        var binding = new Binding(UUID.randomUUID(), UUID.randomUUID(), "a".repeat(64), "b".repeat(64));
+        var message = new ResearchInstructions.Message("role", "input");
+        try (var agent = bind(request, session)) {
+            assertThrows(IOException.class, () -> agent.resumeChat(binding, "different"));
+            agent.resumeCoordinator(binding, binding.settings());
+            assertThrows(IOException.class, () -> agent.resumeChat(binding, binding.settings()));
+            assertThrows(RoundFailure.class, () -> agent.executeChatTurn(message, LIMIT, IGNORE, () -> {}));
+        }
+        try (var agent = bind(UUID.randomUUID(), session)) {
+            agent.resumeChat(binding, binding.settings());
+            var history = List.of(new Turn("q", "a"));
+            assertThrows(RoundFailure.class, () -> agent.executeChatTurn(message, LIMIT, IGNORE, () -> {}, history));
+        }
+        assertEquals(0, session.opens);
+        assertFalse(Files.exists(state));
     }
 
     @Test void unapprovedProfileCannotStartOrCreateState() {
@@ -1046,6 +1154,8 @@ class ResearchAgentTest {
         boolean waiting;
         volatile boolean allowed = true;
         Consumer<JsonNode> meter;
+        Consumer<CodexQuestions.Card> display;
+        boolean limited;
         Runnable onGrant = () -> { };
         IOException startError;
         Completion result = new Completion("completed", "final");
@@ -1055,6 +1165,10 @@ class ResearchAgentTest {
             return allowed;
         }
         @Override public void observeRateLimits(Consumer<JsonNode> observer) { meter = observer; }
+        @Override public void markUsageLimited() { limited = true; }
+        @Override public void questions(Consumer<CodexQuestions.Card> listener, CodexQuestions.Guard guard) {
+            display = listener;
+        }
         @Override public void startThread(String model) { events.add("thread:" + model); }
         @Override public void startRoundThread(String model, String base) {
             events.add("round:" + model);

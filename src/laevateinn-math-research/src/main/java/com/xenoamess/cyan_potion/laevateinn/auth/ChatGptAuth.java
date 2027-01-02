@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.auth;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -37,8 +38,27 @@ public final class ChatGptAuth {
         }
     }
 
-    /** Verified identity for display and the independently granted permission to use the plan. */
-    public record Account(String label, boolean planEnabled) {}
+    /**
+     * Private local identity. The device sign-in check uses label (email when available).
+     * The player's display name is never an identity check or a grant of plan access.
+     */
+    public record Account(@JsonIgnore String label, boolean planEnabled, @JsonIgnore String displayName) {
+        public Account(String label, boolean planEnabled) {
+            this(label, planEnabled, null);
+        }
+
+        public Account {
+            displayName = singleLine(displayName);
+            if (displayName.isEmpty()) displayName = singleLine(label);
+        }
+
+        private static String singleLine(String value) {
+            return value == null ? "" : value.replaceAll("\\p{Cf}", "")
+                    .replaceAll("[\\p{Cc}\\p{Cs}\\p{Z}]+", " ").strip();
+        }
+
+        @Override public String toString() { return "ChatGPT account"; }
+    }
 
     /** A locally generated recovery hint. Never pass provider text, paths or URLs here. */
     public static sealed class LoginFailure extends IOException permits OpenAiOidc.InvalidGrant {
@@ -105,7 +125,8 @@ public final class ChatGptAuth {
     private final OpenAiOidc oidc;
     private final InstantSource clock;
     /** No bearer token, ID token or browser data is serialized. */
-    private record Renewal(int version, Registration binding, String label, Set<String> scopes, String refresh) {
+    private record Renewal(int version, Registration binding, String label, Set<String> scopes, String refresh,
+                           String displayName) {
         @Override public String toString() { return "ChatGPT renewal"; }
     }
 
@@ -164,12 +185,14 @@ public final class ChatGptAuth {
         return restoreBusy;
     }
 
-    private void acquireVault() throws IOException {
+    private SessionVault openVault() throws IOException {
         try {
-            vault = new SessionVault(registration.getParent());
+            return new SessionVault(registration.getParent());
         } catch (SessionVault.Busy occupied) {
             restoreBusy = true;
             throw new LoginFailure(occupied.getMessage());
+        } catch (IOException | RuntimeException unavailable) {
+            throw new LoginFailure("此账号的登录存储不可用。");
         }
     }
 
@@ -179,9 +202,9 @@ public final class ChatGptAuth {
         restoreBusy = false;
         if (!Files.isRegularFile(registration, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
         try {
-            Registration saved = load();
+            Registration saved = readRegistration();
             if (saved.client() == null) return false;
-            acquireVault();
+            vault = openVault();
             var renewal = vault.load(saved.host(), saved.client(), saved.subjectHash());
             if (renewal.isEmpty()) return false;
             byte[] encoded = renewal.get();
@@ -192,7 +215,9 @@ public final class ChatGptAuth {
                         || data.refresh() == null || data.refresh().isBlank()) return false;
                 Set<String> scopes = Set.copyOf(data.scopes());
                 binding = saved;
-                Account identity = new Account(data.label(), scopes.contains("chatgpt.tokens.use.direct"));
+                // Earlier protected renewals contain only the label.
+                Account identity = new Account(data.label(), scopes.contains("chatgpt.tokens.use.direct"),
+                        data.displayName());
                 session = new Session(identity, saved.client(), scopes, null, data.refresh(), Instant.EPOCH, 0);
                 stored = true;
                 return true;
@@ -238,7 +263,7 @@ public final class ChatGptAuth {
         }
         try {
             byte[] encoded = JSON.writeValueAsBytes(new Renewal(1, binding, next.account().label(),
-                    next.scopes(), next.refresh()));
+                    next.scopes(), next.refresh(), next.account().displayName()));
             try {
                 vault.save(binding.host(), binding.client(), binding.subjectHash(), encoded);
                 stored = true;
@@ -275,8 +300,8 @@ public final class ChatGptAuth {
             synchronized (this) {
                 flow.checkActive();
                 if (remember && vault == null) {
-                    acquireVault();
-                    if (!saved.equals(load())) throw new LoginFailure("本机账号已变更，请重新登录。");
+                    vault = openVault();
+                    if (!saved.equals(readRegistration())) throw new LoginFailure("本机账号已变更，请重新登录。");
                 }
             }
             String client = saved.client();
@@ -305,8 +330,12 @@ public final class ChatGptAuth {
                     throw new LoginFailure("登录账号与原注册不一致。请在浏览器中选择原账号，或在账号管理中添加新账号。");
                 }
                 String email = identity.email();
-                String label = email == null || email.isBlank() ? "ChatGPT " + hash.substring(0, 8) : email;
-                var next = readSession(tokens, label, client, null);
+                // Do not turn a malformed address into a match for another device login.
+                boolean hasEmail = email != null && !email.isBlank() && email.equals(Account.singleLine(email));
+                String label = hasEmail ? email : "ChatGPT " + hash.substring(0, 8);
+                String name = Account.singleLine(identity.name());
+                if (name.isEmpty()) name = hasEmail ? email : identity.subject();
+                var next = readSession(tokens, label, name, client, null);
                 synchronized (this) {
                     flow.checkActive();
                     var verified = new Registration(saved.host(), client, hash);
@@ -365,7 +394,8 @@ public final class ChatGptAuth {
             try {
                 var response = oidc.token(Map.of("grant_type", "refresh_token", "client_id", session.client(),
                         "resource", OpenAiOidc.RESOURCE, "refresh_token", session.refresh()));
-                session = readSession(response, session.account().label(), session.client(), session);
+                session = readSession(response, session.account().label(), session.account().displayName(),
+                        session.client(), session);
                 keepRenewal(session);
             } catch (OpenAiOidc.InvalidGrant e) {
                 session = null;
@@ -402,14 +432,10 @@ public final class ChatGptAuth {
         cancelLogin();
         Session previous = session;
         session = null;
-        boolean remote = previous == null;
+        boolean remote;
         boolean local;
         try {
-            if (previous != null && previous.refresh() != null) {
-                remote = oidc.revoke(previous.client(), previous.refresh());
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            remote = revoke(previous);
         } finally {
             // Interruptible I/O would otherwise skip local deletion on an interrupted revocation.
             boolean interrupted = Thread.interrupted();
@@ -423,7 +449,61 @@ public final class ChatGptAuth {
         return remote && local;
     }
 
-    private Session readSession(JsonNode data, String label, String client, Session previous) throws IOException {
+    private boolean revoke(Session previous) {
+        if (previous == null) return true;
+        try {
+            return previous.refresh() != null && oidc.revoke(previous.client(), previous.refresh());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    @FunctionalInterface
+    public interface LocalDeletion {
+        /** Recheck the reviewed roster after acquiring the registration lock. */
+        default void check() throws IOException {}
+        void remove() throws IOException;
+    }
+
+    /**
+     * Clear this registration's renewal even if this window did not opt into restoration.
+     * Keep the registration locked through the roster change. Revoke a live grant afterwards
+     * on a best-effort basis, without reading or refreshing any dormant credentials.
+     */
+    public synchronized void delete(LocalDeletion remove) throws IOException {
+        if (pending != null) throw new LoginFailure("正在等待 ChatGPT 登录。");
+        restoreBusy = false;
+        Session previous = null;
+        try (var temporary = vault == null ? openVault() : null) {
+            remove.check();
+            Registration saved = readRegistration();
+            if (binding != null && !binding.equals(saved)) {
+                throw new LoginFailure("本机账号已变更，请重新登录。");
+            }
+            if (saved.client() != null) {
+                var locked = vault == null ? temporary : vault;
+                try {
+                    locked.clear(saved.host(), saved.client(), saved.subjectHash());
+                } catch (IOException | RuntimeException unavailable) {
+                    throw new LoginFailure("无法清除此账号的本机登录记录，请重试。");
+                }
+            }
+            previous = session;
+            session = null;
+            stored = false;
+            try {
+                remove.remove();
+            } finally {
+                releaseVault();
+            }
+        } finally {
+            revoke(previous);
+        }
+    }
+
+    private Session readSession(JsonNode data, String label, String displayName, String client, Session previous)
+            throws IOException {
         long lifetime = data.path("expires_in").asLong();
         if (!"Bearer".equalsIgnoreCase(required(data, "token_type")) || lifetime <= 0 || lifetime > Integer.MAX_VALUE) {
             throw new IOException("ChatGPT 令牌类型或有效期不正确。");
@@ -435,7 +515,7 @@ public final class ChatGptAuth {
         // Every browser login supplies null, even for the same registration and display name.
         Account grant = previous != null && previous.client().equals(client)
                 && previous.account().label().equals(label) && previous.scopes().equals(scopes)
-                ? previous.account() : new Account(label, scopes.contains("chatgpt.tokens.use.direct"));
+                ? previous.account() : new Account(label, scopes.contains("chatgpt.tokens.use.direct"), displayName);
         String refresh = data.has("refresh_token") ? required(data, "refresh_token")
                 : previous == null ? null : previous.refresh();
         return new Session(grant, client, scopes, required(data, "access_token"),
@@ -456,9 +536,13 @@ public final class ChatGptAuth {
             save(fresh);
             return fresh;
         }
+        return readRegistration();
+    }
+
+    private Registration readRegistration() throws IOException {
         Registration saved;
-        try {
-            saved = JSON.readValue(registration.toFile(), Registration.class);
+        try (var input = Files.newInputStream(registration, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            saved = JSON.readValue(input, Registration.class);
         } catch (IOException | SecurityException e) {
             throw new LoginFailure("无法读取 ChatGPT 本机注册记录。请检查记录和目录权限后重新登录。");
         }

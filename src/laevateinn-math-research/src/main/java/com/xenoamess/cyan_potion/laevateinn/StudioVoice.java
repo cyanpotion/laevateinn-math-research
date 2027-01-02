@@ -255,8 +255,8 @@ final class StudioVoice implements AutoCloseable {
                 "--enable-native-access=ALL-UNNAMED", "-Djava.io.tmpdir=" + scratch,
                 "-Duser.home=" + System.getProperty("user.home"), "-cp", cp, KokoroWorker.class.getName())
                 .directory(root.resolve(KokoroPack.MODEL).toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
-        for (var key : List.of("OPENAI_API_KEY", "CODEX_API_KEY", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
-                "_JAVA_OPTIONS", "CLASSPATH")) pb.environment().remove(key);
+        for (var key : List.of("OPENAI_API_KEY", "CODEX_API_KEY", "LAEVATEINN_REALTIME_API_KEY",
+                "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH")) pb.environment().remove(key);
         Process child;
         try {
             child = pb.start();

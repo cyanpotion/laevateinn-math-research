@@ -37,6 +37,10 @@ final class StudioPreprintEntry {
     }
 
     static void open(ResearchSession s) throws IOException {
+        open(s, null);
+    }
+
+    static void open(ResearchSession s, Runnable ready) throws IOException {
         if (s.screen != RESEARCH || !s.progress.isEmpty() || s.paper == null || s.edition < 1
                 || s.edition > s.paper.versions().size() || s.paper.versions().get(s.edition - 1).pdf().isEmpty()) {
             s.message = "请先选择已归档 PDF 的稿件版本。";
@@ -52,7 +56,8 @@ final class StudioPreprintEntry {
                 if (s.screen != RESEARCH || s.run != run || !entry.selected()) return;
                 s.preprintReport(result);
                 s.preprint = desk;
-                if (entry.latest()) new StudioPreprintEntry(s).guide(Action.OPEN);
+                if (entry.latest() && ready != null) ready.run();
+                else if (entry.latest()) new StudioPreprintEntry(s).guide(Action.OPEN);
                 else s.message = "历史版仅可核对本版已有记录。";
             };
         });

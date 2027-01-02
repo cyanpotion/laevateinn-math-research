@@ -1,6 +1,10 @@
 # Codex 与 Paseo 兼容性版本排期
 
-2027 年 1 月 2 日，[0.3.0 博士来信](../../../docs/store/release-0.3.0.md)已在 GitHub 和 itch.io 统一发行。Steam 两个 depot 已暂存。十个批次共用一个公开标签，均按[完整清单](codex-protocol-audit.md)与[原版对照](codex-differences.md)核对。[支持范围与复验入口](codex-inbox.md)列出各组对应的用户体验、接入条件与限制。下文保留验收标准，后续升级随包 Codex 时沿用。
+**当前源码**　[逐项功能验收表](codex-acceptance.md)按普通聊天和论文研究分别列出完整支持、条件支持、明确不支持和未实现。复验时将通知、请求、主动操作和真实服务分开。新增阅读室的范围见[阅读验收表](reading-acceptance.md)。
+
+## 已发行基线
+
+2027 年 1 月 2 日，[0.3.0 博士来信](../../../docs/store/release-0.3.0.md)已在 GitHub 和 itch.io 统一发行。Steam 两个 depot 已暂存。十个批次共用一个公开标签，均按[完整清单](codex-protocol-audit.md)与[原版对照](codex-differences.md)核对。[0.3.0 当时的支持范围](https://github.com/cyanpotion/laevateinn-math-research/blob/v0.3.0/src/laevateinn-math-research/docs/codex-inbox.md)保留原始入口与限制。下文保留验收标准，后续升级随包 Codex 时沿用。
 
 ## 0.3.0 并行工作与验收条件
 

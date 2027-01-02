@@ -11,11 +11,13 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Map;
+import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.laevateinn.codex.CodexRealtime.*;
 import static java.nio.charset.StandardCharsets.US_ASCII;
@@ -28,10 +30,13 @@ class CodexRealtimeProbeTest {
 
     @Test @Timeout(60)
     void nativePcmAndTranscriptRoundTrip(@TempDir Path root) throws Exception {
+        String credential = "sk-test-" + UUID.randomUUID();
         try (var socket = new ServerSocket(0, 1, InetAddress.ofLiteral("127.0.0.1"))) {
             socket.setSoTimeout(10_000);
             var executable = Path.of(System.getProperty("laevateinn.codex.executable"));
-            var process = CodexProcess.prepare(executable, root, "unused-loopback-probe", CodexNetwork.DIRECT);
+            var process = CodexProcess.prepare(executable, root, credential, CodexNetwork.DIRECT);
+            assertFalse(process.command().stream().anyMatch(arg -> arg.contains(credential)));
+            assertFalse(process.environment().containsKey("LAEVATEINN_REALTIME_API_KEY"));
             String endpoint = "http://127.0.0.1:" + socket.getLocalPort() + "/v1";
             String key = "model_providers." + CodexProcess.PROVIDER + ".base_url=";
             int index = process.command().indexOf(key + "'https://api.openai.com/v1'");
@@ -55,7 +60,7 @@ class CodexRealtimeProbeTest {
                     clientSocket.setSoTimeout(10_000);
                     var in = new DataInputStream(clientSocket.getInputStream());
                     var out = new DataOutputStream(clientSocket.getOutputStream());
-                    if (!handshake(in, out)) continue;
+                    if (!handshake(in, out, credential)) continue;
                     assertEquals("session.update", receive(in).path("type").asText());
                     send(out, "{\"type\":\"session.updated\",\"session\":{\"id\":\"fixture\",\"instructions\":\"test\"}}");
                     // The native timeline begins before live input is accepted.
@@ -107,9 +112,15 @@ class CodexRealtimeProbeTest {
                 }
             }
         }
+        try (var paths = Files.walk(root)) {
+            for (var file : paths.filter(Files::isRegularFile).toList()) {
+                assertFalse(new String(Files.readAllBytes(file), US_ASCII).contains(credential),
+                        "A native state file retained the one-time credential");
+            }
+        }
     }
 
-    private static boolean handshake(DataInputStream in, DataOutputStream out) throws Exception {
+    private static boolean handshake(DataInputStream in, DataOutputStream out, String credential) throws Exception {
         var bytes = new StringBuilder();
         while (!bytes.toString().endsWith("\r\n\r\n")) {
             int b = in.read();
@@ -119,6 +130,8 @@ class CodexRealtimeProbeTest {
             bytes.append((char)b);
         }
         assertTrue(bytes.toString().startsWith("GET /v1/realtime?"));
+        assertTrue(bytes.toString().lines().anyMatch(line -> line.regionMatches(true, 0, "Authorization: ", 0, 15)
+                && line.substring(15).equals("Bearer " + credential)));
         String key = bytes.toString().lines().filter(line -> line.regionMatches(true, 0, "Sec-WebSocket-Key:", 0, 18))
                 .findFirst().orElseThrow().substring(18).strip();
         byte[] digest = MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(US_ASCII));

@@ -18,7 +18,9 @@ final class ProjectSessionsTest {
             assertTrue(ProjectSessions.include(path, true), path);
             assertFalse(ProjectSessions.include(path, false), path);
         }
-        for (String path : List.of(DAY + NAME, "private/codex/requests/" + ID + ".json")) {
+        assertTrue(ProjectSessions.include(DAY + "resumed-" + ID, true));
+        for (String path : List.of(DAY + NAME, DAY + "resumed-" + ID + "/" + NAME,
+                "private/codex/requests/" + ID + ".json")) {
             assertTrue(ProjectSessions.underRoot(path), path);
             assertTrue(ProjectSessions.include(path, false), path);
             assertFalse(ProjectSessions.include(path, true), path);
@@ -32,6 +34,8 @@ final class ProjectSessionsTest {
                 "private/codex/requests/auth.json", "private/codex/requests/" + ID + ".json.tmp",
                 "private/codex/sessions/" + NAME, "private/codex/sessions/../" + NAME,
                 DAY + NAME + ".tmp", DAY + "history.jsonl", DAY + "rollout-2026-12-31T23-32-41-test.jsonl",
+                DAY + "resumed-other/" + NAME, DAY + "resumed-" + ID + "/auth.json",
+                DAY + "resumed-" + ID + "/resumed-" + ID + "/" + NAME,
                 DAY + "nested/" + NAME, "private/workspace/" + DAY + NAME, "Private/Codex/requests/" + ID + ".json")) {
             assertFalse(ProjectSessions.include(path, false), path);
             assertFalse(ProjectSessions.include(path, true), path);

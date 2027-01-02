@@ -21,7 +21,10 @@ Linux voice setup requires /usr/bin/tar and bzip2. Speech is off by default.
 Extract the whole folder to a writable location and run {launcher}.
 Choose English at the opening screen or in Settings. This preference is saved locally.
 You can enter a problem, take notes and read PDFs offline. Java, Git and pdfLaTeX are included.
-Optional online features use your own ChatGPT account and may consume paid usage.
+To sign in, open Settings → Accounts → Login. Use Rename to choose a local name.
+Sign out keeps the entry. Remove clears it from this device and keeps your papers.
+Online research uses your own ChatGPT account and may consume paid usage.
+Realtime voice uses a separate OpenAI API key and is billed separately.
 Automated research can run commands, access files and use the network with your permissions.
 Back up your profile and papers before upgrading. Check all claims and citations yourself.
 With chat history on, press Ctrl+S to save a text draft. Check recovered messages before sending.
@@ -103,15 +106,17 @@ Lean 官方的最新正式版，不上传论文或登录凭据。失败时保留
 已开始的研究继续运行。可从任务栏恢复窗口，或单击托盘图标，也可右键选「打开研究室」。
 在同一 Windows 桌面再次双击同一发行目录的 Laevateinn.cmd，可唤回使用同一默认
 玩家档案的研究室。要结束游戏，在主界面点「退出游戏」或在托盘选「保存并退出」。
-退出游戏会保留已记住的登录。「账号管理」中的「退出登录」会尝试撤销该项续期授权并清理本机登录。结果未确认时，请同时核对本机登录记录和远程授权状态。
+退出游戏会保留已记住的登录。「账号管理」中对应行的「退出」会尝试撤销该项续期授权并清理本机登录。结果未确认时，请同时核对本机登录记录和远程授权状态。
 
 登录和测试方案连接
 
-在「研究设置」填好「我的身份卡」。到「账号管理」点「添加账号」，填写本机别名，
-点「保存别名」。点该行「Continue with ChatGPT」，选「复制登录链接」，等提示已复制后
+在「研究设置」填好「我的身份卡」。在「账号管理」点「登录」，
+选「复制登录链接」，等提示已复制后
 粘贴到本机浏览器地址栏打开，也可选「用默认浏览器打开」。核对账号和工作区后再授权。
 请勿分享登录链接、浏览器回调地址、授权码或令牌。
 
+登录成功后依次使用显示名、邮箱或账号标识，点「改名」可自行修改。
+「退出」保留账号行，「删除」移除本机账号和凭据，论文与研究历史会保留。
 登录后账号默认启用。按住左侧序号拖动排序。新任务使用排在最前的已启用、已授权
 且未暂停的账号。点「禁用」保留登录，点「启用」恢复参与。重开后沿用顺序和开关。
 已有委托仍归原账号。重新打开游戏后，显示「仅限本次」的账号需要重新登录。

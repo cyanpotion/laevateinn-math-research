@@ -72,7 +72,8 @@ final class StudioInstructionMaterials {
     static String forDisplay(String text) {
         var marker = GROUP.matcher(text);
         if (!marker.find()) return text;
-        return text.substring(0, marker.start()) + "\n附件 · " + marker.group(2) + " 件";
+        return text.substring(0, marker.start()) + ReportText.format("deskLog.attachments",
+                "\n附件 · " + marker.group(2) + " 件", "count", marker.group(2));
     }
 
     static String steer(String text) {

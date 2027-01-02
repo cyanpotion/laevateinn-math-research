@@ -141,7 +141,7 @@ final class StudioTimeline {
             text.append(reportText("\n自动审稿  ·  "));
             switch (lastReviewMatch(target, revision)) {
                 case RAW -> text.append(reportText("上次审稿已取得同版两轮独审回执。"));
-                case ADJUDICATED -> text.append(reportText("上次审稿")).append(StudioReview.ADJUDICATED).append(reportText("。"));
+                case ADJUDICATED -> text.append(reportText("上次审稿")).append(reportText(StudioReview.ADJUDICATED)).append(reportText("。"));
                 case NONE -> { }
             }
             text.append(reportText("待核对的旧版意见 ")).append(prior).append(reportText(" 条，本版意见 "))
@@ -399,7 +399,7 @@ final class StudioTimeline {
             case STOP -> reportText("停止研究");
             case RESUME -> event.attempt() == null ? reportText("恢复研究") : reportText("恢复研究，保留原请求，未重发");
             case RECOVER -> reportText("已解除阻碍，保留本组计数");
-            case REPROVE -> StudioReview.LOCAL_REPROOF;
+            case REPROVE -> reportText(StudioReview.LOCAL_REPROOF);
             case EXTEND -> ReportText.format("timeline.extension",
                     "本组已达上限，人工同意续至第 " + (event.group() + 1) + " 组", "group", event.group() + 1);
             case SKIP -> reportText("本组已达上限，人工跳过，保留 ")
@@ -416,7 +416,7 @@ final class StudioTimeline {
         return event.step() == 5 && event.report() != null && event.attempt() != null
                 && event.attempt().revision().equals(event.report().revision())
                 && StudioReviewScores.match(event.report()) == StudioReviewScores.Match.ADJUDICATED
-                ? reportText("，") + StudioReview.ADJUDICATED : "";
+                ? reportText("，") + reportText(StudioReview.ADJUDICATED) : "";
     }
 
     private static String retryLabel(ResearchRun.Event event) {

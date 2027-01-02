@@ -13,6 +13,15 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioCommandsTest {
+    @Test void commandDiscoveryDocumentsDesktopOnlyWatchAndConversationActions() {
+        String controls = StudioCommands.catalog().stream().filter(command -> command.name().equals("press"))
+                .findFirst().orElseThrow().description();
+        for (var id : List.of("literature_watch", "watch_back", "watch_settings", "watch_history",
+                "watch_check", "capabilities", "execution_settings", "chat_threads", "realtime")) {
+            assertTrue(controls.contains(id), id);
+        }
+    }
+
     @Test void catalogIsStrictAndDetached() {
         var commands = StudioCommands.catalog();
         assertEquals(List.of("ui_click", "ui_key", "press", "add_topic", "filter_topics", "save_draft", "instruct", "quit"),

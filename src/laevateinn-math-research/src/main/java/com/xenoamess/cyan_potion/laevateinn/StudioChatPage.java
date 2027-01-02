@@ -41,10 +41,11 @@ final class StudioChatPage {
         if (chat.attachments().open()) page.attachments(chat.viaCodex(s));
         else if (chat.history) page.history();
         else {
-            if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty()) page.welcome(chat.viaCodex(s));
+            var inline = s.questions.inline.current(s);
+            if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty() && inline == null) page.welcome(chat.viaCodex(s));
             else chat.transcript.paint(c, chat.dialogue.turns(), chat.displayQuestion(), chat.partial.toString(),
                     chat.busy(), hover, new StudioChatTranscript.Details(chat.dialogue::sources, chat.dialogue::searched,
-                            chat.dialogue::times, i -> !chat.activitySummary(i).isBlank(), chat.readingProgress()));
+                            chat.dialogue::times, i -> !chat.activitySummary(i).isBlank(), chat.readingProgress()), inline);
             page.composer(s);
         }
         if (chat.anyBusy() || s.advisor.signedIn() || chat.dialogue.hasPrivateContent()) {
@@ -86,9 +87,17 @@ final class StudioChatPage {
                 chip("chat_temporary", mode, 256, HEADER_BUTTON_Y, 106, 44, true, true);
             } else c.text(mode, 309 - c.width(mode, 20) / 2, 74, 20, GOLD);
         }
-        chip("chat_history", chat.history ? c.tr("ui.room.backToChat") : c.tr("ui.chatPage.history"), 488, HEADER_BUTTON_Y, 106, 44, true, false);
-        chip("chat_new", c.tr("ui.chatPage.new"), 604, HEADER_BUTTON_Y, 119, 44, true, false);
-        chip("chat_close", c.tr("ui.calendarView.close"), 733, HEADER_BUTTON_Y, 93, 44, true, false);
+        if (chat.history) {
+            chip("chat_history", c.tr("ui.room.backToChat"), 488, HEADER_BUTTON_Y, 106, 44, true, false);
+            chip("chat_new", c.tr("ui.chatPage.new"), 604, HEADER_BUTTON_Y, 119, 44, true, false);
+            chip("chat_close", c.tr("ui.calendarView.close"), 733, HEADER_BUTTON_Y, 93, 44, true, false);
+            return;
+        }
+        chip("realtime", c.tr("threads.voice"), 484, HEADER_BUTTON_Y, 64, 44, true, true);
+        chip("chat_threads", c.tr("threads.open"), 554, HEADER_BUTTON_Y, 69, 44, true, true);
+        chip("chat_history", c.tr("threads.history"), 629, HEADER_BUTTON_Y, 68, 44, true, false);
+        chip("chat_new", c.tr("threads.new"), 703, HEADER_BUTTON_Y, 62, 44, true, false);
+        chip("chat_close", c.tr("ui.calendarView.close"), 771, HEADER_BUTTON_Y, 60, 44, true, false);
     }
 
     private void star(int x, int y, int r) {
@@ -426,7 +435,7 @@ final class StudioChatPage {
         else chip("chat_settings", c.tr("caption.keymap.settings"), 372, HEADER_BUTTON_Y, 106, 44, true, true);
         boolean viaPlan = block.isEmpty() || chat.busy();
         String route = !viaPlan ? c.tr("ui.chatPage.offlinePreviewYouCanDraft")
-                : c.tr("ui.chatPage.chatgptPlan") + (chat.viaCodex(s) ? c.tr("ui.chatPage.codexLocalSessions") : c.tr("ui.chatPage.debuggingDirectConnectionToResponses"))
+                : c.tr("ui.chatPage.chatgptPlan") + (chat.viaCodex(s) ? c.tr("ui.chatPage.codexLocalSessions") : c.tr("caption.chat.responsesDirectConnection"))
                 + "  ·  " + (autoSearch ? c.tr("ui.chatPage.searchForPublicInformationAs") : c.tr("ui.chatPage.searchHasBeenClosed"));
         String timing = chat.timing(c.language);
         if (!timing.isEmpty()) route = timing;
@@ -450,7 +459,8 @@ final class StudioChatPage {
             else StudioPool.excerpt(g, notice, 555, 837, 268, 16, 2, WARM, false);
             return;
         }
-        String hint = chat.busy() ? c.tr("ui.chatPage.ctrlEnterQueueUpAlt") : c.tr("ui.chatPage.enterSendShiftEnterNew");
+        String hint = !chat.busy() ? c.tr("ui.chatPage.enterSendShiftEnterNew")
+                : chat.viaCodex(s) ? c.tr("ui.chatPage.ctrlEnterQueueUpAlt") : c.tr("ui.chatPage.queueDirect");
         int size = 15;
         while (size > 12 && c.width(hint, size) > 268) size--;
         c.text(hint, 823 - c.width(hint, size), 849, size, MUTE);

@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.FilterOutputStream;
 import java.io.IOException;
@@ -45,11 +46,18 @@ public final class SyntheticCodexPipe extends CodexAppServerTest.FakeProcess imp
 
     public CodexAppServer open(Path directory, String events, boolean webSearch, String threadId, String turnId,
                                String historyReply) throws IOException {
+        return open(directory, events, webSearch, threadId, turnId, historyReply, false);
+    }
+
+    public CodexAppServer open(Path directory, String events, boolean webSearch, String threadId, String turnId,
+                               String historyReply, boolean approvals) throws IOException {
         var json = new ObjectMapper();
-        send(json.writeValueAsString(Map.of("id", 1, "result", Map.of(
+        ObjectNode thread = json.valueToTree(Map.of(
                 "thread", Map.of("id", threadId, "ephemeral", false), "model", "chosen",
                 "modelProvider", CodexProcess.PROVIDER, "cwd", directory.toString(),
-                "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n"
+                "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")));
+        if (approvals) thread.put("approvalPolicy", "untrusted").put("approvalsReviewer", "user");
+        send(json.writeValueAsString(Map.of("id", 1, "result", thread)) + "\n"
                 + (historyReply == null ? "" : historyReply + "\n")
                 + json.writeValueAsString(Map.of("id", historyReply == null ? 2 : 3,
                         "result", Map.of("turn", Map.of("id", turnId))))

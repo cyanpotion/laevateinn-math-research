@@ -16,11 +16,33 @@ final class StudioPublicationTurn implements ResponseActivity {
         String answer(StudioSubmissionThread.Model model, Consumer<String> progress)
                 throws IOException, InterruptedException;
     }
-    record Channel(String label, StudioSubmissionThread.Model model, BooleanSupplier running, Steer steer) {
+    record Channel(String label, StudioSubmissionThread.Model model, BooleanSupplier running, Steer steer, boolean direct) {
+        Channel(String label, StudioSubmissionThread.Model model, BooleanSupplier running, Steer steer) {
+            this(label, model, running, steer, false);
+        }
+
         static Channel connect(ResearchSession s) throws IOException {
             var model = StudioSubmissionModel.prepare(s);
-            return new Channel(model.label(), model::send, model::canSteer, model::steer);
+            return new Channel(model.label(), model::send, model::canSteer, model::steer, model.direct());
         }
+
+        String preview(StudioLanguage language, boolean preprint) {
+            var texts = language.texts();
+            String scope = texts.get(preprint ? "ui.publication.preprintScope" : "ui.publication.journalScope");
+            return label + "\n" + scope + (direct ? "\n" + texts.get("ui.publication.queueOnly") : "");
+        }
+    }
+
+    // The usage notice only appears once. Show the route and the disclosure in the editor every time.
+    static String editorTitle(ResearchSession s, boolean preprint) {
+        var mode = s.activePaperMode == null ? s.execution.mode(StudioExecution.Feature.RESEARCH) : s.activePaperMode;
+        var texts = s.language.texts();
+        String heading = texts.get(preprint ? "ui.room.preprintDialogue" : "ui.room.submissionDialogue");
+        String route = texts.get(mode == StudioExecution.Mode.DIRECT
+                ? "caption.chat.responsesDirectConnection" : "caption.chat.originalCodex");
+        String scope = texts.get(preprint ? "ui.publication.preprintScope" : "ui.publication.journalScope");
+        return heading + "  ·  " + route + "  ·  " + scope + "\n" + texts.get("ui.publication.private")
+                + (mode == StudioExecution.Mode.DIRECT ? "\n" + texts.get("ui.publication.queueOnly") : "");
     }
 
     private final ResearchSession s;
@@ -71,6 +93,7 @@ final class StudioPublicationTurn implements ResponseActivity {
                     };
                 }
                 message = unconfirmed ? "插话未确认，未采用本轮建议。请核对历史后继续。"
+                        : channel.direct() ? s.language.texts().get("ui.publication.directFailed")
                         : "未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。";
             }
             boolean success = completed, cancelled = interrupted;
@@ -128,12 +151,13 @@ final class StudioPublicationTurn implements ResponseActivity {
             if (s.publicationTurn != this) return;
             text.setLength(0);
             partial = "";
-            s.progress = "Codex 正在更新本轮回复…";
+            s.progress = s.language.texts().get(channel.direct()
+                    ? "ui.publication.directRetry" : "caption.publicationTurn.codexIsCurrentlyUpdatingThe");
         });
     }
 
     boolean canSteer() {
-        return s.publicationTurn == this && active.getAsBoolean() && !sending && !finished
+        return !channel.direct() && s.publicationTurn == this && active.getAsBoolean() && !sending && !finished
                 && !unconfirmed && channel.running.getAsBoolean();
     }
 

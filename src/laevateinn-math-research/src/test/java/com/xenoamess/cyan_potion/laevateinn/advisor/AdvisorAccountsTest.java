@@ -254,6 +254,41 @@ class AdvisorAccountsTest {
         }
     }
 
+    @Test void newSignInAndDeletionRespectActiveWorkAndDoNotTransferItsOwner() throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
+            var owner = advisor.loginNewAccount(uri -> fail());
+            assertTrue(advisor.selectedAccount().isEmpty());
+            advisor.selectAccount(owner);
+            advisor.select(owner.toString(), "high");
+            var other = advisor.loginNewAccount(uri -> fail());
+            var pending = pool.submit(() -> advisor.chat(owner, "pause", IGNORE));
+            try {
+                assertTrue(preview.await(5, TimeUnit.SECONDS));
+                assertThrows(Advisor.Notice.class, () -> advisor.deleteAccount(owner));
+                assertThrows(Advisor.Notice.class, () -> advisor.loginNewAccount(uri -> fail()));
+                advisor.deleteAccount(other);
+                assertEquals(owner, advisor.selectedAccount().orElseThrow());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(owner.toString(), pending.get(5, TimeUnit.SECONDS));
+            try (var agent = advisor.codex(owner, home.resolve("unused"), home, UUID.randomUUID())) {
+                assertFalse(agent.running());
+                assertThrows(Advisor.Notice.class, () -> advisor.deleteAccount(owner));
+            }
+            advisor.deleteAccount(owner);
+            assertTrue(advisor.profiles().isEmpty());
+            assertTrue(advisor.listModels().isEmpty());
+            var replacement = advisor.loginNewAccount(uri -> fail());
+            assertNotEquals(owner, replacement);
+            assertTrue(advisor.selectedAccount().isEmpty());
+            advisor.selectAccount(replacement);
+            assertEquals("xhigh", advisor.effort());
+            assertThrows(Advisor.Notice.class, () -> advisor.chat(owner, "old approval", IGNORE));
+            assertEquals(1, requests);
+        }
+    }
+
     @Test void accountCannotChangeDuringAStreamOrAnOutstandingCodexHandle() throws Exception {
         try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
             UUID a = advisor.addAccount("A");

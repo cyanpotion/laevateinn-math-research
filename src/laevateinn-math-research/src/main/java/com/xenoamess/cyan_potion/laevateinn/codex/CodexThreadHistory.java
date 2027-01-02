@@ -81,8 +81,22 @@ final class CodexThreadHistory {
     private final Map<Integer, String> fileStarts = new HashMap<>();
     private final Map<String, String> files = new HashMap<>();
     private boolean retired, started, queueMayHaveDrained;
+    private boolean playerApprovals;
+    private boolean awaitingBaseline;
+    private String usageTurn;
+    private JsonNode usageTotal;
     private long queueChanged;
     private Notice queue = Notice.EMPTY;
+
+    // 0.180.0 replays the previous cumulative receipt just after cold resume. Only its
+    // verified final turn can establish a baseline. Missing or conflicting data stays unknown.
+    synchronized JsonNode restoredUsage(String expected) {
+        awaitingBaseline = false;
+        var total = usageTotal;
+        usageTotal = null;
+        return !retired && expected.equals(usageTurn) && total != null
+                ? total : com.fasterxml.jackson.databind.node.MissingNode.getInstance();
+    }
 
     synchronized boolean retired() { return retired; }
     synchronized void disconnected() { retired = true; }
@@ -92,6 +106,8 @@ final class CodexThreadHistory {
     // notification alone can never open a session or authorize a file search.
     synchronized void sending(int id, String method, Map<String, ?> params) throws CodexExchangeException {
         switch (method) {
+            case "thread/start", "thread/resume" -> playerApprovals = "untrusted".equals(params.get("approvalPolicy"))
+                    && "user".equals(params.get("approvalsReviewer"));
             case "turn/start", "turn/steer", "thread/inject_items" -> {
                 if (thread != null && (!thread.equals(params.get("threadId")) || !canSubmit())) {
                     throw new CodexExchangeException(CodexExchangeException.Stage.BEFORE_WRITE,
@@ -124,12 +140,14 @@ final class CodexThreadHistory {
         if (result == null || !result.isObject() || retired) return;
         if (session != null) files.put(session, "");
         if ("thread/start".equals(method) || "thread/resume".equals(method)) {
+            awaitingBaseline = "thread/resume".equals(method);
             var info = result.path("thread");
             thread = info.path("id").textValue();
             project = info.path("projectId").textValue();
             model = result.path("model").textValue();
             work = result.path("cwd").asText("");
         } else if ("turn/start".equals(method)) {
+            awaitingBaseline = false;
             turn = result.at("/turn/id").textValue();
         } else if ("thread/queue/list".equals(method) && turn == null) {
             queueMayHaveDrained = true;
@@ -151,7 +169,9 @@ final class CodexThreadHistory {
     private boolean approved(JsonNode settings) {
         var sandbox = settings.path("sandboxPolicy");
         var network = sandbox.path("networkAccess");
-        if (!sameDirectory(work, settings.path("cwd")) || !"never".equals(settings.path("approvalPolicy").textValue())
+        if (!sameDirectory(work, settings.path("cwd"))
+                || !(playerApprovals ? "untrusted" : "never").equals(settings.path("approvalPolicy").textValue())
+                || playerApprovals && !"user".equals(settings.path("approvalsReviewer").textValue())
                 || !"readOnly".equals(sandbox.path("type").textValue())
                 || !network.isMissingNode() && (!network.isBoolean() || network.booleanValue())
                 || !CodexProcess.PROVIDER.equals(settings.path("modelProvider").textValue())
@@ -224,6 +244,20 @@ final class CodexThreadHistory {
 
     private Notice change(long sequence, String method, JsonNode params) {
         return switch (method) {
+            case "thread/tokenUsage/updated" -> {
+                if (awaitingBaseline) {
+                    String id = params.path("turnId").textValue();
+                    var total = params.at("/tokenUsage/total");
+                    if (usageTotal != null && (!Objects.equals(usageTurn, id) || !usageTotal.equals(total))) {
+                        usageTotal = null;
+                        awaitingBaseline = false;
+                    } else {
+                        usageTurn = id;
+                        usageTotal = total;
+                    }
+                }
+                yield null;
+            }
             case "turn/started" -> {
                 // A native queue starts its own turn as soon as the thread
                 // becomes idle. That turn never inherits the game's grant.
@@ -315,9 +349,9 @@ final class CodexThreadHistory {
         };
     }
 
-    // The native queue and game queue have no shared submission IDs. Never match
-    // on message text or import, dequeue or start a native item. One row is enough
-    // to prove the queue is occupied. Only an authoritative empty page releases it.
+    // Only the unloaded sidecar may edit queues. The active inference process must not
+    // take, start or match a native item against the game's local pending messages.
+    // One row proves occupancy. Only an authoritative empty page releases the guard.
     void refreshQueue(CodexStdio rpc, long sequence, BiConsumer<String, String> sink) throws IOException {
         String id;
         synchronized (this) {

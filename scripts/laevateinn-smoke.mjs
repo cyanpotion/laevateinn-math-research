@@ -4,6 +4,7 @@ import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { gzipSync } from 'node:zlib';
 import { createSmokeRun, smokeTarget } from './laevateinn-smoke-paths.mjs';
 import { withEngineLog } from './laevateinn-engine-log.mjs';
 import { EngineMcpClient, root, waitForEngineReady } from './mcp-client.mjs';
@@ -21,8 +22,29 @@ const classPath = runtimeClassPath(moduleName, 'engine-mcp', 'base', 'i18n');
 const { directory: artifacts, jvm } = await createSmokeRun(target, 'laevateinn-' + runtime + '-');
 const home = resolve(artifacts, '研究室 Lævateinn');
 const profile = resolve(artifacts, '玩家档案 Lævateinn');
-for (const dir of [home, profile]) await mkdir(dir);
+const apps = resolve(artifacts, 'apps');
+for (const dir of [home, profile, apps]) await mkdir(dir);
 await cp(resolve(root, 'src', moduleName, 'math_research_public'), resolve(home, 'math_research_public'), { recursive: true });
+
+// Keep automatic library discovery away from the player's installed itch.io books and client.
+jvm.push('-Dlaevateinn.reading.apps=' + apps);
+if (!executionOnly) {
+  const shelf = resolve(apps, 'synthetic');
+  const receipt = resolve(shelf, '.itch', 'receipt.json.gz');
+  await mkdir(resolve(shelf, '.itch'), { recursive: true });
+  const files = [];
+  for (let volume = 1; volume <= 7; volume++) {
+    for (const [suffix, text] of [['en', 'A short sentence.\n'.repeat(120)], ['zh-CN', '一段文字。\n'.repeat(60)]]) {
+      const file = 'Synthetic-private-' + volume + '-' + suffix + '.txt';
+      files.push(file);
+      await writeFile(resolve(shelf, file), text);
+    }
+  }
+  await writeFile(receipt, gzipSync(JSON.stringify({
+    game: { id: 1, classification: 'book', user: { username: 'synthetic-reader' } },
+    upload: { id: 2, type: 'book' }, files,
+  })));
+}
 
 const checks = [];
 const screenshots = [];
@@ -88,18 +110,21 @@ async function exercise(client, state, tag) {
     });
     assert.equal(result.ok, true, action);
     state = await client.state();
-    for (let retry = 0; state.busy && retry < 200; retry++) {
+    for (let retry = 0; (state.busy || state.bookshelf?.busy) && retry < 200; retry++) {
       await delay(25);
       state = await client.state();
     }
     assert.ok(state.revision > before, 'Unchanged revision after ' + action);
+    assert.ok(!state.bookshelf?.busy, 'Bookshelf is still busy after ' + action);
     expect({ shellEnabled: false, busy: false, ...expected });
     const { screen, cards, trash, papers, kind, step, status, versions, edition, page, pages } = state;
     const { deskConversation, deskPdf, deskStep, autoResearch } = state;
     const { chatTurns, chatContext, chatSessions, chatHistory, chatAutoSearch, chatSearching } = state;
     const { badge, cardSkin, skinPreview, skinView } = state;
     const { deckOpen, deckTab, deckCount, deckFiltered, drawPoolOpen, drawPool } = state;
-    transitions.push({ tag, command, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages,
+    const { bookshelf } = state;
+    if (bookshelf?.active) assert.doesNotMatch(JSON.stringify(state), /Synthetic[- ]private|synthetic-reader/i);
+    transitions.push({ tag, command, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages, bookshelf,
       deskConversation, deskPdf, deskStep, autoResearch,
       deckOpen, deckTab, deckCount, deckFiltered, drawPoolOpen, drawPool,
       chatTurns, chatContext, chatSessions, chatHistory, chatAutoSearch, chatSearching, badge, cardSkin, skinPreview, skinView });
@@ -134,12 +159,11 @@ async function exercise(client, state, tag) {
       expect(unchanged);
     }
   }
-  const hiddenExecution = ['execution_settings', 'execution_back', 'account_test_responses', 'account_test_codex',
+  const hiddenExecution = ['execution_back', 'account_test_responses', 'account_test_codex',
     ...['chat', 'draw', 'research', 'test', 'all'].flatMap(row => ['execution_' + row + '_direct', 'execution_' + row + '_codex'])];
   async function checkExecutionSettings() {
     expect({ screen: 'SETTINGS', drawing: false, autoResearch: false });
-    await rejectDesktopPressAndClick('verify_codex');
-    assert.ok(!state.controls.some(c => c.id.startsWith('execution_')), 'Unexpected channel settings');
+    await rejectDesktopPressAndClick('verify_codex', 'capabilities', 'execution_settings');
     for (const id of hiddenExecution) {
       assert.ok(!visible(id), 'Unexpected channel selector ' + id);
       await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
@@ -150,31 +174,34 @@ async function exercise(client, state, tag) {
     for (const file of ['modes.tsv', 'debug-modes.tsv']) {
       await assert.rejects(readFile(resolve(profile, 'execution', file)), { code: 'ENOENT' });
     }
-    passed(runtime + ' default settings expose only Codex and reject channel selection');
+    passed(runtime + ' tool and channel settings require desktop input and preserve the default channel');
   }
-  const watchDesktop = ['literature_watch', 'watch_back', 'watch_settings', 'watch_history', 'watch_check'];
+  const watchDesktop = ['watch_settings', 'watch_history', 'watch_check'];
   const hiddenRules = ['rule_library', 'rule_back', 'rule_choose', 'rule_preview', 'rule_status', 'rule_revoke', 'rule_bundled'];
-  async function checkWatchHidden(origin) {
-    for (const id of watchDesktop) {
-      assert.ok(!visible(id), 'Unexpected literature watch control on ' + origin);
-      await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
-    }
-    state = await client.state();
+  async function checkLiteratureWatch(origin) {
     expect({ screen: origin });
-    passed(runtime + ' literature watch hidden on ' + origin);
+    await click('literature_watch', { screen: 'LITERATURE_WATCH' });
+    await capture('literature-watch-' + origin.toLowerCase());
+    await rejectDesktopPressAndClick(...watchDesktop);
+    await press('watch_back', { screen: origin });
+    passed(runtime + ' literature watch returns to ' + origin + ' with private actions restricted to desktop');
   }
   let previous;
-  async function capture(name) {
+  async function capture(name, masked = false) {
     const file = name + '.png';
     const png = await readFile(await client.screenshot(resolve(artifacts, file)));
     const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
     assert.ok(width >= 800 && height >= 500, 'Unexpected screenshot size');
     const colors = sampleScreenshotColors(png, { width: 20, height: 12 },
       Array.from({ length: 240 }, (_, i) => ({ x: i % 20 + 0.5, y: Math.floor(i / 20) + 0.5 })));
-    assert.ok(new Set(colors.map(rgb => rgb.join())).size > 12, 'Empty scene ' + file);
-    assert.ok(!previous?.equals(png), 'Stale frame ' + file);
+    if (masked) {
+      for (const rgb of colors) assert.deepEqual(rgb, [21, 63, 56], 'Expected privacy mask in ' + file);
+    } else {
+      assert.ok(new Set(colors.map(rgb => rgb.join())).size > 12, 'Empty scene ' + file);
+      assert.ok(!previous?.equals(png), 'Stale frame ' + file);
+    }
     previous = png;
-    screenshots.push({ file, width, height, screen: state.screen, page: state.page, edition: state.edition });
+    screenshots.push({ file, width, height, screen: state.screen, page: state.page, edition: state.edition, masked });
     return png;
   }
   async function captureResearchRecord(name) {
@@ -188,6 +215,69 @@ async function exercise(client, state, tag) {
       const ink = colors.filter(([r, g, b], i) => i % 142 >= start && i % 142 < end && r < 160 && g < 175 && b < 150);
       assert.ok(ink.length > 12, 'Missing paper channel label or value on ' + name);
     }
+  }
+
+  async function checkBookshelf() {
+    const paper = { screen: 'LIBRARY', papers: state.papers, versions: state.versions, edition: state.edition, page: state.page };
+    function shelf(fields) {
+      expect(paper);
+      for (const [field, value] of Object.entries({ active: true, ...fields })) {
+        assert.equal(state.bookshelf[field], value, 'bookshelf.' + field);
+      }
+    }
+    const firstPages = language === 'en' ? 5 : 3;
+    const secondPages = language === 'en' ? 3 : 5;
+    await click('bookshelf_open', paper);
+    shelf({ tab: 'NOTES', count: 0, reading: false });
+    if (tag === 'studio') {
+      await capture('06a-bookshelf');
+      await rejectDesktopPressAndClick('bookshelf_import', 'bookshelf_folder', 'bookshelf_search',
+        'bookshelf_refresh', 'bookshelf_store', ...['bookshelf_connect', 'bookshelf_remember'].filter(visible));
+      await key('TAB', paper);
+      shelf({ tab: 'ITCH', count: 7, listPages: 2 });
+      await click('bookshelf_local', paper);
+      await click('bookshelf_next', paper);
+      shelf({ tab: 'LOCAL', listPage: 2, editions: 2 });
+      assert.ok(!visible('bookshelf_row_1'));
+      await click('bookshelf_prev', paper);
+      await click('bookshelf_row_1', paper);
+      await press('bookshelf_favorite', paper);
+      await click('bookshelf_favorites', paper);
+      shelf({ count: 1, favorite: true });
+      await click('bookshelf_open_0', paper);
+      shelf({ reading: true, page: 1, pages: firstPages });
+      const mask = await capture('06b-bookshelf-private', true);
+      await key('RIGHT', paper);
+      await key('DOWN', paper);
+      shelf({ page: 2, offset: 40 });
+      await click('bookshelf_zoom_in', paper);
+      shelf({ zoom: 90 });
+      await click('bookshelf_whole', paper);
+      shelf({ offset: 0 });
+      assert.ok(!visible('bookshelf_down'));
+      await click('bookshelf_fit', paper);
+      shelf({ zoom: 100 });
+      await press('bookshelf_edition_next', paper);
+      shelf({ page: 1, pages: secondPages });
+      await key('END', paper);
+      shelf({ page: secondPages });
+      await key('ESCAPE', paper);
+      const listMask = await capture('06c-bookshelf-private', true);
+      assert.ok(mask.equals(listMask), 'Private book list must use the same privacy mask');
+      passed(runtime + ' private reading, list paging, favorites, two editions and masked screenshots');
+    } else {
+      await press('bookshelf_recent', paper);
+      shelf({ favorite: true, count: 1, editions: 2 });
+      await press('bookshelf_read', paper);
+      shelf({ reading: true, page: secondPages, pages: secondPages });
+      await press('bookshelf_edition_prev', paper);
+      shelf({ page: 2, pages: firstPages });
+      await click('bookshelf_close', paper);
+      passed(runtime + ' favorite and independent reading positions restored after restart');
+    }
+    await click('bookshelf_papers', paper);
+    shelf({ active: false });
+    control('book_0');
   }
 
   expect({ runtime, screen: 'ROOM', shellEnabled: false, busy: false });
@@ -209,7 +299,11 @@ async function exercise(client, state, tag) {
       for (const term of ['desk_step_0', 'desk_version_', 'reader_whole', 'desk_send', 'queue_start']) {
         assert.ok(command.description.includes(term), 'Missing desk control ' + term);
       }
-      assert.doesNotMatch(command.description, /literature_watch|watch_back/i, 'Hidden literature watch advertised by MCP');
+      for (const id of ['bookshelf_open', 'bookshelf_read', 'literature_watch', 'watch_back',
+        'capabilities', 'execution_settings', 'chat_threads', 'realtime']) {
+        assert.ok(command.description.includes(id), 'Missing MCP guidance for ' + id);
+      }
+      assert.ok(command.inputSchema.properties.id.description.includes('bookshelf_open'));
       assert.doesNotMatch(command.description, /\brule_\w+/i, 'Hidden rule library advertised by MCP');
     }
   }
@@ -277,6 +371,7 @@ async function exercise(client, state, tag) {
   if (tag === 'restart') {
     expect({ cards: 1, badge: 'X', papers: 1, cardSkin: 'ink' });
     await key('ALT+3', { screen: 'LIBRARY' });
+    await checkBookshelf();
     await click('book_0', reopened);
     await click('reader', { ...pdf, page: 1 });
     await key('RIGHT', { page: 2, edition: 2 });
@@ -312,7 +407,7 @@ async function exercise(client, state, tag) {
   await key('DOWN', initialChat);
   await key('UP', initialChat);
   await rejectDesktopActions('chat_login');
-  await rejectDesktopPressAndClick('chat_search', 'chat_temporary');
+  await rejectDesktopPressAndClick('chat_search', 'chat_temporary', 'chat_threads', 'realtime');
   for (const key of ['ENTER', 'CTRL+V']) {
     await assert.rejects(client.command('ui_key', { key }), /Research room action unavailable/);
   }
@@ -577,7 +672,7 @@ async function exercise(client, state, tag) {
   await checkManuscriptTools();
   await click('paper_tools', { screen: 'PAPER_TOOLS' });
   await capture('04b-tools');
-  await checkWatchHidden('PAPER_TOOLS');
+  await checkLiteratureWatch('PAPER_TOOLS');
   await rejectDesktopActions('folder', 'tools_scan', 'export_zip', 'rebuild_zip', 'verify_zip');
   for (const id of ['preflight', 'citations', 'check_library']) {
     await click(id, { screen: 'REPORT' });
@@ -660,6 +755,7 @@ async function exercise(client, state, tag) {
   await capture('06-library');
   for (const id of ['check_library', 'legacy_import']) assert.ok(!visible(id), 'Retired shelf control ' + id);
   await rejectDesktopPressAndClick('import');
+  await checkBookshelf();
   await click('book_0', reopened);
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');
@@ -671,7 +767,7 @@ async function exercise(client, state, tag) {
   state = await client.state();
   expect({ screen: 'SETTINGS', busy: false, shellEnabled: false, papers: 1, versions: 2 });
   await rejectDesktopActions('proof_settings', 'identity', 'usage', 'collection', 'lean', 'verify_codex', 'schedule', 'copy_collection');
-  await checkWatchHidden('SETTINGS');
+  await checkLiteratureWatch('SETTINGS');
   await click('accounts', { screen: 'ACCOUNTS', papers: 1, versions: 2 });
   await click('settings', { screen: 'SETTINGS', papers: 1, versions: 2 });
   passed(runtime + ' two editions, page turning, shelf and settings');
@@ -688,7 +784,7 @@ async function exercise(client, state, tag) {
   }
   assert.ok(!events.some(event => event.arguments.id === 'add' || event.arguments.key === 'CTRL+V'));
   const rejected = [...watchDesktop, ...hiddenRules, 'exit_game', 'account_add', 'account_usage', 'login', 'logout',
-    'usage', 'verify_codex', 'weights', ...hiddenExecution];
+    'usage', 'verify_codex', 'capabilities', 'execution_settings', 'chat_threads', 'realtime', 'weights', ...hiddenExecution];
   assert.ok(!events.some(event => rejected.includes(event.arguments.id)), 'Rejected desktop action recorded');
   await writeFile(resolve(artifacts, 'events.json'), JSON.stringify(events, null, 2));
   passed(runtime + ' successful commands recorded by the MCP bridge');

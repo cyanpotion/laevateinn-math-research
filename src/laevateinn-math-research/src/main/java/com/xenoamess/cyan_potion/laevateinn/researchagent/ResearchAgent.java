@@ -4,9 +4,13 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexCapabilities;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexConversation.Binding;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
-import com.xenoamess.cyan_potion.laevateinn.codex.CodexRpcError;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexMcpServices;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexRpcError;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
@@ -241,11 +245,31 @@ public final class ResearchAgent implements AutoCloseable {
     private String chatInstructions;
     private Runnable chatApproval;
     private UUID steerRequest;
-    private Consumer<com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions.Card> questions;
+    private Consumer<CodexQuestions.Card> questions;
+    private CodexMcpServices mcp;
+    private CodexCapabilities capabilities = CodexCapabilities.NONE;
+    private Binding checkpoint;
+    private Stage checkpointRole;
+
+    /** One explicit selection per native process, including any subsequent live turns. */
+    public synchronized void capabilities(CodexCapabilities selected) {
+        if (stage != Stage.NEW) throw new IllegalStateException("Conversation already started");
+        capabilities = Objects.requireNonNull(selected);
+    }
+
+    /** Enabling extensions also retires idle chats that started without them. */
+    public boolean accepts(CodexCapabilities next) {
+        return capabilities.equals(next) && capabilities.valid();
+    }
+
+    public synchronized void useMcp(CodexMcpServices services) {
+        if (stage != Stage.NEW) throw new IllegalStateException("Conversation already started");
+        mcp = Objects.requireNonNull(services);
+    }
 
     /** Only player-facing conversations opt in, never background reviews or account probes. */
-    public synchronized void receiveQuestions(Consumer<com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions.Card> display) {
-        if (invoked) throw new IllegalStateException("Conversation already started");
+    public synchronized void receiveQuestions(Consumer<CodexQuestions.Card> display) {
+        if (stage != Stage.NEW) throw new IllegalStateException("Conversation already started");
         questions = Objects.requireNonNull(display);
     }
 
@@ -398,7 +422,7 @@ public final class ResearchAgent implements AutoCloseable {
             pending = pendingTurn;
         }
         try {
-            return opened.authorized() && opened.canAwait(pending) && running();
+            return authorized(opened) && opened.canAwait(pending) && running();
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -406,6 +430,48 @@ public final class ResearchAgent implements AutoCloseable {
 
     /** A non-blocking state check for account scheduling. Does not establish permission to send. */
     public boolean idleChat() { return stage == Stage.CHAT_IDLE; }
+
+    /** Select a local checkpoint before the next explicitly approved chat request. */
+    public void resumeChat(Binding binding, String settings) throws IOException {
+        resume(binding, settings, Stage.CHAT_IDLE);
+    }
+
+    public void resumeCoordinator(Binding binding, String settings) throws IOException {
+        resume(binding, settings, Stage.COORDINATOR_IDLE);
+    }
+
+    private synchronized void resume(Binding binding, String settings, Stage role) throws IOException {
+        if (stage != Stage.NEW || checkpoint != null || binding == null || !binding.settings().equals(settings))
+            throw new IOException("Invalid conversation checkpoint");
+        checkpoint = binding;
+        checkpointRole = role;
+    }
+
+    /** Only permissions represented by the caller's durable settings can be checked across processes. */
+    public boolean checkpointAllowed() {
+        return !capabilities.enabled() && capabilities.valid();
+    }
+
+    /** Saving is optional. An unavailable native checkpoint cannot invalidate a completed answer. */
+    public Binding chatBinding(String settings) throws IOException {
+        return binding(settings, Stage.CHAT_IDLE);
+    }
+
+    public Binding coordinatorBinding(String settings) throws IOException {
+        return binding(settings, Stage.COORDINATOR_IDLE);
+    }
+
+    private Binding binding(String settings, Stage role) throws IOException {
+        ResearchSession opened;
+        synchronized (this) {
+            if (stage != role) return null;
+            opened = session;
+        }
+        if (!(opened instanceof ResearchSession.Native local) || !canContinue(role) || !checkpointAllowed()) return null;
+        var binding = role == Stage.CHAT_IDLE ? local.server().chatBinding(settings)
+                : local.server().coordinatorBinding(settings);
+        return canContinue(role) ? binding : null;
+    }
 
     /** Local check only. Each new question still needs its own approval and a live grant. */
     public boolean canContinueChat() {
@@ -423,7 +489,7 @@ public final class ResearchAgent implements AutoCloseable {
             opened = session;
         }
         try {
-            return opened.connected() && opened.authorized() && opened.reusable()
+            return opened.connected() && authorized(opened) && opened.reusable()
                     && stage == idle && !cancelRequested;
         } catch (RuntimeException unavailable) {
             return false;
@@ -619,7 +685,7 @@ public final class ResearchAgent implements AutoCloseable {
                     throw round.failure("本轮请求已停止。");
                 }
                 // Close even after success. Neither the native images nor the tool grant may reach a later turn.
-                if (round.chatMaterials != null) return result;
+                if (round.chatMaterials != null || capabilities.media() != null) return result;
                 pendingTurn = null;
                 chatApproval = null;
                 steerRequest = null;
@@ -696,6 +762,7 @@ public final class ResearchAgent implements AutoCloseable {
         if (round.borrowedCoordinator && accounts != null && accounts.selectedGrantRevision() != grantRevision) {
             throw new IOException("主笔授权已变化，本轮未发送。");
         }
+        capabilities.requireValid();
         beforeRequest(); // Even a local grant lookup may have waited on a concurrent token refresh.
     }
 
@@ -728,6 +795,16 @@ public final class ResearchAgent implements AutoCloseable {
         }
         if (stage == Stage.NEW && round.coordinatorRequest != null && !requestId.equals(round.coordinatorRequest)) {
             throw round.failure("本次主笔授权与请求不符。");
+        }
+        if (checkpoint != null && (round.idleStage != checkpointRole
+                || round.chatMaterials != null || !round.initialHistory.isEmpty())) {
+            throw round.failure("已开始的聊天不能再次载入历史消息。");
+        }
+        // Publication, blind reviews and account probes have no extension or MCP grant.
+        if ((capabilities.enabled() || mcp != null) && round.idleStage != Stage.CHAT_IDLE
+                && (questions == null || round.turnApproval != null && round.coordinatorRequest == null
+                    || round.tools != null && round.tools.readOnlyReview())) {
+            throw round.failure("本轮授权或所选账号已改变，未采用回复。");
         }
         if (network == null) throw round.failure("请先修复本档案的网络设置。");
         invoked = true;
@@ -853,10 +930,13 @@ public final class ResearchAgent implements AutoCloseable {
     private ResearchSession openSession(Path directory, String instructions, RoundState round)
             throws IOException, InterruptedException {
         beforeRequest();
+        capabilities.requireValid();
+        if (checkpoint != null && !checkpointAllowed()) throw new IOException("Invalid conversation checkpoint");
         var source = provider.apply(network);
         var launcher = round.stageReply ? source.authorizeResearch() : source.authorize();
         beforeRequest();
-        ResearchSession opened = launcher.open(directory);
+        capabilities.requireValid();
+        ResearchSession opened = launcher.open(directory, questions == null ? null : mcp, capabilities);
         nativeRequest = round.coordinatorRequest == null ? requestId : round.coordinatorRequest;
         synchronized (this) {
             if (stage == Stage.CLOSED) {
@@ -866,9 +946,9 @@ public final class ResearchAgent implements AutoCloseable {
             session = opened;
         }
         checkRequestGrant(opened, round);
-        if (windowObserver != null) {
+        if (windowObserver != null && !capabilities.deviceLogin()) {
             opened.observeRateLimits(params -> UsageWindows.fromNotification(params, Instant.now()).ifPresent(value -> {
-                if (!running() || !opened.authorized()) return;
+                if (!running() || !authorized(opened)) return;
                 if (running() && !Thread.currentThread().isInterrupted()) windowObserver.accept(value);
             }));
         }
@@ -876,7 +956,17 @@ public final class ResearchAgent implements AutoCloseable {
         if (chatCitations) opened.enableChatCitations();
         if (round.stageReply) opened.enableStageReply();
         if (round.tools != null) opened.enableResearchTools(round.tools);
-        if (instructions == null) opened.startThread(model);
+        if (checkpoint != null) {
+            if (!(opened instanceof ResearchSession.Native local) || !checkpointAllowed())
+                throw new IOException("Invalid conversation checkpoint");
+            var selected = checkpoint;
+            checkpoint = null;
+            if (round.coordinatorRequest != null) {
+                local.server().resumeCoordinator(selected, model, contextWindow, autoCompactTokenLimit);
+            } else {
+                local.server().resumeChat(selected, model, instructions, contextWindow, autoCompactTokenLimit);
+            }
+        } else if (instructions == null) opened.startThread(model);
         else if (round.coordinatorRequest != null) {
             opened.startCoordinatorThread(model, contextWindow, autoCompactTokenLimit);
         } else if (round.turnApproval != null) {
@@ -970,6 +1060,10 @@ public final class ResearchAgent implements AutoCloseable {
             var result = opened.awaitCompletion(remaining, preview(opened, delta, round), round.continuation);
             // A failed local pause write cannot undo the server's receipt or turn it into a disconnect.
             round.terminal(result);
+            // A device grant has its own quota. It cannot pause the game's subscription or trigger handoff.
+            if (round.failureKind == CodexAppServer.FailureKind.USAGE_LIMIT && capabilities.deviceLogin()) {
+                round.failureKind = CodexAppServer.FailureKind.RATE_LIMIT;
+            }
             if (round.failureKind == CodexAppServer.FailureKind.USAGE_LIMIT) {
                 try {
                     opened.markUsageLimited();
@@ -1071,7 +1165,7 @@ public final class ResearchAgent implements AutoCloseable {
     private boolean previewAllowed(ResearchSession opened, RoundState round) {
         // This process can already be running the next chat question when an old listener fires.
         if (!running() || round.finished.getCount() == 0 || Thread.currentThread().isInterrupted()) return false;
-        if (!opened.authorized()) throw new IllegalStateException("研究授权已变更。");
+        if (!authorized(opened)) throw new IllegalStateException("研究授权已变更。");
         return running() && round.finished.getCount() != 0 && !Thread.currentThread().isInterrupted();
     }
 
@@ -1193,8 +1287,12 @@ public final class ResearchAgent implements AutoCloseable {
         }
     }
 
-    private static void requireGrant(ResearchSession target) throws IOException {
-        if (!target.authorized()) {
+    private boolean authorized(ResearchSession target) {
+        return target.authorized() && capabilities.valid();
+    }
+
+    private void requireGrant(ResearchSession target) throws IOException {
+        if (!authorized(target)) {
             throw new IOException("本轮授权或所选账号已改变，未采用回复。");
         }
     }

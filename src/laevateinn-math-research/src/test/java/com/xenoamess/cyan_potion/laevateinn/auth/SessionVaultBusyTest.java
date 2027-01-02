@@ -76,6 +76,26 @@ class SessionVaultBusyTest {
         }
     }
 
+    @Test void interruptedKeyringRemovalIsRetriedAcrossWindowsBeforeForgettingTheRecord() throws IOException {
+        Path renewal = Files.createDirectory(directory.resolve("session")).resolve("renewal.bin");
+        Files.write(renewal, new byte[32]);
+        var attempts = new java.util.ArrayList<String>();
+        try (var owner = new SessionVault(directory)) {
+            assertThrows(IOException.class, () -> owner.clear(HOST, "fixture", "synthetic", key -> {
+                attempts.add(key);
+                throw new IOException("Locked keyring");
+            }));
+        }
+        assertEquals(1, Files.size(renewal));
+        try (var retry = new SessionVault(directory)) {
+            retry.clear(HOST, "fixture", "synthetic", attempts::add);
+            assertEquals(2, attempts.size());
+            assertEquals(attempts.getFirst(), attempts.getLast());
+            assertEquals(0, Files.size(renewal));
+            retry.clear(HOST, "fixture", "synthetic", key -> fail("Removal already completed"));
+        }
+    }
+
     @Test @EnabledOnOs(OS.WINDOWS)
     void retryRecoversTheProtectedFixtureAfterItsOwnerDisconnects() throws IOException {
         var renewal = """

@@ -392,20 +392,21 @@ final class StudioReviewBudgetTest {
         assertFalse(budget.summaries().apply(null).contains(StudioBudget.RESEARCH_COST));
     }
 
-    @Test void onlyCurrentDebugSettingsShowTheExtraDirectRequestCosts() throws Exception {
+    @Test void aBoundPaperShowsDirectCostsEvenBeforeTheFirstPreferenceIsSaved() throws Exception {
         var execution = new StudioExecution(profile);
         var budget = new StudioBudget(profile, execution);
-        assertFalse(execution.debugEnabled());
-        assertFalse(budget.template(null).contains("直连"));
-        assertFalse(budget.report("one").contains("直连"));
-        assertFalse(budget.preview("one").forResearch(5, StudioExecution.Mode.DIRECT).paperLine().contains("直连"));
+        assertTrue(execution.codex(StudioExecution.Feature.RESEARCH));
+        assertTrue(budget.template(null).contains(StudioBudget.DIRECT_RECONNECT));
+        assertTrue(budget.report("one").contains(StudioBudget.DIRECT_REVIEW));
+        assertTrue(budget.preview("one").forResearch(5, StudioExecution.Mode.DIRECT).paperLine()
+                .contains(StudioBudget.DIRECT_REVIEW));
 
         execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         for (String text : List.of(budget.template("one"), budget.report(null))) {
             assertTrue(text.contains(StudioBudget.DIRECT_RECONNECT));
             assertTrue(text.contains(StudioBudget.DIRECT_REVIEW));
         }
-        // Another window changed the preference. This room no longer has current debug settings.
+        // Another window changed the preference. This room no longer has current settings.
         new StudioExecution(profile).saveAll(StudioExecution.Mode.CODEX);
         assertFalse(execution.current());
         assertFalse(budget.template(null).contains("直连"));
@@ -425,7 +426,7 @@ final class StudioReviewBudgetTest {
             assertEquals(step <= 6, approved.paperLine().contains("第 6 步先盲核再对照"));
             assertEquals(step <= 6, approved.paperLine().contains("独立只读模型复核"));
             assertFalse(approved.paperLine().contains("直连"));
-            // A previously bound paper can use a different route from new papers in a debug room.
+            // A previously bound paper can use a different route from new papers.
             var direct = preview.forResearch(step, StudioExecution.Mode.DIRECT);
             assertEquals(step <= 6, direct.paperLine().contains(StudioBudget.DIRECT_REVIEW));
             assertTrue(approved.paperLine().contains("最多再修正 10 次"));
