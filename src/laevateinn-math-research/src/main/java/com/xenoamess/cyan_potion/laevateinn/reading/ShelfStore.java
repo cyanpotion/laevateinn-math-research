@@ -55,9 +55,14 @@ final class ShelfStore {
         return folder.getParent();
     }
 
-    boolean downloadDirectory(Path path) {
+    boolean downloadDirectory(Path path, long gameId, long uploadId) {
         Path cache = folder.resolve("downloads");
-        return path.startsWith(cache) && !path.equals(cache) && directory(path);
+        if (!path.startsWith(cache) || !path.equals(path.normalize())) return false;
+        Path relative = cache.relativize(path);
+        return relative.getNameCount() == 4 && relative.getName(0).toString().matches("[1-9][0-9]*")
+                && relative.getName(1).toString().equals(Long.toString(gameId))
+                && relative.getName(2).toString().equals(Long.toString(uploadId))
+                && !relative.getName(3).toString().startsWith(".") && directory(path);
     }
 
     static boolean directory(Path path) {
@@ -102,9 +107,12 @@ final class ShelfStore {
     State update(Consumer<State> change) throws IOException {
         synchronized (WRITER) {
             ensureDirectory(folder);
-            try (var channel = FileChannel.open(folder.resolve("shelf.lock"), WRITE, CREATE, NOFOLLOW_LINKS);
+            Path guard = folder.resolve("shelf.lock");
+            try (var channel = FileChannel.open(guard, WRITE, CREATE, NOFOLLOW_LINKS);
                  var lock = RecoveryFiles.awaitLock(channel)) {
-                if (!lock.isValid()) throw new IOException("Cannot lock the reading profile.");
+                if (!lock.isValid() || !RecoveryFiles.inspect(guard).attributes().isRegularFile()) {
+                    throw new IOException("Cannot lock the reading profile.");
+                }
                 State state = read();
                 change.accept(state);
                 Path next = Files.createTempFile(folder, ".shelf-", ".json");

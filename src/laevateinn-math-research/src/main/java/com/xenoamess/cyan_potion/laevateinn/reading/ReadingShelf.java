@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
@@ -78,7 +79,7 @@ public final class ReadingShelf implements AutoCloseable {
 
     private final ShelfStore store;
     private final InstalledBooks.Locations locations;
-    private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor(
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("reading-shelf").factory());
     private volatile Snapshot current = new Snapshot(List.of(), List.of(), 0);
 
@@ -155,7 +156,7 @@ public final class ReadingShelf implements AutoCloseable {
                                                   String title, String author) {
         return submit(() -> {
             Path path = directory.toAbsolutePath().normalize();
-            if (gameId <= 0 || uploadId <= 0 || !store.downloadDirectory(path)
+            if (gameId <= 0 || uploadId <= 0 || !store.downloadDirectory(path, gameId, uploadId)
                     || InstalledBooks.directFiles(path).isEmpty()) {
                 throw new IOException("The downloaded book is unavailable.");
             }

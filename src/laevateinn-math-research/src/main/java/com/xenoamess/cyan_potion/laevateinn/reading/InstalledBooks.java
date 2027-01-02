@@ -64,7 +64,7 @@ final class InstalledBooks {
         for (var download : state.downloads().values()) {
             try {
                 Path folder = Path.of(download.path());
-                if (!store.downloadDirectory(folder)) {
+                if (!store.downloadDirectory(folder, download.gameId(), download.uploadId())) {
                     skipped++;
                     continue;
                 }
@@ -148,7 +148,7 @@ final class InstalledBooks {
             if (manual) skipped++;
             return;
         }
-        if (!roots.add(path)) return;
+        if (!roots.add(path) && !manual) return;
         if (receiptExists(path)) {
             install(path);
             return;

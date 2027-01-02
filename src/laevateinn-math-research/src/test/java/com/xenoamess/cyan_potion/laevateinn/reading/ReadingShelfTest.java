@@ -208,6 +208,18 @@ class ReadingShelfTest {
         }
     }
 
+    @Test void looseFilesInAnInstallRootRequireExplicitSelectionEvenAfterRestart() throws Exception {
+        Path apps = temp.resolve("apps");
+        write(apps.resolve("extra.pdf"));
+        try (var shelf = shelf(apps)) {
+            assertTrue(shelf.refresh().join().books().isEmpty());
+            assertEquals(1, shelf.addRoot(apps).join().books().size());
+        }
+        try (var shelf = shelf(apps)) {
+            assertEquals(1, shelf.refresh().join().books().size());
+        }
+    }
+
     @Test void offlineDownloadsShareIdentityWithInstalledBooksAndRemainAfterUninstall() throws Exception {
         Path cache = profile().resolve("reading/downloads/201/43/55/version");
         Path apps = temp.resolve("apps");
@@ -226,6 +238,8 @@ class ReadingShelfTest {
             assertEquals(1, found.books().getFirst().editions().size());
             assertEquals(file, found.books().getFirst().editions().getFirst().file());
             assertThrows(CompletionException.class, () -> shelf.downloaded(folder, 43, 55, "Invalid").join());
+            assertThrows(CompletionException.class, () -> shelf.downloaded(cache, 44, 55, "Other game").join());
+            assertThrows(CompletionException.class, () -> shelf.downloaded(cache, 43, 56, "Other upload").join());
         }
         try (var shelf = empty()) {
             var book = shelf.refresh().join().books().getFirst();
