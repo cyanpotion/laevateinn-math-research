@@ -1,12 +1,19 @@
-"""Build Steam depots and reconcile channel receipts against one release inventory."""
+"""Push Butler builds, stage Steam depots and verify downloads against a single release inventory."""
 import argparse
 import hashlib
+import http.client
+import http.cookiejar
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import subprocess
+import sys
 import tarfile
+import tempfile
+import time
+from urllib import parse, request
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -45,6 +52,187 @@ def add(z, path, source, executable=False):
         shutil.copyfileobj(source, output, 1024 * 1024)
 
 
+ITCH_PROJECT = "xenoamess/laevateinn-math-research"
+CHANNELS = {"windows": "windows-x64", "linux": "linux-x64"}
+
+
+def itch_zip(downloads, platform, dest):
+    """Give Butler game files at the root. Keep Linux modes even on a Windows build host."""
+    with zipfile.ZipFile(dest, "x") as z:
+        copy_platform(downloads / FILES[platform], platform, z)
+
+
+def copy_platform(source, platform, z):
+    prefix = platform + "/"
+
+    def member(path, stream, executable=False):
+        if not path.startswith(prefix):
+            raise ValueError("Wrong archive root")
+        add(z, path[len(prefix):], stream, executable)
+
+    if platform == "windows":
+        with zipfile.ZipFile(source) as release:
+            for item in release.infolist():
+                member(item.filename, release.open(item))
+    else:
+        with tarfile.open(source, mode="r|gz") as release:
+            for item in release:
+                if not item.isfile():
+                    raise ValueError("Non-file in Linux archive")
+                member(item.name, release.extractfile(item), item.mode & 0o111)
+
+
+def push_itch(downloads, tag, butler, platforms, hidden=False, dry_run=False):
+    """Push only the immutable desktop payload, never Steam's extra launcher or local saves."""
+    for platform in platforms:
+        with tempfile.TemporaryDirectory(prefix="itch-stage-") as work:
+            archive = Path(work) / (CHANNELS[platform] + ".zip")
+            itch_zip(downloads, platform, archive)
+            verify_itch_zip(archive, *platform_inventory(downloads, platform))
+            with zipfile.ZipFile(archive) as package:
+                if f"版本 {tag[1:]}  ·  {platform} x64" not in package.read("README.txt").decode("utf8").splitlines():
+                    raise ValueError("Package version does not match the requested tag")
+            args = [butler, "push", str(archive), ITCH_PROJECT + ":" + CHANNELS[platform],
+                    "--userversion", tag[1:], "--context-timeout=180"]
+            if hidden:
+                args.append("--hidden")
+            if dry_run:
+                args.append("--dry-run")
+            subprocess.run(args, check=True)
+
+
+def platform_inventory(downloads, platform):
+    source = downloads / FILES[platform]
+    name = platform + "/SHA256SUMS"
+    if platform == "windows":
+        with zipfile.ZipFile(source) as z:
+            return z.read(name), set()
+    manifest, executables = None, set()
+    with tarfile.open(source, "r|gz") as z:
+        for item in z:
+            if item.name == name and item.isfile():
+                manifest = z.extractfile(item).read()
+            if item.isfile() and item.mode & 0o111:
+                executables.add(item.name.removeprefix(platform + "/"))
+    if not manifest:
+        raise ValueError("No Linux release inventory")
+    return manifest, executables
+
+
+def verify_itch_zip(path, manifest, executables):
+    """Butler repacks builds. Compare every byte against the verified GitHub inventory."""
+    expected = {}
+    for line in manifest.decode("ascii").splitlines():
+        digest, name = line.split("  ", 1)
+        if not re.fullmatch("[a-f0-9]{64}", digest) or name in expected or name == "SHA256SUMS":
+            raise ValueError("Invalid platform inventory")
+        expected[name] = digest
+    expected["SHA256SUMS"] = hashlib.sha256(manifest).hexdigest()
+    with zipfile.ZipFile(path) as archive:
+        for item in archive.infolist():
+            if item.is_dir():
+                continue
+            mode = item.external_attr >> 16
+            name = item.filename
+            if name not in expected or (mode & 0o170000) not in (0, 0o100000):
+                raise ValueError("Unexpected, duplicate or linked file: " + name)
+            if name in executables and not mode & 0o111:
+                raise ValueError("Missing executable bit: " + name)
+            with archive.open(item) as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected.pop(name):
+                    raise ValueError("Modified itch.io file: " + name)
+    if expected:
+        raise ValueError("Missing itch.io file: " + next(iter(expected)))
+
+
+def current_builds(butler, version):
+    """Query the actual processed builds, including the upload IDs needed for hosted downloads."""
+    builds = {}
+    for platform, channel in CHANNELS.items():
+        result = subprocess.run([butler, "status", ITCH_PROJECT + ":" + channel, "--json",
+                                 "--context-timeout=60"], check=True, capture_output=True, encoding="utf8")
+        events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+        values = [e["value"] for e in events if e.get("type") == "result"]
+        if len(values) != 1 or values[0].get("target") != ITCH_PROJECT:
+            raise ValueError("Unexpected Butler status response")
+        rows = [c for c in values[0]["channels"] if c.get("name") == channel]
+        if len(rows) != 1:
+            raise ValueError("Missing or ambiguous Butler channel: " + channel)
+        head = rows[0].get("head") or {}
+        if head.get("state") != "completed" or head.get("userVersion") != version:
+            raise ValueError("Not yet available at requested version: " + channel)
+        build, upload = head.get("id"), rows[0].get("uploadId")
+        if not all(type(i) is int and i > 0 for i in (build, upload)):
+            raise ValueError("Expected positive Butler build and upload IDs")
+        builds[platform] = {"channel": channel, "build": build, "upload": upload, "version": version}
+        print(f"{channel} {version} build {build} upload {upload}")
+    return builds
+
+
+def fetch_public(folder, row):
+    """Use the free game's public download form, without the publisher's cookies or API key."""
+    creator, slug = ITCH_PROJECT.split("/")
+    origin = f"https://{creator}.itch.io"
+    project = f"{origin}/{slug}"
+    upload = row["upload"]
+    dest = folder / (row["channel"] + ".zip")
+    if dest.exists():
+        raise FileExistsError(dest)
+    # This is the player download page, not a stable publishing API. Fail closed if it changes.
+    for attempt in range(3):
+        try:
+            session = request.build_opener(request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            with session.open(project, timeout=30) as response:
+                page = response.read().decode("utf8")
+            token = re.search(r'<meta name="csrf_token" value="([^"]+)"', page)
+            if not token or f'data-upload_id="{upload}"' not in page:
+                raise ValueError(f"Upload {upload} unavailable on the public page")
+            form = request.Request(f"{project}/file/{upload}",
+                                   parse.urlencode({"csrf_token": token[1]}).encode(),
+                                   {"X-Requested-With": "XMLHttpRequest", "Origin": origin, "Referer": project})
+            with session.open(form, timeout=60) as response:
+                url = json.load(response).get("url", "")
+            if not url.startswith("https://"):
+                raise ValueError("No public download URL")
+            # Open the CDN request separately. Never log the signed URL or persist session data.
+            with tempfile.TemporaryDirectory(dir=folder) as work:
+                partial = Path(work) / dest.name
+                with request.urlopen(url, timeout=120) as response, partial.open("xb") as out:
+                    shutil.copyfileobj(response, out, 1024 * 1024)
+                    size = response.headers.get("Content-Length")
+                    if size and out.tell() != int(size):
+                        raise OSError("Truncated download")
+                partial.rename(dest)
+            return
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt == 2 or isinstance(exc, FileExistsError):
+                raise RuntimeError(f"Public download failed for {dest.name}: {type(exc).__name__}") from None
+            time.sleep(2 ** attempt)
+
+
+def record_butler(downloads, folder, butler, report, fetch=False):
+    builds = current_builds(butler, report["tag"][1:])
+    hashes = {}
+    if fetch:
+        folder.mkdir(parents=True, exist_ok=False)
+    for platform, row in builds.items():
+        if fetch:
+            fetch_public(folder, row)
+        received = folder / (row["channel"] + ".zip")
+        if received.samefile(downloads / FILES[platform]):
+            raise ValueError("Use independent itch.io downloads")
+        manifest, executables = platform_inventory(downloads, platform)
+        verify_itch_zip(received, manifest, executables)
+        hashes[platform] = sha(received)
+        row["manifest"] = hashlib.sha256(manifest).hexdigest()
+    if fetch:
+        actual = current_builds(butler, report["tag"][1:])
+        if any(builds[p]["build"] != row["build"] or builds[p]["upload"] != row["upload"]
+               for p, row in actual.items()):
+            raise ValueError("Butler builds changed during download")
+    report.update(itch_downloads=hashes, butler=builds)
+
+
 def stage(downloads, directory, launcher, tag, commit):
     identity(tag, commit)
     hashes = inventory(downloads)
@@ -53,20 +241,13 @@ def stage(downloads, directory, launcher, tag, commit):
     for platform, name in FILES.items():
         dest = directory / (platform + ".zip")
         with zipfile.ZipFile(dest, "x") as z:
+            copy_platform(downloads / name, platform, z)
             if platform == "windows":
-                with zipfile.ZipFile(downloads / name) as release:
-                    for item in release.infolist():
-                        add(z, item.filename.removeprefix("windows/"), release.open(item))
                 add(z, "Laevateinn.exe", launcher.open("rb"), True)
                 for extra in EXTRA:
                     add(z, "steam-source/" + extra, (HERE / "steam" / extra).open("rb"), extra.endswith(".sh"))
                 required = {"Laevateinn.exe", "app/launch.ps1", "resources/www/icon/laevateinn.ico"}
             else:
-                with tarfile.open(downloads / name, mode="r|gz") as release:
-                    for item in release:
-                        if not item.isfile():
-                            raise ValueError("Non-file in Linux archive")
-                        add(z, item.name.removeprefix("linux/"), release.extractfile(item), item.mode & 0o111)
                 required = {"Laevateinn.sh", "runtime/java/bin/java", "runtime/git/bin/git"}
                 for path in required:
                     if not (z.getinfo(path).external_attr >> 16) & 0o111:
@@ -90,16 +271,30 @@ def identity(tag, commit):
         raise ValueError("Expected vX.Y.Z and a full commit SHA")
 
 
-def reconcile(receipt, tag, commit, archives, app_id):
+def reconcile(receipt, tag, commit, archives, app_id, downloads=None):
     """Validate operator evidence. A signed-in client is still needed to inspect Steam."""
     identity(tag, commit)
     if not app_id or not re.fullmatch("[1-9][0-9]*", app_id):
         raise ValueError("Set STEAM_RELEASE_APP_ID to the production ID after allocation. QA IDs are ineligible.")
     if receipt.get("tag") != tag or receipt.get("commit") != commit:
         raise ValueError("Channel receipt refers to a different version")
-    for key in ("archives", "itch_downloads"):
-        if receipt.get(key) != archives:
-            raise ValueError(f"{key} must match both GitHub game archives")
+    if receipt.get("archives") != archives:
+        raise ValueError("Wrong GitHub game archives")
+    if "butler" in receipt:
+        channels = receipt["butler"]
+        hashes = receipt.get("itch_downloads")
+        if (not isinstance(channels, dict) or set(channels) != set(FILES)
+                or not isinstance(hashes, dict) or set(hashes) != set(FILES) or not downloads):
+            raise ValueError("Both Butler channels and downloads are required")
+        for platform, target in CHANNELS.items():
+            row = channels[platform]
+            if (not isinstance(row, dict) or row.get("channel") != target or row.get("version") != tag[1:]
+                    or any(type(row.get(k)) is not int or row[k] <= 0 for k in ("build", "upload"))
+                    or not isinstance(hashes[platform], str) or not re.fullmatch("[a-f0-9]{64}", hashes[platform])
+                    or row.get("manifest") != hashlib.sha256(platform_inventory(downloads, platform)[0]).hexdigest()):
+                raise ValueError("Wrong Butler build or inventory for " + platform)
+    elif receipt.get("itch_downloads") != archives:
+        raise ValueError("Manual itch.io uploads must match the GitHub game archives")
     zips = receipt.get("steam_zips")
     if not isinstance(zips, dict) or set(zips) != set(FILES):
         raise ValueError("Both Steam depot hashes are required")
@@ -163,6 +358,15 @@ def main():
     record = commands.add_parser("record-itch", help="hash independent downloads in a separate folder")
     record.add_argument("receipt", type=Path)
     record.add_argument("itch", type=Path)
+    record.add_argument("--butler", default="butler")
+    source = record.add_mutually_exclusive_group()
+    source.add_argument("--fetch", action="store_true", help="download anonymously into a new directory")
+    source.add_argument("--legacy", action="store_true", help="pre-Butler archive uploads only")
+    push = commands.add_parser("push-itch", help="push verified desktop files to the fixed Butler channels")
+    push.add_argument("--butler", default="butler")
+    push.add_argument("--platform", choices=FILES)
+    push.add_argument("--hidden", action="store_true", help="hide a newly created channel until manually activated")
+    push.add_argument("--dry-run", action="store_true")
     client = commands.add_parser("verify-client", help="compare the Windows depot installed via Steam")
     client.add_argument("receipt", type=Path)
     client.add_argument("library", type=Path)
@@ -170,7 +374,7 @@ def main():
     client.add_argument("--build-id", type=int, required=True)
     verify = commands.add_parser("check", help="check the delivery receipt from a file or CHANNEL_RECEIPT")
     verify.add_argument("--receipt", type=Path)
-    for cmd in (prepare, record, client, verify):
+    for cmd in (prepare, record, client, verify, push):
         cmd.add_argument("--downloads", type=Path, required=True)
         cmd.add_argument("--tag", required=True)
         cmd.add_argument("--commit", required=True)
@@ -180,6 +384,12 @@ def main():
         return
     identity(args.tag, args.commit)
     archives = inventory(args.downloads)
+    if args.action == "push-itch":
+        subprocess.run([sys.executable, "-I", "-B", HERE / "verify-release.py", args.downloads, args.commit],
+                       check=True)
+        push_itch(args.downloads, args.tag, args.butler, [args.platform] if args.platform else FILES,
+                  args.hidden, args.dry_run)
+        return
     report = json.loads(args.receipt.read_text("utf8") if args.receipt else os.environ["CHANNEL_RECEIPT"])
     if args.action in ("verify-client", "record-itch"):
         if (report.get("tag"), report.get("commit"), report.get("archives")) != (args.tag, args.commit, archives):
@@ -193,16 +403,21 @@ def main():
         print(f"Steam build {args.build_id}: {count} files match, play and release remain unconfirmed")
         return
     if args.action == "record-itch":
+        if not args.legacy:
+            record_butler(args.downloads, args.itch, args.butler, report, args.fetch)
+            args.receipt.write_text(json.dumps(report, indent=2) + "\n", "utf8")
+            return
         for name in FILES.values():
             if (args.itch / name).samefile(args.downloads / name):
                 raise ValueError("Use independent itch.io downloads")
         actual = {platform: sha(args.itch / name) for platform, name in FILES.items()}
         if actual != archives:
             raise ValueError("itch.io downloads differ")
+        report.pop("butler", None)
         report["itch_downloads"] = actual
         args.receipt.write_text(json.dumps(report, indent=2) + "\n", "utf8")
         return
-    reconcile(report, args.tag, args.commit, archives, os.getenv("STEAM_RELEASE_APP_ID"))
+    reconcile(report, args.tag, args.commit, archives, os.getenv("STEAM_RELEASE_APP_ID"), args.downloads)
     print(f"{args.tag} matched both downloads and the operator receipt for Steam build {report['steam']['build_id']}")
 
 

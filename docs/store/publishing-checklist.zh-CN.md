@@ -1,15 +1,15 @@
 # 桌面版发行说明与平台配置
 
-[0.1.3 候选版清单与更新说明](release-0.1.3.md) · [中文文案](store-copy.zh-CN.md) · [English copy](store-copy.en.md)
+[0.1.3 清单与更新说明](release-0.1.3.md) · [中文文案](store-copy.zh-CN.md) · [English copy](store-copy.en.md)
 
-## 0.1.2 已发行内容
+## 0.1.3 已发行内容
 
 ### 免费桌面版
 
 两平台直接提供完整游戏。离线手动选题、笔记、版本对照和 PDF 排版无须授权模型。无需独立 Demo。安装包包含 Eclipse Temurin JDK 25、Git、本机 pdfLaTeX、Codex 及字体。Lean、Python 等实验工具按需要另备。Linux x64 尚未人工验收，欢迎在 [Issues](https://github.com/cyanpotion/laevateinn-math-research/issues) 报告问题。
 
-- [实机图与预告](README.md)拍摄于 Windows 0.1.1。预告使用 Kokoro 中文 zf_044 和旧配乐。游戏 0.1.2 使用[新配乐](../../src/laevateinn-math-research/docs/music.md)，无全程语音。
-- [随包许可与隐私说明](../../src/laevateinn-math-research/packaging/EULA.md)说明外部账号、本机权限、用量、数据处理、备份与退出授权。保留 AGPL-3.0-only 及第三方许可，下载入口旁提供[对应源码和校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.2)。
+- [实机图与预告](README.md)包括 0.1.3 双语截图与 Windows 0.1.1 预告。预告使用 Kokoro 中文 zf_044 和旧配乐。游戏自 0.1.2 起使用[新配乐](../../src/laevateinn-math-research/docs/music.md)，无全程语音。
+- [随包许可与隐私说明](../../src/laevateinn-math-research/packaging/EULA.md)说明外部账号、本机权限、用量、数据处理、备份与退出授权。保留 AGPL-3.0-only 及第三方许可，下载入口旁提供[对应源码和校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.3)。
 - itch.io 选择可下载游戏、No payments、Windows 和 Linux。按[开发者指南](https://itch.io/docs/creators/quality-guidelines)披露 Graphics、Sounds、Text & Dialog、Code。独立下载使用本地档案，升级前先退出并备份主目录 .laevateinn、论文集合（含隐藏 Git 历史）、工作目录和研究经验。
 
 ## Steam 内容调查填报依据

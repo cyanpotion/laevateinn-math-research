@@ -1,6 +1,6 @@
-# 0.1.3 候选版 · 把没说完的话留到明天
+# 0.1.3 · 把没说完的话留到明天
 
-2027 年 1 月 2 日整理，尚未发布。公开下载仍为 [0.1.2](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.2)。[双语实机图](README.md) · [操作手册](../../src/laevateinn-math-research/docs/manual/desk-and-chat.md)
+2027 年 1 月 2 日发布。[GitHub Release](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.3) · [itch.io](https://xenoamess.itch.io/laevateinn-math-research) · [双语实机图](README.md) · [操作手册](../../src/laevateinn-math-research/docs/manual/desk-and-chat.md)
 
 ## 给玩家的更新说明
 
@@ -30,15 +30,22 @@ Back up your profile and paper library before upgrading. Version 0.1.2 cannot op
 | Windows 随包启动器 | 真实窗口和无窗口各完成首次启动 56 个事件及重启 10 个事件。自动化使用手录示例，无真实订阅、外部投稿或公开发表。 |
 | 从 0.1.2 升级 | 旧端采用与 GitHub Release 摘要一致的归档。无窗口验证覆盖保存失败、备份还原、回退、第三版写入和再次打开，共 52 个事件、16 张阅读截图。聊天草稿兼容另做自动化测试。 |
 | 发行输入 | Windows、Linux x64 使用 Eclipse Temurin JDK 25、Git、pdfLaTeX、Codex 0.180.0 和字体。两种语言均含界面和表单词典。包体验收后修订了中文规则页一句说明，重新构建并校验两平台文件。 |
-| 验收边界 | 本轮未使用真实在线订阅、未做 Linux 人工游玩、未以正式 Steam 客户端安装。真实线上服务、托盘升级和平台发放仍需在正式发行时核对。 |
+| 验收边界 | 本轮未使用真实在线订阅、未做 Linux 人工游玩、未以正式 Steam 客户端安装。真实线上服务、托盘升级和 Steam 发放仍需另行核对。 |
 
-### 三渠道发行前
+### 渠道验证
 
-按[三渠道发行手册](../release-channels.md)对同一份提交操作。以下事项保留到正式发行窗口。
+本次按[发行手册](../release-channels.md)的 0.1.3 例外，先公开 GitHub 和 itch.io。两者来自 [4996031f](https://github.com/cyanpotion/laevateinn-math-research/commit/4996031f4bf9e621e03c79872610f9b00d19349f)，通过[六项构建与测试](https://github.com/cyanpotion/laevateinn-math-research/actions/runs/53255253928)和[发行草稿验证](https://github.com/cyanpotion/laevateinn-math-research/actions/runs/53257592003)。
 
-- [ ] 核对远端构建、锁定提交、两平台归档、对应源码与 SHA-256。核对随包许可、工具来源及同版本标签链接，建立 GitHub Release 草稿。
-- [ ] itch.io 保持免费。使用[中文](store-copy.zh-CN.md)和[英文](store-copy.en.md)文案、双语截图、实际 AI 使用披露和 Linux 提示。回下载并核对两份归档。
-- [ ] Steam 使用正式免费应用，开发者与发行商均为 XenoAmess。按[商店资料](steam-materials.md)核对两种界面语言、云存档和 AI 披露。完成审核、客户端安装、升级与回退验收。测试 AppID 不参与发行。
-- [ ] 汇总同版下载、构建及客户端验收记录，完成渠道核验后同步发布。
+- GitHub 于北京时间 14:13 公开，共 9 个附件。两个匿名下载包均与 [ARCHIVES.sha256](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.3/ARCHIVES.sha256) 匹配。Windows 启动文件在 `windows/` 下，Linux 在 `linux/` 下。
+- itch.io 使用 Butler 15.32.0 发布。页面保持免费，标注简体中文和英语。两个匿名下载的 ZIP 均在根目录启动。共核对 7,275 个 Windows 文件和 6,880 个 Linux 文件，含各自的清单。原包要求的 41 个 Linux 可执行文件均保留执行权限。平台重打包会改变压缩包哈希，并为部分共享库和脚本补上执行位。
+
+| itch.io 渠道 | 上传 ID | 构建 ID | 本次公开 ZIP 的 SHA-256 |
+| --- | --- | --- | --- |
+| windows-x64 | 22412436 | 3039125 | `f5b578ac93aa811397aaafbcb5ef84bfb79028a89afb021e7ce6c1aecfe0c596` |
+| linux-x64 | 22412476 | 3039147 | `726526c4ba977a4c5f5ed752b83feaafe1fe3f4b3f19ba52737444ddbf8904c4` |
+
+Steam 已生成 Windows、Linux 两份 depot 上传包。待分配正式免费 AppID 后，按[商店资料](steam-materials.md)核对界面语言、云存档与 AI 披露，再完成客户端安装、游玩、升级、回退和审核。尚未上传或发行，测试 AppID 未参与本次发布。
+
+回滚时使用 [0.1.2](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.2) 归档和升级前档案。itch.io 已保留隐藏的 0.1.2 原上传项。
 
 **0.2.0 计划**　Kokoro 本地实时语音、更多博士表情和角色互动。现有预告片的中文配音属于宣传素材。

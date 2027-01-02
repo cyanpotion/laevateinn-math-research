@@ -5,14 +5,14 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 | 渠道 | 准备 | 完成条件 |
 | --- | --- | --- |
 | [GitHub Releases](https://github.com/cyanpotion/laevateinn-math-research/releases) | vX.Y.Z 草稿、两个安装包、对应源码和校验文件 | 最新正式版标签、提交和附件均匹配，匿名下载成功 |
-| [itch.io](https://xenoamess.itch.io/laevateinn-math-research) | 免费、原生托管、系统标志、截图和 AI 披露 | 匿名下载两个平台包，SHA-256 与 GitHub 草稿一致 |
+| [itch.io](https://xenoamess.itch.io/laevateinn-math-research) | 免费、Butler 双渠道、系统标志、截图和 AI 披露 | 匿名下载两个 ZIP，内容和 GitHub 逐文件清单一致，Linux 可执行位保留 |
 | Steam | 正式 AppID、免费产品、双平台 depot、启动项、云存档、商店和构建审核 | 默认分支 BuildID 与实测一致，普通玩家可获取，Windows 客户端下载安装并游玩 |
 
 ## 当前边界
 
 0.1.3 的发行窗口经项目负责人单独确认，先在 GitHub Releases 和 itch.io 公开。仍须通过推送构建和 GitHub 草稿验证，核对 itch.io 两个平台包，再公开同一份 GitHub 草稿，并复核公开下载。Steam 只暂存两个 depot 的上传包，等正式 AppID 分配后再推进。记录 Steam 待发布，不填写未发生的验收，也不向三渠道工作流提交不完整的回执。此例外仅适用于 0.1.3。
 
-0.1.2 已在 GitHub 与 itch.io 公开。现有 Steam 应用仅用于测试和准备商店素材，禁止在此应用送审、申请转免费或公开发行。正式 AppID 待另行分配。包内不放 steam_appid.txt。启动器无须写死 AppID。测试的安装、游玩时间、审核记录、商店配置与云存档不会随着复制文件转移。请在正式应用重复验收。
+[0.1.3 发行记录](store/release-0.1.3.md)包含两个已公开渠道的版本和验收结果。现有 Steam 应用仅用于测试和准备商店素材，禁止在此应用送审、申请转免费或公开发行。正式 AppID 待另行分配。包内不放 steam_appid.txt。启动器无须写死 AppID。测试的安装、游玩时间、审核记录、商店配置与云存档不会随着复制文件转移。请在正式应用重复验收。
 
 在正式应用创建时选择免费产品。核对归属后，在 GitHub 仓库 Actions 的 Variables 创建 `STEAM_RELEASE_APP_ID`，只填写正式数字 ID。未分配期间可准备草稿和验证构建，保持变量为空。Steam 后台的登录信息、确认码、合同、内部截图和玩家资料不可提交。每次更新前，核对[商店物料](store/steam-materials.md)、[客户端图像规格](https://partner.steamgames.com/doc/store/assets/standard)、[审核](https://partner.steamgames.com/doc/store/review_process)和[免费产品设置](https://partner.steamgames.com/doc/store/freetoplay)。
 
@@ -41,16 +41,36 @@ GitHub Releases、itch.io 与 Steam 共用一份版本号、一枚 master 提交
 python3 -I -B scripts/distribution.py verify-client "$work/depots/stage.json" "$steamLibrary" --app-id "$appId" --build-id "$buildId" "${common[@]}"
 ```
 
-## 同一发行窗口
+## itch.io 默认使用 Butler
 
-先通过草稿验证，上传并准备好两个商店。在一个发行窗口内切换 itch.io 两个下载项和正式 Steam 构建，最后用回执触发 GitHub 的发布步骤。首次 Steam 发行还需要在正式应用执行专门的发行操作。设置默认分支仅更新构建。准备阶段的草稿验证可重复运行。
+在同一发行窗口运行下列命令。发行机安装 [Butler](https://itch.io/docs/butler/) 并用 `butler login` 完成一次授权。将可执行文件所在目录加入当前进程的 PATH，或在两个发行子命令中传入 `--butler /path/to/butler`。自动化运行使用保密的 `BUTLER_API_KEY`。禁止把凭据、授权链接、签名下载地址或浏览器会话写进仓库、回执或日志。
 
-从 itch.io 的匿名页面下载到另一个空目录，保留原文件名。不要从本机草稿复制。以下命令会校验两个文件，随后把摘要写回 `stage.json`。
+游戏固定使用 `xenoamess/laevateinn-math-research` 的 `windows-x64` 和 `linux-x64`。在草稿验收后先试运行。每次推送都从同一份已验证下载目录重新生成根目录平铺的 ZIP，保留 Linux 执行权限，不携带 Steam 启动器或本地存档。`--userversion` 来自发行标签，须与包内版本一致。
+
+```bash
+python3 -I -B scripts/distribution.py push-itch --dry-run "${common[@]}"
+```
+
+[推送到已有渠道](https://itch.io/docs/butler/pushing.html)会在处理后更新公开下载。等到允许玩家获取的发行窗口再执行实际推送。单个平台失败时先查状态，再用 `--platform windows` 或 `--platform linux` 只补传未成功的一端。首次建立新渠道才考虑 `--hidden`，它不能将已公开的渠道用作草稿。
+
+```bash
+python3 -I -B scripts/distribution.py push-itch "${common[@]}"
+butler status xenoamess/laevateinn-math-research:windows-x64 --json
+butler status xenoamess/laevateinn-math-research:linux-x64 --json
+```
+
+两个渠道的 `head.state` 均为 `completed` 且 `head.userVersion` 匹配后，运行匿名回下载。`--fetch` 使用当前免费页面的公开下载表单，不带发行者身份。目标目录应尚不存在。脚本复核前后两次查询的构建和上传编号。itch.io 会重新压缩 ZIP，逐文件校验使用 GitHub 原包内的 `SHA256SUMS`，另核对 Linux 执行权限并记录两个实际 ZIP 的哈希。
 
 ```bash
 receipt="$work/depots/stage.json"
-python3 -I -B scripts/distribution.py record-itch "$receipt" "$work/from-itch" "${common[@]}"
+python3 -I -B scripts/distribution.py record-itch "$receipt" "$work/from-itch" --fetch "${common[@]}"
 ```
+
+常规更新无需打开浏览器。版本由渠道显示，商店页链接到更新日志及最新发行。仅需修改页面、分类、可见性等 Butler 不支持的设置时才进入后台。如果公开下载表单调整，先修正下载工具，必要时使用匿名下载的 `windows-x64.zip`、`linux-x64.zip`，省略 `--fetch` 校验独立目录。`--legacy` 仅用于历史原样上传的两个归档。
+
+## 同一发行窗口
+
+先完成草稿和 Steam 候选验证，再切换 itch.io 与正式 Steam 构建，最后用回执触发 GitHub 发布。首次 Steam 发行还需要在正式应用执行专门的发行操作。设置默认分支仅更新构建。
 
 检查回执中由安装核验命令写入的数字 `app_id` 和 `build_id`。仅在确认客户端测试通过且正式渠道已向普通玩家开放后，将 `client_verified` 与 `public` 标为 true。核对以下命令中的变量来自已确认的正式应用。
 
@@ -63,4 +83,4 @@ gh workflow run release.yml --ref master -f tag="$tag" -f channels="$(cat "$rece
 
 ## 异常和回滚
 
-记录哪些渠道已生效和还差哪一步，暂停其余切换。短时故障重试原有文件，禁止为同一版本替换不同内容。需要回退时，Steam 将先前通过验收的 BuildID 设回默认分支，itch.io 恢复上一版下载，GitHub 将上一版设为最新并在受影响版本标注问题。保留历史标签、源码、校验文件和存档。首发没有旧版本时先停止推广，在可用渠道说明现状，修复后用新版本重新验收。
+记录哪些渠道已生效和还差哪一步，暂停其余切换。短时故障重试原有文件，禁止为同一版本替换不同内容。需要回退时，Steam 将先前通过验收的 BuildID 设回默认分支，itch.io 用上一版已核验文件与原版本号重新推送两个渠道（从 0.1.3 退到 0.1.2 时可恢复保留的手动上传项并隐藏新渠道），GitHub 将上一版设为最新并在受影响版本标注问题。保留历史标签、源码、校验文件和存档。首发没有旧版本时先停止推广，在可用渠道说明现状，修复后用新版本重新验收。

@@ -2,7 +2,7 @@
 
 [Steam 商店物料与新应用迁移](steam-materials.md) · [三渠道发行手册](../release-channels.md)
 
-## 0.1.3 候选版双语实机对照
+## 0.1.3 双语实机对照
 
 [更新说明与发行清单](release-0.1.3.md) · [中文商店文案](store-copy.zh-CN.md) · [English store copy](store-copy.en.md)
 

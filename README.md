@@ -6,17 +6,17 @@
 
 *Mathematical Days with Dr. Lævateinn*
 
-**[下载 Windows x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.2/Laevateinn-windows-x64.zip)　·　[下载 Linux x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.2/Laevateinn-linux-x64.tar.gz)**
+**[下载 Windows x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.3/Laevateinn-windows-x64.zip)　·　[下载 Linux x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.3/Laevateinn-linux-x64.tar.gz)**
 
 [观看《第三片叶子》60 秒预告片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)
 
-[0.1.2 更新说明与校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.2)　·　[第一篇论文怎么写](src/laevateinn-math-research/docs/manual/first-paper.md)　·　[实机画廊](docs/store/README.md)
+[itch.io 免费下载](https://xenoamess.itch.io/laevateinn-math-research)　·　[0.1.3 更新说明与校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.3)　·　[第一篇论文怎么写](src/laevateinn-math-research/docs/manual/first-paper.md)　·　[实机画廊](docs/store/README.md)
 
 </div>
 
-**开发版预览**　[中英文实机对照](docs/store/README.md) · [更新日志 · Changelog](CHANGELOG.md) · [0.1.3 候选版说明](docs/store/release-0.1.3.md) · [English overview](docs/store/store-copy.en.md)
+**简体中文 / English**　[中英文实机对照](docs/store/README.md) · [更新日志 · Changelog](CHANGELOG.md) · [0.1.3 发行说明](docs/store/release-0.1.3.md) · [English overview](docs/store/store-copy.en.md)
 
-Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the two drafts side by side. The next update brings bilingual forms and draft recovery to the study. The downloads above are for 0.1.2.
+Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the two drafts side by side. Switch between English and Simplified Chinese in the prologue or research settings. Save a text draft with Ctrl+S when chat history is on.
 
 **一款可以和博士一起写论文的数学研究模拟游戏。** 从思维池里挑一道题，或者带着自己的猜想来。找反例、翻文献、改证明，把几次推倒重来的草稿收进自己的论文书架。今天只想读几页书，也可以打开一篇 PDF，让莱雯婷陪你读到看不懂的那一行。
 
@@ -51,7 +51,7 @@ Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the t
 
 **对话操作**　回复中按 `Enter` 插话，`Ctrl+Enter` 排到下一轮，`Shift+Enter` 换行。普通聊天和单独讲解里还可以按 `Alt+Enter` 停止本轮再发。
 
-**开发版的草稿恢复**　普通聊天与单独讲解开启历史后，按 `Ctrl+S` 保存文字草稿。中断或排队的纯文字消息可从历史找回，核对后手动发送。临时对话、附件和未主动保存的输入不会随草稿恢复。升级前请备份档案和论文库，0.1.2 无法读取带有新恢复草稿的聊天存档。
+**草稿恢复**　普通聊天与单独讲解开启历史后，按 `Ctrl+S` 保存文字草稿。中断或排队的纯文字消息可从历史找回，核对后手动发送。临时对话、附件和未主动保存的输入不会随草稿恢复。升级前请备份档案和论文库，0.1.2 无法读取带有新恢复草稿的聊天存档。
 
 ## 留下改错的那一页
 
@@ -71,7 +71,7 @@ Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the t
 
 ## 开始游玩
 
-选一个平台包，完整解压到可写的新目录。Windows 双击 `windows/Laevateinn.cmd`，Linux 在图形桌面运行 `./linux/Laevateinn.sh`。升级前备份玩家档案与论文库，先退出旧版。Linux 版尚未进行人工验收，欢迎[汇报 Bug](https://github.com/cyanpotion/laevateinn-math-research/issues)。
+选一个平台包，完整解压到可写的新目录。从 GitHub 下载后，Windows 双击 `windows/Laevateinn.cmd`，Linux 在图形桌面运行 `./linux/Laevateinn.sh`。从 itch.io 下载的 ZIP 将 `Laevateinn.cmd` 或 `Laevateinn.sh` 放在解压目录顶层。升级前备份玩家档案与论文库，先退出旧版。Linux 版尚未进行人工验收，欢迎[汇报 Bug](https://github.com/cyanpotion/laevateinn-math-research/issues)。
 
 - **语言 / Language**　序章右上角或「研究设置」页点击 **English** 切换为英语。点击 **简体中文** 切回，选择随本地档案保存。过往对话和论文保留原文。
 - **English**　Select **English** in the top right of the prologue or under **研究设置** (Settings). The game remembers your choice. Existing conversations and papers keep their original text.
