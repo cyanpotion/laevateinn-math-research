@@ -100,9 +100,15 @@ class BulletinTests(unittest.TestCase):
 
     def test_bundle_contains_only_receipted_pdfs_and_no_private_files(self):
         import zipfile
-        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, pymupdf=object()), \
-                patch.dict(os.environ, LAEVATEINN_PUBLICATIONS=temp):
-            issues = [book.issue(tag, backfill=True) for tag in ("v0.3.0", "v0.2.1")]
+        issues = [book.issue(tag, backfill=True) for tag in ("v0.3.0", "v0.2.1")]
+        # CI puts TEMP inside the checkout. Model a separate checkout and publication
+        # directory in the fixture so the real path guard still runs during packing.
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.dict(sys.modules, pymupdf=object()),
+            patch.object(book.notes, "ROOT", Path(temp).resolve() / "checkout"),
+            patch.dict(os.environ, LAEVATEINN_PUBLICATIONS=str(Path(temp) / "publications")),
+        ):
             receipts, expected = {}, {}
             for version, entry in issues:
                 number = "01" if version == "0.3.0" else "00"
