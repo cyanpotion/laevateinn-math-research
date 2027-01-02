@@ -48,6 +48,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -I -B -X utf8 scripts/test_release.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate both storefronts and release histories
+        run: python -I -B -X utf8 docs/store/preview/build.py "$env:TEMP/site"
       - name: Verify public rules and scripts
         run: |
           $game = 'src/laevateinn-math-research'

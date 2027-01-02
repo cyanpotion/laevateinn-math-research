@@ -1,4 +1,4 @@
-"""Render an offline review copy of both store pages. No uploads or network calls."""
+"""Render both store pages from one release and its localized history."""
 import argparse
 from html import escape
 import json
@@ -7,6 +7,7 @@ import re
 import shutil
 from string import Template
 import sys
+import hashlib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -53,14 +54,39 @@ def history(entries, lang):
     return "\n".join(output + ["</article>"])
 
 
-def build(folder):
-    version, _ = release_notes.load()
+SITE = "https://cyanpotion.github.io/laevateinn-math-research/"
+
+
+def check_page(page, lang, version, entries):
+    for mark in (f'lang="{lang}"', f'<link rel="canonical" href="{SITE}{lang}/">',
+                 f'property="og:image" content="{SITE}assets/{lang}-bookmark.png"',
+                 f'/releases/download/v{version}/Laevateinn-windows-x64.zip',
+                 f'/releases/download/v{version}/Laevateinn-linux-x64.tar.gz',
+                 *[f'id="v{v}"' for v in entries]):
+        if mark not in page:
+            raise ValueError(f"Missing {lang} field: {mark}")
+    shots = re.findall(r'<img [^>]*src="([^"]+)"', page)
+    if shots != [f"../assets/{lang}-{shot}.png" for shot in ("pool", "chat", "draft", "bookmark")]:
+        raise ValueError(f"Wrong screenshot set for {lang}")
+    if page.count("<summary>") != len(entries) * len(release_notes.SECTIONS):
+        raise ValueError(f"Missing release sections for {lang}")
+
+
+def build(folder, published=None):
+    candidate, _ = release_notes.load()
     entries = release_notes.parse(release_notes.read("CHANGELOG.md"))
+    version = published or candidate
+    if version not in entries:
+        raise ValueError(f"Unknown published release {version}")
+    # Don't advertise later candidates or their download links.
+    while next(iter(entries)) != version:
+        del entries[next(iter(entries))]
     titles = json.loads((HERE.parent / "steam-copy.json").read_text("utf8"))
     html = {}
     for lang, key in (("zh-CN", "schinese"), ("en", "english")):
         template = Template((HERE / f"{lang}.html").read_text("utf8"))
         page = template.substitute(version=version, changelog=history(entries, lang))
+        check_page(page, lang, version, entries)
         if f'<title>{escape(titles[key]["name"])}</title>' not in page:
             raise ValueError(f"Check {lang} game name against Steam copy")
         html[lang] = page
@@ -83,10 +109,16 @@ def build(folder):
         shutil.copyfile(shots / "0.2.0" / capture, assets / f"{lang}-bookmark.png")
         (folder / lang).mkdir()
         (folder / lang / "index.html").write_text(page, encoding="utf8", newline="\n")
+    manifest = {file.relative_to(folder).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+                for file in sorted(folder.rglob("*")) if file.is_file()}
+    (folder / "site.json").write_text(json.dumps({"version": version, "sha256": manifest},
+                                               indent=2) + "\n", encoding="utf8", newline="\n")
     print(f"v{version}, {len(entries)} releases, 2 languages. Open {folder / 'index.html'}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, help="New directory for the offline copy")
-    build(parser.parse_args().destination.resolve())
+    parser.add_argument("--published", help="Latest public tag, including v")
+    args = parser.parse_args()
+    build(args.destination.resolve(), args.published.removeprefix("v") if args.published else None)
