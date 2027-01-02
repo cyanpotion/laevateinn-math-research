@@ -2,6 +2,16 @@
 
 [Steam 商店物料与新应用迁移](steam-materials.md) · [三渠道发行手册](../release-channels.md)
 
+## 0.2.0 窗边书签 · A voice by the window
+
+[简体中文](../../README.md) · [English](../../README.en.md) · [发行记录](release-0.2.0.md) · [各平台语言展示](localization.md)
+
+| 简体中文 | English |
+| --- | --- |
+| [![选了歇一会儿，博士也停下了笔](screenshots/0.2.0/bookmark-zh.png)](screenshots/0.2.0/bookmark-zh.png) | [![Choose a reply in A Spoonful of Sugar](screenshots/0.2.0/bookmark-en.png)](screenshots/0.2.0/bookmark-en.png) |
+
+Windows x64 原生窗口截图。英文图是选择前，中文图是选择后。The English screenshot shows the choices. The Chinese screenshot shows the doctor’s response.
+
 ## 0.1.3 双语实机对照
 
 [更新说明与发行清单](release-0.1.3.md) · [中文商店文案](store-copy.zh-CN.md) · [English store copy](store-copy.en.md)
@@ -20,7 +30,7 @@
 
 **[观看 60 秒主片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[观看 15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)**
 
-[主片字幕](video/third-leaf-60s.zh-CN.srt) · [短片字幕](video/third-leaf-15s.zh-CN.srt)
+[主片中文字幕](video/third-leaf-60s.zh-CN.srt) · [60s English subtitles](video/third-leaf-60s.en.srt) · [短片中文字幕](video/third-leaf-15s.zh-CN.srt) · [15s English subtitles](video/third-leaf-15s.en.srt)
 
 「每棵树，都恰好有两片叶子吗？」从一道手录题出发，看看第三片叶子怎样改变了一篇稿子。
 

@@ -1,0 +1,15 @@
+1
+00:00:00,040 --> 00:00:02,910
+A tree has exactly two leaves?
+
+2
+00:00:03,190 --> 00:00:05,760
+Then what’s this third one?
+
+3
+00:00:06,220 --> 00:00:09,650
+Make it “at least”. Try again.
+
+4
+00:00:10,130 --> 00:00:11,830
+You pick.

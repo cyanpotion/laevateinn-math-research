@@ -1,0 +1,54 @@
+1
+00:00:00,100 --> 00:00:03,790
+Does every tree have exactly two leaves?
+
+2
+00:00:04,100 --> 00:00:07,800
+Wait. What if three edges
+meet at one point?
+
+3
+00:00:08,070 --> 00:00:11,860
+That third leaf just proved me wrong.
+
+4
+00:00:12,080 --> 00:00:16,810
+Sometimes I draw a card for inspiration.
+Sometimes I bring my own problem.
+
+5
+00:00:17,310 --> 00:00:21,650
+Dr. Lævateinn and I decided
+to change one little word.
+
+6
+00:00:22,360 --> 00:00:27,370
+I wrote down my counterexample
+at the research desk.
+
+7
+00:00:28,420 --> 00:00:33,310
+From “exactly” to “at least”.
+How do we prove it this time?
+
+8
+00:00:34,140 --> 00:00:39,780
+Take a longest path. Neither end
+can branch out. Two leaves, right there.
+
+9
+00:00:40,820 --> 00:00:44,320
+What if we add one more edge?
+
+10
+00:00:45,300 --> 00:00:49,550
+I even want to keep that first draft,
+wrong as it was.
+
+11
+00:00:50,250 --> 00:00:53,620
+She slid two pens across the desk.
+
+12
+00:00:56,540 --> 00:00:59,580
+You pick the next problem.

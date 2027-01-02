@@ -1,3 +1,5 @@
+**简体中文** · [English](README.en.md)
+
 ![与莱雯婷博士一起的快乐数学研究时光](docs/store/key-art.png)
 
 <div align="center">
@@ -6,15 +8,15 @@
 
 *Mathematical Days with Dr. Lævateinn*
 
-**[下载 Windows x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.3/Laevateinn-windows-x64.zip)　·　[下载 Linux x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/download/v0.1.3/Laevateinn-linux-x64.tar.gz)**
+**[下载 Windows x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/latest/download/Laevateinn-windows-x64.zip)　·　[下载 Linux x64 完整版](https://github.com/cyanpotion/laevateinn-math-research/releases/latest/download/Laevateinn-linux-x64.tar.gz)**
 
 [观看《第三片叶子》60 秒预告片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4)　·　[15 秒短片](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4)
 
-[itch.io 免费下载](https://xenoamess.itch.io/laevateinn-math-research)　·　[0.1.3 更新说明与校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.1.3)　·　[第一篇论文怎么写](src/laevateinn-math-research/docs/manual/first-paper.md)　·　[实机画廊](docs/store/README.md)
+[itch.io 免费下载](https://xenoamess.itch.io/laevateinn-math-research)　·　[最新更新说明与校验文件](https://github.com/cyanpotion/laevateinn-math-research/releases/latest)　·　[第一篇论文怎么写](src/laevateinn-math-research/docs/manual/first-paper.md)　·　[实机画廊](docs/store/README.md)
 
 </div>
 
-**简体中文 / English**　[中英文实机对照](docs/store/README.md) · [更新日志 · Changelog](CHANGELOG.md) · [0.1.3 发行说明](docs/store/release-0.1.3.md) · [English overview](docs/store/store-copy.en.md)
+**[English](README.en.md) / 简体中文**　[中英文实机对照](docs/store/README.md) · [更新日志 · Changelog](CHANGELOG.md) · [0.2.0 发行记录](docs/store/release-0.2.0.md) · [English overview](docs/store/store-copy.en.md)
 
 Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the two drafts side by side. Switch between English and Simplified Chinese in the prologue or research settings. Save a text draft with Ctrl+S when chat history is on.
 
@@ -51,13 +53,13 @@ Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the t
 
 **对话操作**　回复中按 `Enter` 插话，`Ctrl+Enter` 排到下一轮，`Shift+Enter` 换行。普通聊天和单独讲解里还可以按 `Alt+Enter` 停止本轮再发。
 
-**窗边书签 · 开发版预览**　没想好下一行怎么写时，翻一张书签。给铅笔折个山谷，替莱雯婷藏好一个句号，或陪她等下一滴雨。
+**窗边书签 · 0.2.0**　没想好下一行怎么写时，翻一张书签。给铅笔折个山谷，替莱雯婷藏好一个句号，或陪她等下一滴雨。
 
 | [![一勺糖，歇一会儿](docs/store/screenshots/0.2.0/bookmark-zh.png)](docs/store/screenshots/0.2.0/bookmark-zh.png) | [![A spoonful of sugar](docs/store/screenshots/0.2.0/bookmark-en.png)](docs/store/screenshots/0.2.0/bookmark-en.png) |
 | --- | --- |
 | 十则书签故事，每页两个选择 | Choose a reply, try another, or just turn the page. |
 
-**[本地朗读](src/laevateinn-math-research/docs/voice.md)**　开发版可在「更多功能 → 本地语音」开启轻柔的 Kokoro zf_044 声线。默认关闭，首次使用需下载约 360 MiB。
+**[本地朗读](src/laevateinn-math-research/docs/voice.md)**　可在「更多功能 → 本地语音」开启轻柔的 Kokoro zf_044 声线。默认关闭，首次使用需下载约 360 MiB。
 
 **草稿恢复**　普通聊天与单独讲解开启历史后，按 `Ctrl+S` 保存文字草稿。中断或排队的纯文字消息可从历史找回，核对后手动发送。临时对话、附件和未主动保存的输入不会随草稿恢复。升级前请备份档案和论文库，0.1.2 无法读取带有新恢复草稿的聊天存档。
 

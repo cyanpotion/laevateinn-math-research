@@ -1,0 +1,73 @@
+[简体中文](README.md) · **English**
+
+# Mathematical Days with Dr. Lævateinn
+
+*A free, single-player mathematics research game for Windows and Linux.*
+
+[Download for Windows x64](https://github.com/cyanpotion/laevateinn-math-research/releases/latest/download/Laevateinn-windows-x64.zip) · [Download for Linux x64](https://github.com/cyanpotion/laevateinn-math-research/releases/latest/download/Laevateinn-linux-x64.tar.gz) · [Get it on itch.io](https://xenoamess.itch.io/laevateinn-math-research) · [Release notes and checksums](https://github.com/cyanpotion/laevateinn-math-research/releases/latest)
+
+[![The doctor offers a choice over an unsweetened coffee](docs/store/screenshots/0.2.0/bookmark-en.png)](docs/store/screenshots/0.2.0/bookmark-en.png)
+
+## Can you draw a third leaf?
+
+Draw a path. Each endpoint touches just one edge. Mathematicians call those two endpoints leaves. Bend the path as much as you like and it still has two.
+
+Now draw three edges meeting in the middle. **One more leaf, and there goes the conjecture.** You and Dr. Lævateinn have a new question. Does every finite tree with at least two vertices have *at least* two leaves? Pick a longest path and look at its ends.
+
+[Watch The Third Leaf, 60 seconds](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-60s.mp4) · [English subtitles](docs/store/video/third-leaf-60s.en.srt) · [15-second cut](https://raw.githubusercontent.com/cyanpotion/laevateinn-math-research/master/docs/store/video/third-leaf-15s.mp4) · [English subtitles](docs/store/video/third-leaf-15s.en.srt)
+
+The trailers show an earlier build with Chinese narration and interface text. For English subtitles, save the matching SRT file alongside the video and select it in your player.
+
+## Start with your own question
+
+Choose from nine topic pools or write a card yourself. Here’s a different puzzle. A theatre has one seat in the first row, two in the second and so on. How many seats are in the first fifty rows? Draw another seating plan upside down and fit the two together.
+
+[![Writing a question in the Idea Pool](docs/store/screenshots/bilingual/en-pool.png)](docs/store/screenshots/bilingual/en-pool.png)
+
+## Keep the draft that went wrong
+
+At the research desk, follow the argument from one draft to the next. Put two versions side by side, typeset a PDF or ask the doctor about a passage in a paper. When it’s time for a break, open her green notebook or choose a reply in one of ten short bookmark stories.
+
+| [![Drafting a message for Dr. Lævateinn](docs/store/screenshots/bilingual/en-chat.png)](docs/store/screenshots/bilingual/en-chat.png) | [![Reading a second draft on the bookshelf](docs/store/screenshots/bilingual/en-draft.png)](docs/store/screenshots/bilingual/en-draft.png) |
+| --- | --- |
+| A question ready to send | A second draft to revisit |
+
+The three research screenshots show the English interface in 0.1.3. The bookmark above is from 0.2.0. [Compare both languages](docs/store/README.md).
+
+- **Talk while she works.** Press Enter to add a message to the current turn. Ctrl+Enter queues it for the next one. Shift+Enter inserts a line break. In chat and paper explanations, Alt+Enter stops the current turn and sends a new message.
+- **Save a thought for later.** With history enabled, Ctrl+S saves a plain-text draft in chat or a paper explanation. Check recovered text before sending it. Temporary chats and attachments are excluded.
+- **Listen locally.** In More → Voice, change `enabled=false` to `enabled=true` and save. This downloads about 360 MiB from GitHub. Allow 1 GiB of free space. Kokoro reads complete replies on your CPU. English uses the same Chinese voice, zf_044. Names and formulas may sound unusual. Speech is off by default.
+
+## Install and switch languages
+
+Extract the **entire** download into a new writable folder. Quit the game and back up your `.laevateinn` profile, research workspaces and paper library, including its hidden Git history, before upgrading.
+
+| Download | Windows x64 | Linux x64 |
+| --- | --- | --- |
+| GitHub Releases | `windows/Laevateinn.cmd` | `./linux/Laevateinn.sh` |
+| itch.io ZIP | `Laevateinn.cmd` | `./Laevateinn.sh` |
+
+Linux requires a graphical desktop, Bash, glibc, zlib, PCRE2 8-bit and fonts for Chinese text. Voice setup also needs tar and bzip2. Linux has passed automated checks and still needs hands-on testing. [Report a problem](https://github.com/cyanpotion/laevateinn-math-research/issues).
+
+Select **English** in the top right of the prologue or under **研究设置** (Settings). Your choice is saved locally. Existing papers, quotations and chat messages keep their original language. Some technical material may still be in Chinese.
+
+## Before you play
+
+- **Offline play.** Write topics, read PDFs, take notes, compare drafts and typeset papers. The package includes Eclipse Temurin JDK 25, Git, pdfLaTeX, fonts and Codex.
+- **Online research.** Chat, AI-generated topics and automated research require your own eligible ChatGPT account. Usage limits and charges may apply. Some experiments or formal proofs require additional tools such as Python or Lean.
+- **Files and privacy.** Automated research can run local commands, change files and use the network with your permissions. Messages, attachments, papers and tool output may be sent to the provider. Check what you share and verify arguments and references yourself. Journal submissions and public preprints require separate confirmation. [Terms and privacy in Chinese](src/laevateinn-math-research/packaging/EULA.md).
+
+## Build from source
+
+Install Git, Temurin JDK 25, Node.js and Python 3.11 or later. Set `JAVA_HOME` and put its `bin` directory on your path.
+
+```sh
+git clone --recurse-submodules https://github.com/cyanpotion/laevateinn-math-research.git
+cd laevateinn-math-research
+```
+
+On Windows, run `./scripts/build-laevateinn.ps1` in PowerShell, then `./scripts/run-laevateinn.ps1 -SkipBuild`. On Linux, run `bash scripts/run-laevateinn.sh`. Use a separate profile for testing.
+
+[Changelog](CHANGELOG.md) · [Cyan Potion engine](engine/cyan_potion) · [Distribution licenses](src/laevateinn-math-research/docs/distribution-license.md) · [Contributor agreement](CLA.md)
+
+Copyright (C) XenoAmess. The game code is licensed under [AGPL-3.0-only](LICENSE). The engine, artwork and other components have their own terms.
