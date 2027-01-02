@@ -66,6 +66,12 @@ def verify(folder, commit):
                 text = (root / platform / guide).read_text("utf8")
                 if "AGPL-3.0-only" not in text or "Laevateinn" not in text and "Lævateinn" not in text and "莱雯婷" not in text:
                     raise ValueError(f"Invalid {platform} guide {guide}")
+            version = subprocess.check_output(["git", "show", f"{commit}:pom.xml"], cwd=ROOT)
+            from xml.etree import ElementTree
+            game_version = ElementTree.fromstring(version).findtext("{*}version")
+            for doc, prefix in (("README.txt", "版本"), ("README.en.txt", "Version")):
+                if f"{prefix} {game_version}  ·  {platform} x64" not in (root / platform / doc).read_text("utf8").splitlines():
+                    raise ValueError(f"Wrong game version in {platform}/{doc}")
             java = root / platform / "runtime/java"
             for tool in ("java", "javac", "jar"):
                 kits.digest(java / "bin" / (tool + (".exe" if platform == "windows" else "")))

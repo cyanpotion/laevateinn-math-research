@@ -587,6 +587,10 @@ class PackageTest(unittest.TestCase):
                 package.build(stage, args)
                 tools.assert_called_once_with(None, platform, stage / "runtime")
                 self.assertTrue((stage / "EULA.md").is_file())
+                public = package.ET.parse(package.ROOT / "pom.xml").findtext("{*}version")
+                guide = (stage / "README.en.txt").read_text("utf-8")
+                self.assertIn(f"Version {public}  ·  {platform} x64", guide)
+                self.assertIn("/releases/tag/v" + public, guide)
                 self.assertIn("AGPL-3.0-only", (stage / "EULA.en.md").read_text("utf-8"))
                 for doc in ("EULA.en.md", "README.en.txt"):
                     self.assertIn("  " + doc + "\n", (stage / "SHA256SUMS").read_text("utf-8"))

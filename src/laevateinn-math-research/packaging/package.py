@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import wave
+import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
 HERE = Path(__file__).absolute().parent
@@ -788,9 +789,13 @@ def build(stage, args):
     classpath = (";" if windows else ":").join([game, *dependencies_cp])
     (stage / "app/classpath.args").write_text(
         f"--enable-native-access=ALL-UNNAMED\n-Djava.net.useSystemProxies=true\n-cp\n{classpath}\n{MAIN}\n", encoding="ascii", newline="\n")
+    # The Maven module uses the engine version. Player-facing versions come from the game POM.
+    game_version = ET.parse(ROOT / "pom.xml").findtext("{*}version")
+    if not game_version or not re.fullmatch(r"\d+\.\d+\.\d+", game_version):
+        raise ValueError("Missing public game version")
     for source, target in (("README-runtime.txt", "README.txt"), ("README-runtime.en.txt", "README.en.txt")):
         readme = codex.checked_path(HERE / source, directory=False).read_text("utf-8").format(
-            launcher=launcher if windows else "bash Laevateinn.sh", version=version, platform=args.platform,
+            launcher=launcher if windows else "bash Laevateinn.sh", version=game_version, platform=args.platform,
             java=java_version, codex=codex.VERSION)
         (stage / target).write_text(readme, encoding="utf-8", newline=newline)
     files = sorted(release_files(stage))
