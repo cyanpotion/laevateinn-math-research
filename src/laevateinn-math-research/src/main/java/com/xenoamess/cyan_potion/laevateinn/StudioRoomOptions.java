@@ -90,7 +90,7 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
         return !muted && volume > 0 && outsideQuietHours(now);
     }
 
-    private boolean outsideQuietHours(LocalTime now) {
+    boolean outsideQuietHours(LocalTime now) {
         if (quietFrom == null) return true;
         boolean beforeStart = now.isBefore(quietFrom);
         boolean afterEnd = !now.isBefore(quietUntil);

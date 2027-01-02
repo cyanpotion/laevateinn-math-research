@@ -43,7 +43,9 @@ final class StudioClockwork {
 
         panel(c, 478, 371, c.tr("ui.clockwork.preferences"), c.tr("ui.clockwork.greetingsMusicAndScenery"));
         sliders(c);
-        c.button("room_options", c.tr("ui.clockwork.roomSettings"), 499, 463, 320, 50, false, true);
+        c.button("room_options", c.tr("ui.clockwork.roomSettings"), 499, 463, 152, 50, false, true);
+        c.button("voice_options", c.tr(s.voice.installing() ? "voice.busy" : s.voice.enabled()
+                ? "voice.on" : "voice.button"), 667, 463, 152, 50, s.voice.enabled(), true);
     }
 
     static String quietStatus(StudioRoomOptions options, LocalTime now) {

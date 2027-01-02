@@ -25,7 +25,7 @@ final class StudioMenuTest {
                 } finally {
                     canvas.g.dispose();
                 }
-                assertControls(canvas, "post", "calendar", "calendar_edit", "moment", "room_options", "resources", "guide");
+                assertControls(canvas, "post", "calendar", "calendar_edit", "moment", "room_options", "voice_options", "resources", "guide");
                 var left = canvas.find("resources");
                 var right = canvas.find("guide");
                 assertEquals(left.y(), right.y());
@@ -117,7 +117,7 @@ final class StudioMenuTest {
         assertEquals(List.of(expected), canvas.controls.stream().map(StudioCanvas.Control::id).toList());
         var drawn = new ArrayList<Rectangle>();
         for (var control : canvas.controls) {
-            assertEquals(List.of("keymap", "room_options", "calendar_edit").contains(control.id()), control.nativeOnly());
+            assertEquals(List.of("keymap", "room_options", "voice_options", "calendar_edit").contains(control.id()), control.nativeOnly());
             var rect = new Rectangle(control.x(), control.y(), control.w(), control.h());
             assertTrue(PANEL.contains(rect));
             assertFalse(drawn.stream().anyMatch(rect::intersects));

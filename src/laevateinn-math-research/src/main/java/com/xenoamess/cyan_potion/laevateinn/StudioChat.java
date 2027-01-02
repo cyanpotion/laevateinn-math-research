@@ -597,6 +597,7 @@ final class StudioChat {
     }
 
     private void followUp(ResearchSession s, boolean queue, boolean replace) {
+        if (!queue) s.voice.stop();
         var stream = streams.get(thread);
         if (!accepts(stream) || stream.grant == null || blankDraft() || attachments().busy()) return;
         String text = input.text();
@@ -678,6 +679,7 @@ final class StudioChat {
     }
 
     private void send(ResearchSession s) {
+        s.voice.stop();
         if (busy()) { followUp(s, false, false); return; }
         if (attachments().busy() || !s.progress.isEmpty() || blankDraft()) return;
         if (s.accounts.saving()) {
@@ -919,6 +921,8 @@ final class StudioChat {
             finish(stream, "没有收到完整回复。");
             return false;
         }
+        if (s.chatOpen() && stream.thread == s.chatInputScope())
+            s.voice.say(s, new Object(), answer, false, false);
         finish(stream, null);
         advance(s, stream);
         return true;

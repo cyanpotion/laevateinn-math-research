@@ -136,14 +136,14 @@ class StudioClockworkTest {
                     String id = control.id();
                     assertFalse(destinations.contains(id));
                     destinations.add(id);
-                    assertEquals(id.equals("calendar_edit") || id.equals("room_options"), control.nativeOnly());
+                    assertEquals(id.equals("calendar_edit") || id.equals("room_options") || id.equals("voice_options"), control.nativeOnly());
                     var rect = new Rectangle(control.x(), control.y(), control.w(), control.h());
                     assertTrue(PANEL.contains(rect));
                     assertFalse(occupied.stream().anyMatch(rect::intersects));
                     occupied.add(rect);
                     assertEquals(id, c.hit((int) rect.getCenterX(), (int) rect.getCenterY()));
                 }
-                assertEquals(Set.of("post", "calendar", "calendar_edit", "room_options", "moment"),
+                assertEquals(Set.of("post", "calendar", "calendar_edit", "room_options", "voice_options", "moment"),
                         Set.copyOf(destinations));
                 var post = c.find("post");
                 var calendar = c.find("calendar");
@@ -154,7 +154,11 @@ class StudioClockworkTest {
                 assertEquals(post.x(), bookmark.x());
                 assertEquals(post.w(), bookmark.w());
                 assertEquals(calendar.x(), settings.x());
-                assertEquals(settings.x() + settings.w(), c.find("calendar_edit").x() + c.find("calendar_edit").w());
+                assertEquals(calendar.w(), settings.w());
+                var voice = c.find("voice_options");
+                assertEquals(c.find("calendar_edit").x(), voice.x());
+                assertEquals(c.find("calendar_edit").w(), voice.w());
+                assertEquals(settings.y(), voice.y());
                 assertEquals(bookmark.y(), settings.y());
                 assertTrue(post.y() + post.h() < bookmark.y());
                 for (int y = 0; y < c.frame.getHeight(); y++) {

@@ -51,6 +51,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, RULE_LIBRARY, LITERATURE_WATCH, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, POST, STORY }
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
+    final StudioVoice voice;
     private final StudioBells bells = new StudioBells();
     private boolean foreground, attentive;
     long windowFrame = -1;
@@ -66,7 +67,21 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         boolean returning = nativeMode && visible && (!foreground || focused && !attentive);
         foreground = nativeMode && visible;
         attentive = foreground && focused;
+        if (!attentive) voice.stop();
         if (returning) reloadRoomOptions();
+    }
+
+    boolean voiceAudible() {
+        return attentive && !options.muted() && options.outsideQuietHours(java.time.LocalTime.now());
+    }
+
+    void postVoiceUpdate(Runnable update) {
+        updates.add(() -> {
+            if (!quit) {
+                update.run();
+                revision++;
+            }
+        });
     }
 
     boolean hearTower(java.time.LocalDateTime now) {
@@ -488,6 +503,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             inviteIdentity = false;
         }
         this.nativeMode = nativeMode;
+        voice = new StudioVoice(this.profile);
         codex = new CodexRuntime(this.home);
         execution = new StudioExecution(this.profile);
         career = new StudioCareer(this.profile);
@@ -598,6 +614,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private long minute = Math.floorDiv(System.currentTimeMillis(), 60_000L);
     private java.time.LocalDate lastWelcome;
     private String lastGreeting;
+    private boolean greetingPending;
 
     private record Notice(String original, String key, Object[] args) {}
     private Notice notice;
@@ -623,6 +640,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         lastWelcome = now.toLocalDate();
         lastGreeting = greeting;
+        greetingPending = true;
         return greeting;
     }
 
@@ -1006,6 +1024,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void navigate(Screen next) throws IOException {
+        voice.stop();
         if (next != Screen.LIBRARY) pdfImportVisit = null;
         pathVisit = null;
         poolDrag = null;
@@ -1197,6 +1216,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             revision++;
         }
         refreshClock(Math.floorDiv(System.currentTimeMillis(), 60_000L));
+        Object topic = chatOpen() ? (Object) chatInputScope()
+                : StudioConversationDesk.active(this) ? paper.id() : null;
+        voice.sync(screen, topic, voiceAudible());
+        if (greetingPending && attentive && progress.isEmpty()) {
+            greetingPending = false;
+            if (screen == Screen.ROOM && message.equals(lastGreeting))
+                voice.say(this, new Object(), displayMessage(), true, false);
+        }
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
         if (!quit && form.tickIdentity()) revision++;
@@ -1505,6 +1532,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         render();
         var result = JSON.createObjectNode().put("runtime", nativeMode ? "native" : "headless")
                 .put("language", language.texts().language()).put("screen", screen.name())
+                .put("voiceEnabled", voice.enabled()).put("voiceInstalling", voice.installing())
                 .put("revision", revision).put("trash", trash).put("discards", discards)
                 .put("revealing", reveal != null).put("cardSkin", cardSkin.key())
                 .put("poolQueueSize", queue.size()).put("poolQueueActive", queue.active())
@@ -2223,6 +2251,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     long now = System.nanoTime();
                     touches.press(id, affection, now).ifPresent(reply -> {
                         message = reply.line();
+                        voice.say(this, new Object(), language.caption(reply.line()), true, false);
                         reaction = reply.expression();
                         reactionStarted = now;
                     });
@@ -2496,9 +2525,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             var answer = new ResearchRun.Instruction(UUID.randomUUID().toString(), args.get("answer").textValue(),
                     ResearchRun.MessageKind.ANSWER, ref, proposal);
             var saved = pilot.reply(id, request, answer);
+            String spoken = args.get("answer").textValue();
             updates.add(() -> {
                 if (run != null && run.acceptsConversation(saved)) {
                     run = saved;
+                    if (StudioConversationDesk.active(this)) voice.say(this, ref, spoken, false, true);
                     revision++;
                 }
             });
@@ -2553,6 +2584,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void sendInstruction(boolean queueNext) {
+        if (!queueNext) voice.stop();
         if (!StudioConversationDesk.editable(this)) return;
         var view = conversation.current(this);
         var files = view.composer.attachments;
@@ -2995,6 +3027,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "room_options" -> changeRoomOptions();
+            case "voice_options" -> voice.edit(this);
             case "calendar_edit" -> StudioCalendarPage.open(this, true);
             case "excerpt" -> prepareExcerpt();
             case "project_zip" -> StudioProjectExport.request(this, home, profile);
@@ -4212,6 +4245,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         if (pilot != null) pilot.close();
         conversation.close();
+        voice.close();
         music.close();
         chat.clear();
         zenodoCredentials.close();

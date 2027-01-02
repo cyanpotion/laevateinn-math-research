@@ -441,7 +441,7 @@ async function exercise(client, state, tag) {
     assert.ok(!visible(id), 'Removed from MORE: ' + id);
   }
   await capture('01h-daily');
-  await rejectDesktopActions('room_options', 'calendar_edit');
+  await rejectDesktopActions('room_options', 'voice_options', 'calendar_edit');
   await click('post', { screen: 'POST' });
   await capture('01i-post');
   await key('ESCAPE', daily);
