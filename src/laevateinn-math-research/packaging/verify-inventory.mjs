@@ -5,7 +5,7 @@ import { constants, copyFile, lstat, mkdir, open, readFile, readdir, realpath, r
 import { dirname, join, resolve } from 'node:path';
 
 const roots = ['app', 'engine', 'lib', 'licenses', 'math_research_public', 'runtime', 'settings', 'resources'];
-const top = ['EULA.md', 'LICENSE', 'README.txt', 'Laevateinn.cmd', 'Create-Shortcut.cmd', 'Laevateinn.sh'];
+const top = ['EULA.en.md', 'README.en.txt', 'EULA.md', 'LICENSE', 'README.txt', 'Laevateinn.cmd', 'Create-Shortcut.cmd', 'Laevateinn.sh'];
 const controlled = new Set([...roots, ...top].map(name => name.toLowerCase()));
 const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
@@ -179,6 +179,8 @@ const optionalFiles = [
 ];
 
 function optionalFile(name, platform) {
+  // Pre-0.2.1 upgrade sources only had the Chinese originals.
+  if (name === 'EULA.en.md' || name === 'README.en.txt') return true;
   if (/^(?:lib|licenses\/dependencies)\/steamworks4j-/i.test(name)) return name === steamJava;
   if (name.startsWith('runtime/java/')
     && /\/(?:(?:lib)?(?:python|pypy)[\w.+-]*\.(?:dll|so(?:\.\d+)*)|[\w.-]+\.py[cdowz]?)$/i.test(name)) return false;

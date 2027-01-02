@@ -1,5 +1,34 @@
 # 更新日志 · Changelog
 
+## 0.2.1 · 从第一眼到第一篇论文 / From the first page to your first paper
+
+### 新增 · Added
+
+- **EN** The new game site has separate English and Simplified Chinese pages. Switch languages without losing your place in the release history.
+- **中文** 游戏官网提供独立的简体中文和英文页面。查阅某版更新时切换语言，仍会停在同一版。
+- **EN** Look for README.en.txt and EULA.en.md next to the launcher for the English guide and privacy notice. Both Windows and Linux include both languages.
+- **中文** 启动器旁新增英文使用指南 README.en.txt 和英文许可与隐私说明 EULA.en.md。Windows 和 Linux 两个包都保留中文原文。
+
+### 改进 · Improved
+
+- **EN** The storefronts use English titles and screenshots on shared pages. The Chinese link at the top opens a complete Chinese introduction, gallery and installation guide.
+- **中文** 共用标题的渠道采用英文名和英文实机图。首屏的中文入口可直达中文介绍、画廊和安装说明。
+
+### 修复 · Fixed
+
+- **EN** Each release now links directly to the matching Chinese notes. The website keeps public downloads on the latest published version while the next build is in testing.
+- **中文** 每次发版直接链接同版中文日志。新版测试期间，官网继续提供已公开版本的下载，避免链接失效。
+
+### 兼容性 · Compatibility
+
+- **EN** Existing profiles, interface preferences, chat history and papers are preserved. Quit and back up your profile, library and research workspaces before upgrading.
+- **中文** 沿用已有档案、界面偏好、对话历史和论文。升级前请退出并备份档案、论文库和研究工作目录。
+
+### 已知问题 · Known issues
+
+- **EN** Linux has automated coverage only. Please report any issues. Optional English speech still uses the Chinese voice and may mispronounce names and formulas.
+- **中文** Linux 尚未人工验收，欢迎反馈。可选英文朗读仍使用中文声线，可能读错人名与公式。
+
 ## 0.2.0 · 窗边的声音 / A voice by the window
 
 ### 新增 · Added

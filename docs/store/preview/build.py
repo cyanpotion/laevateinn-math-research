@@ -24,7 +24,7 @@ def inline(text):
 
 
 def history(entries, lang):
-    """The existing changelog pairs Chinese and English headings and groups the bullets by language."""
+    """Use the same localized entries as the distribution pipeline."""
     en = lang == "en"
     label = "What’s new" if en else "更新日志"
     anchors = {version: "v" + version for version in entries}
@@ -32,20 +32,12 @@ def history(entries, lang):
     output = [f'<article id="notes"><span class="kicker">{label}</span>',
               f'<div class="versions">{links}</div>']
     for i, (version, entry) in enumerate(entries.items()):
-        title, *sections = entry.split("\n### ")
-        names = title.strip().split(" · ", 1)[1].split(" / ", 1)
-        if len(names) != 2 or not all(name.strip() for name in names):
-            raise ValueError(f"Missing translated title for {version}")
-        output.append(f'<section id="{anchors[version]}"><h2>{version} · {escape(names[int(en)])}</h2>')
+        title, *sections = release_notes.localized(entry, lang).split("\n### ")
+        name = title.strip().split(" · ", 1)[1]
+        output.append(f'<section id="{anchors[version]}"><h2>{version} · {escape(name)}</h2>')
         for j, section in enumerate(sections):
             heading, *lines = section.strip().splitlines()
-            heading = heading.split(" · ")[int(en)]
-            items = [s[2:] for s in lines if s.startswith("- ")]
-            # This preview assumes the current paired bullet format. Avoid guessing from the writing system.
-            if not items or len(items) % 2:
-                raise ValueError(f"Pair both translations for {version} {heading}")
-            half = len(items) // 2
-            bullets = items[half:] if en else items[:half]
+            bullets = [s[2:] for s in lines if s.startswith("- ")]
             opened = " open" if i == j == 0 else ""
             output.append(f"<details{opened}><summary>{escape(heading)}</summary><ul>")
             output.extend(f"<li>{inline(s)}</li>" for s in bullets)

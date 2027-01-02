@@ -47,12 +47,22 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(notes, "read", side_effect=source), self.assertRaises(ValueError):
             notes.load("v" + self.version, commit)
 
+    def test_contributors_must_label_both_translations(self):
+        for bad in (self.entry.replace("**EN**", "**中文**", 1).replace("**EN**", "**中文**"),
+                    self.entry.replace("**中文** ", "", 1), self.entry.replace(" / ", " ", 1)):
+            with self.assertRaises(ValueError):
+                notes.parse(bad)
+
     def test_formats(self):
         files = notes.render(self.version, self.entry)
-        self.assertTrue(files["github.md"].startswith(self.entry))
+        self.assertTrue(files["github.md"].startswith(files["en.md"].splitlines()[0]))
+        self.assertIn(files["zh-CN.md"], files["github.md"])
+        self.assertIn(f"/zh-CN/#v{self.version}", files["itch.md"])
         self.assertIn(f"download/v{self.version}/Laevateinn-windows-x64.zip", files["github.md"])
-        self.assertEqual(files["itch.md"], self.entry)
-        self.assertIn("[h2]兼容性 · Compatibility[/h2]", files["steam.bbcode"])
+        self.assertIn("### Added", files["itch.md"])
+        self.assertNotIn("### 新增", files["itch.md"])
+        self.assertIn("[h2]Compatibility[/h2]", files["steam.bbcode"])
+        self.assertIn("[h2]兼容性[/h2]", files["steam.zh-CN.bbcode"])
         self.assertNotIn("###", files["steam.bbcode"])
 
     def test_receipts_are_version_and_channel_bound(self):

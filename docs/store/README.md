@@ -4,7 +4,7 @@
 
 ## 0.2.0 窗边书签 · A voice by the window
 
-[简体中文](../../README.md) · [English](../../README.en.md) · [发行记录](release-0.2.0.md) · [各平台语言展示](localization.md)
+[简体中文](../../README.zh-CN.md) · [English](../../README.en.md) · [发行记录](release-0.2.0.md) · [各平台语言展示](localization.md)
 
 | 简体中文 | English |
 | --- | --- |

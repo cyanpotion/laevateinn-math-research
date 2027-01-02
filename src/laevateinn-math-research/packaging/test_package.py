@@ -587,6 +587,11 @@ class PackageTest(unittest.TestCase):
                 package.build(stage, args)
                 tools.assert_called_once_with(None, platform, stage / "runtime")
                 self.assertTrue((stage / "EULA.md").is_file())
+                self.assertIn("AGPL-3.0-only", (stage / "EULA.en.md").read_text("utf-8"))
+                for doc in ("EULA.en.md", "README.en.txt"):
+                    self.assertIn("  " + doc + "\n", (stage / "SHA256SUMS").read_text("utf-8"))
+                self.assertIn("Laevateinn.cmd" if platform == "windows" else "Laevateinn.sh",
+                              (stage / "README.en.txt").read_text("utf-8"))
                 self.assertTrue((stage / "licenses/runtime/tool-sources.md").is_file())
                 self.assertIn("research-workspaces/paper-<id>/", (stage / "README.txt").read_text("utf-8"))
                 self.assertNotIn("research-workspaces", (stage / "SHA256SUMS").read_text("utf-8"))

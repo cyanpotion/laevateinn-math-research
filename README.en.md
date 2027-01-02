@@ -1,4 +1,4 @@
-[简体中文](README.md) · **English**
+**English** · [简体中文](README.zh-CN.md) · [Game website](https://cyanpotion.github.io/laevateinn-math-research/en/) · [What’s new](https://cyanpotion.github.io/laevateinn-math-research/en/#notes)
 
 # Mathematical Days with Dr. Lævateinn
 
@@ -49,13 +49,13 @@ Extract the **entire** download into a new writable folder. Quit the game and ba
 
 Linux requires a graphical desktop, Bash, glibc, zlib, PCRE2 8-bit and fonts for Chinese text. Voice setup also needs tar and bzip2. Linux has passed automated checks and still needs hands-on testing. [Report a problem](https://github.com/cyanpotion/laevateinn-math-research/issues).
 
-Select **English** in the top right of the prologue or under **研究设置** (Settings). Your choice is saved locally. Existing papers, quotations and chat messages keep their original language. Some technical material may still be in Chinese.
+Select **English** in the top right of the prologue or under **Settings** (F4). Your choice is saved locally. Existing papers, quotations and chat messages keep their original language. Some technical material may still be in Chinese.
 
 ## Before you play
 
 - **Offline play.** Write topics, read PDFs, take notes, compare drafts and typeset papers. The package includes Eclipse Temurin JDK 25, Git, pdfLaTeX, fonts and Codex.
 - **Online research.** Chat, AI-generated topics and automated research require your own eligible ChatGPT account. Usage limits and charges may apply. Some experiments or formal proofs require additional tools such as Python or Lean.
-- **Files and privacy.** Automated research can run local commands, change files and use the network with your permissions. Messages, attachments, papers and tool output may be sent to the provider. Check what you share and verify arguments and references yourself. Journal submissions and public preprints require separate confirmation. [Terms and privacy in Chinese](src/laevateinn-math-research/packaging/EULA.md).
+- **Files and privacy.** Automated research can run local commands, change files and use the network with your permissions. Messages, attachments, papers and tool output may be sent to the provider. Check what you share and verify arguments and references yourself. Journal submissions and public preprints require separate confirmation. [Terms and privacy](src/laevateinn-math-research/packaging/EULA.en.md).
 
 ## Build from source
 
@@ -68,6 +68,6 @@ cd laevateinn-math-research
 
 On Windows, run `./scripts/build-laevateinn.ps1` in PowerShell, then `./scripts/run-laevateinn.ps1 -SkipBuild`. On Linux, run `bash scripts/run-laevateinn.sh`. Use a separate profile for testing.
 
-[Changelog](CHANGELOG.md) · [Cyan Potion engine](engine/cyan_potion) · [Distribution licenses](src/laevateinn-math-research/docs/distribution-license.md) · [Contributor agreement](CLA.md)
+[Release history](https://cyanpotion.github.io/laevateinn-math-research/en/#notes) · [Cyan Potion engine](engine/cyan_potion) · [Distribution licenses](src/laevateinn-math-research/docs/distribution-license.md) · [Contributor agreement](CLA.md)
 
 Copyright (C) XenoAmess. The game code is licensed under [AGPL-3.0-only](LICENSE). The engine, artwork and other components have their own terms.

@@ -1,5 +1,7 @@
 # 发布游戏
 
+遵守[双语规范](store/localization.md)。更新三份 README（英文首页与 README.en.md 内容一致）、双语条款、安装指南、CHANGELOG、pom 和 settings。每条公告明确标记 `**EN**` 或 `**中文**`。GitHub Release 和 itch.io Devlog 标题使用英文，首屏链接当前版本中文日志。Steam 分别使用 `steam.bbcode` 和 `steam.zh-CN.bbcode`。核对官网、商店、发布页、两套图与下载包后再开始下一版。已有授权的 itch.io 编辑连接应复用，后台操作，禁止自动反复申请调试或激活玩家的 Chrome 窗口。
+
 公开发行请执行[三渠道发行手册](release-channels.md)。在 Actions 只填 tag 可验证草稿。正式发布还需要在同一发行窗口核对 itch.io 和 Steam 交付状态，并提供 channels 回执。
 
 ## Windows 发行命令
@@ -7,7 +9,7 @@
 在已推送、无未提交改动的 master 使用 Temurin 25、Python 3.11+、Node.js、Git、GitHub CLI、已授权的 Butler、7-Zip 和 MinGW-w64。使用能返回工作流 URL 的新版 gh。安装后给当前进程配置 PATH，或将 BUTLER_PATH 指向可执行文件。修改标签后按阶段调用。
 
 ```powershell
-$tag = 'v0.2.0'
+$tag = 'v0.2.1'
 py -3.13 -I -B -X utf8 scripts/ship.py --tag $tag
 py -3.13 -I -B -X utf8 scripts/ship.py prepare --tag $tag
 ```

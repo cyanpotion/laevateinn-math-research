@@ -197,7 +197,10 @@ def verify_public(folder, tag, commit, stage, butler):
     if (latest["tag_name"] != tag or api("commits/" + tag)["sha"] != commit
             or missing_assets(folder / "downloads", latest["assets"])):
         raise RuntimeError("Published files or tag do not match")
-    if notes.load(tag, commit)[1].strip() not in latest["body"].replace("\r\n", "\n"):
+    entry = notes.load(tag, commit)[1]
+    expected = notes.render(tag[1:], entry)["github.md"].strip()
+    if (latest["body"].replace("\r\n", "\n").strip() != expected
+            or latest["name"] != notes.localized(entry, "en").splitlines()[0][3:]):
         raise RuntimeError("Published changelog differs")
     builds = channels.current_builds(butler, tag[1:])
     for platform, head in builds.items():
@@ -299,7 +302,7 @@ def main():
         for name, text in notes.render(version, entry).items():
             (folder / "notes").mkdir(exist_ok=True)
             (folder / "notes" / name).write_text(text, "utf8", newline="\n")
-        draft(folder, tag, commit, entry.splitlines()[0][3:])
+        draft(folder, tag, commit, notes.localized(entry, "en").splitlines()[0][3:])
     elif args.phase == "distribute":
         steam_app()
         distribute(folder, tag, commit, stage, args.butler)

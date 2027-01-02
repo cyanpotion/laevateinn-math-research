@@ -62,6 +62,10 @@ def verify(folder, commit):
         for platform, name in (("linux", LINUX), ("windows", WINDOWS)):
             extract(folder / name, root, platform)
             subprocess.run(["node", PACKAGING / "verify-inventory.mjs", platform, root / platform], check=True)
+            for guide in ("README.txt", "README.en.txt", "EULA.md", "EULA.en.md"):
+                text = (root / platform / guide).read_text("utf8")
+                if "AGPL-3.0-only" not in text or "Laevateinn" not in text and "Lævateinn" not in text and "莱雯婷" not in text:
+                    raise ValueError(f"Invalid {platform} guide {guide}")
             java = root / platform / "runtime/java"
             for tool in ("java", "javac", "jar"):
                 kits.digest(java / "bin" / (tool + (".exe" if platform == "windows" else "")))

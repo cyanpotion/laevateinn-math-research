@@ -771,7 +771,8 @@ def build(stage, args):
     codex.install(stage, codex.PACKAGES[args.platform + "-x64"], args.codex_archive)
     codex_notices(stage)
     prepare_tools.stage(args.tools_dir, args.platform, stage / "runtime")
-    copy(HERE / "EULA.md", stage / "EULA.md")
+    for notice in ("EULA.md", "EULA.en.md"):
+        copy(HERE / notice, stage / notice)
     copy(HERE / "tool-sources.md", stage / "licenses/runtime/tool-sources.md")
     windows = args.platform == "windows"
     launcher = "Laevateinn.cmd" if windows else "Laevateinn.sh"
@@ -787,10 +788,11 @@ def build(stage, args):
     classpath = (";" if windows else ":").join([game, *dependencies_cp])
     (stage / "app/classpath.args").write_text(
         f"--enable-native-access=ALL-UNNAMED\n-Djava.net.useSystemProxies=true\n-cp\n{classpath}\n{MAIN}\n", encoding="ascii", newline="\n")
-    readme = codex.checked_path(HERE / "README-runtime.txt", directory=False).read_text("utf-8").format(
-        launcher=launcher if windows else "bash Laevateinn.sh", version=version, platform=args.platform,
-        java=java_version, codex=codex.VERSION)
-    (stage / "README.txt").write_text(readme, encoding="utf-8", newline=newline)
+    for source, target in (("README-runtime.txt", "README.txt"), ("README-runtime.en.txt", "README.en.txt")):
+        readme = codex.checked_path(HERE / source, directory=False).read_text("utf-8").format(
+            launcher=launcher if windows else "bash Laevateinn.sh", version=version, platform=args.platform,
+            java=java_version, codex=codex.VERSION)
+        (stage / target).write_text(readme, encoding="utf-8", newline=newline)
     files = sorted(release_files(stage))
     inventory = "".join(f"{digest(path)}  {path.relative_to(stage).as_posix()}\n" for path in files)
     (stage / "SHA256SUMS").write_text(inventory, encoding="utf-8", newline="\n")
