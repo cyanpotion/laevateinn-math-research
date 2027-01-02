@@ -146,8 +146,7 @@ final class StudioChatPreferencesTest {
         var body = request.body();
         assertEquals(choice.slug(), body.path("model").textValue());
         assertEquals(choice.effort(), body.at("/reasoning/effort").textValue());
-        assertEquals(1, body.path("tools").size());
-        assertEquals("web_search", body.at("/tools/0/type").textValue());
+        StudioDialogueTest.assertInteractiveTools(body, true, false);
         assertEquals("auto", body.path("tool_choice").asText("auto"));
         var expected = JSON.createArrayNode();
         for (int i = 0; i < messages.length; i++) {

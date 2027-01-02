@@ -338,6 +338,8 @@ final class StudioDrawWaitJourneyTest {
         assertEquals("/v1/responses", request.path());
         assertEquals("Bearer synthetic-" + owner, request.auth());
         assertEquals("required", request.body().path("tool_choice").textValue());
+        assertEquals(1, request.body().path("tools").size());
+        assertEquals("web_search", request.body().at("/tools/0/type").textValue());
         assertTrue(request.body().at("/input/0/content").asText().contains(FOCUS));
         waiting(false);
         click("draw_live");
@@ -418,8 +420,7 @@ final class StudioDrawWaitJourneyTest {
         assertEquals("/v1/responses", request.path());
         assertEquals("Bearer synthetic-" + owner, request.auth());
         assertEquals(question, request.body().at("/input/0/content").textValue());
-        assertEquals(1, request.body().path("tools").size());
-        assertEquals("web_search", request.body().at("/tools/0/type").textValue());
+        StudioDialogueTest.assertInteractiveTools(request.body(), true, false);
         assertEquals("auto", request.body().path("tool_choice").asText("auto"));
         assertFalse(request.body().toString().contains(FOCUS));
 

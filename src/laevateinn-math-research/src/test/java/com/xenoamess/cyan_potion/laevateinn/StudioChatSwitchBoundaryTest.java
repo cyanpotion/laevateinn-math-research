@@ -71,7 +71,7 @@ final class StudioChatSwitchBoundaryTest {
             calls.add(new Call(exchange.getRequestHeaders().getFirst("Authorization"), body));
             int index = calls.size();
             var output = JSON.createArrayNode();
-            if (body.has("tools")) {
+            if (StudioDialogueTest.offersSearch(body)) {
                 var sources = output.addObject().put("type", "web_search_call").put("id", "ws_" + index)
                         .put("status", "completed").putObject("action").put("type", "search").putArray("sources");
                 sources.addObject().put("type", "url").put("url", "https://example.test/page" + index + "?utm_source=test");
@@ -80,7 +80,7 @@ final class StudioChatSwitchBoundaryTest {
             }
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                     .putArray("content").addObject().put("type", "output_text").put("text", "答复" + index);
-            String search = body.has("tools") ? """
+            String search = StudioDialogueTest.offersSearch(body) ? """
                     data: {"type":"response.web_search_call.searching","item_id":"ws_%1$d"}
 
                     data: {"type":"response.web_search_call.completed","item_id":"ws_%1$d"}
@@ -122,7 +122,7 @@ final class StudioChatSwitchBoundaryTest {
         assertEquals("Bearer synthetic-" + owner, call.login());
         var body = call.body();
         assertEquals(model, body.path("model").asText());
-        assertEquals(search, body.has("tools"));
+        StudioDialogueTest.assertInteractiveTools(body, search, false);
         var expected = JSON.createArrayNode();
         for (int i = 0; i < contents.length; i++) {
             expected.addObject().put("role", i % 2 == 0 ? "user" : "assistant").put("content", contents[i]);

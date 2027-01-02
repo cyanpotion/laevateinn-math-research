@@ -153,7 +153,7 @@ final class StudioAdviceModeTest {
         assertTrue(request.registered());
         assertEquals("Bearer synthetic-" + owner, request.authorization());
         assertEquals("chosen", request.body().path("model").asText());
-        assertTrue(request.body().path("tools").isEmpty());
+        StudioDialogueTest.assertInteractiveTools(request.body(), false, false);
         assertEquals(MATERIAL, request.body().at("/input/0/content").textValue());
         assertTrue(request.body().path("instructions").asText().contains(RULE));
         assertTrue(ledger.pending(owner, room.paper.id()).isEmpty());

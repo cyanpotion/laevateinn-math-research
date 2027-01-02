@@ -147,14 +147,9 @@ final class StudioChatSwitchJourneyTest {
             expected.addObject().put("role", i % 2 == 0 ? "user" : "assistant").put("content", contents[i]);
         }
         assertEquals(expected, request.body().get("input"));
-        if (search) {
-            assertEquals(1, request.body().path("tools").size());
-            assertEquals("web_search", request.body().at("/tools/0/type").textValue());
-            assertEquals("auto", request.body().path("tool_choice").asText("auto"));
-        } else {
-            assertFalse(request.body().has("tools"));
-            assertFalse(request.body().has("tool_choice"));
-        }
+        StudioDialogueTest.assertInteractiveTools(request.body(), search, false);
+        if (search) assertEquals("auto", request.body().path("tool_choice").asText("auto"));
+        else assertFalse(request.body().has("tool_choice"));
         for (String key : List.of("previous_response_id", "conversation", "thread_id")) {
             assertFalse(request.body().has(key), key);
         }

@@ -58,6 +58,10 @@ class UsageWindowsTest {
         assertTrue(rows.getLast().contains("副窗口"));
         assertTrue(rows.getLast().contains("未提供重置时间"));
         assertEquals(List.of(rows.getLast()), sample.details(reset));
+        assertEquals(3, sample.report(NOW).lines().count());
+        assertTrue(sample.report(NOW).contains(rows.getFirst().lines().findFirst().orElseThrow()));
+        assertTrue(sample.report(NOW).contains(rows.getLast()));
+        assertEquals(rows.getLast(), sample.report(reset));
         assertEquals("Codex 7天余约0%", sample.summary(reset).orElseThrow());
     }
 
@@ -82,6 +86,7 @@ class UsageWindowsTest {
                 """), now).orElseThrow();
         var sparse = initial.merge(primary, now);
         assertEquals(List.of(primary.details(now).getFirst(), initial.details(now).getLast()), sparse.details(now));
+        assertEquals(String.join("\n", sparse.details(now)), sparse.report(now));
         assertEquals(NOW.plusSeconds(300), sparse.nextChangeAfter(now).orElseThrow());
         assertEquals(primary.details(now), sparse.details(NOW.plusSeconds(300)));
 

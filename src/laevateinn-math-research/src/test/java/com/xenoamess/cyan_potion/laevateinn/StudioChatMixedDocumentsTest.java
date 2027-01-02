@@ -120,8 +120,7 @@ final class StudioChatMixedDocumentsTest {
             assertFalse(room.approval.showing());
             assertEquals(2, requests.size(), room.chat.hint);
             for (var request : requests) {
-                assertEquals(1, request.path("tools").size());
-                assertEquals("read_attachment", request.at("/tools/0/tools/0/name").asText());
+                StudioDialogueTest.assertInteractiveTools(request, false, true);
                 String body = request.toString();
                 for (String omitted : List.of("local-only", "撤下.txt", "此行不能交给模型"))
                     assertFalse(body.contains(omitted), omitted);

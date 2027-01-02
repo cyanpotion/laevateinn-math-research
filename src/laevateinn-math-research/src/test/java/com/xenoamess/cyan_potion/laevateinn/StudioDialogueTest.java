@@ -43,6 +43,38 @@ final class StudioDialogueTest {
     private ResearchSession room;
     private UUID owner;
 
+    static boolean offersSearch(JsonNode request) {
+        for (JsonNode tool : request.path("tools")) {
+            if ("web_search".equals(tool.path("type").textValue())) return true;
+        }
+        return false;
+    }
+
+    static void assertInteractiveTools(JsonNode request, boolean search, boolean attachment) {
+        JsonNode tools = request.required("tools");
+        assertTrue(tools.isArray());
+        assertEquals(3 + (search ? 1 : 0) + (attachment ? 1 : 0), tools.size());
+        int index = 0;
+        if (search) assertEquals("web_search", tools.get(index++).path("type").textValue());
+        if (attachment) assertNamespace(tools.get(index++), "research_tools", "read_attachment");
+        assertNamespace(tools.get(index++), "message_user", "request_user_input");
+        for (String name : List.of("request_user_input_async", "send_message_to_user_async")) {
+            JsonNode tool = tools.get(index++);
+            assertEquals("function", tool.path("type").textValue());
+            assertEquals(name, tool.path("name").textValue());
+        }
+        assertEquals(JSON.getNodeFactory().booleanNode(false), request.path("parallel_tool_calls"));
+    }
+
+    private static void assertNamespace(JsonNode tool, String namespace, String function) {
+        assertEquals("namespace", tool.path("type").textValue());
+        assertEquals(namespace, tool.path("name").textValue());
+        assertTrue(tool.path("tools").isArray());
+        assertEquals(1, tool.path("tools").size());
+        assertEquals("function", tool.at("/tools/0/type").textValue());
+        assertEquals(function, tool.at("/tools/0/name").textValue());
+    }
+
     @BeforeEach void open() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/", exchange -> {
@@ -109,7 +141,7 @@ final class StudioDialogueTest {
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 exchange.sendResponseHeaders(200, 0);
                 var output = exchange.getResponseBody();
-                if (request.has("tools")) {
+                if (offersSearch(request)) {
                     output.write("data: {\"type\":\"response.web_search_call.searching\",\"item_id\":\"ws_1\"}\n\n"
                             .getBytes(StandardCharsets.UTF_8));
                     output.flush();
@@ -147,7 +179,7 @@ final class StudioDialogueTest {
             release.countDown();
         }
         var first = awaitReply();
-        assertEquals("web_search", first.at("/tools/0/type").textValue());
+        assertInteractiveTools(first, true, false);
         assertFalse(room.chat.searching);
         assertEquals(List.of("https://example.test/graph", "https://example.test/proof"), room.chat.dialogue.sources(0));
         assertEquals(java.util.Set.of("https://example.test/proof"), room.chat.dialogue.openedPages(0));
@@ -165,7 +197,7 @@ final class StudioDialogueTest {
         assertEquals("这条结论怎么推出来的？", room.chat.input.text());
         click("chat_send");
         var follow = awaitReply();
-        assertFalse(follow.has("tools"));
+        assertInteractiveTools(follow, false, false);
         assertFalse(follow.toString().contains("example.test"));
         assertEquals(3, follow.path("input").size());
         assertEquals(2, room.chat.dialogue.sources(0).size());
@@ -216,7 +248,7 @@ final class StudioDialogueTest {
         type("那两个呢？");
         var first = awaitReply();
         assertEquals(initial, first.at("/input/0/content").textValue());
-        assertFalse(first.has("tools"));
+        assertInteractiveTools(first, false, false);
         assertEquals("那两个呢？", room.chat.input.text());
         assertEquals(1, room.state().path("chatContext").intValue());
         click("chat_close");
@@ -231,7 +263,8 @@ final class StudioDialogueTest {
         assertEquals("assistant", second.at("/input/1/role").textValue());
         assertEquals("A singleton has no edges.", second.at("/input/1/content").textValue());
         assertEquals("那两个呢？", second.at("/input/2/content").textValue());
-        assertFalse(second.has("previous_response_id") || second.has("tools"));
+        assertFalse(second.has("previous_response_id"));
+        assertInteractiveTools(second, false, false);
         for (String hidden : List.of("UNFINISHED", "Hidden", "PRIVATE PAPER", "local alias",
                 "example.test", owner.toString())) assertFalse(second.toString().contains(hidden));
         assertFalse(room.state().toString().contains("那两个"));

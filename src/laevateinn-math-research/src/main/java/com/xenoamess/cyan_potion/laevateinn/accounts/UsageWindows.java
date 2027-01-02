@@ -38,6 +38,14 @@ public final class UsageWindows {
             return reset == null ? "未提供重置时间" : STAMP.format(reset) + " 重置";
         }
 
+        String detail() {
+            return "Codex " + name + "    ·    " + label() + "    ·    " + resetLabel();
+        }
+
+        String receipt() {
+            return "\n    来源与接收时间    " + source + " " + STAMP.format(observed);
+        }
+
         Instant expiresAt() {
             Instant deadline = observed.plus(MAX_AGE);
             return reset != null && reset.isBefore(deadline) ? reset : deadline;
@@ -163,7 +171,15 @@ public final class UsageWindows {
 
     /** Reset times are local. Omit expired samples instead of estimating the new window. */
     public List<String> details(Instant now) {
-        return current(now).map(w -> "Codex " + w.name + "    ·    " + w.label() + "    ·    " + w.resetLabel()
-                + "\n    来源与接收时间    " + w.source + " " + STAMP.format(w.observed)).toList();
+        return current(now).map(w -> w.detail() + w.receipt()).toList();
+    }
+
+    /** Share one receipt line only when both live windows came from the same source at the same instant. */
+    public String report(Instant now) {
+        if (primary != null && secondary != null && primary.observed.equals(secondary.observed)
+                && primary.source.equals(secondary.source) && current(now).count() == 2) {
+            return primary.detail() + "\n" + secondary.detail() + primary.receipt();
+        }
+        return String.join("\n", details(now));
     }
 }

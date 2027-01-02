@@ -46,7 +46,7 @@ final class StudioChatChangeContextTest {
             var body = JSON.readTree(exchange.getRequestBody());
             sent.add(new Request(account, body));
             var output = JSON.createArrayNode();
-            if (body.has("tools")) {
+            if (StudioDialogueTest.offersSearch(body)) {
                 output.addObject().put("type", "web_search_call").put("status", "completed")
                         .putObject("action").put("type", "search").putArray("sources")
                         .addObject().put("type", "url").put("url", "https://example.test/source" + sent.size());
@@ -100,7 +100,7 @@ final class StudioChatChangeContextTest {
         var body = request.body();
         assertEquals(model, body.required("model").asText());
         assertEquals(effort, body.at("/reasoning/effort").asText());
-        assertEquals(search, body.has("tools"));
+        StudioDialogueTest.assertInteractiveTools(body, search, false);
         var messages = JSON.createArrayNode();
         for (int i = 0; i < text.length; i++) {
             messages.addObject().put("role", i % 2 == 0 ? "user" : "assistant").put("content", text[i]);

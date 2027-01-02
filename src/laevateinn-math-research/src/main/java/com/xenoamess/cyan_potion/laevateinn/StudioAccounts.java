@@ -336,10 +336,10 @@ final class StudioAccounts {
     }
 
     private static String usageEntry(Profile profile, Instant now, Function<UUID, String> refreshStatus) {
-        var details = profile.windows().map(w -> w.details(now)).orElseGet(List::of);
+        String details = profile.windows().map(w -> w.report(now)).orElse("");
         if (details.isEmpty()) return String.join("  ·  ", missingReading(profile, now, refreshStatus));
         return (profile.usageLimited() ? reportText("确认额度可用后，请在账号管理点「核对后恢复」。\n") : "")
-                + String.join("\n", details);
+                + details;
     }
 
     static String usageReport(Profile profile, Instant now) {
