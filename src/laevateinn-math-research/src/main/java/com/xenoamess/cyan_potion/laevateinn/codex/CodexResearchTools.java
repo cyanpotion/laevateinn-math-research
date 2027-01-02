@@ -3,14 +3,18 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
+import com.xenoamess.cyan_potion.laevateinn.codexaudit.NativeToolProtocol;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -40,6 +44,16 @@ final class CodexResearchTools {
     private ResearchTools grant;
     private volatile boolean cancelled;
     private FutureTask<ResearchTools.Output> running;
+    // Per-grant correlation only. No returned text or images are kept for replay.
+    private final Map<JsonNode, String> requests = new HashMap<>();
+    private final Map<String, Proposal> proposals = new HashMap<>();
+    private final Map<String, Boolean> results = new HashMap<>();
+    private final Set<String> refusedRepeats = new HashSet<>();
+
+    private record Proposal(String tool, JsonNode arguments) {
+        Proposal(JsonNode call) { this(call.path("tool").textValue(), call.path("arguments")); }
+        @Override public String toString() { return "Research tool proposal"; }
+    }
 
     CodexResearchTools(ResearchTools grant) {
         this(grant, System::nanoTime);
@@ -75,7 +89,13 @@ final class CodexResearchTools {
         reminded = false;
     }
 
-    synchronized void release() { grant = null; }
+    synchronized void release() {
+        grant = null;
+        requests.clear();
+        proposals.clear();
+        results.clear();
+        refusedRepeats.clear();
+    }
 
     List<Map<String, Object>> definitions() {
         var functions = definitions.stream().map(tool -> Map.<String, Object>of("type", "function",
@@ -84,8 +104,21 @@ final class CodexResearchTools {
                 "description", "Research functions approved for this turn.", "tools", functions));
     }
 
-    boolean allows(JsonNode item) {
-        return registered(item, "id");
+    synchronized boolean allows(JsonNode item, boolean started) {
+        if (!registered(item, "id")) return false;
+        String id = item.path("id").textValue();
+        var proposal = new Proposal(item);
+        if (!proposal.equals(proposals.computeIfAbsent(id, _ -> proposal))) return false;
+        String status = item.path("status").textValue();
+        if (started) return "inProgress".equals(status) && !item.hasNonNull("success");
+        // A name in the catalog cannot attest that this turn ran the call. A cancelled
+        // call can legitimately finish as failed before a result reaches the server.
+        boolean completed = "completed".equals(status);
+        if (!(completed || "failed".equals(status)) || item.hasNonNull("success")
+                && (!item.path("success").isBoolean() || item.path("success").booleanValue() != completed)) return false;
+        if (completed) return Boolean.TRUE.equals(results.get(id));
+        // A failed completion can retire a call before a late RPC reaches the collector.
+        return cancelled || !results.computeIfAbsent(id, _ -> false) || refusedRepeats.contains(id);
     }
 
     private boolean registered(JsonNode call, String key) {
@@ -122,7 +155,7 @@ final class CodexResearchTools {
                 + "range from its original offset and follow each [next offset=N].";
     }
 
-    enum Reply { HANDLED, INVALID, PAUSED }
+    enum Reply { HANDLED, INVALID, PAUSED, DUPLICATE }
 
     // Even relative paths and command arguments can identify the author. Show only fixed
     // workspace names, operation types and sizes. Never echo arbitrary inputs or tool output.
@@ -222,8 +255,9 @@ final class CodexResearchTools {
                 BiConsumer<String, String> activity) throws IOException {
         JsonNode id = request.path("id");
         JsonNode params = request.path("params");
-        if (!(id.isIntegralNumber() || id.isTextual() && !id.textValue().isBlank())
+        if (!NativeToolProtocol.validId(id) || id.isTextual() && id.textValue().isBlank()
                 || !registered(params, "callId")) return Reply.INVALID;
+        String callId = params.path("callId").textValue();
         FutureTask<ResearchTools.Output> job;
         boolean proofSubmission;
         boolean attachment;
@@ -233,13 +267,30 @@ final class CodexResearchTools {
             if (deadline - System.nanoTime() <= 0) throw new CodexExchangeException(Stage.COMPLETION, Reason.DEADLINE);
             var current = grant;
             if (current == null) return Reply.INVALID;
+            var proposal = new Proposal(params);
+            var original = proposals.computeIfAbsent(callId, _ -> proposal);
+            String previous = requests.putIfAbsent(id, callId);
+            if (previous != null) return previous.equals(callId) && proposal.equals(original)
+                    ? Reply.DUPLICATE : Reply.INVALID;
+            // A new RPC ID still needs an answer. It cannot resurrect a cancelled call,
+            // replay private output or count as fresh work after a reconnect.
             proofSubmission = current.proofSubmission();
             attachment = current.supportsImages(params.path("tool").textValue());
-            job = new FutureTask<>(() -> mayContinue(continuation)
-                    ? current.invoke(params.path("callId").textValue(), params.path("tool").textValue(),
-                            params.get("arguments")) : null);
-            running = job;
-            Thread.startVirtualThread(job);
+            if (results.containsKey(callId)) {
+                refusedRepeats.add(callId);
+                job = null;
+            } else {
+                if (!proposal.equals(original)) return Reply.INVALID;
+                job = new FutureTask<>(() -> mayContinue(continuation)
+                        ? current.invoke(callId, proposal.tool(), proposal.arguments()) : null);
+                running = job;
+                Thread.startVirtualThread(job);
+            }
+        }
+        if (job == null) {
+            if (!mayContinue(continuation)) return Reply.PAUSED;
+            if (!cancelled) rpc.send(NativeToolProtocol.decline(id, CALL), deadline);
+            return Reply.DUPLICATE;
         }
         Map<String, ?> result;
         String returned = null;
@@ -293,13 +344,22 @@ final class CodexResearchTools {
         }
         // The tool may already have saved a command receipt. Either RPC result would start more work.
         if (!cancelled && !mayContinue(continuation)) return Reply.PAUSED;
-        if (cancelled) rpc.requireConnected();
-        else {
-            rpc.send(Map.of("id", id, "result", result), deadline);
-            if (checkpoint) {
-                reminded = true;
-                if (activity != null) activity.accept("工作区", "已提醒主笔同步证明和清单，写明下一处续写位置");
+        try {
+            if (cancelled) {
+                rpc.requireConnected();
+                return Reply.HANDLED;
             }
+            rpc.send(Map.of("id", id, "result", result), deadline);
+        } catch (CodexExchangeException failure) {
+            // A broken reply pipe cannot undo work that already returned locally.
+            throw returned == null ? failure : failure.afterCompletedTool();
+        }
+        synchronized (this) {
+            results.putIfAbsent(callId, Boolean.TRUE.equals(result.get("success")));
+        }
+        if (checkpoint) {
+            reminded = true;
+            if (activity != null) activity.accept("工作区", "已提醒主笔同步证明和清单，写明下一处续写位置");
         }
         return Reply.HANDLED;
     }

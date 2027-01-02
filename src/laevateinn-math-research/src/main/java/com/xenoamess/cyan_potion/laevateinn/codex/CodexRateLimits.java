@@ -117,10 +117,11 @@ public final class CodexRateLimits {
             try {
                 Status before = identity(rpc, expectedUserId);
                 if (before != Status.READ) return unknown(before);
+                if (rpc.nativeAccountChanged()) return unknown(Status.IDENTITY_UNCONFIRMED);
                 JsonNode data = rpc.request("account/rateLimits/read", Map.of("excludeResetCreditDetails", true));
                 Instant receivedAt = Instant.now();
                 if (!expectedAccountId.equals(data.path("accountId").textValue())
-                        || identity(rpc, expectedUserId) != Status.READ) {
+                        || identity(rpc, expectedUserId) != Status.READ || rpc.nativeAccountChanged()) {
                     return unknown(Status.IDENTITY_UNCONFIRMED);
                 }
                 return new Snapshot(Status.READ, receivedAt, flag(data, "ordinaryUsageAllowed"), buckets(data));

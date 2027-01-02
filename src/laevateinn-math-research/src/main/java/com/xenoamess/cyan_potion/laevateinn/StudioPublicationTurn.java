@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.IOException;
@@ -32,6 +33,7 @@ final class StudioPublicationTurn implements ResponseActivity {
     private boolean sending;
     // A late edit is only a draft for a fresh preview until the steering worker claims it.
     private volatile String unsent;
+    private volatile String steerNotice;
     private String queued = "";
     private String partial = "";
 
@@ -75,7 +77,7 @@ final class StudioPublicationTurn implements ResponseActivity {
             String result = message;
             return () -> {
                 if (!active.getAsBoolean()) return;
-                s.message = result;
+                s.message = steerNotice == null ? result : steerNotice;
                 String next = queued;
                 if (unsent != null) next += (next.isEmpty() ? "" : "\n\n") + unsent;
                 if (!next.isEmpty()) {
@@ -202,6 +204,13 @@ final class StudioPublicationTurn implements ResponseActivity {
             try {
                 channel.steer.send(value);
             } catch (IOException | RuntimeException rejected) {
+                if (rejected instanceof CodexExchangeException rpc && !rpc.rpcError().notice().isEmpty()) {
+                    // Keep the original text in history and require an explicit new preview.
+                    steerNotice = rpc.rpcError().notice();
+                    unsent = value;
+                    note.append("STEER_FAILED", steerNotice);
+                    return steerNotice;
+                }
                 note.append("STEER_FAILED", "未确认送达，不会自动重发。");
                 return "插话未确认，未自动重发。";
             }

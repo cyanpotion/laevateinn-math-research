@@ -54,9 +54,13 @@ final class StudioJournalAdviceDirectTest {
     private static void verifyRequest(JsonNode body) throws IOException {
         assertEquals("chosen", body.path("model").textValue());
         assertEquals("required", body.path("tool_choice").textValue());
-        assertEquals(1, body.path("tools").size());
+        assertEquals(4, body.path("tools").size());
+        assertEquals("request_user_input_async", body.at("/tools/2/name").textValue());
+        assertEquals("send_message_to_user_async", body.at("/tools/3/name").textValue());
+        assertEquals("message_user", body.at("/tools/1/name").textValue());
         assertEquals("web_search", body.at("/tools/0/type").textValue());
-        assertEquals("web_search_call.action.sources", body.at("/include/0").textValue());
+        assertEquals("reasoning.encrypted_content", body.at("/include/0").textValue());
+        assertEquals("web_search_call.action.sources", body.at("/include/1").textValue());
         assertEquals(APPROVED, body.at("/input/0/content").textValue());
         String instructions = body.path("instructions").asText();
         assertFalse(instructions.contains("本轮不能联网"));

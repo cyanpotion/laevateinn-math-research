@@ -35,6 +35,9 @@ public interface ResponseActivity extends Consumer<String> {
         @Override public String toString() { return "Receipt[stream]"; }
     }
 
+    /** Only interactive turns with their own approval can receive direct questions. */
+    default ResponseQuestions.Channel questions() { return null; }
+
     /** Optional caller-generated ID for the first POST. The transport supplies a fresh UUID by default. */
     default UUID clientRequestId() { return null; }
 
@@ -58,6 +61,9 @@ public interface ResponseActivity extends Consumer<String> {
 
     /** One public, sanitized chat event for local display only. Never reply text or citation evidence. */
     default void chatActivity(String action, String detail) { }
+
+    /** Check the originating native queue again before releasing any local follow-ups. */
+    default void nativeQueue(java.util.function.BooleanSupplier clear) { }
 
     /** Confirmed page actions in a successful chat only. Never inferred from citations or progress. */
     default void chatOpenedPages(List<String> pages) { }

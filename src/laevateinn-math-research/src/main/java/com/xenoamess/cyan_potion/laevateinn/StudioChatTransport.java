@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexServiceActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
@@ -123,8 +124,22 @@ final class StudioChatTransport {
             return conversation.execute(room, approved, choice, turns, prompt, delta, codex, verify, materials);
         } catch (ResearchAgent.RoundFailure failure) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (failure.diagnostic() instanceof ResearchAgent.FailureDiagnostic.Turn turn) {
+                String notice = CodexServiceActivity.failureNotice(turn.kind(), turn.httpStatus());
+                if (!notice.isEmpty()) throw new Unavailable(StudioActivityStyle.codexDetail(room.language, notice));
+            }
             if (failure.usageLimited()) throw new Unavailable("用量已受限，请在账号管理中核对。");
             if (failure.rateLimited()) throw new Unavailable("Codex 请求频繁，请稍后再试。");
+            if (failure.diagnostic() instanceof ResearchAgent.FailureDiagnostic.Exchange exchange) {
+                if (!exchange.rpcError().notice().isEmpty()) throw new Unavailable(exchange.rpcError().notice());
+                throw new Unavailable(switch (exchange.reason()) {
+                    case PROCESS_EXITED -> "本机 Codex 已退出，未自动重发。";
+                    case DEADLINE -> "等待 Codex 回执超时，未自动重发。";
+                    case OVERFLOW -> "Codex 消息队列已满，未自动重发。";
+                    case MISMATCH, MALFORMED -> "Codex 回执不完整或顺序异常，未自动重发。";
+                    default -> "与本机 Codex 的通信中断，未自动重发。";
+                });
+            }
             throw new Unavailable("Codex 未完成回复，请核对账号、模型和网络。游戏未另起一轮。");
         }
     }
@@ -194,6 +209,19 @@ final class StudioChatTransport {
             try {
                 if (!resume) {
                     agent.useNetwork(room.network);
+                    var conversationAgent = agent;
+                    agent.receiveQuestions(card -> {
+                        var turn = live;
+                        if (turn == null || turn.agent != conversationAgent) return;
+                        var approval = turn.grant;
+                        String name = approval.manuscript() == null ? (english ? "Chat " : "聊天 ") + approval.thread()
+                                : approval.manuscript().id();
+                        room.questions.chat(room, approval, name, text -> {
+                            if (!StudioDialogue.safe(text)) return;
+                            turn.question.append("\n\n").append(text);
+                            room.questionUpdate(() -> room.chat.confirmedAnswer(approval, text));
+                        }).accept(card);
+                    });
                     agent.useChatContext(window.context(), window.autoCompact());
                     if (grant.autoSearch()) agent.enableChatCitations();
                 }

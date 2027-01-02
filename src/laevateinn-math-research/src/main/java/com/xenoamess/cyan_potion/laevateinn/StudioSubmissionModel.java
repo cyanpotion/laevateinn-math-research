@@ -193,6 +193,9 @@ final class StudioSubmissionModel {
                 : new StudioProviders.Manuscript(room, manuscript.book().store(), manuscript.id(), account.id());
         Path state = archive == null ? room.profile.resolve("submission-codex") : archive.directory();
         try (var agent = codex.open(account.id(), state, request, choice, false)) {
+            agent.receiveQuestions(room.questions.submission(room, account.id(),
+                    archive == null ? (room.language.english() ? "Submission" : "投稿") : archive.id(),
+                    archive == null ? null : archive.store()));
             agent.useChatContext(model.contextWindow(), model.autoCompactTokenLimit());
             synchronized (room.network) {
                 if (room.network.damaged() || !room.network.setting().equals(route)) throw new IOException(CHANGED);

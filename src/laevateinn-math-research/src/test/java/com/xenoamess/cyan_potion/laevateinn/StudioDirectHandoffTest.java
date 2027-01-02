@@ -136,7 +136,10 @@ final class StudioDirectHandoffTest {
             assertEquals(1, requests.size(), () -> room.message);
             var request = requests.remove();
             assertEquals("Bearer synthetic-" + next, request.authorization());
-            assertTrue(request.body().path("tools").isEmpty());
+            assertEquals(3, request.body().path("tools").size());
+            assertEquals("request_user_input_async", request.body().at("/tools/1/name").textValue());
+            assertEquals("send_message_to_user_async", request.body().at("/tools/2/name").textValue());
+            assertEquals("message_user", request.body().at("/tools/0/name").textValue());
             assertFalse(request.body().has("previous_response_id"));
             assertFalse(request.body().has("conversation"));
             assertFalse(request.body().toString().contains(first.toString()));

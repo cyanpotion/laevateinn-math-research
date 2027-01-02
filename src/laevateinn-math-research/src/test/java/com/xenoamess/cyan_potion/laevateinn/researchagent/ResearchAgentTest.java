@@ -550,6 +550,33 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void aRefusedSupplementDoesNotEndTheDiscussionOrChangeItsGrant() throws Exception {
+        var ready = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var pipe = new SyntheticCodexPipe();
+             var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "xhigh",
+                     directory -> new ResearchSession.Native(pipe.open(directory), () -> {}, () -> true), ignored -> {})) {
+            var message = new ResearchInstructions.Message("role", "input");
+            var answer = pool.submit(() -> agent.executeRound(message, LIMIT, part -> ready.countDown()));
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            pipe.send("""
+                    {"id":3,"error":{"code":-32600,"message":"private","data":{"codexErrorInfo":{"activeTurnNotSteerable":{"turnKind":"review"}}}}}
+                    """);
+            var failure = assertThrows(CodexExchangeException.class, () -> agent.steer("keep this draft"));
+            assertTrue(failure.rpcError().notice().contains("审阅"));
+            assertTrue(agent.running());
+            assertFalse(answer.isDone());
+            assertThrows(IOException.class, () -> agent.steer(UUID.randomUUID(), "different request"));
+            pipe.send("""
+                    {"id":4,"result":{"turnId":"A"}}
+                    """);
+            agent.steer("second input");
+            pipe.send(chatReply(1).replace("\"A1\"", "\"A\""));
+            assertEquals("Answer 1", answer.get(5, TimeUnit.SECONDS));
+            assertEquals("second input", pipe.sent(3).at("/params/input/0/text").asText());
+            assertThrows(IndexOutOfBoundsException.class, () -> pipe.sent(4));
+        }
+    }
+
     @Test void anOrdinaryResearchSteerDoesNotReportATransportRetry() throws Exception {
         var ready = new CountDownLatch(1);
         var resets = new AtomicInteger();

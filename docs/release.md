@@ -9,7 +9,7 @@
 在已推送、无未提交改动的 master 使用 Temurin 25、Python 3.11+、Node.js、Git、GitHub CLI、已授权的 Butler、7-Zip 和 MinGW-w64。使用能返回工作流 URL 的新版 gh。安装后给当前进程配置 PATH，或将 BUTLER_PATH 指向可执行文件。修改标签后按阶段调用。
 
 ```powershell
-$tag = 'v0.2.1'
+$tag = 'v0.3.0'
 py -3.13 -I -B -X utf8 scripts/ship.py --tag $tag
 py -3.13 -I -B -X utf8 scripts/ship.py prepare --tag $tag
 ```

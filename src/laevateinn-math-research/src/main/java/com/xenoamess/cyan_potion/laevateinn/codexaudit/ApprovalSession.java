@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.codexaudit;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExtensions;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -15,12 +16,11 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
+import static com.xenoamess.cyan_potion.laevateinn.codexaudit.NativeToolProtocol.*;
+
 /** A single, deny-only native turn. No raw command, path, reason or output enters the report. */
 public final class ApprovalSession implements AutoCloseable {
     private static final int MAX_REQUESTS = 1024;
-    private static final String COMMAND = "item/commandExecution/requestApproval";
-    private static final String FILE = "item/fileChange/requestApproval";
-    private static final String PERMISSIONS = "item/permissions/requestApproval";
 
     /** Local opaque identifiers. Never supply account names, credentials or manuscript text. */
     public record Scope(UUID paperId, UUID registrationId, UUID attemptId) {
@@ -49,7 +49,7 @@ public final class ApprovalSession implements AutoCloseable {
     /** Binds the review to a single local session, RPC ID, item and exact proposal. */
     public record Target(UUID sessionId, String requestHash, String itemHash, String proposalHash) {}
 
-    /** Sanitized native callback. The callback hash distinguishes retries sharing an item. */
+    /** Sanitized native callback. Legacy callbacks omit start time, represented here by -1. */
     public record Entry(Target target, Action action, long startedAtMs, String callbackHash,
                         boolean resolved, Outcome outcome) {}
 
@@ -70,6 +70,15 @@ public final class ApprovalSession implements AutoCloseable {
          * @return Chinese approval evidence, without local identifiers or native payloads
          */
         public String chinese() {
+            return summary(false);
+        }
+
+        /** The English summary uses the same evidence and contains no native identifiers. */
+        public String english() {
+            return summary(true);
+        }
+
+        private String summary(boolean english) {
             int declined = 0, pending = 0, conflicts = 0, callbacks = 0;
             for (var entry : entries) {
                 if (entry.outcome() == Outcome.CONFLICT) conflicts++;
@@ -80,17 +89,31 @@ public final class ApprovalSession implements AutoCloseable {
             String status;
             if (conflicts > 0 || findings.contains(Finding.CONFLICT)
                     || findings.contains(Finding.UNEXPECTED_TOOL) || findings.contains(Finding.UNEXPECTED_APPROVAL)) {
-                status = "证据冲突。请暂停使用本轮结果，核对工具活动。";
+                status = english ? "Conflicting evidence. Check tool activity before using this result."
+                        : "证据冲突。请暂停使用本轮结果，核对工具活动。";
             } else if (findings.contains(Finding.TERMINATED)) {
-                status = "本轮已中止，审批记录仅供复核。";
+                status = english ? "Turn interrupted. Approval records are available for review only."
+                        : "本轮已中止，审批记录仅供复核。";
             } else if (needsReview()) {
-                status = "拒绝未确认。请核对请求与回执，暂勿重试。";
+                status = english ? "Refusal unconfirmed. Check requests and receipts before retrying."
+                        : "拒绝未确认。请核对请求与回执，暂勿重试。";
             } else if (!closed) {
-                status = "本轮尚未结束，等待最终核对。";
+                status = english ? "Turn in progress. Final checks are pending." : "本轮尚未结束，等待最终核对。";
             } else if (entries.isEmpty()) {
-                status = "本轮未记录审批请求。";
+                status = english ? "No approval requests recorded for this turn." : "本轮未记录审批请求。";
             } else {
-                status = "已记录的请求均已拒绝，所需回执已收齐。";
+                status = english ? "All recorded requests were declined. All required receipts arrived."
+                        : "已记录的请求均已拒绝，所需回执已收齐。";
+            }
+            if (english) {
+                var text = new StringBuilder("Codex approval review  ·  ").append(closed ? "Closed" : "In progress")
+                        .append('\n').append(status)
+                        .append("\nRequests ").append(entries.size()).append(" · Declined by tool ").append(declined)
+                        .append(" · Confirmed callbacks ").append(callbacks).append(" · Unconfirmed ").append(pending)
+                        .append(" · Conflicts ").append(conflicts);
+                if (!findings.isEmpty()) text.append("\nProtocol issues to review ").append(findings.size());
+                if (!reviews.isEmpty()) text.append("\nPlayer choices grant no execution rights.");
+                return text.append("\nCheck local isolation and file changes separately.").toString();
             }
             var text = new StringBuilder("Codex 审批核对  ·  ").append(closed ? "已结束" : "进行中")
                     .append('\n').append(status)
@@ -142,11 +165,7 @@ public final class ApprovalSession implements AutoCloseable {
             throw new IllegalArgumentException("Invalid native request identifier");
         }
         String method = request.path("method").asText("");
-        Map<String, ?> reply = switch (method) {
-            case COMMAND, FILE -> Map.of("id", id, "result", Map.of("decision", "decline"));
-            case PERMISSIONS -> Map.of("id", id, "result", Map.of("permissions", Map.of(), "scope", "turn"));
-            default -> Map.of("id", id, "error", Map.of("code", -32601, "message", "Unsupported request"));
-        };
+        var reply = NativeToolProtocol.decline(id, method);
         if (closed) {
             findings.add(Finding.AFTER_CLOSE);
             return reply;
@@ -157,16 +176,22 @@ public final class ApprovalSession implements AutoCloseable {
             findings.add(Finding.UNSUPPORTED);
             return reply;
         }
-        if (!matchesTurn(params)) {
+        // A v1 conversationId identifies the thread. There is no turn ID or timestamp.
+        // Bind it only to this process's active replay, never to another paper or turn.
+        boolean legacy = LEGACY_COMMAND.equals(method) || LEGACY_FILE.equals(method);
+        if (!(legacy ? matchesConversation(params) : matchesTurn(params))) {
             findings.add(Finding.WRONG_SCOPE);
             return reply;
         }
-        JsonNode item = params.path("itemId");
+        JsonNode item = params.path(legacy ? "callId" : "itemId");
         JsonNode started = params.path("startedAtMs");
         JsonNode callback = params.path("approvalId");
         // Callback-only requests do not require a separate tool outcome. A malformed
         // discriminator must never make an ordinary command eligible for this exception.
-        if (!nonblank(item) || !integer(started)
+        if (!nonblank(item) || !legacy && (!integer(started) || started.longValue() < 0)
+                || LEGACY_COMMAND.equals(method) && (!params.path("command").isArray()
+                    || params.path("command").isEmpty() || !nonblank(params.path("cwd")))
+                || LEGACY_FILE.equals(method) && !params.path("fileChanges").isObject()
                 || (params.hasNonNull("approvalId") && !nonblank(callback))
                 || ("writeStdin".equals(params.path("kind").textValue()) && !nonblank(callback))
                 || (action == Action.NETWORK && !validNetwork(params.path("networkApprovalContext")))
@@ -188,7 +213,7 @@ public final class ApprovalSession implements AutoCloseable {
         }
         var target = new Target(sessionId, key, hash(item.textValue()), hash(method + "\n" + params));
         boolean expectsItem = action == Action.FILE_CHANGE || (action == Action.COMMAND && !callback.isTextual());
-        entries.put(key, new Entry(target, action, started.longValue(),
+        entries.put(key, new Entry(target, action, legacy ? -1 : started.longValue(),
                 callback.isTextual() ? hash(callback.textValue()) : "", false,
                 expectsItem ? Outcome.PENDING : Outcome.NOT_APPLICABLE));
         return reply;
@@ -207,7 +232,8 @@ public final class ApprovalSession implements AutoCloseable {
 
     private static Action classify(String method, JsonNode params) {
         return switch (method) {
-            case FILE -> Action.FILE_CHANGE;
+            case FILE, LEGACY_FILE -> Action.FILE_CHANGE;
+            case LEGACY_COMMAND -> Action.COMMAND;
             case PERMISSIONS -> Action.PERMISSIONS;
             case COMMAND -> {
                 // Only an absent kind defaults to command. A network context cannot mask an unknown kind.
@@ -267,13 +293,16 @@ public final class ApprovalSession implements AutoCloseable {
             case "item/started" -> {
                 if (matchesTurn(params)) {
                     String type = params.path("item").path("type").asText("");
+                    if (executionResult(params.path("item"))) unexpectedTool();
                     // A command or patch can start before its approval request. Never count it as a denial.
-                    if (forbiddenTool(type) || (closed && ("commandExecution".equals(type)
+                    if (forbiddenTool(params.path("item")) || (closed && ("commandExecution".equals(type)
                             || "fileChange".equals(type)))) unexpectedTool();
                 }
             }
-            case "item/commandExecution/outputDelta", "item/fileChange/outputDelta" -> {
-                if (matchesTurn(params) && !params.path("delta").asText("").isEmpty()) unexpectedTool();
+            case "item/commandExecution/outputDelta", "item/commandExecution/terminalInteraction",
+                    "item/fileChange/outputDelta" -> {
+                if (matchesTurn(params) && executionTraffic(notification.path("method").asText(), params))
+                    unexpectedTool();
             }
             case "serverRequest/resolved" -> {
                 if (!params.has("turnId") || matchesTurn(params)) {
@@ -286,7 +315,9 @@ public final class ApprovalSession implements AutoCloseable {
                 }
             }
             case "item/autoApprovalReview/completed" -> {
-                if (matchesTurn(params) && "approved".equals(params.path("review").path("status").textValue())) {
+                // A review grants no capability. Flag it only when it contradicts a refusal or arrives late.
+                if (matchesTurn(params) && "approved".equals(params.path("review").path("status").textValue())
+                        && (closed || refused(params.path("targetItemId")))) {
                     findings.add(Finding.UNEXPECTED_APPROVAL);
                     if (closed) findings.add(Finding.AFTER_CLOSE);
                 }
@@ -315,15 +346,23 @@ public final class ApprovalSession implements AutoCloseable {
         close();
     }
 
+    private boolean refused(JsonNode target) {
+        if (target.isMissingNode()) return !entries.isEmpty();
+        if (!nonblank(target)) return false;
+        String item = hash(target.textValue());
+        return entries.values().stream().anyMatch(entry -> item.equals(entry.target().itemHash()));
+    }
+
     private void unexpectedTool() {
         findings.add(Finding.UNEXPECTED_TOOL);
         if (closed) findings.add(Finding.AFTER_CLOSE);
     }
 
-    private static boolean forbiddenTool(String type) {
-        return switch (type) {
-            case "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall", "subAgentActivity",
-                    "imageView", "imageGeneration" -> true;
+    private boolean forbiddenTool(JsonNode item) {
+        return switch (item.path("type").asText("")) {
+            case "mcpToolCall", "dynamicToolCall", "webSearch" -> true;
+            case "collabAgentToolCall", "subAgentActivity", "imageView", "imageGeneration", "hookPrompt", "sleep" ->
+                    !CodexExtensions.readOnly(item, threadId);
             default -> false;
         };
     }
@@ -353,7 +392,7 @@ public final class ApprovalSession implements AutoCloseable {
             default -> Action.UNKNOWN;
         };
         if (action == Action.UNKNOWN) {
-            if (forbiddenTool(type)) unexpectedTool();
+            if (forbiddenTool(item)) unexpectedTool();
             return;
         }
         if (!item.path("id").isTextual()) {
@@ -369,11 +408,10 @@ public final class ApprovalSession implements AutoCloseable {
                 continue;
             }
             matched = true;
-            // A reported process exit contradicts refusal even if the repeated item still says declined.
-            boolean declined = "declined".equals(item.path("status").textValue())
-                    && !(action == Action.COMMAND && item.hasNonNull("exitCode"));
+            boolean declined = NativeToolProtocol.declined(item);
             if (declined && closed) continue;
-            if (completedAt != null && (!integer(completedAt) || completedAt.longValue() < entry.startedAtMs())) {
+            if (completedAt != null && !(entry.startedAtMs() == -1 && completedAt.isMissingNode())
+                    && (!integer(completedAt) || completedAt.longValue() < entry.startedAtMs())) {
                 findings.add(Finding.MALFORMED);
                 if (declined) continue;
             }
@@ -393,8 +431,10 @@ public final class ApprovalSession implements AutoCloseable {
                 && turnId.equals(params.path("turnId").textValue());
     }
 
-    private static boolean validId(JsonNode id) {
-        return id.isTextual() || integer(id);
+    private boolean matchesConversation(JsonNode params) {
+        return threadId.equals(params.path("conversationId").textValue())
+                && (!params.has("threadId") || threadId.equals(params.path("threadId").textValue()))
+                && (!params.has("turnId") || turnId.equals(params.path("turnId").textValue()));
     }
 
     private static boolean integer(JsonNode node) {

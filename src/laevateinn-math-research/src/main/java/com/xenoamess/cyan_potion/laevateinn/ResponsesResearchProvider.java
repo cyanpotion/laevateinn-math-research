@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseQuestions;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamObserver;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamStop;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
@@ -28,6 +29,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
         private final boolean mayCarryDraft;
         private final Consumer<String> activity;
         private final Control control;
+        private final ResponseQuestions.Channel questions;
         private final Set<UUID> used = new HashSet<>();
         private UUID id;
         private Receipt latest;
@@ -39,10 +41,16 @@ final class ResponsesResearchProvider implements ResearchProvider {
         private String searchDraft;
 
         Monitor(Path profile, UUID id) {
-            this(profile, id, null, NIL, null, null);
+            this(profile, id, null, NIL, null, null, null);
         }
 
-        private Monitor(Path profile, UUID id, Request request, UUID owner, Control control, Consumer<String> activity) {
+        private Monitor(Path profile, UUID id, Request request, UUID owner, Control control, Consumer<String> activity,
+                        ResponseQuestions.Channel channel) {
+            this.questions = channel == null || request == null || request.independent() || request.tools() == null
+                    || request.tools().readOnlyReview() || !request.stageReply() || control.posts() == null ? null
+                    : channel.guarded(() -> {
+                        if (!control.valid().getAsBoolean() || !mayContinue()) throw Unavailable.withdrawn();
+                    });
             this.profile = profile;
             this.id = id;
             this.stageReply = request != null && request.stageReply();
@@ -54,6 +62,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
             used.add(id);
         }
 
+        @Override public ResponseQuestions.Channel questions() { return questions; }
         @Override public boolean stageReply() { return stageReply; }
         @Override public UUID clientRequestId() { return id; }
         @Override public void activity(Phase phase) { }
@@ -191,12 +200,18 @@ final class ResponsesResearchProvider implements ResearchProvider {
     private final Advisor advisor;
     private final UUID owner;
     private final Path profile;
+    private final ResponseQuestions.Channel questions;
 
     ResponsesResearchProvider(Advisor advisor, UUID owner) {
         this(advisor, owner, null);
     }
 
     ResponsesResearchProvider(Advisor advisor, UUID owner, Path profile) {
+        this(advisor, owner, profile, null);
+    }
+
+    ResponsesResearchProvider(Advisor advisor, UUID owner, Path profile, ResponseQuestions.Channel questions) {
+        this.questions = questions;
         this.advisor = Objects.requireNonNull(advisor);
         this.owner = Objects.requireNonNull(owner);
         this.profile = profile;
@@ -226,7 +241,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 if (closed || worker != null) throw new Unavailable(Delivery.REJECTED);
                 worker = Thread.currentThread();
             }
-            var monitor = new Monitor(profile, request.id(), request, owner, control, activity);
+            var monitor = new Monitor(profile, request.id(), request, owner, control, activity, questions);
             try (monitor) {
                 if (owner.equals(request.id()) || NIL.equals(request.id())) throw new Unavailable(Delivery.REJECTED);
                 var choice = new Advisor.Choice(request.model(), request.effort());

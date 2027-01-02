@@ -308,7 +308,9 @@ final class StudioCanvas {
                 return;
             }
             paintBackdrop(portrait(s.expression()));
-            if (s.executionOpen && s.execution.debugEnabled()) {
+            if (s.questions.showing()) {
+                s.questions.paint(this);
+            } else if (s.executionOpen && s.execution.debugEnabled()) {
                 StudioExecutionPage.paint(this, s);
             } else if (s.drawVisible()) {
                 s.drawWait.paint(this, s, System.nanoTime());
@@ -346,6 +348,7 @@ final class StudioCanvas {
                 if (s.switchingCollection() || s.importingWorkspace() || !fullDesk(s)) dialogue(s);
                 if (s.screen == ResearchSession.Screen.ACCOUNTS) s.accounts.paintDrag(this);
             }
+            if (s.canShowQuestions()) s.questions.badge(this);
             if (reveal != null) reveal.paintOverView(this, frameTime, s.revision());
             if (s.picker.showing()) s.picker.paint(this);
         } finally {

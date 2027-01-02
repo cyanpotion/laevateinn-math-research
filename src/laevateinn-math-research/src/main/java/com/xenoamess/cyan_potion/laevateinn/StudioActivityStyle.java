@@ -51,8 +51,8 @@ final class StudioActivityStyle {
             case "来源" -> Tone.SOURCE;
             case "网页工具", "检索工具", "独立复核" -> Tone.SEARCH;
             case "重新连接" -> Tone.RETRY;
-            case "服务", "已发送", "完成" -> Tone.SERVICE;
-            case "工作区", "读取附件", "读取提示", "读取失败", "读取范围", "分批读取", "压缩上下文" -> Tone.SERVICE;
+            case "服务", "已发送", "完成", "Codex" -> Tone.SERVICE;
+            case "工作区", "读取附件", "读取提示", "读取失败", "读取范围", "分批读取", "压缩上下文", "会话状态" -> Tone.SERVICE;
             default -> Tone.INFO;
         };
     }
@@ -67,12 +67,29 @@ final class StudioActivityStyle {
         return layout(c, "", text, width);
     }
 
+    /** Translate only the local label. Never look up the text or model ID following the separator. */
+    static String codexDetail(StudioLanguage language, String detail) {
+        int split = detail.indexOf(" · ");
+        return split < 0 ? language.caption(detail)
+                : language.caption(detail.substring(0, split)) + detail.substring(split);
+    }
+
     static Block layout(StudioCanvas c, String action, String detail, int width) {
+        if ("Codex".equals(action)) detail = codexDetail(c.language, detail);
         Tone tone = tone(action);
+        if ("压缩上下文".equals(action) && c.language.english()) {
+            action = "Codex";
+            if ("开始".equals(detail)) detail = c.tr("codex.history.compact.start");
+            else if ("结束".equals(detail)) detail = c.tr("codex.history.compact.finish");
+        }
         String label = tone.model() ? tone.label : action;
         if (action.isBlank() || action.length() > 5 || action.contains("\n") || c.width(action, 13) > 68) {
             label = tone.label;
             if (!action.isBlank()) detail = detail.isEmpty() ? action : action + " · " + detail;
+        }
+        if ("会话状态".equals(action)) {
+            label = c.caption(label);
+            detail = c.caption(detail);
         }
         return new Block(c, tone, label, detail, Math.max(1, width - GUTTER));
     }

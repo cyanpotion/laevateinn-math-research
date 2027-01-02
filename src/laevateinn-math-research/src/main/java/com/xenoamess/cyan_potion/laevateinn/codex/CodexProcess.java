@@ -90,7 +90,7 @@ final class CodexProcess {
                 "cli_auth_credentials_store='ephemeral'", "mcp_oauth_credentials_store='file'",
                 "shell_environment_policy.inherit='none'", "shell_environment_policy.exclude=['*']",
                 "sandbox_mode='read-only'", "approval_policy='never'",
-                "web_search='" + searchMode(webSearch) + "'", "features.web_search=" + webSearch,
+                "web_search='" + searchMode(webSearch) + "'",
                 "allow_login_shell=false", "include_environment_context=false", "project_doc_max_bytes=0",
                 "check_for_update_on_startup=false", "feedback.enabled=false", "analytics.enabled=false",
                 "features.respect_system_proxy=" + network.system, "mcp_servers={}")) {
@@ -276,9 +276,10 @@ final class CodexProcess {
         verifyRetryPolicy(provider);
         JsonNode shell = config.path("shell_environment_policy");
         JsonNode system = config.at("/features/respect_system_proxy");
-        JsonNode search = config.at("/features/web_search");
+        // 0.180.0 uses the explicit top-level mode. Reject legacy overrides, even on an opted-in turn.
+        JsonNode features = config.path("features");
         if (!system.isBoolean() || system.booleanValue() != network.system
-                || !search.isBoolean() || search.booleanValue() != webSearch
+                || features.has("web_search") || features.has("web_search_request") || features.has("web_search_cached")
                 || !PROVIDER.equals(config.path("model_provider").textValue())
                 || !API.equals(provider.path("base_url").textValue())
                 || !"ACCESS_TOKEN".equals(provider.path("env_key").textValue())

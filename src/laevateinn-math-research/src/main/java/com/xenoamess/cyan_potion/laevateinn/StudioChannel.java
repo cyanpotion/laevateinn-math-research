@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewMaterials;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.RevisionProof;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.provider.PublicationUpdates;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
@@ -1115,7 +1116,14 @@ final class StudioChannel implements ResearchPilot.Channel {
                     }
                 }
             } catch (IOException | IllegalStateException ended) {
-                // Keep the instruction, but never infer delivery from an unconfirmed send.
+                // The paper already holds this instruction. Never mark it acknowledged or submit it again here.
+                if (ended instanceof CodexExchangeException rpc
+                        && !rpc.rpcError().notice().isEmpty()) {
+                    room.accountUpdate(() -> {
+                        if (!closed && current == active && room.notebook.store() == papers)
+                            room.conversation.view(room, id).notice = rpc.rpcError().notice();
+                    });
+                }
             }
         }, Thread::startVirtualThread);
     }

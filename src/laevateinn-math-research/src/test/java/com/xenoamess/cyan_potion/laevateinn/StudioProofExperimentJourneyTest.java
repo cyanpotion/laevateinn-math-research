@@ -256,7 +256,7 @@ class StudioProofExperimentJourneyTest {
             assertTrue(output(3).contains("ORDINARY_COMMAND"));
             var post = posts.getLast();
             for (var tool : post.path("tools")) {
-                // Codex can advertise an interactive question, which the game declines.
+                if (com.xenoamess.cyan_potion.laevateinn.codex.CodexRoundProbeTest.interactiveTool(tool)) continue;
                 assertEquals("message_user", tool.path("name").asText());
                 assertEquals(1, tool.path("tools").size());
                 assertEquals("request_user_input", tool.at("/tools/0/name").asText());

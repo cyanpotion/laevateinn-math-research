@@ -2,7 +2,9 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -85,6 +87,15 @@ final class CodexDrawSummaries {
     }
 
     private void emit(String text) {
-        ResponsesClient.publicProgress(text).ifPresent(display);
+        // The public summary field can itself quote a diagnostic envelope or signed manuscript metadata.
+        if (ResponsesClient.structuredProgress(text)) return;
+        String visible = ResponsesClient.publicProgress(text).orElse(null);
+        if (visible == null) return;
+        try {
+            OutboundMaterial.check(visible, true);
+            display.accept(visible);
+        } catch (IOException hidden) {
+            // Never forward the original summary or the check's diagnostic.
+        }
     }
 }

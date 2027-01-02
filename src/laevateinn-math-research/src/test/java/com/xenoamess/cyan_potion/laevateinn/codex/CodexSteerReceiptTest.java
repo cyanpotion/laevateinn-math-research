@@ -37,6 +37,27 @@ class CodexSteerReceiptTest {
                 """ + ANSWER, CodexExchangeException.Reason.MALFORMED);
     }
 
+    @Test void refusalBeforeTheTerminalLeavesTheOriginalTurnIntactEvenWhileFlushIsBlocked(@TempDir Path root)
+            throws Exception {
+        var wire = new DelayedWriter();
+        try (var server = wire.openTurn(root)) {
+            var steer = new FutureTask<>(() -> assertThrows(CodexExchangeException.class,
+                    () -> server.steer("not accepted")));
+            wire.delay = true;
+            Thread.startVirtualThread(steer);
+            try {
+                assertTrue(wire.sent.await(5, TimeUnit.SECONDS));
+                wire.send("""
+                        {"id":4,"error":{"code":-32600,"message":"cannot steer a compact turn"}}
+                        """ + ANSWER);
+                assertEquals("revised", server.awaitCompletion(Duration.ofSeconds(5), ignored -> {}).text());
+            } finally {
+                wire.resume.countDown();
+            }
+            assertEquals(CodexRpcError.COMPACT, steer.get(5, TimeUnit.SECONDS).rpcError());
+        }
+    }
+
     private static void verify(Path root, String frames, CodexExchangeException.Reason rejection) throws Exception {
         var wire = new DelayedWriter();
         try (var server = wire.openTurn(root)) {

@@ -136,6 +136,23 @@ class CodexRateLimitsTest {
     }
 
     @Test
+    void aNativeAccountChangeBetweenMatchingReadsInvalidatesAnUnattributableMeter() throws Exception {
+        for (String transition : List.of(
+                "\"account/updated\",\"params\":{\"authMode\":null}",
+                "\"account/login/completed\",\"params\":{\"success\":true}",
+                "\"account/gatewayOAuth/changed\",\"params\":{\"status\":\"succeeded\"}")) {
+            var wire = new Loopback(home);
+            wire.transition = "{\"method\":" + transition + "}\n";
+            unknown(read(wire), Status.IDENTITY_UNCONFIRMED);
+        }
+        var routing = new Loopback(home);
+        routing.transition = """
+                {"method":"account/updated","params":{"authMode":"chatgpt","reason":"workspaceRoutingReady"}}
+                """;
+        assertEquals(Status.READ, read(routing).status());
+    }
+
+    @Test
     void nativeLoginRejectionDoesNotLeakErrorOrAuthorizeRetry() throws Exception {
         var wire = new Loopback(home);
         wire.data = null;
@@ -193,6 +210,7 @@ class CodexRateLimitsTest {
         private String account = ACCOUNT;
         private String after = ACCOUNT;
         private String data = LIMITS;
+        private String transition = "";
 
         Loopback(Path home) throws IOException {
             path = home.toRealPath();
@@ -215,7 +233,10 @@ class CodexRateLimitsTest {
                             "userAgent", "Mathematical Days with Dr. Lævateinn/" + version + " (loopback)",
                             "platformFamily", "windows", "platformOs", "windows"));
                     case "account/read" -> sent.size() == 3 ? account : after;
-                    case "account/rateLimits/read" -> data;
+                    case "account/rateLimits/read" -> {
+                        replies.write(transition.getBytes(StandardCharsets.UTF_8));
+                        yield data;
+                    }
                     default -> throw new IOException("unexpected operation");
                 };
                 if (result == null) {

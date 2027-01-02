@@ -107,7 +107,7 @@ class CodexPhaseTest {
     }
 
     @Test
-    void approvalAndOutputAreEvidenceEvenWithoutAnItemBoundary() throws Exception {
+    void reviewIsInformationalButCommandOutputIsExecutionEvidenceEvenWithoutAnItemBoundary() throws Exception {
         String review = """
                 {"method":"item/autoApprovalReview/completed","params":{"threadId":"T","turnId":"A","review":{"status":"approved"}}}
                 """;
@@ -116,12 +116,11 @@ class CodexPhaseTest {
                 """;
         String answer = message("final_answer", "答复") + COMPLETE;
         assertTrue(run(review.replace("approved", "denied") + answer).successful());
-        for (String event : new String[]{review, output}) {
-            var result = run(event + PREVIEW + answer);
-            assertEquals(FailureKind.UNEXPECTED_TOOL, result.failureKind());
-            assertEquals("", result.text());
-            assertTrue(preview.isEmpty());
-        }
+        assertTrue(run(review + answer).successful());
+        var result = run(review + output + PREVIEW + answer);
+        assertEquals(FailureKind.UNEXPECTED_TOOL, result.failureKind());
+        assertEquals("", result.text());
+        assertTrue(preview.isEmpty());
     }
 
     @Test

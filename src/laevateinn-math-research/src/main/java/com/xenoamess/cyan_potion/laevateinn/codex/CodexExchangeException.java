@@ -20,27 +20,27 @@ public final class CodexExchangeException extends IOException {
 
     private final Stage stage;
     private final Reason reason;
-    private final boolean inputTooLong;
+    private final CodexRpcError rpcError;
     private final boolean completedTool;
 
     CodexExchangeException(Stage stage, Reason reason) {
-        this(stage, reason, false);
+        this(stage, reason, CodexRpcError.NONE, false);
     }
 
-    CodexExchangeException(Stage stage, Reason reason, boolean inputTooLong) {
-        this(stage, reason, inputTooLong, false);
+    CodexExchangeException(CodexRpcError error) {
+        this(Stage.REPLY, Reason.REJECTED, error, false);
     }
 
-    private CodexExchangeException(Stage stage, Reason reason, boolean inputTooLong, boolean completedTool) {
+    private CodexExchangeException(Stage stage, Reason reason, CodexRpcError error, boolean completedTool) {
         super("Codex " + stage + " " + reason);
         this.stage = stage;
         this.reason = reason;
-        this.inputTooLong = inputTooLong;
+        this.rpcError = error;
         this.completedTool = completedTool;
     }
 
     CodexExchangeException afterCompletedTool() {
-        return new CodexExchangeException(stage, reason, inputTooLong, true);
+        return new CodexExchangeException(stage, reason, rpcError, true);
     }
 
     /** Verified execution in this attempt can settle acceptance without authorizing any answer. */
@@ -52,6 +52,9 @@ public final class CodexExchangeException extends IOException {
     /** Sanitized diagnostic category. */
     public Reason reason() { return reason; }
 
-    /** The native app-server explicitly refused an oversized turn/start input. */
-    public boolean inputTooLong() { return inputTooLong; }
+    /** Never retain the original RPC payload. */
+    public CodexRpcError rpcError() { return rpcError; }
+
+    /** The native app-server explicitly refused an oversized turn/start or turn/steer input. */
+    public boolean inputTooLong() { return rpcError == CodexRpcError.INPUT_TOO_LONG; }
 }

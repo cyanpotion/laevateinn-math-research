@@ -79,6 +79,24 @@ final class ProjectCodexTest {
         }
     }
 
+    @Test void nativeArchiveAndUnarchivePreserveTheSameIndexAndFullTranscript() throws Exception {
+        var file = source(run, thread, FIRST);
+        var folder = Files.createDirectories(run.resolve("codex-home/archived_sessions"));
+        var archived = Files.move(file, folder.resolve(file.getFileName()));
+        Files.writeString(folder.resolve("auth.json"), "private");
+        ProjectCodex.sync(paper, owner, request);
+        assertEquals(FIRST, Files.readString(saved(thread)));
+        var metadata = RecoveryFiles.fileKey(index(request));
+        Files.move(archived, file);
+        Files.writeString(file, NEXT, APPEND);
+        ProjectCodex.sync(paper);
+        assertEquals(FIRST + NEXT, Files.readString(saved(thread)));
+        assertEquals(metadata, RecoveryFiles.fileKey(index(request)));
+        Files.copy(file, archived);
+        assertThrows(IOException.class, () -> ProjectCodex.sync(paper));
+        assertEquals(FIRST + NEXT, Files.readString(saved(thread)));
+    }
+
     @Test void liveCoordinatorAppendsOnlyTheSuffixAndRepeatedArchiveIsIdempotent() throws Exception {
         String first = FIRST.repeat(5000);
         var file = source(run, thread, first);

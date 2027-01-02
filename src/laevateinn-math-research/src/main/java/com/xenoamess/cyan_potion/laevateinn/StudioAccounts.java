@@ -394,7 +394,8 @@ final class StudioAccounts {
         }
         return scope + reportText("Codex 窗口参考    ·    本机时间    ·    最多有效 5 分钟，窗口重置时失效\n")
                 + entries
-                + reportText("\n模型目录不提供 ChatGPT 方案余额。请到「管理用量」核对账号及额度。");
+                + reportText("\n模型目录不提供 ChatGPT 方案余额。请到「管理用量」核对账号及额度。")
+                + reportText("\n游戏使用订阅授权，无法提供客户端证明或代管外部令牌。");
     }
 
     static String loginNote(Profile profile, boolean remembered) {

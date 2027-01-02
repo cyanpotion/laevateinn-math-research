@@ -466,6 +466,7 @@ final class ResponseTransport implements AutoCloseable {
             checkActive();
             // Connection callbacks can cancel a newly reserved POST. Only the final
             // dispatch callback may move its budget ticket to delivery unknown.
+            if (stream.questions != null) stream.questions.beforeSend();
             stream.progress.accept(Progress.SENDING);
             checkActive();
         }
@@ -645,6 +646,7 @@ final class ResponseTransport implements AutoCloseable {
         private final boolean draw;
         private ResponseProgress preview;
         private ResponseContinuation continuation;
+        ResponseQuestions questions;
         private boolean accepted;
         // Unlike admission to one POST, evidence of generation survives transport reconnects.
         boolean outputStarted;
@@ -763,7 +765,7 @@ final class ResponseTransport implements AutoCloseable {
         }
 
         private void content(JsonNode event, int index, JsonNode part) throws Failure {
-            if ("output_text".equals(part.path("type").textValue())) {
+            if (ResponseProgress.visible(part) && "output_text".equals(part.path("type").textValue())) {
                 part(event, index, part.path("text").textValue(), true);
             }
         }
@@ -771,7 +773,8 @@ final class ResponseTransport implements AutoCloseable {
         private void item(JsonNode event, JsonNode item, boolean finished) throws Failure {
             if (preview != null) preview.item(itemIndex(event), item, finished, false);
             String id = item.path("id").textValue();
-            boolean visible = "message".equals(item.path("type").textValue())
+            boolean visible = ResponseProgress.visible(item) && !ResponseQuestions.outOfBand(item)
+                    && "message".equals(item.path("type").textValue())
                     && "assistant".equals(item.path("role").textValue())
                     && (!item.hasNonNull("phase") || "final_answer".equals(item.path("phase").textValue()));
             int index = visible ? previewIndex(event, id) : itemIndex(event);
@@ -1015,6 +1018,8 @@ final class ResponseTransport implements AutoCloseable {
                     case "response.output_item.added", "response.output_item.done" -> {
                         JsonNode item = event.path("item");
                         boolean finished = type.endsWith(".done");
+                        if ("refusal".equals(item.path("type").textValue()))
+                            throw receipt.failure(Kind.RESTRICTED, "refusal");
                         items.observe(event, item, finished, payload.length());
                         if (finished && invalidItem(item)) {
                             throw receipt.failure(Kind.INCOMPLETE, item.path("incomplete_details")
@@ -1084,7 +1089,17 @@ final class ResponseTransport implements AutoCloseable {
         return index.isIntegralNumber() && index.canConvertToInt() && index.intValue() >= 0 ? index.intValue() : -1;
     }
 
-    /** Some plans finish a tool round with output=[] after sending each full item separately. */
+    // Private reasoning and clear summaries are never needed to continue a stateless request.
+    static JsonNode opaque(JsonNode item) {
+        var continuation = JSON.createObjectNode().put("type", "reasoning");
+        if (item.path("id").isTextual()) continuation.set("id", item.get("id"));
+        continuation.putArray("summary");
+        if (item.path("encrypted_content").isTextual())
+            continuation.set("encrypted_content", item.get("encrypted_content"));
+        return continuation;
+    }
+
+    /** Some plans finish with output=[] after sending each full item separately. */
     private static final class StreamItems {
         private record Identity(String id, String type) {}
         private final Map<Integer, Identity> started = new HashMap<>();
@@ -1093,7 +1108,6 @@ final class ResponseTransport implements AutoCloseable {
         private final Set<String> completedSearches = new HashSet<>();
         private final Set<String> ids = new HashSet<>();
         private boolean usable = true;
-        private boolean hasTool;
         private int remaining;
 
         StreamItems(int eventChars) { remaining = eventChars; }
@@ -1141,26 +1155,17 @@ final class ResponseTransport implements AutoCloseable {
             // The decoder still validates message roles, phases, text, tool status and sources.
             // The separate document reader still requires explicit terminal authorization.
             if ("function_call".equals(type) && (!"completed".equals(item.path("status").textValue())
-                    || !ResponsesClient.RESEARCH_NAMESPACE.equals(item.path("namespace").textValue()))) {
+                    || !ResponsesClient.RESEARCH_NAMESPACE.equals(item.path("namespace").textValue())
+                    && !ResponseQuestions.matches(item))) {
                 usable = false;
                 return;
             }
-            if ("web_search_call".equals(type) || "function_call".equals(type)) hasTool = true;
-            // Stateless tools need the provider's opaque continuation. Do not retain
-            // reasoning text or summaries, expose the token to the tool, or persist it.
-            if ("reasoning".equals(type)) {
-                var continuation = JSON.createObjectNode().put("type", type).put("id", id);
-                continuation.putArray("summary");
-                if (item.path("encrypted_content").isTextual()) {
-                    continuation.set("encrypted_content", item.get("encrypted_content"));
-                }
-                item = continuation;
-            }
+            if ("reasoning".equals(type)) item = opaque(item);
             finished.put(i, item);
         }
 
         void restore(JsonNode completed) {
-            if (!usable || !hasTool || !started.isEmpty() || !completed.path("id").isTextual()
+            if (!usable || finished.isEmpty() || !started.isEmpty() || !completed.path("id").isTextual()
                     || completed.path("id").textValue().isBlank()) return;
             var recovered = JSON.createArrayNode();
             for (int i = 0; i < finished.size(); i++) {
@@ -1362,14 +1367,20 @@ final class ResponseTransport implements AutoCloseable {
             String code = error.path("code").asText("");
             if (status == 413) return failure(Kind.INCOMPLETE, "input_too_long");
             Kind kind = switch (code) {
-                case "subscription_sharing_usage_limit_exceeded" -> Kind.USAGE_LIMIT;
+                case "subscription_sharing_usage_limit_exceeded", "usage_limit_exceeded" -> Kind.USAGE_LIMIT;
+                // A project or session stop cannot revoke the selected account's entire subscription.
+                case "session_budget_exceeded", "api_key_spend_limit_exceeded", "project_spend_limit_exceeded",
+                        "organization_spend_limit_exceeded", "gateway_spend_limit_exceeded" -> Kind.FAILED;
                 case "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable",
                         "server_error" -> Kind.TEMPORARY;
                 case "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported"
                         -> Kind.UNSUPPORTED;
                 case "subscription_sharing_invalid_user", "chatpass_v2_invalid_authorization_context",
                         "chatpass_v2_scope_not_authorized" -> Kind.AUTHORIZATION;
-                case "subscription_sharing_user_not_eligible" -> Kind.RESTRICTED;
+                case "subscription_sharing_user_not_eligible", "refusal", "content_filter",
+                        "content_policy_violation", "inference_hook_denied", "misalignment_policy_violation",
+                        "cyber_policy", "bio_policy" -> Kind.RESTRICTED;
+                case "invalid_api_key", "invalid_token", "authentication_error", "unauthorized" -> Kind.AUTHORIZATION;
                 case "rate_limit_exceeded" -> Kind.RATE_LIMIT;
                 case "context_length_exceeded", "max_output_tokens" -> Kind.INCOMPLETE;
                 case "model_not_found" -> Kind.MODEL;
@@ -1388,6 +1399,9 @@ final class ResponseTransport implements AutoCloseable {
                     && ("unsupported_value".equals(code) || "invalid_value".equals(code)
                     || "unsupported_parameter".equals(code))) {
                 kind = Kind.MODEL;
+            } else if (kind == Kind.FAILED && (status == 200 || status == 400 || status == 422)
+                    && "unsupported_parameter".equals(code)) {
+                kind = Kind.UNSUPPORTED;
             }
             return new Failure(kind, code, param, status, requestId, shape, retryAfter);
         }

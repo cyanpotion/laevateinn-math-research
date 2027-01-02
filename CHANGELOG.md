@@ -1,5 +1,40 @@
 # 更新日志 · Changelog
 
+## 0.3.0 · 博士来信 / A letter from the doctor
+
+### 新增 · Added
+
+- **EN** Open the Inbox when Dr. Lævateinn has a question. Choose an option, type a reply or come back later. The card tells you whether she needs an answer before she can continue.
+- **中文** 看到「博士来信」时，可以选一项、写下自己的答案，或稍后再看。卡片会告诉你，莱雯婷是在等你作答，还是可以继续手头的工作。
+- **EN** Follow the plan, see which parts of a file changed and review a proposal before sending your decision. A plan can go into an empty draft for editing.
+- **中文** 在本轮活动里看计划进度、文件改动范围和审阅提示。你可以把计划放进空白草稿，改好再发送。
+
+### 改进 · Improved
+
+- **EN** Chat and the research desk now distinguish a busy service, an exhausted allowance, a change of model and a lost connection. Look in the activity feed for tool progress and account notices.
+- **中文** 聊天和研究桌会区分服务繁忙、用量耗尽、模型切换与连接中断。在本轮活动里还能查看工具进展和账号提示。
+- **EN** Check Codex in Settings now reports local voice support and remote control status without opening the microphone or starting a call.
+- **中文** 在设置中「检查 Codex」可查看本机的语音接口和远程控制状态。检查时不会打开麦克风或拨打电话。
+
+### 修复 · Fixed
+
+- **EN** A question or progress message can no longer become the final answer or land in a paper. Late replies stay with the original conversation and cannot overwrite an existing draft.
+- **中文** 提问和进度消息不会再被当成最终答复或写进论文。晚到的答案只留给原对话，不会覆盖已有草稿。
+- **EN** When a receipt is lost or a queue empties before the game can read it, the game keeps uncertain messages for review and avoids sending them twice.
+- **中文** 回执丢失或队列在读取前已被取空时，无法确认送达的消息会留给你核对，避免重复发送。
+
+### 兼容性 · Compatibility
+
+- **EN** Existing profiles, libraries and papers carry over. Back up your profile, library and research folders before upgrading. Answering a question does not change research requirements or grant permission to run commands.
+- **中文** 沿用已有档案、书库和论文。升级前请退出游戏，备份档案、书库和研究目录。回答问题不会自动改变研究要求或授予命令执行权。
+
+### 已知问题 · Known issues
+
+- **EN** Pending cards last for the current session. Live calls and external MCP services need a separate integration. The desktop game has no built-in call controls and leaves external servers off by default.
+- **中文** 待答卡片仅在本次运行中保留。实时通话和外部 MCP 服务需要另行接入。桌面版没有内置通话终端，默认关闭外部服务。
+- **EN** Linux has automated coverage only. Please report any issues. Optional local narration still uses a Chinese voice for English text.
+- **中文** Linux 尚未人工验收，欢迎反馈问题。可选本地朗读的英文内容仍使用中文声线。
+
 ## 0.2.1 · 从第一眼到第一篇论文 / From the first page to your first paper
 
 ### 新增 · Added

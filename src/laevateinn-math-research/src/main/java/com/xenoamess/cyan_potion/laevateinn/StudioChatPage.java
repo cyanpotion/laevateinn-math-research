@@ -390,6 +390,8 @@ final class StudioChatPage {
         int pending = chat.dialogue.turns().size();
         String activity = chat.busy() ? chat.activitySummary(pending) : "";
         if (!activity.isBlank()) {
+            if (activity.startsWith("Codex · "))
+                activity = "Codex · " + StudioActivityStyle.codexDetail(c.language, activity.substring("Codex · ".length()));
             String excerpt = StudioPool.preview(activity);
             boolean single = c.width(excerpt, 16) <= 284 && chat.hint.isEmpty();
             StudioPool.excerpt(g, excerpt, 409, single ? 671 : 659, 288, 16,

@@ -88,7 +88,8 @@ final class ResponseContinuation {
         return switch (code) {
             case "insufficient_quota", "credit_balance_exhausted", "usage_not_included", "budget_reached",
                     "api_key_spend_limit_exceeded", "project_spend_limit_exceeded", "organization_spend_limit_exceeded",
-                    "rate_limit_exceeded", "slow_down" -> StreamCause.LIMIT_REPORTED;
+                    "rate_limit_exceeded", "slow_down", "usage_limit_exceeded", "session_budget_exceeded",
+                    "gateway_spend_limit_exceeded" -> StreamCause.LIMIT_REPORTED;
             case "policy_capacity_unavailable", "server_is_overloaded", "flex_unavailable" -> StreamCause.BUSY;
             case "inference_hook_denied", "misalignment_policy_violation", "content_policy_violation",
                     "cyber_policy", "bio_policy", "refusal", "content_filter" -> StreamCause.POLICY_REJECTED;

@@ -106,7 +106,12 @@ final class CodexResearchToolsTest {
             assertEquals(1, JSON.readTree(parts.at("/0/text").textValue()).at("/0/image").intValue());
             assertEquals("inputImage", parts.at("/1/type").textValue());
             assertEquals(image.image(1), parts.at("/1/imageUrl").textValue());
-            assertFalse(reply(tools, rpc, wire, "A", 1).path("success").asBoolean(true));
+            // A new wire ID cannot reuse the attachment's model callId, even for another tool.
+            var repeated = (ObjectNode) JSON.readTree(CALL);
+            repeated.put("id", 1);
+            assertEquals(CodexResearchTools.Reply.DUPLICATE,
+                    tools.reply(rpc, repeated, System.nanoTime() + WAIT.toNanos(), () -> true));
+            assertFalse(wire.reply("1").at("/result/success").asBoolean(true));
             assertProofReply(reply(tools, rpc, wire, "A", 2), "ordinary", false);
             tools.release();
             tools.bind(grant((_, _) -> "new").withInstructionFiles(_ -> List.of(), () -> true));
@@ -209,7 +214,8 @@ final class CodexResearchToolsTest {
             assertThrows(IllegalStateException.class, () -> server.enableResearchTools(tools));
             assertTrue(server.awaitCompletion(WAIT, _ -> {}).successful());
             assertFalse(wire.sent(0).path("params").has("dynamicTools"));
-            assertEquals(-32601, wire.sent(2).at("/error/code").intValue());
+            assertEquals(BooleanNode.FALSE, wire.sent(2).at("/result/success"));
+            assertEquals("Research tool unavailable", wire.sent(2).at("/result/errorMessage").textValue());
         }
         try (var wire = new SyntheticCodexPipe(); var server = wire.open(root, "", true)) {
             server.enableChatCitations();
@@ -365,6 +371,7 @@ final class CodexResearchToolsTest {
             assertEquals(1, pipe.available());
             assertEquals(CodexExchangeException.Stage.WRITE, failure.stage());
             assertEquals(CodexExchangeException.Reason.DEADLINE, failure.reason());
+            assertTrue(failure.completedTool());
             assertFalse(wire.isAlive());
         }
     }
@@ -384,6 +391,7 @@ final class CodexResearchToolsTest {
             var failure = assertThrows(CodexExchangeException.class,
                     () -> server.awaitCompletion(Duration.ofSeconds(1), _ -> {}));
             assertEquals(CodexExchangeException.Reason.DEADLINE, failure.reason());
+            assertFalse(failure.completedTool());
             assertTrue(stopped.await(3, TimeUnit.SECONDS));
             assertTrue(server.pendingTurn().isEmpty());
         }

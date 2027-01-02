@@ -88,4 +88,91 @@ class DoctorChatSteeringJourneyTest {
             }
         });
     }
+
+    private static String ask(boolean async) throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        String args = async ? "{\"questions\":[{\"title\":\"Then?\",\"options\":[\"Walk\",\"Wait\"]}]}"
+                : "{\"questions\":[{\"id\":\"color\",\"header\":\"Test\",\"question\":\"Which?\","
+                + "\"options\":[{\"label\":\"Mint\",\"description\":\"Green\"},{\"label\":\"Sand\",\"description\":\"Warm\"}]}]}";
+        var tool = json.createObjectNode().put("type", "function_call").put("call_id", async ? "later" : "now")
+                .put("name", async ? "request_user_input_async" : "request_user_input").put("arguments", args);
+        return """
+                data: {"type":"response.created","response":{"id":"resp_%1$s","status":"in_progress"}}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":%2$s}
+
+                data: {"type":"response.completed","response":{"id":"resp_%1$s","status":"completed","output":[],"usage":{"input_tokens":11,"input_tokens_details":{"cached_tokens":2},"output_tokens":7,"output_tokens_details":{"reasoning_tokens":3},"total_tokens":18}}}
+
+                """.formatted(async ? "later" : "now", tool);
+    }
+
+    private static void answer(ResearchSession room, int choice) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        do {
+            room.tick();
+            Thread.sleep(5);
+        } while (room.questions.count() == 0 && System.nanoTime() < deadline);
+        assertEquals(1, room.questions.count(), room.chat.hint);
+        click(room, "questions_open");
+        click(room, "questions_choice_" + choice);
+        click(room, "questions_send");
+        while (room.questions.count() > 0 && System.nanoTime() < deadline) {
+            room.tick();
+            Thread.sleep(5);
+        }
+        assertEquals(0, room.questions.count(), "unconfirmed reply");
+    }
+
+    @Test void bothQuestionRoutesUseTheOriginalLiveConversation(@TempDir Path home) throws Exception {
+        Path installed = install(home);
+        Path profile = home.resolve("profile");
+        StudioUsageNotice.remember(profile);
+        var book = new Notebook(home, profile);
+        var accounts = SyntheticAccounts.open(profile);
+        var owner = accounts.add("offline");
+        accounts.login(owner);
+        accounts.select(owner);
+        var requests = new LinkedBlockingQueue<HttpExchange>();
+        runLocal(home.resolve("native"), accounts.accessToken(owner), requests::add, server -> {
+            var advisor = new LoopbackAdvisor().open(accounts, owner, installed, book.rules(), server);
+            try (var room = new ResearchSession(home, profile, true, advisor)) {
+                room.accounts.refresh.close();
+                room.nativeEditor();
+                click(room, "chat");
+                click(room, "chat_search");
+                room.chatText("Ask about the path.");
+                click(room, "chat_send");
+                try (var first = requests.poll(30, TimeUnit.SECONDS)) {
+                    assertTrue(read(first, owner).path("tools").toString().contains("request_user_input_async"));
+                    stream(first, ask(false));
+                }
+                answer(room, 1);
+                try (var second = requests.poll(15, TimeUnit.SECONDS)) {
+                    assertTrue(read(second, owner).toString().contains("\\\"answers\\\":[\\\"Sand\\\"]"));
+                    stream(second, ask(true));
+                }
+                // Codex must continue before a player has seen or answered the second card.
+                try (var third = requests.poll(15, TimeUnit.SECONDS)) {
+                    assertTrue(read(third, owner).toString().contains("accepted"));
+                    stream(third, partial("waiting", "PREVIEW"));
+                    answer(room, 0);
+                    try (var fourth = requests.poll(15, TimeUnit.SECONDS)) {
+                        var text = read(fourth, owner).toString();
+                        assertTrue(text.contains("send_user_message_question_reply") && text.contains("Walk"));
+                        stream(fourth, chatResponse("All done.", null, null));
+                    }
+                }
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                while (room.chat.busy() && System.nanoTime() < deadline) {
+                    room.tick();
+                    Thread.sleep(5);
+                }
+                assertFalse(room.chat.busy(), room.chat.hint);
+                var saved = room.chat.dialogue.turns().getLast();
+                assertTrue(saved.question().contains("Sand") && saved.question().contains("Walk"));
+                assertEquals("All done.", saved.answer());
+                assertTrue(requests.isEmpty());
+            }
+        });
+    }
 }

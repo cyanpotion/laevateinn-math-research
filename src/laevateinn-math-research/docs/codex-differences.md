@@ -1,6 +1,6 @@
 # 游戏和原版 Codex 的差异清单
 
-**当前优先级**　0.3.0 按 [Codex 与 Paseo 兼容性排期](codex-roadmap.md) 分组并行推进，全部通过后统一发布。与下文旧排期冲突时以新表为准。参阅[完整协议核对](codex-protocol-audit.md)。
+**0.3.0**　[博士来信、恢复与支持范围 · Inbox and recovery](codex-inbox.md)。按 [Codex 与 Paseo 兼容性排期](codex-roadmap.md) 分组并行推进，全部通过后统一发布。与下文旧排期冲突时以新表为准。参阅[完整协议核对](codex-protocol-audit.md)。
 
 **0.1.0 发布后更新。** 以下原版对照中的旧行为以 0.1.0 为界。新版在工作区长命令和长轮询中收到同轮回执就交回会话编号。第 1 到 7 步用生效的研究要求数量校验派发，旧档指令保持原义。玩家聊天、附件和排队不增加该数量。主笔通过 reply_to_player 按消息编号公开回答，只有本篇待答消息可以关联回复。独审不接收这些对话。研究摘要不会自动认领提问。确认持续性变更前，玩家可核对引用原话、前后条件和范围。采用后重新核对旧条件下的在途提案。游戏目前采用逐项确认，尚未实现自动判定受影响的最小证据集合。未答的消息留给后续主笔。若本篇已经结束，不会仅因留言再开研究请求。
 
@@ -237,9 +237,21 @@
 
 **第 07、09、11、24 项的原生记录与重开。** [CodexAppServer](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) 对所有 `thread/start` 显式要求 `ephemeral=false`。若返回的 `thread.ephemeral` 缺失或不是布尔值 `false`，游戏停止派发该轮。[凭据存储设置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)保持不变。原版协议提供 `thread/resume`，游戏重开时仍从获准的问答、文件和回执重建上下文，不自动恢复原生线程，也不重发未完成的生成。
 
+**0.3.0 原生会话与排队。** [线程、历史、项目与队列](codex-thread-history.md)记录 0.180.0 的事件校验、压缩去重、旧档回读和双语操作说明。原生线程失效后保留本地完整记录。原生队列有待发项或状态不明时，本地后续消息回到草稿。原生归档和取消归档共用同一论文请求索引。
+
 [本篇原生记录](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ProjectCodex.java)按轮及导出时同步到 `private/codex/`，包括本篇各账号下主笔、复核和其他论文请求的原生会话。连续多轮可共用线程首请求索引。[论文工程 ZIP](paper-project.md)包含这些记录、`private/conversation/` 和交接材料，跳过 `.local/threads/`。归档不改变不同论文、账号和工具授权的边界，独立审稿与盲核仍另开线程。旧版未持久化的线程无法补回。独立聊天、抽卡、测试连接和未指定论文的投稿助手仍在玩家档案留存原生记录。
 
 主笔脚本可以联网，也能按用户权限读写其他位置的文件。不要把凭据放入工作目录，游戏对工具输出的检查无法阻止脚本自行外发材料。独立审稿、复核和聊天没有 Shell。正式核验仍在隔离环境离线执行。`d6fc6d431` 的 [Windows 实测](codex-tool-parity.md#主笔的进程工具)覆盖本机工具启动、持久目录和进程回收。旧版隔离记录不能证明当前主笔无法访问个人文件。
+
+### 0.3.0 内部直连问答和回执
+
+**升级与使用。** 原有调试配置保持生效，普通玩家继续使用随包原版 Codex。不要迁移旧版 `modes.tsv`。直连聊天、题面、单独讲解、手动讨论和具备工具续接预算的主笔可接收「博士来信」。等答题支持选项、自由输入、多题和整卡跳过。异步题允许继续工作，回答只随本轮下一次获准请求发送。若没有下一次请求，回到原对话核对草稿并主动发送。答题不会修改研究要求或批准命令。抽卡、独审、压缩与单次计划检查均不声明提问工具。
+
+**协议。** 对照随包 Codex 0.180.0 的 [工具注册](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tools/spec_plan.rs#L1626-L1701) 及游戏模型目录。等答声明为 `message_user.request_user_input`，异步题和进展通知以顶层 `request_user_input_async`、`send_message_to_user_async` 声明。原版在当前目录设置下会拒绝带 `message_user` 命名空间的异步调用。直连另兼容这三个函数的原版别名，其他命名空间不得转为提问。直连没有 App Server 的在线插话接口。仅完整终帧和已核对的调用可以打开问题卡，异步题和通知不能成为正文。模型拒答、未知输出、授权错误、消费限制及不支持的订阅路由或参数均不得触发自动降级重发。
+
+**验收。** [双路同题](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/ResponseQuestionParityTest.java)向随包原版进程和直连提交有限树边数问题，使用相同合成服务脚本。两端均经四次请求收到等答、异步题、通知和最终答案。回环对照验证协议，不代表真实模型的推理质量或计费。[直连回归](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseQuestionsTest.java)核对授权撤销、错误、重复和截断。[主笔回归](../src/test/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProviderTest.java)核对每笔请求结算、接续复用和独审隔离。[双语桌面输入](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioDirectQuestionsTest.java)使用无窗口渲染，验证来信操作、隐私和原对话历史。
+
+**Upgrade notes for internal Direct mode.** Keep the existing debug profile. Normal installations continue to use bundled Codex. Leave legacy `modes.tsv` files untouched. Open **Inbox** to answer or skip a question. A progress update requires no reply. Direct mode can attach an optional answer to the next authorized request in the current turn. If the turn ends first, open the original conversation, review the draft and send it yourself. Replies grant no execution permissions. When a plan rejects a feature or parameter, the client leaves the route unchanged and does not automatically resend. The local finite-tree comparison tests delivery with synthetic accounts. Live model quality and billing remain unverified.
 
 **独立审稿读取材料的往返开销**　原版 Codex 可以一次返回多项工具请求。内部直连原先设置 `parallel_tool_calls=false`，取下一页要重发增长中的上下文。现在只有[只读独立审稿](delivery/05-review.md)允许批量查阅。三项读取共用一次回传，两个模型请求各自结算。保留调用标识、加密推理和已核实的搜索来源。合成服务已验证批量读取和中途撤权，真实审稿是否合并调用仍取决于模型。旧版真实请求耗时不能用于估计新版提速。
 

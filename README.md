@@ -22,6 +22,14 @@ Choose from nine topic pools or write a card yourself. Here’s a different puzz
 
 [![Writing a question in the Idea Pool](docs/store/screenshots/bilingual/en-pool.png)](docs/store/screenshots/bilingual/en-pool.png)
 
+## A letter from the doctor
+
+Dr. Lævateinn asks which part of your proof to check. Open **Inbox** to answer, or pick **Later** while you finish your sketch. Some questions need an answer before she can move on. Others let her keep working. You can discuss a different approach without revising the research brief.
+
+[![Choosing how to test a proof about trees](docs/store/screenshots/0.3.0/inbox-en.png)](docs/store/screenshots/0.3.0/inbox-en.png)
+
+[How replies and drafts work](src/laevateinn-math-research/docs/codex-inbox.md#reading-a-letter) · In-game capture from 0.3.0 with a scripted question.
+
 ## Keep the draft that went wrong
 
 At the research desk, follow the argument from one draft to the next. Put two versions side by side, typeset a PDF or ask the doctor about a passage in a paper. When it’s time for a break, open her green notebook or choose a reply in one of ten short bookmark stories.

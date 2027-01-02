@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
+import com.xenoamess.cyan_potion.laevateinn.codexaudit.NativeToolProtocol;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.BufferedReader;
@@ -34,29 +35,40 @@ final class CodexStdio implements AutoCloseable {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final ObjectReader STANDARD = JSON.reader(), RESEARCH = ResearchTools.stageReader(JSON);
     // Replies and notifications are consumed on separate threads. Retain their original wire order.
-    record Frame(long sequence, JsonNode body) {
+    record Frame(long sequence, JsonNode body, CodexThreadHistory.Notice history) {
+        Frame(long sequence, JsonNode body) { this(sequence, body, null); }
+
         @Override public String toString() { return "Codex frame " + sequence; }
     }
 
     private static final Frame EOF = new Frame(0, null);
     static final String RATE_LIMITS = "account/rateLimits/updated";
+    static final String THREAD_STATUS = "thread/status/changed";
+    static final String RAW_COMPLETED = "rawResponse/completed";
     private static final Set<String> EVENTS = Set.of("item/started", "item/agentMessage/delta", "item/completed",
-            "turn/started", "turn/completed", "error", "item/autoApprovalReview/completed", "item/commandExecution/outputDelta",
-            "item/commandExecution/terminalInteraction", "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
-            "item/mcpToolCall/progress", "thread/tokenUsage/updated",
+            "turn/started", "turn/completed", "error", THREAD_STATUS, RAW_COMPLETED,
+            CodexMcp.PROGRESS, CodexMcp.OAUTH, CodexMcp.STARTUP, CodexMcp.STREAM, "thread/tokenUsage/updated",
             CodexDrawSummaries.PART, CodexDrawSummaries.DELTA);
 
     // A terminal event may be consumed before the sender resumes. Publish a matching
-    // successful reply on the reader thread, before it queues any later notifications.
+    // receipt or explicit refusal on the reader thread, before it queues any later notifications.
     static final class Reply {
         private final LinkedBlockingQueue<Frame> receiver = new LinkedBlockingQueue<>(1);
+        private String method;
         private volatile Frame result;
+        private CodexRpcError error;
+        private volatile long refusedAt;
 
         Frame result() { return result; }
+        long refusedAt() { return refusedAt; }
     }
 
+    final CodexThreadHistory history = new CodexThreadHistory();
     private final Map<Integer, Reply> pending = new HashMap<>();
-    private final LinkedBlockingQueue<Frame> events = new LinkedBlockingQueue<>(8192);
+    static final int EVENT_CAPACITY = 8192;
+    private final LinkedBlockingQueue<Frame> events = new LinkedBlockingQueue<>(EVENT_CAPACITY);
+    final CodexRealtime.Control remote = new CodexRealtime.Control();
+    volatile CodexRealtime realtime;
     private final BufferedWriter output;
     private final Process process;
     private final long requestTimeout;
@@ -65,6 +77,7 @@ final class CodexStdio implements AutoCloseable {
     private final Object shutdown = new Object();
     private volatile Reason disconnected;
     private volatile boolean watchRateLimits;
+    private volatile boolean nativeAccountChanged;
     private volatile boolean chatCitations;
     private volatile CodexResearchTools researchTools;
     private volatile ObjectReader reader = STANDARD;
@@ -102,12 +115,14 @@ final class CodexStdio implements AutoCloseable {
                 && "assistant".equals(item.path("role").textValue());
     }
 
+    boolean nativeAccountChanged() { return nativeAccountChanged; }
+
     void enableRateLimits() {
         watchRateLimits = true;
     }
 
     boolean connected() {
-        return disconnected == null && process.isAlive();
+        return disconnected == null && process.isAlive() && !history.retired();
     }
 
     void requireConnected() throws CodexExchangeException {
@@ -119,7 +134,7 @@ final class CodexStdio implements AutoCloseable {
 
     // This optional 0.180.0 notification has only a rateLimits payload and an optional envelope timestamp.
     private boolean rateUpdate(String method, JsonNode message) {
-        if (!watchRateLimits || !RATE_LIMITS.equals(method)) return false;
+        if (!watchRateLimits || nativeAccountChanged || !RATE_LIMITS.equals(method)) return false;
         var params = message.path("params");
         return (message.size() == 2 || message.size() == 3 && message.path("emittedAtMs").isIntegralNumber())
                 && params.size() == 1 && params.path("rateLimits").isObject();
@@ -137,9 +152,33 @@ final class CodexStdio implements AutoCloseable {
                     break;
                 }
                 String method = message.path("method").asText();
+                if (message.has("id") && message.has("method") && !NativeToolProtocol.validId(message.path("id"))) {
+                    // These two startup requests have an explicit invalid-ID reply and never mutate the turn.
+                    if (CodexServiceActivity.handles(method, true)) {
+                        send(CodexServiceActivity.unavailable(method, message.get("id")));
+                        continue;
+                    }
+                    reason = Reason.MALFORMED;
+                    break;
+                }
+                if (CodexServiceActivity.handles(method, message.has("id"))) {
+                    var params = message.path("params");
+                    if (message.has("id")) send(CodexServiceActivity.unavailable(method, message.get("id")));
+                    if (CodexServiceActivity.identityChanged(method, params)) nativeAccountChanged = true;
+                    var notice = CodexServiceActivity.project(method, params);
+                    if (notice != null && !events.offer(new Frame(++sequence, notice))) {
+                        reason = Reason.OVERFLOW;
+                        break;
+                    }
+                    continue;
+                }
                 // An opted-in function call must be checked against the acknowledged turn by its
                 // consumer. Never wait for a tool here, or interrupt and steer replies will deadlock.
-                if (message.has("id") && researchTools != null && CodexResearchTools.CALL.equals(method)) {
+                if (message.has("id") && CodexMcp.REQUEST.equals(method) && !message.at("/params/turnId").isTextual()) {
+                    // Startup can be waiting on us before any turn exists. No player grant can apply.
+                    CodexMcp.cancel(this, message.get("id"));
+                } else if (message.has("id") && (CodexMcp.REQUEST.equals(method) || CodexQuestions.request(method)
+                        || researchTools != null && CodexResearchTools.CALL.equals(method))) {
                     if (!events.offer(new Frame(++sequence, message))) {
                         reason = Reason.OVERFLOW;
                         break;
@@ -151,9 +190,19 @@ final class CodexStdio implements AutoCloseable {
                         reason = Reason.MISMATCH;
                         break;
                     }
-                } else if (EVENTS.contains(method) || rateUpdate(method, message)
-                        || ("rawResponseItem/completed".equals(method) && rawEvent(message))) {
-                    if (!events.offer(new Frame(++sequence, message))) {
+                } else if ("remoteControl/status/changed".equals(method)) {
+                    remote.observe(++sequence, message.path("params"));
+                } else if (realtime != null && realtime.observe(method, message.path("params"))) {
+                    // The dedicated realtime consumer owns this thread's notifications.
+                } else {
+                    var notice = history.observe(sequence + 1, method, message.path("params"));
+                    if (notice == null && !EVENTS.contains(method) && !rateUpdate(method, message)
+                            && !CodexToolActivity.subscribed(method) && !CodexPlans.subscribed(method)
+                            && !CodexExtensions.subscribed(method, message) && !CodexQuestions.RESOLVED.equals(method)
+                            && !("rawResponseItem/completed".equals(method) && rawEvent(message))) continue;
+                    // Keep titles, file paths, snippets and suggestions out of the event queue.
+                    var body = notice == null ? message : JSON.createObjectNode().put("method", method);
+                    if (!events.offer(new Frame(++sequence, body, notice))) {
                         reason = Reason.OVERFLOW;
                         break;
                     }
@@ -176,19 +225,21 @@ final class CodexStdio implements AutoCloseable {
             if (reply == null) return false;
             if (!frame.body().has("error") && frame.body().path("result").isObject()) {
                 reply.result = new Frame(frame.sequence(), frame.body().get("result"));
+            } else if (!frame.body().has("result")) {
+                var error = frame.body().path("error");
+                if (error.path("code").isIntegralNumber() && error.path("message").isTextual()) {
+                    reply.error = CodexRpcError.classify(reply.method, error);
+                    if (reply.error.refused()) reply.refusedAt = frame.sequence();
+                }
             }
-            return reply.receiver.offer(frame);
+            history.replied(id.intValue(), reply.method, reply.result == null ? null : reply.result.body());
+            // The sender needs only a wake-up. Do not retain the peer's error message or data on the receipt.
+            return reply.receiver.offer(new Frame(frame.sequence(), null));
         }
     }
 
     private void decline(JsonNode id, String method) throws IOException {
-        switch (method) {
-            case "item/commandExecution/requestApproval", "item/fileChange/requestApproval" ->
-                    send(Map.of("id", id, "result", Map.of("decision", "decline")));
-            case "item/permissions/requestApproval" ->
-                    send(Map.of("id", id, "result", Map.of("permissions", Map.of(), "scope", "turn")));
-            default -> send(Map.of("id", id, "error", Map.of("code", -32601, "message", "Unsupported request")));
-        }
+        send(NativeToolProtocol.decline(id, method));
     }
 
     void send(Map<String, ?> frame) throws IOException {
@@ -237,25 +288,20 @@ final class CodexStdio implements AutoCloseable {
     Frame requestFrame(String method, Map<String, ?> params, Reply receipt) throws IOException {
         synchronized (this) {
             int id = ++nextId;
-            var request = Map.of("id", id, "method", method, "params", params);
+            var request = params == null ? Map.of("id", id, "method", method)
+                    : Map.of("id", id, "method", method, "params", params);
             synchronized (shutdown) {
                 if (disconnected != null) throw new CodexExchangeException(Stage.WRITE, disconnected);
+                history.sending(id, method, params);
+                receipt.method = method;
                 pending.put(id, receipt);
             }
             send(request);
         }
         // A slow write has its own deadline. Start the reply wait after flushing and releasing
         // the writer so that a concurrent interrupt need not wait for a steer acknowledgement.
-        Frame frame = receive(receipt.receiver, requestTimeout, Stage.REPLY);
-        JsonNode reply = frame.body();
-        JsonNode error = reply.path("error");
-        if (!reply.has("result") && error.path("code").isIntegralNumber() && error.path("message").isTextual()) {
-            // Recognize only 0.180.0's own turn/start rejection. Never pre-limit or retain input or error text.
-            boolean inputTooLong = "turn/start".equals(method) && error.path("code").canConvertToInt()
-                    && error.path("code").intValue() == -32602
-                    && "Input exceeds the maximum length of 1048576 characters.".equals(error.path("message").textValue());
-            throw new CodexExchangeException(Stage.REPLY, Reason.REJECTED, inputTooLong);
-        }
+        receive(receipt.receiver, requestTimeout, Stage.REPLY);
+        if (receipt.error != null) throw new CodexExchangeException(receipt.error);
         if (receipt.result == null) {
             close(Reason.MALFORMED);
             throw new CodexExchangeException(Stage.REPLY, Reason.MALFORMED);
@@ -265,6 +311,14 @@ final class CodexStdio implements AutoCloseable {
             if (turn != null && !turn.isBlank()) progress = new TurnProgress(thread, turn, receipt.result.sequence());
         }
         return receipt.result;
+    }
+
+    // User deliberation is not network silence. Preserve the caller's own deadline.
+    void questionPending(JsonNode id, boolean waiting) {
+        var current = progress;
+        if (current == null) return;
+        if (waiting) current.questions.add(id);
+        else if (current.questions.remove(id)) current.lastProgress = progressClock.getAsLong();
     }
 
     Frame event(long nanos) throws IOException {
@@ -283,8 +337,11 @@ final class CodexStdio implements AutoCloseable {
         private final String thread, turn;
         private final long acknowledgement;
         private final Set<String> seen = new HashSet<>();
-        private long lastProgress = progressClock.getAsLong();
+        private final Set<JsonNode> questions = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private volatile long lastProgress = progressClock.getAsLong();
         private long outputTokens;
+        private String sleepId;
+        private long sleepUntil;
         private boolean tool;
         private int buffered = -1;
 
@@ -295,13 +352,17 @@ final class CodexStdio implements AutoCloseable {
         }
 
         long remaining() {
+            if (!questions.isEmpty()) return Long.MAX_VALUE;
             long now = progressClock.getAsLong();
             if (tool) {
                 // The consumer returns here only after handling the local call.
                 tool = false;
                 lastProgress = now;
             }
-            long left = STREAM_WAITS + requestTimeout - (now - lastProgress);
+            // A native clock.sleep can outlast the stream idle timer. The caller's deadline,
+            // process liveness checks and interrupt handling are still in force.
+            long reference = sleepId != null && sleepUntil - lastProgress > 0 ? sleepUntil : lastProgress;
+            long left = STREAM_WAITS + requestTimeout - (now - reference);
             if (left > 0) return left;
             // A terminal or a genuine update can already be waiting behind unrelated notifications.
             // Drain just this snapshot so a continuous heartbeat cannot keep extending the wait.
@@ -324,8 +385,9 @@ final class CodexStdio implements AutoCloseable {
             }
             if (!turn.equals(params.path("turnId").textValue())) return;
             boolean advanced = switch (method) {
-                case "item/agentMessage/delta", CodexDrawSummaries.DELTA ->
+                case "item/agentMessage/delta", CodexDrawSummaries.DELTA, CodexPlans.DELTA ->
                         params.path("delta").isTextual() && !params.path("delta").textValue().isBlank();
+                case RAW_COMPLETED -> first(method, params.path("responseId"));
                 case "item/started", "item/completed", "rawResponseItem/completed" ->
                         first(method, params.at("/item/id"));
                 case CodexResearchTools.CALL -> {
@@ -341,7 +403,25 @@ final class CodexStdio implements AutoCloseable {
                 }
                 default -> false;
             };
-            if (advanced) renew();
+            if (sleepId != null && "error".equals(method) && params.path("willRetry").booleanValue()) {
+                // A retry can interrupt a long wait without item/completed. Only the transition
+                // out of that wait resets idle time, never a repeated retry notification.
+                sleepId = null;
+                renew();
+            }
+            if (advanced) {
+                renew();
+                if ("item/started".equals(method)) {
+                    long millis = CodexExtensions.sleepMillis(params.path("item"));
+                    if (millis > 0 && !seen.contains("item/completed/" + params.at("/item/id").textValue())) {
+                        sleepId = params.at("/item/id").textValue();
+                        sleepUntil = lastProgress + TimeUnit.MILLISECONDS.toNanos(millis);
+                    }
+                } else if ("item/completed".equals(method) && sleepId != null
+                        && sleepId.equals(params.at("/item/id").textValue())) {
+                    sleepId = null;
+                }
+            }
         }
 
         private void renew() {
@@ -366,6 +446,8 @@ final class CodexStdio implements AutoCloseable {
                 frame = queue.poll(interval, TimeUnit.NANOSECONDS);
                 if (frame != null || !process.isAlive()) break;
                 nanos = deadline - System.nanoTime();
+                var current = progress;
+                if (queue == events && current != null) nanos = Math.min(nanos, current.remaining());
             }
             if (frame == EOF) throw new CodexExchangeException(stage, disconnected);
             if (frame == null) {
@@ -392,6 +474,8 @@ final class CodexStdio implements AutoCloseable {
             // EOF alone cannot prove an exit. Check before stop() can terminate a live child.
             disconnected = (reason == Reason.DISCONNECTED || reason == Reason.WRITE_FAILED) && !process.isAlive()
                     ? Reason.PROCESS_EXITED : reason;
+            if (realtime != null) realtime.disconnected();
+            if (reason != Reason.CLOSED) history.disconnected();
             if (researchTools != null) researchTools.cancel();
             pending.values().forEach(reply -> reply.receiver.offer(EOF));
             pending.clear();

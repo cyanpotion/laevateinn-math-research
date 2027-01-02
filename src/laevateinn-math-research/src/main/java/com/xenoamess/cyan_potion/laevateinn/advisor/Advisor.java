@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseQuestions;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
@@ -1170,6 +1171,8 @@ public final class Advisor implements AutoCloseable {
 
         @Override public void beforeTool() throws IOException, InterruptedException {
             checkOpen();
+            // Manual discussion uses one approval and deadline for all question continuations.
+            if (posts == null) return;
             posts.beforeTool(inputTokens, outputTokens);
             deadline(null);
             checkOpen();
@@ -1186,6 +1189,7 @@ public final class Advisor implements AutoCloseable {
         @Override public UUID beginRequest() throws IOException, InterruptedException {
             checkOpen();
             resetReservation();
+            if (posts == null) return UUID.randomUUID();
             var ticket = posts.next();
             deadline(ticket.remaining());
             checkOpen();
@@ -1502,6 +1506,14 @@ public final class Advisor implements AutoCloseable {
             private final Consumer<DrawUsage> drawMeter = listener == null || lookup != Lookup.DRAW ? ignored -> {}
                     : presentation(request, grant, round, listener::drawUsage);
 
+            @Override public ResponseQuestions.Channel questions() {
+                var channel = listener == null || lookup == Lookup.DRAW ? null : listener.questions();
+                return channel == null ? null : channel.guarded(() -> {
+                    checkReconnect(request, grant, false, round);
+                    if (round != null) round.checkContinuation();
+                    if (beforeSending != null) beforeSending.run();
+                });
+            }
             @Override public UUID clientRequestId() {
                 return listener != null && currentRequest() == request ? listener.clientRequestId() : null;
             }
@@ -1560,6 +1572,14 @@ public final class Advisor implements AutoCloseable {
                         search, round.tools, round.posts.maxRequests(), preview, round);
                 // Intermediate usage already belongs to the closed tickets. Only the last one is still open.
                 answer = new MeteredRound(result.text(), round.inputTokens, round.outputTokens, result.searchSources());
+            } else if (connection instanceof AdvisorService.Registered registered && owner != null
+                    && owner.equals(registered.owner()) && history.isEmpty() && beforeSending == null
+                    && (round == null || round.posts == null) && listener != null && listener.questions() != null
+                    && (lookup == Lookup.OFF || lookup == Lookup.REQUIRED || lookup == Lookup.SOURCED)) {
+                // A manual discussion has one ledger entry, no workspace grant and no budgeted tool posts.
+                answer = new MeteredRound(registered.discussion(selected.slug(), selected.effort(), instructions, input,
+                        lookup == Lookup.REQUIRED, lookup == Lookup.SOURCED, preview,
+                        round == null ? ignored -> {} : round));
             } else if (lookup == Lookup.DRAW) {
                 draw = connection.draw(selected.slug(), selected.effort(), instructions, input, preview);
                 // Keep the candidate JSON byte-for-byte separate from search metadata.
@@ -1807,6 +1827,7 @@ public final class Advisor implements AutoCloseable {
         if (failure.shape().equals("local") && failure.code().equals("proxy_unavailable")) {
             return "未能选择网络路线，请在研究设置中测试网络代理。";
         }
+        if (failure.unsupportedParameter()) return "当前连接不支持请求中的参数，未自动重发。";
         return switch (failure.kind()) {
             case USAGE_LIMIT -> "已达到 ChatGPT 方案或应用用量上限，请查看「管理用量」。";
             case RATE_LIMIT -> "请求过于频繁，请稍后重试。";

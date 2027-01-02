@@ -543,6 +543,11 @@ class StudioAccountsTest {
         String report = StudioAccounts.usageReport(rows, now);
         assertTrue(report.contains("5小时余约100%") && report.contains("5小时余约12%"));
         assertEquals(2, report.lines().filter(line -> line.contains("副窗口")).count());
+        assertTrue(report.contains("无法提供客户端证明或代管外部令牌"));
+        var language = new StudioLanguage();
+        language.texts().setLanguage("en");
+        String english = ReportText.display(language, () -> StudioAccounts.usageReport(rows, now));
+        assertTrue(english.contains("Client attestation and external token hosting are unavailable."));
         assertFitsReportPage(report);
     }
 

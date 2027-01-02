@@ -2,7 +2,10 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexRpcError;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseQuestions;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
@@ -328,6 +331,23 @@ final class StudioChat {
         sync(s);
     }
 
+    boolean answerDraft(int expected, String text) {
+        if (thread != expected || dialogue.current() != expected || busy() || !blankDraft()
+                || !StudioDialogue.safe(text) || attachments().busy()) return false;
+        input.replace(text);
+        edited();
+        return true;
+    }
+
+    void confirmedAnswer(StudioChatTransport.Approval grant, String text) {
+        var stream = streams.get(grant.thread());
+        if (stream == null || stream.grant != grant || !StudioDialogue.safe(text)) return;
+        var message = new FollowUp(text);
+        message.delivery = Delivery.CONFIRMED;
+        stream.messages.add(message);
+        receipts(stream);
+    }
+
     private void edited() {
         dialogue.draft(input.text());
         hint = "";
@@ -425,13 +445,19 @@ final class StudioChat {
         return grant != null && (approved == grant || grants.contains(grant));
     }
 
-    private enum Delivery { QUEUED, SENDING, CONFIRMED, UNCERTAIN }
+    private enum Delivery { QUEUED, SENDING, CONFIRMED, REJECTED, UNCERTAIN }
 
     private static final class FollowUp {
         final String text;
         volatile Delivery delivery = Delivery.QUEUED;
+        CodexRpcError error = CodexRpcError.NONE;
         boolean recorded;
         FollowUp(String text) { this.text = text; }
+
+        void failed(CodexRpcError cause) {
+            error = cause;
+            delivery = cause.refused() ? Delivery.REJECTED : Delivery.UNCERTAIN;
+        }
     }
 
     private static final class Stream {
@@ -443,8 +469,11 @@ final class StudioChat {
         final java.util.List<FollowUp> messages = new java.util.ArrayList<>();
         java.util.concurrent.CompletableFuture<Void> serial = java.util.concurrent.CompletableFuture.completedFuture(null);
         Advisor.Choice model;
+        ResponseQuestions.Channel questions;
         String route;
         boolean replacing;
+        String historyWarning;
+        volatile java.util.function.BooleanSupplier nativeQueueClear = () -> true;
         final long sentAt;
         final StudioTaskClock clock = new StudioTaskClock();
         final StringBuilder partial;
@@ -570,6 +599,7 @@ final class StudioChat {
                 case QUEUED -> "排队";
                 case SENDING -> "发送中";
                 case CONFIRMED -> "已送达";
+                case REJECTED -> "未发送";
                 case UNCERTAIN -> "送达待核对";
             };
             prompt.append("\n\n【").append(state).append("】").append(message.text);
@@ -630,7 +660,9 @@ final class StudioChat {
             stream.serial = stream.serial.thenRunAsync(() -> {
                 try {
                     if (!stream.transport.steer(stream.grant, text, () -> follow.delivery = Delivery.CONFIRMED))
-                        follow.delivery = Delivery.QUEUED;
+                        follow.failed(CodexRpcError.NO_ACTIVE_TURN);
+                } catch (CodexExchangeException failed) {
+                    follow.failed(failed.rpcError());
                 } catch (IOException | RuntimeException unknown) {
                     follow.delivery = Delivery.UNCERTAIN;
                 }
@@ -670,7 +702,7 @@ final class StudioChat {
                     yield "本轮已送达 · 等待回复";
                 }
                 case QUEUED -> "已排队 · " + queued() + " 条";
-                default -> "送达待核对，不自动重发";
+                default -> message.error == CodexRpcError.NONE ? "送达待核对，不自动重发" : message.error.notice();
             };
             if (ticket == stream.ticket && !stream.stopped) hint = status;
             changed = true;
@@ -776,6 +808,14 @@ final class StudioChat {
             var stream = new Stream(this);
             stream.model = model;
             stream.route = s.network.setting();
+            if (!approval.codex()) {
+                var owner = approval.account().id();
+                String source = approval.manuscript() == null
+                        ? (s.language.english() ? "Chat " : "聊天 ") + approval.thread() : approval.manuscript().id();
+                var display = s.questions.chat(s, approval, source,
+                        answer -> s.questionUpdate(() -> confirmedAnswer(approval, answer)));
+                stream.questions = s.questions.direct(s, owner, display);
+            }
             streams.put(thread, stream);
             checkpoint(stream);
             grants.add(approval);
@@ -819,6 +859,9 @@ final class StudioChat {
             refresh.run();
         };
         return new ResponseActivity() {
+            @Override public ResponseQuestions.Channel questions() {
+                return stream == null ? null : stream.questions;
+            }
             @Override public void accept(String text) {
                 post.accept(() -> {
                     if (!accepts(stream)) return;
@@ -839,9 +882,15 @@ final class StudioChat {
                 });
             }
 
+            @Override public void nativeQueue(java.util.function.BooleanSupplier clear) {
+                stream.nativeQueueClear = clear;
+            }
+
             @Override public void chatActivity(String action, String detail) {
                 post.accept(() -> {
                     if (!accepts(stream) || stream.grant == null) return;
+                    if (com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.historyWarning(action, detail))
+                        stream.historyWarning = detail;
                     dialogue.activity(expected, action, detail);
                     repaint.run();
                 });
@@ -955,7 +1004,8 @@ final class StudioChat {
                 && s.progress.isEmpty() && stream.messages.stream().allMatch(message ->
                 message.delivery == Delivery.CONFIRMED || message.delivery == Delivery.QUEUED)) {
             try {
-                if (sameScope(s, stream) && StudioAccounts.approvalBlock(s.advisor, false).isEmpty()) {
+                if (stream.nativeQueueClear.getAsBoolean() && sameScope(s, stream)
+                        && StudioAccounts.approvalBlock(s.advisor, false).isEmpty()) {
                     var queue = stream.messages.stream().filter(m -> m.delivery == Delivery.QUEUED).toList();
                     String draft = input.text();
                     var old = stream.grant;
@@ -974,7 +1024,7 @@ final class StudioChat {
                 }
             } catch (IOException | RuntimeException changed) { /* Preserve unsubmitted text below. */ }
         }
-        String notice = "后续消息已放回草稿，请核对送达情况。";
+        String notice = followUpNotice(stream, "后续消息已放回草稿，请核对送达情况。");
         dialogue.returnToDraft(stream.thread, rest);
         if (thread == stream.thread) {
             input.replace(dialogue.draft());
@@ -982,13 +1032,27 @@ final class StudioChat {
         } else notices.put(stream.thread, notice);
     }
 
+    private static String followUpNotice(Stream stream, String fallback) {
+        return stream.messages.stream()
+                .filter(m -> m.delivery == Delivery.REJECTED || m.delivery == Delivery.UNCERTAIN)
+                .map(m -> m.error).filter(cause -> cause != CodexRpcError.NONE)
+                .map(CodexRpcError::notice).findFirst().orElse(fallback);
+    }
+
     private void finish(Stream stream, String error) {
         receipts(stream);
         if (error != null) {
+            error = followUpNotice(stream, error);
+            if (stream.historyWarning != null) error = stream.historyWarning;
             dialogue.activity(stream.ticket, stream.stopped ? "已停止" : "中断", "未收到完整回复");
             if (!stream.replacing) {
                 String unsent = remaining(stream);
-                if (!unsent.isEmpty()) dialogue.returnToDraft(stream.ticket, unsent);
+                if (stream.historyWarning != null && dialogue.pending(stream.ticket))
+                    unsent = stream.question + (unsent.isEmpty() ? "" : "\n\n" + unsent);
+                if (!unsent.isEmpty()) {
+                    if (dialogue.pending(stream.ticket)) dialogue.returnToDraft(stream.ticket, unsent);
+                    else dialogue.returnToDraft(stream.thread, unsent);
+                }
                 else dialogue.restoreDraft(stream.ticket, stream.question);
             }
             dialogue.cancel(stream.ticket);
@@ -1011,7 +1075,7 @@ final class StudioChat {
         } else {
             conversation.discard();
             hint = stream.stopped ? "已停止。这段回复不会带入后续提问。" : error;
-            if (blankDraft() || !remaining(stream).isEmpty()) input.replace(dialogue.draft());
+            if (blankDraft() || stream.historyWarning != null || !remaining(stream).isEmpty()) input.replace(dialogue.draft());
         }
     }
 

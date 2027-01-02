@@ -273,6 +273,15 @@ interface AdvisorService extends AutoCloseable {
                     search, delta, progress, request.meter());
         }
 
+        ResponsesClient.Result discussion(String slug, String effort, String instructions, String input,
+                                            boolean search, boolean sourced, Consumer<String> delta,
+                                            Consumer<ResponsesClient.Progress> progress)
+                throws IOException, InterruptedException {
+            var request = dispatch();
+            return responses.respondDiscussion(request.token(), slug, effort, instructions, input,
+                    search, sourced, delta, progress, request.meter());
+        }
+
         ResponsesClient.Result roundWithTools(String slug, String effort, String instructions, String input,
                                                WebSearch search, ResearchTools tools, int maxRequests, Consumer<String> delta,
                                                ResponsesClient.RoundProgress progress)

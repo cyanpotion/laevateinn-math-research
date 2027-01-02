@@ -3,7 +3,7 @@ Mathematical Days with Dr. Lævateinn
 
 English guide: README.en.txt    |    Terms and privacy: EULA.en.md
 
-版本 0.2.1  ·  {platform} x64
+版本 0.3.0  ·  {platform} x64
 本包使用 Eclipse Temurin JDK {java}，无需另装 Java。
 独立原版 Codex App Server　{codex}
 免费完整版。随包提供本机 Git 和 TinyTeX 的 pdfLaTeX，无需另装这两项。

@@ -182,6 +182,13 @@ public class CodexRoundProbeTest {
         checkSelectedRequest(root, request, model, effort, webSearch, Layout.ROUND, inputs);
     }
 
+    public static boolean interactiveTool(JsonNode tool) {
+        if (!Set.of("request_user_input_async", "send_message_to_user_async", "update_plan")
+                .contains(tool.path("name").asText(""))) return false;
+        assertEquals("function", tool.path("type").asText());
+        return true;
+    }
+
     private enum Layout { ROUND, WORKSPACE, PROOF, RESTORED_CHAT }
 
     /** The proof coordinator keeps the thread role separate from the current turn's rules. */
@@ -261,7 +268,8 @@ public class CodexRoundProbeTest {
                 searchTools++;
                 continue;
             }
-            // This release can advertise an interactive question, which CodexStdio declines.
+            // The question tools do not authorize external plugins or a native shell.
+            if (interactiveTool(tool)) continue;
             assertEquals("message_user", tool.path("name").textValue());
             assertEquals(1, tool.path("tools").size());
             assertEquals("request_user_input", tool.at("/tools/0/name").textValue());

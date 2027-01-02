@@ -13,6 +13,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseQuestions;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.*;
@@ -241,6 +242,61 @@ class ResponsesResearchProviderTest {
         }
 
         Control control() { return new Control(READY.valid(), READY.remaining(), this); }
+    }
+
+    @Test void questionContinuesOnlyAfterItsOwnSettlementAndSurvivesReconnect() throws Exception {
+        var displays = new AtomicInteger();
+        var tickets = new Tickets() {
+            @Override public int maxRequests() { return 3; }
+            @Override public UUID reconnect(boolean accepted) {
+                assertTrue(accepted);
+                return UUID.randomUUID();
+            }
+        };
+        provider = new ResponsesResearchProvider(advisor, owner, null, new ResponseQuestions.Channel(card -> {
+            displays.incrementAndGet();
+            assertEquals(1, tickets.settled);
+            assertEquals(0, tickets.reserved);
+            assertTrue(card.submit(List.of("One vertex")));
+        }, StudioDialogue::safe, () -> {}, "Unavailable"));
+        var envelope = new JsonMapper().readTree(TOOL.substring("data: ".length()));
+        var item = (com.fasterxml.jackson.databind.node.ObjectNode) envelope.at("/response/output/1");
+        item.put("namespace", "message_user").put("name", "request_user_input").put("arguments", """
+                {"questions":[{"id":"where","header":"Case","question":"Which?",
+                    "options":[{"label":"One vertex","description":"Start small"}]}]}
+                """);
+        replies.add("data: " + envelope + "\n\n");
+        replies.add(INTERRUPTED);
+        try (var session = withTools(UUID.randomUUID(), true, (name, arguments) -> fail("Unapproved tool"), true)) {
+            assertEquals("Answer", session.execute(tickets.control()).text());
+        }
+        assertEquals(3, calls.get());
+        assertEquals(1, tickets.settled);
+        assertEquals(1, tickets.reserved);
+        assertEquals(1, displays.get());
+        assertTrue(posts.remove().body().contains("message_user"));
+        var after = posts.remove();
+        var resumed = posts.remove();
+        assertNotEquals(after.ids(), resumed.ids());
+        assertEquals(after.body(), resumed.body());
+        assertTrue(after.body().contains("One vertex"));
+        assertTrue(after.body().contains("function_call_output"));
+    }
+
+    @Test void blindReviewsNeverDeclareOrDisplayQuestions() throws Exception {
+        provider = new ResponsesResearchProvider(advisor, owner, null, new ResponseQuestions.Channel(
+                card -> fail("Review question exposed"), StudioDialogue::safe, () -> {}, "Unavailable"));
+        var review = ResearchTools.reviewEvidence(Map.of("article.txt", "article"), () -> true);
+        var request = new Request(UUID.randomUUID(), new Message("Review", "Trees"), "gpt-6-astra", "high",
+                true, true, review, true);
+        try (var session = provider.open(request)) {
+            assertEquals("Answer", session.execute(new Tickets().control()).text());
+        }
+        assertEquals(1, calls.get());
+        var body = posts.remove().body();
+        assertTrue(body.contains("read_evidence"));
+        assertFalse(body.contains("message_user"));
+        assertFalse(body.contains("request_user_input"));
     }
 
     @Test void toolPostsHaveSeparateReceiptsAndOnlyTheLastUsageRemainsUnsettled(@TempDir Path profile) throws Exception {

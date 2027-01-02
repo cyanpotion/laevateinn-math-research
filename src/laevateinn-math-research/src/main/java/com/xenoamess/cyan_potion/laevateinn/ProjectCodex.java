@@ -141,12 +141,26 @@ final class ProjectCodex {
     private void copyRequest(Path request) throws IOException {
         Path sessions = request.resolve("codex-home/sessions");
         // A follow-up turn can reserve a request ID without opening a new process.
-        if (!presentDirectory(sessions)) return;
-        Path source = rollout(sessions, ProjectSessions.SESSIONS);
+        Path source = presentDirectory(sessions) ? rollout(sessions, ProjectSessions.SESSIONS) : null;
+        String relative = source == null ? null : ProjectSessions.SESSIONS + "/"
+                + sessions.relativize(source).toString().replace('\\', '/');
+        // 0.180.0 moves the file to a flat directory without renaming it. Keep
+        // the original dated destination so archive/unarchive are idempotent.
+        Path archive = request.resolve("codex-home/archived_sessions");
+        if (presentDirectory(archive)) {
+            for (var candidate : children(archive)) {
+                String name = candidate.getFileName().toString();
+                if (!name.startsWith("rollout-") || name.length() < "rollout-YYYY-MM-DD".length()) continue;
+                String path = ProjectSessions.SESSIONS + "/" + name.substring(8, 18).replace('-', '/') + "/" + name;
+                if (!ProjectSessions.include(path, false)) continue;
+                if (source != null) throw new IOException(CONFLICT);
+                source = candidate;
+                relative = path;
+            }
+        }
         if (source == null) return;
         var original = RecoveryFiles.inspect(source);
         if (!original.attributes().isRegularFile()) throw new IOException(CHANGED);
-        String relative = ProjectSessions.SESSIONS + "/" + sessions.relativize(source).toString().replace('\\', '/');
         String name = source.getFileName().toString();
         String thread = name.substring("rollout-YYYY-MM-DDTHH-mm-ss-".length(), name.length() - ".jsonl".length());
         String id = request.getFileName().toString();

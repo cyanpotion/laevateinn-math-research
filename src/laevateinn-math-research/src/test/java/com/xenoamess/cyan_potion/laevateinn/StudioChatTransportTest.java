@@ -184,6 +184,43 @@ final class StudioChatTransportTest {
         assertEquals(settings, room.advisor.resolveChoice(null));
     }
 
+    @Test void nativeQueueGuardSurvivesThePreviewWrappersAndAnIdleProcessCannotBeBorrowed() throws Exception {
+        approve();
+        String completed = codex.events;
+        codex.events = """
+                {"method":"thread/queue/changed","params":{"threadId":"T"}}
+                {"id":3,"result":{"data":[{"id":"q","clientUserMessageId":"private","input":[]}],"nextCursor":null}}
+                """ + completed;
+        var guards = new ArrayList<java.util.function.BooleanSupplier>();
+        var labels = new ArrayList<String>();
+        assertEquals(ANSWER, send(List.of(), new ResponseActivity() {
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String text) { }
+            @Override public void nativeQueue(java.util.function.BooleanSupplier clear) { guards.add(clear); }
+            @Override public void chatActivity(String action, String detail) { labels.add(detail); }
+        }));
+        assertEquals(1, guards.size());
+        assertFalse(guards.getFirst().getAsBoolean());
+        var first = codex.pipe;
+        assertFalse(first.isAlive());
+        assertTrue(labels.contains("原生队列有待发消息，请核对草稿"));
+        assertFalse(labels.toString().contains("private"));
+        assertTrue(room.language.texts().setLanguage("en"));
+        assertEquals("Native messages pending. Review your draft.",
+                room.language.caption("原生队列有待发消息，请核对草稿"));
+        assertTrue(room.language.texts().setLanguage("zh-CN"));
+        assertEquals("原生队列有待发消息，请核对草稿", room.language.caption("原生队列有待发消息，请核对草稿"));
+
+        // A new explicit approval uses only the completed user/assistant text.
+        approve();
+        codex.events = completed;
+        codex.historyReply = HISTORY_ACK;
+        assertEquals(ANSWER, send(List.of(new Turn(QUESTION, ANSWER))));
+        assertNotSame(first, codex.pipe);
+        assertRestored(QUESTION, ANSWER);
+        assertFalse(guards.getFirst().getAsBoolean());
+    }
+
     @Test void anotherQuestionUsesOneNativeThreadWithoutReplayingTheHistoryAsJson() throws Exception {
         approve();
         assertEquals(ANSWER, send(List.of()));
@@ -330,6 +367,66 @@ final class StudioChatTransportTest {
         } finally {
             other.close();
         }
+    }
+
+    @Test void rejectedSteerRestoresTheDraftAndNeverEntersTheNextQuestion() throws Exception {
+        var chat = room.chat;
+        chat.dialogue.choice(CHOICE);
+        chat.press(room, "chat_search");
+        assertFalse(chat.dialogue.autoSearch());
+        var ticket = chat.dialogue.begin(room, QUESTION);
+        chat.question = QUESTION;
+        chat.approved = new StudioChatTransport.Approval(StudioConsent.previewAccount(room.advisor.profiles()),
+                room.execution.mode(CHAT), false, chat.dialogue.current());
+        // Bind the same UI ticket as submit(), with an in-memory app-server instead of a live account.
+        field(chat, "ticket", ticket);
+        var stream = StudioChat.class.getDeclaredMethod("stream", Object.class);
+        stream.setAccessible(true);
+        var active = stream.invoke(chat, ticket);
+        field(active, "model", CHOICE);
+        field(active, "route", room.network.setting());
+        var started = new CountDownLatch(1);
+        String reply = codex.events;
+        codex.events = reply.lines().findFirst().orElseThrow() + "\n";
+        var answer = new FutureTask<>(() -> send(List.of(), ignored -> started.countDown()));
+        var reader = Thread.startVirtualThread(answer);
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            chat.type(room, "只讲一个例子。");
+            chat.key(room, GLFW_KEY_ENTER, 0);
+            assertEquals("turn/steer", codex.pipe.pendingControl().path("method").textValue());
+            codex.pipe.send("""
+                    {"id":3,"error":{"code":-32600,"message":"private","data":{"codexErrorInfo":{"activeTurnNotSteerable":{"turnKind":"compact"}}}}}
+                    """);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!chat.hint.contains("压缩") && System.nanoTime() < deadline) {
+                chat.sync(room);
+                Thread.sleep(5);
+            }
+            assertTrue(chat.hint.contains("压缩"), chat.hint);
+            assertEquals(0, chat.queued());
+            assertFalse(answer.isDone());
+            chat.type(room, "正在编辑。");
+            codex.pipe.send(reply);
+            assertTrue(chat.complete(room, ticket, answer.get(5, TimeUnit.SECONDS), List.of()));
+            assertEquals(List.of(new Turn(QUESTION, ANSWER)), chat.dialogue.turns());
+            assertEquals("只讲一个例子。\n\n正在编辑。", chat.input.text());
+            assertEquals(chat.input.text(), chat.dialogue.draft());
+            assertFalse(chat.busy());
+            assertFalse(chat.hint.contains("private"));
+            assertTrue(chat.hint.contains("压缩"));
+            assertTrue(room.language.texts().setLanguage("en"));
+            assertTrue(room.language.caption(chat.hint).contains("compaction"));
+            assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(3));
+        } finally {
+            reader.interrupt();
+        }
+    }
+
+    private static void field(Object target, String name, Object value) throws ReflectiveOperationException {
+        var field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     @Test void interruptingAnExplicitTurnLeavesTheOtherIdleThreadAlive() throws Exception {
@@ -506,6 +603,24 @@ final class StudioChatTransportTest {
         assertFalse(request.hasNonNull("previous_response_id") || request.hasNonNull("conversation"));
         CodexRoundProbeTest.checkRestoredChatRequest(root, request, search, history,
                 new Message(search ? Advisor.CHAT_SEARCH : Advisor.CHAT, question));
+    }
+
+    @Test void failedTurnsExplainTheServiceStatusInBothLanguagesWithoutLeakingTheDiagnostic() throws Exception {
+        for (String language : List.of("zh-CN", "en")) {
+            assertTrue(room.language.texts().setLanguage(language));
+            approve();
+            codex.events = """
+                    {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed","items":[],\
+                    "error":{"message":"private","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":402}}}}}}
+                    """;
+            var failure = assertThrows(StudioChatTransport.Unavailable.class, () -> send(List.of()));
+            assertEquals(language.equals("en") ? "The service rejected this request. · HTTP 402"
+                    : "服务拒绝了本次请求。 · HTTP 402", failure.getMessage());
+            assertEquals(language.equals("en") ? "The service switched models · gpt-5.4 → gpt-6-astra"
+                            : "服务已改用其他模型 · gpt-5.4 → gpt-6-astra",
+                    StudioActivityStyle.codexDetail(room.language, "服务已改用其他模型 · gpt-5.4 → gpt-6-astra"));
+            assertTrue(room.chat.dialogue.turns().isEmpty());
+        }
     }
 
     @Test void aSearchEventStopsTheChatWithoutAdoptingTheRestOfTheReply() throws Exception {

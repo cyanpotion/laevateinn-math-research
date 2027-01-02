@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexRpcError;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
@@ -54,11 +55,17 @@ public final class ResearchAgent implements AutoCloseable {
     public sealed interface FailureDiagnostic extends java.io.Serializable {
         enum Local implements FailureDiagnostic { DEADLINE, CANCELLED, OTHER }
 
-        record Exchange(CodexExchangeException.Stage stage, CodexExchangeException.Reason reason, boolean inputTooLong)
+        record Exchange(CodexExchangeException.Stage stage, CodexExchangeException.Reason reason, CodexRpcError rpcError)
                 implements FailureDiagnostic {
             public Exchange(CodexExchangeException.Stage stage, CodexExchangeException.Reason reason) {
-                this(stage, reason, false);
+                this(stage, reason, CodexRpcError.NONE);
             }
+
+            public Exchange(CodexExchangeException.Stage stage, CodexExchangeException.Reason reason, boolean inputTooLong) {
+                this(stage, reason, inputTooLong ? CodexRpcError.INPUT_TOO_LONG : CodexRpcError.NONE);
+            }
+
+            public boolean inputTooLong() { return rpcError == CodexRpcError.INPUT_TOO_LONG; }
         }
 
         record Turn(CodexAppServer.FailureKind kind, CodexAppServer.ConnectionFailure connection, int httpStatus)
@@ -234,6 +241,30 @@ public final class ResearchAgent implements AutoCloseable {
     private String chatInstructions;
     private Runnable chatApproval;
     private UUID steerRequest;
+    private Consumer<com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions.Card> questions;
+
+    /** Only player-facing conversations opt in, never background reviews or account probes. */
+    public synchronized void receiveQuestions(Consumer<com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions.Card> display) {
+        if (invoked) throw new IllegalStateException("Conversation already started");
+        questions = Objects.requireNonNull(display);
+    }
+
+    private void bindQuestions(ResearchSession target, RoundState round) {
+        if (questions == null) return;
+        target.questions(questions, send -> {
+            synchronized (controls) {
+                if (!running() || session != target || round.finished.getCount() == 0) throw new IOException();
+                try {
+                    checkRequestGrant(target, round);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Conversation stopped");
+                }
+                if (!running() || session != target || round.finished.getCount() == 0) throw new IOException();
+                send.run();
+            }
+        });
+    }
     private Runnable publicationApproval;
     private long contextWindow;
     private long autoCompactTokenLimit;
@@ -841,6 +872,7 @@ public final class ResearchAgent implements AutoCloseable {
                 if (running() && !Thread.currentThread().isInterrupted()) windowObserver.accept(value);
             }));
         }
+        bindQuestions(opened, round);
         if (chatCitations) opened.enableChatCitations();
         if (round.stageReply) opened.enableStageReply();
         if (round.tools != null) opened.enableResearchTools(round.tools);
@@ -913,6 +945,7 @@ public final class ResearchAgent implements AutoCloseable {
                 }
             } else if (round.chatMaterials != null) opened.startChatTurn(text, effort, round.chatMaterials);
             else opened.startTurn(text, effort);
+            bindQuestions(opened, round);
             var pending = opened.pendingTurn().orElse(null);
             Duration remaining;
             synchronized (this) {
@@ -950,7 +983,7 @@ public final class ResearchAgent implements AutoCloseable {
         } catch (IOException | RuntimeException error) {
             var reply = error instanceof CodexExchangeException failure ? failure : null;
             if (reply != null) {
-                round.diagnostic = new FailureDiagnostic.Exchange(reply.stage(), reply.reason(), reply.inputTooLong());
+                round.diagnostic = new FailureDiagnostic.Exchange(reply.stage(), reply.reason(), reply.rpcError());
                 if (reply.completedTool()) round.delivery = Delivery.ACCEPTED;
                 else if (attempted && stage == Stage.STARTING && reply.stage() == CodexExchangeException.Stage.BEFORE_WRITE) {
                     round.delivery = Delivery.REJECTED;
@@ -959,11 +992,14 @@ public final class ResearchAgent implements AutoCloseable {
             }
             boolean rejected = attempted && stage == Stage.STARTING && reply != null
                     && reply.stage() == CodexExchangeException.Stage.REPLY
-                    && reply.reason() == CodexExchangeException.Reason.REJECTED;
+                    && reply.reason() == CodexExchangeException.Reason.REJECTED && !reply.completedTool()
+                    && (reply.rpcError() == CodexRpcError.NONE || reply.rpcError().refused());
             if (rejected) round.delivery = Delivery.REJECTED;
             beforeRequest();
             if (stage == Stage.RUNNING && (expired() || reply != null
                     && reply.reason() == CodexExchangeException.Reason.DEADLINE)) throw new RoundTimeout();
+            if (reply != null && reply.rpcError() != CodexRpcError.NONE && !reply.inputTooLong())
+                throw new Notice(reply.rpcError().notice());
             if (rejected) {
                 if (reply.inputTooLong()) {
                     throw new Notice("本轮输入超过 Codex 可接收的长度，未发给模型。");
@@ -992,6 +1028,10 @@ public final class ResearchAgent implements AutoCloseable {
 
             @Override public void chatOpenedPages(List<String> pages) {
                 if (chatCitations && previewAllowed(opened, round)) listener.chatOpenedPages(pages);
+            }
+
+            @Override public void nativeQueue(BooleanSupplier clear) {
+                if (round.idleStage == Stage.CHAT_IDLE) listener.nativeQueue(clear);
             }
 
             @Override public void chatActivity(String action, String detail) {
@@ -1102,6 +1142,10 @@ public final class ResearchAgent implements AutoCloseable {
                     if (!running()) throw new IOException();
                     return true;
                 }
+            } catch (CodexExchangeException error) {
+                // A matched refusal settles only this supplement. The original grant and turn stay in force.
+                if (!error.rpcError().refused()) shutdown();
+                throw error;
             } catch (IOException | RuntimeException error) {
                 shutdown();
                 throw new IOException("补充说明送达情况不明，本轮已停止，未自动重投。");

@@ -1,6 +1,6 @@
 # Mathematical Days with Dr. Lævateinn — End-user licence and privacy notice
 
-2 January 2027 · Desktop version 0.2.1 · [简体中文](EULA.md)
+2 January 2027 · Desktop version 0.3.0 · [简体中文](EULA.md)
 
 ## Optional local speech
 
@@ -8,7 +8,7 @@ When you enable speech for the first time, the game downloads sherpa-onnx and th
 
 ## Licence and your work
 
-The game is free. The game program is licensed under the [GNU Affero General Public License version 3](LICENSE) (AGPL-3.0-only). You may run, study, modify and redistribute it under that licence. This notice does not limit those rights. The engine and independent components have their own licences. See the licenses directory, [tool sources](licenses/runtime/tool-sources.md) and [corresponding source downloads](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.2.1).
+The game is free. The game program is licensed under the [GNU Affero General Public License version 3](LICENSE) (AGPL-3.0-only). You may run, study, modify and redistribute it under that licence. This notice does not limit those rights. The engine and independent components have their own licences. See the licenses directory, [tool sources](licenses/runtime/tool-sources.md) and [corresponding source downloads](https://github.com/cyanpotion/laevateinn-math-research/releases/tag/v0.3.0).
 
 The game uses generative tools for art, music, text and programming assistance. Using the game does not transfer your rights in your input or papers to the developer. Check that you have permission to use your materials, respect authorship and confidentiality, and review your intended journal’s AI policy.
 

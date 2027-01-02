@@ -60,6 +60,13 @@ public final class ResearchPilot implements AutoCloseable {
             CODEX_ORGANIZATION_SPEND_LIMIT("Codex 报告组织已达到支出上限"),
             CODEX_GATEWAY_SPEND_LIMIT("Codex 报告网关已达到支出上限"),
             CODEX_BAD_REQUEST("Codex 报告请求参数有误"),
+            CODEX_INVALID_REQUEST("Codex 拒绝了当前请求，请核对会话状态"),
+            CODEX_METHOD_NOT_FOUND("Codex 不支持此操作，请核对版本"),
+            CODEX_INTERNAL_ERROR("Codex 内部错误，请核对送达情况"),
+            CODEX_SHUTTING_DOWN("Codex 正在退出，请重新连接后核对本轮"),
+            CODEX_OVERLOADED("Codex 请求队列已满，请稍后再试"),
+            CODEX_TURN_TRANSITION("轮次切换时请求已取消，请核对送达情况"),
+            CODEX_RPC_UNKNOWN("Codex 返回未知错误，请核对送达情况"),
             CODEX_ROLLBACK_FAILED("Codex 未能回退对话"),
             CODEX_SANDBOX_ERROR("Codex 报告沙箱错误"),
             CODEX_NOT_STEERABLE("Codex 当前轮次无法接收插话"),
@@ -144,7 +151,10 @@ public final class ResearchPilot implements AutoCloseable {
                             RESET_AFTER_COMPLETION, RESET_AFTER_DONE, RESET_DONE_ONLY, INTERRUPTED_AFTER_COMPLETION,
                             INTERRUPTED_AFTER_DONE, INTERRUPTED_DONE_ONLY -> TransportIssue.DISCONNECTED;
                     case CODEX_PROCESS_EXITED -> TransportIssue.PROCESS_EXIT;
-                    case CODEX_CHANNEL -> TransportIssue.LOCAL_CHANNEL;
+                    case CODEX_CHANNEL, CODEX_SHUTTING_DOWN -> TransportIssue.LOCAL_CHANNEL;
+                    case CODEX_TURN_TRANSITION -> TransportIssue.CODEX_INTERRUPTED;
+                    case CODEX_INTERNAL_ERROR, CODEX_OVERLOADED -> TransportIssue.SERVICE;
+                    case CODEX_INVALID_REQUEST, CODEX_METHOD_NOT_FOUND, CODEX_RPC_UNKNOWN -> TransportIssue.INVALID_REPLY;
                     case CODEX_TURN_FAILED,
                         CODEX_SESSION_BUDGET, CODEX_API_KEY_SPEND_LIMIT, CODEX_PROJECT_SPEND_LIMIT,
                         CODEX_ORGANIZATION_SPEND_LIMIT, CODEX_GATEWAY_SPEND_LIMIT, CODEX_BAD_REQUEST,
@@ -1792,8 +1802,11 @@ public final class ResearchPilot implements AutoCloseable {
                 return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);
             }
             if (e.delivery == Delivery.UNKNOWN) return Result.unknown(e.issue.pendingIssue());
-            if (e.delivery == Delivery.REJECTED && (e.issue == Unavailable.Issue.INPUT_TOO_LONG
-                    || e.issue == Unavailable.Issue.CONTEXT_WINDOW_EXCEEDED))
+            if (e.delivery == Delivery.REJECTED && switch (e.issue) {
+                case INPUT_TOO_LONG, CONTEXT_WINDOW_EXCEEDED, CODEX_INVALID_REQUEST, CODEX_BAD_REQUEST,
+                        CODEX_METHOD_NOT_FOUND, CODEX_SHUTTING_DOWN, CODEX_OVERLOADED -> true;
+                default -> false;
+            })
                 return accepted ? Result.interrupted(e.issue.label() + "。") : Result.rejected(e.issue.label() + "。");
             if (e.reason == Unavailable.Reason.RATE_LIMIT) {
                 String reason = rateLimitGap(run.gaps());

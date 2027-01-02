@@ -64,6 +64,9 @@ final class CodexResearchProvider implements ResearchProvider {
             var model = advisor.modelInfo(owner, request.model()).orElse(null);
             var agent = advisor.codex(owner, runtime.verified(), state.directory(), request.id(),
                     new Advisor.Choice(request.model(), request.effort()), request.search());
+            if (!request.independent() && state instanceof StudioProviders.Manuscript paper) {
+                agent.receiveQuestions(paper.room().questions.receive(paper.room(), owner, paper.id(), paper.store()));
+            }
             if (model != null && request.tools() != null) {
                 try {
                     agent.useChatContext(model.contextWindow(), model.autoCompactTokenLimit());
@@ -159,7 +162,18 @@ final class CodexResearchProvider implements ResearchProvider {
                 case PROCESS_EXITED -> Issue.CODEX_PROCESS_EXITED;
                 case DISCONNECTED, CLOSED, WRITE_FAILED -> Issue.CODEX_CHANNEL;
                 case MISMATCH, OVERFLOW, MALFORMED -> Issue.PROTOCOL;
-                case REJECTED -> rpc.inputTooLong() ? Issue.INPUT_TOO_LONG : Issue.UNKNOWN;
+                case REJECTED -> switch (rpc.rpcError()) {
+                    case INPUT_TOO_LONG -> Issue.INPUT_TOO_LONG;
+                    case INVALID_REQUEST -> Issue.CODEX_INVALID_REQUEST;
+                    case INVALID_PARAMS -> Issue.CODEX_BAD_REQUEST;
+                    case METHOD_NOT_FOUND -> Issue.CODEX_METHOD_NOT_FOUND;
+                    case INTERNAL_ERROR -> Issue.CODEX_INTERNAL_ERROR;
+                    case SERVER_SHUTTING_DOWN -> Issue.CODEX_SHUTTING_DOWN;
+                    case OVERLOADED -> Issue.CODEX_OVERLOADED;
+                    case TURN_TRANSITION -> Issue.CODEX_TURN_TRANSITION;
+                    case REVIEW, COMPACT, EXPECTED_TURN_MISMATCH, NO_ACTIVE_TURN -> Issue.CODEX_NOT_STEERABLE;
+                    case UNKNOWN, NONE -> Issue.CODEX_RPC_UNKNOWN;
+                };
             };
             case ResearchAgent.FailureDiagnostic.Turn turn -> switch (turn.connection()) {
                 case STREAM_DISCONNECTED -> Issue.DISCONNECTED;
@@ -299,7 +313,9 @@ final class CodexResearchProvider implements ResearchProvider {
                     throw Unavailable.accepted(issue);
                 }
                 var cause = issue(failure.diagnostic());
-                if (cause == Issue.INPUT_TOO_LONG || cause == Issue.CONTEXT_WINDOW_EXCEEDED)
+                if (cause == Issue.INPUT_TOO_LONG || cause == Issue.CONTEXT_WINDOW_EXCEEDED
+                        || failure.diagnostic() instanceof ResearchAgent.FailureDiagnostic.Exchange exchange
+                        && exchange.rpcError().refused())
                     throw Unavailable.rejected(cause);
                 throw new Unavailable(delivery);
             } catch (IOException invalid) {

@@ -41,6 +41,8 @@ interface ResearchSession extends AutoCloseable {
     default boolean connected() { return true; }
     /** Used only between completed turns. An active turn must still be able to receive its result. */
     default boolean reusable() { return true; }
+    default void questions(Consumer<com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions.Card> display,
+                           com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions.Guard guard) { }
     default void enableChatCitations() {}
     default void enableStageReply() { }
     default void enableResearchTools(ResearchTools tools) throws IOException {
@@ -158,6 +160,11 @@ interface ResearchSession extends AutoCloseable {
         }
 
         @Override public boolean connected() { return server.connected(); }
+
+        @Override public void questions(Consumer<com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions.Card> display,
+                                        com.xenoamess.cyan_potion.laevateinn.codex.CodexQuestions.Guard guard) {
+            server.questions(display, guard);
+        }
 
         @Override public void enableChatCitations() { server.enableChatCitations(); }
 

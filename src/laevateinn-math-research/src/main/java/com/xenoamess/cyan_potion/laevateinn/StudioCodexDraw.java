@@ -98,7 +98,13 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
                 case CLOSED, DISCONNECTED, PROCESS_EXITED, WRITE_FAILED -> DrawProblem.CODEX_RPC;
                 case DEADLINE -> DrawProblem.CODEX_RPC_TIMEOUT;
                 case MISMATCH, OVERFLOW, MALFORMED -> DrawProblem.INVALID_STREAM;
-                case REJECTED -> DrawProblem.CODEX_REJECTED;
+                case REJECTED -> switch (rpc.rpcError()) {
+                    case INPUT_TOO_LONG, INVALID_PARAMS -> DrawProblem.CODEX_BAD_REQUEST;
+                    case SERVER_SHUTTING_DOWN, UNKNOWN -> DrawProblem.CODEX_RPC;
+                    case OVERLOADED, INTERNAL_ERROR -> DrawProblem.CODEX_SERVICE;
+                    case TURN_TRANSITION -> DrawProblem.INCOMPLETE;
+                    default -> DrawProblem.CODEX_REJECTED;
+                };
             };
             case FailureDiagnostic.Turn turn -> switch (turn.connection()) {
                 case STREAM_DISCONNECTED -> DrawProblem.INTERRUPTED_STREAM;

@@ -34,7 +34,7 @@ final class ResponseProgress {
         if (index >= 0) closedIndices.add(index);
     }
 
-    private static boolean visible(JsonNode item) {
+    static boolean visible(JsonNode item) {
         if (!item.hasNonNull("moderation")) return true;
         var moderation = item.path("moderation");
         if (moderation.hasNonNull("display")) return "show".equals(moderation.at("/display/mode").textValue());
@@ -44,7 +44,7 @@ final class ResponseProgress {
     void item(int index, JsonNode item, boolean done, boolean beforeTool) {
         String id = item.path("id").textValue();
         String type = item.path("type").textValue();
-        if (!visible(item) || item.hasNonNull("error") || item.hasNonNull("incomplete_details")) {
+        if (!visible(item) || ResponseQuestions.outOfBand(item) || item.hasNonNull("error") || item.hasNonNull("incomplete_details")) {
             close(index, id);
             if (id != null) summaryById.put(id, withheld);
             if (index >= 0) summaryByIndex.put(index, withheld);

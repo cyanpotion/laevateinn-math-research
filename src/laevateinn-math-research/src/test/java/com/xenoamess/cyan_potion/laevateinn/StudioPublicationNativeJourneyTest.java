@@ -121,7 +121,8 @@ class StudioPublicationNativeJourneyTest {
         accounts.select(owner);
         var posts = new LinkedBlockingQueue<HttpExchange>();
         var root = Files.createTempDirectory(s.installation(), "codex-");
-        String rules = desk == Desk.JOURNAL ? StudioSubmissionThread.INSTRUCTIONS : StudioPreprintThread.INSTRUCTIONS;
+        String rules = s.language.researchInstructions(desk == Desk.JOURNAL
+                ? StudioSubmissionThread.INSTRUCTIONS : StudioPreprintThread.INSTRUCTIONS);
         String token = accounts.accessToken(owner);
         var approved = new AtomicReference<String>();
         CodexRoundProbeTest.runLocal(root, token, posts::add, server -> {

@@ -16,7 +16,7 @@
 
 </div>
 
-**[English](README.md) / 简体中文**　[中英文实机对照](docs/store/README.md) · [更新日志 · Changelog](CHANGELOG.md) · [0.2.0 发行记录](docs/store/release-0.2.0.md) · [English overview](docs/store/store-copy.en.md)
+**[English](README.md) / 简体中文**　[中英文实机对照](docs/store/README.md) · [更新日志 · Changelog](CHANGELOG.md) · [0.2.1 发行记录](docs/store/release-0.2.1.md) · [English overview](docs/store/store-copy.en.md)
 
 Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the two drafts side by side. Switch between English and Simplified Chinese in the prologue or research settings. Save a text draft with Ctrl+S when chat history is on.
 
@@ -62,6 +62,14 @@ Bring Dr. Lævateinn a conjecture. Try to break it, fix the proof, and put the t
 **[本地朗读](src/laevateinn-math-research/docs/voice.md)**　可在「更多功能 → 本地语音」开启轻柔的 Kokoro zf_044 声线。默认关闭，首次使用需下载约 360 MiB。
 
 **草稿恢复**　普通聊天与单独讲解开启历史后，按 `Ctrl+S` 保存文字草稿。中断或排队的纯文字消息可从历史找回，核对后手动发送。临时对话、附件和未主动保存的输入不会随草稿恢复。升级前请备份档案和论文库，0.1.2 无法读取带有新恢复草稿的聊天存档。
+
+## 博士来信
+
+「先画几棵小树，还是直接检查证明？」打开**博士来信**，选一个方向，或者点「稍后再看」，先把手里的图画完。卡片会告诉你，莱雯婷是否在等你的答案。聊聊另一种思路，研究要求仍由你另行确认。
+
+[![和莱雯婷商量如何检查证明](docs/store/screenshots/0.3.0/inbox-zh.png)](docs/store/screenshots/0.3.0/inbox-zh.png)
+
+[怎样回信和保留草稿](src/laevateinn-math-research/docs/codex-inbox.md) · 0.3.0 游戏界面截图，提问使用本地测试脚本。
 
 ## 留下改错的那一页
 

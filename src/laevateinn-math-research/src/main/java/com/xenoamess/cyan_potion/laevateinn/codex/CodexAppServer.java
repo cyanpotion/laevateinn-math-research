@@ -36,11 +36,37 @@ public final class CodexAppServer implements AutoCloseable {
     /** Exact stable Codex release validated against the app-server protocol and sandbox settings. */
     public static final String REQUIRED_VERSION = "0.180.0";
     private static final String NAME = "Mathematical Days with Dr. Lævateinn";
+    // 0.180.0 copies this identifier into the WebSocket handshake, which requires ASCII.
+    static final String REALTIME_NAME = "Mathematical Days with Dr. Laevateinn";
     private final CodexStdio rpc;
     private final Path work;
     private final Path home;
     private final boolean webSearch;
     private boolean chatCitations;
+    private Set<CodexMcp.Server> mcpServers = Set.of();
+
+    /** Bind previously verified MCP services for this acknowledged turn. Does not launch or configure a service. */
+    public synchronized void mcp(Set<CodexMcp.Server> servers) {
+        if (turn == null || collecting || independentReview || interruptRequested)
+            throw new IllegalStateException("Expected an active interactive turn");
+        var copy = Set.copyOf(servers);
+        var names = new HashMap<String, Set<String>>();
+        for (var server : copy) {
+            if (!names.computeIfAbsent(server.name(), ignored -> new HashSet<>()).add(server.environmentId()))
+                throw new IllegalArgumentException("Ambiguous MCP registration");
+        }
+        mcpServers = copy;
+    }
+    private Consumer<CodexQuestions.Card> questionDisplay;
+    private CodexQuestions.Guard questionGuard;
+
+    /** Install before thread/start, then bind the new authorization on each reused turn. */
+    public synchronized void questions(Consumer<CodexQuestions.Card> display, CodexQuestions.Guard guard) {
+        if (collecting) throw new IllegalStateException("Cannot change a running conversation");
+        questionDisplay = display;
+        questionGuard = guard;
+    }
+
     private boolean chatThread;
     private boolean freshChat;
     private CodexResearchTools researchTools;
@@ -56,6 +82,7 @@ public final class CodexAppServer implements AutoCloseable {
     private boolean collecting;
     private volatile long lastSteer;
     private CodexStdio.Reply pendingSteer;
+    private long lastRefusal;
     private volatile boolean interruptRequested;
 
     CodexAppServer(CodexStdio rpc, Path work) {
@@ -74,6 +101,7 @@ public final class CodexAppServer implements AutoCloseable {
     private CodexAppServer(CodexStdio rpc, Path work, boolean webSearch, Path home) {
         this.webSearch = webSearch;
         this.rpc = rpc;
+        rpc.enableRateLimits();
         this.work = work;
         this.home = home;
     }
@@ -116,6 +144,50 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    /** Local diagnostics only. No model, account, capture or remote-control enable request. */
+    public static CodexRealtime.Capabilities probeRealtime(Path executable, Path stateRoot, NetworkProxy network)
+            throws IOException {
+        try (var server = open(executable, stateRoot, "unused-initialize-probe", CodexNetwork.snapshot(network),
+                false, REALTIME_NAME)) {
+            return server.rpc.remote.probe(server.rpc);
+        }
+    }
+
+    /** Last status reported by this process. Reading it does not invoke a remote-control method. */
+    public CodexRealtime.Remote remoteControlStatus() {
+        return connected() ? rpc.remote.status() : CodexRealtime.Remote.UNKNOWN;
+    }
+
+    /**
+     * Dedicate a fresh, tool-free chat to one realtime session. Authorization must cover the account,
+     * provider, media transport and any native backing turns. Close or revoke immediately on withdrawal.
+     */
+    public static CodexRealtime openRealtime(Path executable, Path stateRoot, String accessToken, CodexNetwork network,
+                                             String model, String instructions, CodexRealtime.Start start,
+                                             BooleanSupplier authorized) throws IOException {
+        Objects.requireNonNull(start);
+        if (!CodexRealtime.granted(authorized)) throw new IllegalStateException("No realtime grant");
+        var server = open(executable, stateRoot, accessToken, network, false, REALTIME_NAME);
+        try {
+            server.startChatThread(model, instructions, 0, 0);
+            return server.startRealtime(start, authorized);
+        } catch (IOException | RuntimeException failure) {
+            server.close();
+            throw failure;
+        }
+    }
+
+    synchronized CodexRealtime startRealtime(CodexRealtime.Start start, BooleanSupplier authorized)
+            throws IOException {
+        if (!freshChat || !chatThread || webSearch || researchTools != null || turn != null || !connected()
+                || rpc.realtime != null)
+            throw new IllegalStateException("Expected a dedicated fresh chat");
+        var session = new CodexRealtime(rpc, threadId, start, authorized);
+        freshChat = false;
+        session.begin();
+        return session;
+    }
+
     /** Start with an app-authorized ChatGPT plan token. No Codex account or API key fallback. */
     public static CodexAppServer open(Path executable, Path stateRoot, String accessToken) throws IOException {
         return open(executable, stateRoot, accessToken, CodexNetwork.SYSTEM);
@@ -128,6 +200,11 @@ public final class CodexAppServer implements AutoCloseable {
 
     public static CodexAppServer open(Path executable, Path stateRoot, String accessToken, CodexNetwork network,
                                       boolean webSearch) throws IOException {
+        return open(executable, stateRoot, accessToken, network, webSearch, NAME);
+    }
+
+    private static CodexAppServer open(Path executable, Path stateRoot, String accessToken, CodexNetwork network,
+                                       boolean webSearch, String originator) throws IOException {
         var builder = CodexProcess.prepare(executable, stateRoot, accessToken, network, webSearch);
         CodexProcess.checkVersion(builder);
         var rpc = new CodexStdio(builder.start());
@@ -136,12 +213,12 @@ public final class CodexAppServer implements AutoCloseable {
             String version = Objects.requireNonNullElse(CodexAppServer.class.getPackage().getImplementationVersion(),
                     "0.167.3-SNAPSHOT");
             var init = new HashMap<String, Object>();
-            init.put("clientInfo", Map.of("name", NAME, "title", NAME, "version", version));
+            init.put("clientInfo", Map.of("name", originator, "title", NAME, "version", version));
             // The capability must precede thread/start. No tools are registered by the handshake.
-            init.put("capabilities", Map.of("experimentalApi", true));
+            init.put("capabilities", Map.of("experimentalApi", true, "requestAttestation", false));
             JsonNode result = rpc.request("initialize", init);
             server.userAgent = required(result, "userAgent");
-            verifyUserAgent(server.userAgent);
+            verifyUserAgent(server.userAgent, originator);
             if (!responsePath(result, "codexHome").equals(server.home)) {
                 throw new IOException("Codex used a different home");
             }
@@ -155,7 +232,11 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     static void verifyUserAgent(String userAgent) throws IOException {
-        if (!userAgent.startsWith(NAME + "/" + REQUIRED_VERSION + " ")) {
+        verifyUserAgent(userAgent, NAME);
+    }
+
+    static void verifyUserAgent(String userAgent, String originator) throws IOException {
+        if (!userAgent.startsWith(originator + "/" + REQUIRED_VERSION + " ")) {
             throw new IOException("Expected Codex app-server " + REQUIRED_VERSION);
         }
     }
@@ -164,7 +245,6 @@ public final class CodexAppServer implements AutoCloseable {
     public synchronized void observeRateLimits(Consumer<JsonNode> observer) {
         if (threadId != null) throw new IllegalStateException("A conversation is already open");
         rateLimits = Objects.requireNonNull(observer);
-        rpc.enableRateLimits();
     }
 
     /** Start a thread for the explicitly selected model and return its persistent ID. */
@@ -271,10 +351,16 @@ public final class CodexAppServer implements AutoCloseable {
             JsonNode result;
             // Astra may inject development tools even with search disabled. Pin the tool mode for every
             // approved round. Native thread/start reads the catalog outside the working directory.
-            try (var catalog = instructions != null && home != null ? CodexModelCatalog.create(home, model) : null) {
-                if (instructions != null) {
+            boolean interactive = questionDisplay != null && !independentReview;
+            try (var catalog = (instructions != null || interactive) && home != null
+                    ? CodexModelCatalog.create(home, model, interactive) : null) {
+                if (instructions != null || interactive) {
                     // Avoid a second developer message. The native sandbox remains enforced and checked.
                     var config = new HashMap<String, Object>(limits);
+                    if (interactive) {
+                        config.put("features.default_mode_request_user_input", true);
+                        config.put("tools.update_plan.enabled", true);
+                    }
                     config.put("include_permissions_instructions", false);
                     if (catalog != null) config.put("model_catalog_json", catalog.path().toString());
                     params.put("config", config);
@@ -332,11 +418,23 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     /** Local liveness only. Never start or resume a replacement process as a side effect. */
-    public boolean connected() { return !interruptRequested && rpc.connected(); }
+    public boolean connected() {
+        return !interruptRequested && rpc.connected() && (turn != null || rpc.history.canSubmit());
+    }
+
+    /** Only a built-in, payload-free history warning may replace the generic chat failure hint. */
+    public static boolean historyWarning(String action, String detail) {
+        if (!"Codex".equals(action)) return false;
+        for (var notice : CodexThreadHistory.Notice.values()) {
+            if ((notice.invalidates || notice == CodexThreadHistory.Notice.ROLLBACK_FAILED)
+                    && notice.label.equals(detail)) return true;
+        }
+        return false;
+    }
 
     /** Send text with an explicit reasoning effort. The return value identifies the pending turn. */
     public synchronized String startTurn(String text, String effort) throws IOException {
-        if (threadId == null || turn != null || coordinatorModel != null
+        if (threadId == null || turn != null || coordinatorModel != null || rpc.realtime != null
                 || researchTools != null && (turnStarted != 0 || researchTools.chatAttachments())) {
             throw new IllegalStateException("A thread with no pending turn is required");
         }
@@ -390,10 +488,17 @@ public final class CodexAppServer implements AutoCloseable {
         var reply = rpc.requestFrame("turn/start", params);
         try {
             lastSteer = 0;
+            lastRefusal = 0;
             pendingSteer = null;
             turnStarted = reply.sequence();
             collecting = false;
-            String id = required(reply.body().path("turn"), "id");
+            mcpServers = Set.of();
+            var started = reply.body().path("turn");
+            String id = required(started, "id");
+            if (started.hasNonNull("error") || started.hasNonNull("status")
+                    && !"inProgress".equals(started.path("status").textValue())) {
+                throw new CodexExchangeException(Stage.REPLY, Reason.MALFORMED);
+            }
             // A reused ID would let late messages and tool calls reach a different turn's grant.
             if (!turnIds.add(id)) throw new CodexExchangeException(Stage.REPLY, Reason.MISMATCH);
             turn = new PendingTurn(threadId, id);
@@ -411,13 +516,25 @@ public final class CodexAppServer implements AutoCloseable {
         var receipt = new CodexStdio.Reply();
         synchronized (this) {
             active = activeTurn();
-            if (interruptRequested || pendingSteer != null) {
+            if (interruptRequested || pendingSteer != null || lastRefusal == Long.MAX_VALUE) {
                 throw new IllegalStateException("This turn can no longer receive input");
             }
             pendingSteer = receipt;
         }
-        var reply = rpc.requestFrame("turn/steer", Map.of("threadId", threadId, "expectedTurnId", active,
-                "input", message), receipt);
+        CodexStdio.Frame reply;
+        try {
+            reply = rpc.requestFrame("turn/steer", Map.of("threadId", threadId, "expectedTurnId", active,
+                    "input", message), receipt);
+        } catch (CodexExchangeException failure) {
+            synchronized (this) {
+                if (pendingSteer == receipt) {
+                    // A queued terminal can predate this refusal. An ambiguous steer blocks further input.
+                    lastRefusal = receipt.refusedAt() == 0 ? Long.MAX_VALUE : receipt.refusedAt();
+                    pendingSteer = null;
+                }
+            }
+            throw failure;
+        }
         synchronized (this) {
             if (interruptRequested || pendingSteer != receipt || !active.equals(required(reply.body(), "turnId"))) {
                 throw new CodexExchangeException(Stage.REPLY, Reason.MISMATCH);
@@ -436,7 +553,12 @@ public final class CodexAppServer implements AutoCloseable {
 
     // Called with this turn locked. Resolve by wire order without waiting for the sender.
     private long steerBefore(String active, long terminal) {
-        if (pendingSteer == null) return lastSteer;
+        if (pendingSteer == null) return lastRefusal < terminal ? lastSteer : Long.MAX_VALUE;
+        long refused = pendingSteer.refusedAt();
+        if (refused != 0 && refused < terminal) {
+            pendingSteer = null;
+            return lastSteer;
+        }
         long sequence = confirmedSteer(active);
         if (sequence > lastSteer && sequence < terminal) return sequence;
         pendingSteer = null; // A late reply cannot confirm a steer on a retired turn.
@@ -702,18 +824,20 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     // Check both the stream and the final snapshot. Neither is guaranteed to include all items.
-    private boolean allowedItem(JsonNode item) {
+    private boolean allowedItem(JsonNode item, String method, CodexToolActivity tools) {
         return switch (item.path("type").asText("")) {
-            case "userMessage", "agentMessage", "plan", "reasoning", "contextCompaction" -> true;
-            case "commandExecution", "fileChange" -> "declined".equals(item.path("status").textValue());
-            case "dynamicToolCall" -> researchTools != null && researchTools.allows(item);
+            case "userMessage", "agentMessage", "plan", "reasoning", "contextCompaction",
+                    "enteredReviewMode", "exitedReviewMode" -> true;
+            case "commandExecution", "fileChange", "functionCallOutput" -> tools.item(item, "item/started".equals(method));
+            case "dynamicToolCall" -> researchTools != null && researchTools.allows(item, "item/started".equals(method));
             default -> false;
         };
     }
 
     private static boolean modelMessage(JsonNode item) {
         String text = item.path("text").textValue();
-        return "agentMessage".equals(item.path("type").textValue()) && text != null && !text.isEmpty();
+        return "agentMessage".equals(item.path("type").textValue()) && !CodexQuestions.asynchronous(item)
+                && text != null && !text.isEmpty();
     }
 
     static boolean visibleProgress(JsonNode item) {
@@ -744,7 +868,7 @@ public final class CodexAppServer implements AutoCloseable {
         if (phased || start.phase() != null || item.hasNonNull("phase")) {
             if (!"final_answer".equals(item.path("phase").textValue())) return null;
         }
-        if (!modelMessage(item) || !pendingId.equals(item.path("id").textValue())
+        if (!modelMessage(item) || !visibleProgress(item) || !pendingId.equals(item.path("id").textValue())
                 || item.hasNonNull("error") || item.hasNonNull("incomplete_details")
                 || item.hasNonNull("status") && !"completed".equals(item.path("status").textValue())) return null;
         return item.path("text").textValue();
@@ -773,8 +897,8 @@ public final class CodexAppServer implements AutoCloseable {
             if (collecting) throw new IllegalStateException("A consumer already owns this turn");
             collecting = true;
         }
-        try {
-            var result = collect(active, timeout, onDelta, continuation);
+        try (var questions = new CodexQuestions(rpc, independentReview ? null : questionDisplay, questionGuard, this::steer)) {
+            var result = collect(active, timeout, onDelta, continuation, questions);
             if (coordinatorModel != null && !result.successful()) close();
             return result;
         } catch (IOException | RuntimeException aborted) {
@@ -827,7 +951,8 @@ public final class CodexAppServer implements AutoCloseable {
         if (phase != null) signal(onDelta, phase);
     }
 
-    private Completion collect(String active, Duration timeout, Consumer<String> onDelta, BooleanSupplier continuation)
+    private Completion collect(String active, Duration timeout, Consumer<String> onDelta, BooleanSupplier continuation,
+                               CodexQuestions questions)
             throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
         var usage = new TurnUsage(tokenBaseline);
@@ -847,8 +972,14 @@ public final class CodexAppServer implements AutoCloseable {
                         // Optional display must not invalidate the answer or its receipt.
                     }
                 } : null;
+        var extensions = new CodexExtensions(threadId, active, independentReview ? null : chat);
+        if (chatting && onDelta instanceof ResponseActivity listener) listener.nativeQueue(rpc.history::canSubmit);
         var searchTimers = research && chat != null && webSearch ? new HashMap<String, Long>() : null;
+        var tools = new CodexToolActivity(chat);
+        var mcp = new CodexMcp(mcpServers, questions, chat, () -> !interruptRequested && !independentReview
+                && turn != null && continuation.getAsBoolean());
         var narration = research ? new CodexResearchProgress(chat) : null;
+        var plans = new CodexPlans(independentReview ? null : chat, turnStarted);
         var summaries = draw != null ? new CodexDrawSummaries(draw::drawSummary)
                 : chat != null ? new CodexDrawSummaries(text -> chat.accept("公开摘要", text)) : null;
         var citations = chatCitations ? new CodexChatCitations() : null;
@@ -857,6 +988,7 @@ public final class CodexAppServer implements AutoCloseable {
         // establishes billable work, completed evidence, or a valid answer.
         signal(onDelta, Phase.CONNECTED);
         boolean announced = false;
+        String threadNotice = "";
         String finalMessage = null;
         // A streamed answer can finish after a steer or retry even though it began before it.
         var starts = new HashMap<String, MessageStart>();
@@ -867,11 +999,10 @@ public final class CodexAppServer implements AutoCloseable {
         long answerStarted = 0;
         long lastRetry = 0;
         long settledSearchBefore = 0;
-        long previewAfter = 0;
+        long previewAfter = turnStarted;
         long narrationAfter = turnStarted;
         long lastTool = 0;
-        boolean compacting = false;
-        long compacted = 0;
+        var compaction = new CodexCompaction(chat);
         boolean phased = false;
         boolean accepted = false;
         Completion notification = null;
@@ -880,18 +1011,60 @@ public final class CodexAppServer implements AutoCloseable {
             try {
                 frame = rpc.event(deadline - System.nanoTime());
             } catch (CodexExchangeException failure) {
-                throw interruptedCollection(failure, lastRetry, lastTool, searches);
+                throw interruptedCollection(failure, lastRetry, Math.max(lastTool, mcp.lastCompleted()), searches);
+            }
+            var historyNotice = frame.history();
+            if (historyNotice != null) {
+                historyNotice.display(chat);
+                if (historyNotice.invalidates) {
+                    close();
+                    return new Completion("interrupted", "").afterWork(accepted);
+                }
+                if (historyNotice == CodexThreadHistory.Notice.QUEUE && !interruptRequested) {
+                    rpc.history.refreshQueue(rpc, frame.sequence(), chat);
+                }
+                if (historyNotice == CodexThreadHistory.Notice.COMPACTED && frame.sequence() > turnStarted)
+                    compaction.legacy(frame.sequence());
+                continue;
             }
             JsonNode event = frame.body();
             JsonNode params = event.path("params");
             String method = event.path("method").textValue();
+            long steerSequence = confirmedSteer(active);
+            plans.after(Math.max(steerSequence, lastRetry));
+            if (CodexPlans.subscribed(method)) {
+                if (!interruptRequested && !independentReview) {
+                    plans.notification(method, params, threadId, active, frame.sequence());
+                }
+                continue;
+            }
             if (narration != null) {
-                long steer = confirmedSteer(active);
+                long steer = steerSequence;
                 if (steer > narrationAfter) {
                     narrationAfter = steer;
                     narration.reset();
                     summaries.retry();
                 }
+            }
+            if (CodexMcp.REQUEST.equals(method)) {
+                boolean matches = frame.sequence() > Math.max(turnStarted, lastRetry)
+                        && threadId.equals(params.path("threadId").textValue())
+                        && active.equals(params.path("turnId").textValue());
+                mcp.request(event.path("id"), params, matches);
+                continue;
+            }
+            if (mcp.notification(method, params, threadId, active, frame.sequence() > turnStarted)) continue;
+            if (CodexQuestions.request(method)) {
+                boolean matches = frame.sequence() > turnStarted && !interruptRequested
+                        && threadId.equals(params.path("threadId").textValue())
+                        && active.equals(params.path("turnId").textValue());
+                questions.request(event.path("id"), params, matches);
+                accepted |= matches;
+                continue;
+            }
+            if (CodexQuestions.RESOLVED.equals(method)) {
+                if (threadId.equals(params.path("threadId").textValue())) questions.resolved(params.path("requestId"));
+                continue;
             }
             if (CodexResearchTools.CALL.equals(method)) {
                 if (researchTools == null || frame.sequence() <= turnStarted
@@ -901,6 +1074,7 @@ public final class CodexAppServer implements AutoCloseable {
                 if (narration != null && frame.sequence() > narrationAfter) narration.continued();
                 var reply = researchTools.reply(rpc, event, deadline, continuation, research ? chat : null);
                 if (reply == CodexResearchTools.Reply.INVALID) return stopRestricted();
+                if (reply == CodexResearchTools.Reply.DUPLICATE) continue;
                 if (reply == CodexResearchTools.Reply.PAUSED) {
                     // A valid tool request proves acceptance. Never replay it or accept a queued answer.
                     close();
@@ -910,12 +1084,27 @@ public final class CodexAppServer implements AutoCloseable {
                 if (!interruptRequested) lastTool = frame.sequence();
                 continue;
             }
+            if (CodexToolActivity.subscribed(method)) {
+                if (!tools.observe(method, params, threadId, active, frame.sequence() > turnStarted))
+                    return stopRestricted();
+                continue;
+            }
+            if (CodexExtensions.NOTIFICATIONS.contains(method)) {
+                if (!interruptRequested && frame.sequence() > Math.max(turnStarted, Math.max(lastRetry, lastSteer)))
+                    extensions.notification(method, params);
+                continue;
+            }
+            if (CodexServiceActivity.display(method, params, threadId, active,
+                    !interruptRequested && frame.sequence() > turnStarted ? chat : null)) continue;
             if (CodexStdio.RATE_LIMITS.equals(method)) {
+                if (!interruptRequested && frame.sequence() > turnStarted)
+                    CodexServiceActivity.limits(chat, params.path("rateLimits"));
                 // 0.180.0 supplies no account, thread or turn ID. Only the dedicated child and
                 // notifications after this turn's acknowledgement can establish provenance.
                 if (rateLimits != null && !interruptRequested && frame.sequence() > turnStarted) {
                     try {
-                        rateLimits.accept(params);
+                        var windows = CodexServiceActivity.windows(params.path("rateLimits"));
+                        if (windows != null) rateLimits.accept(windows);
                     } catch (RuntimeException ignored) {
                         // An optional display update cannot invalidate a proposal or change its delivery state.
                     }
@@ -923,6 +1112,15 @@ public final class CodexAppServer implements AutoCloseable {
                 continue;
             }
             if (!threadId.equals(params.path("threadId").textValue())) {
+                continue;
+            }
+            if (CodexStdio.THREAD_STATUS.equals(method)) {
+                // No turn ID. Never treat a thread change as a receipt, a deadline extension or a terminal.
+                if (frame.sequence() > turnStarted && !params.hasNonNull("turnId") && chat != null) {
+                    String notice = threadStatus(params.path("status"));
+                    if (!notice.isEmpty() && !notice.equals(threadNotice)) chat.accept("会话状态", notice);
+                    threadNotice = notice;
+                }
                 continue;
             }
             if (resetOnSteer) {
@@ -947,13 +1145,28 @@ public final class CodexAppServer implements AutoCloseable {
                 if (!active.equals(turn.path("id").textValue())) {
                     continue;
                 }
+                if (frame.sequence() <= turnStarted || turn.hasNonNull("items") && !turn.path("items").isArray()) {
+                    throw interruptedCollection(new CodexExchangeException(Stage.COMPLETION, Reason.MALFORMED),
+                            lastRetry, lastTool, searches);
+                }
                 boolean preview = !interruptRequested && "completed".equals(turn.path("status").textValue())
                         && !turn.hasNonNull("error") && (narration == null
                         || notification == null && frame.sequence() > narrationAfter);
                 for (JsonNode item : turn.path("items")) {
-                    if (searches != null && "webSearch".equals(item.path("type").textValue())) {
+                    if (CodexQuestions.asynchronous(item)) {
+                        starts.remove(item.path("id").textValue());
+                        if (preview) questions.message(item, true);
+                        continue;
+                    }
+                    if (preview) compaction.snapshot(item, frame.sequence());
+                    if (CodexMcp.ITEM.equals(item.path("type").textValue())) {
+                        if (!mcp.item(item, method, frame.sequence())) return stopRestricted();
+                    } else if (searches != null && "webSearch".equals(item.path("type").textValue())) {
                         searches.observe(item, method, frame.sequence());
-                    } else if (!allowedItem(item)) return stopRestricted();
+                    } else if (!extensions.item(item, method, preview) && !allowedItem(item, method, tools)) {
+                        return stopRestricted();
+                    }
+                    if (preview && !independentReview) plans.item(item, true, true, frame.sequence());
                     if (preview && summaries != null && "reasoning".equals(item.path("type").textValue()))
                         summaries.complete(item);
                     if (preview && narration != null && "agentMessage".equals(item.path("type").textValue()))
@@ -985,6 +1198,7 @@ public final class CodexAppServer implements AutoCloseable {
                 List<String> opened;
                 synchronized (this) {
                     long steer = steerBefore(active, frame.sequence());
+                    plans.after(steer);
                     long after = Math.max(steer, lastRetry);
                     long boundary = Math.max(turnStarted, after);
                     if (searches != null) searches.diagnose(false, boundary, answerStarted);
@@ -997,8 +1211,9 @@ public final class CodexAppServer implements AutoCloseable {
                         pages = java.util.stream.Stream.concat(pages.stream(), attributed.stream())
                                 .distinct().toList();
                     }
+                    long compacted = compaction.last();
                     long receiptAfter = answerStarted > compacted ? Math.max(after, compacted) : after;
-                    Counts snapshot = compacting ? null : usage.snapshot(receiptAfter);
+                    Counts snapshot = compaction.pending() ? null : usage.snapshot(receiptAfter);
                     if (searches != null && snapshot != null && lastRetry > 0
                             && steer == 0 && compacted == 0
                             && !recover && answerStarted > lastRetry) {
@@ -1011,7 +1226,8 @@ public final class CodexAppServer implements AutoCloseable {
                         // Preserve the native status without committing a locally cancelled proposal.
                         return new Completion(status, "", FailureKind.INTERRUPTED, 0).afterWork(accepted);
                     }
-                    if (answerStarted <= Math.max(after, lastTool) || recover && searches != null && pages.isEmpty()) {
+                    if (answerStarted <= Math.max(boundary, Math.max(lastTool, mcp.lastCompleted()))
+                            || recover && searches != null && pages.isEmpty()) {
                         finalMessage = null;
                     }
                 }
@@ -1024,12 +1240,19 @@ public final class CodexAppServer implements AutoCloseable {
                     return new Completion(status, "").afterWork(accepted);
                 }
                 if ("failed".equals(status) || turn.hasNonNull("error")) {
-                    Completion failure = failed(turn.path("error").path("codexErrorInfo"));
-                    return failure.withEarlierError(notification).afterWork(accepted);
+                    notification = failed(turn.path("error").path("codexErrorInfo")).withEarlierError(notification);
                 }
-                if (notification != null) return notification.afterWork(accepted);
+                if (notification != null) {
+                    if (notification.failureKind() == FailureKind.ROLLBACK_FAILED)
+                        CodexThreadHistory.Notice.ROLLBACK_FAILED.display(chat);
+                    String notice = CodexServiceActivity.failureNotice(notification.failureKind(), notification.httpStatus());
+                    if (chat != null && !notice.isEmpty()) chat.accept("Codex", notice);
+                    return notification.afterWork(accepted);
+                }
                 var result = new Completion(status, finalMessage, FailureKind.NONE, 0, counts == null ? -1 : counts.input,
                         counts == null ? -1 : counts.output, false, pages);
+                // A completed plan may be the only item. It never supplies an answer or authorizes a new turn.
+                if (!interruptRequested && !independentReview) questions.offerPlan(plans.proposal());
                 if (result.successful() && !interruptRequested && !opened.isEmpty()
                         && onDelta instanceof ResponseActivity listener) listener.chatOpenedPages(opened);
                 return result;
@@ -1040,6 +1263,8 @@ public final class CodexAppServer implements AutoCloseable {
             long progressAfter = Math.max(turnStarted, Math.max(lastRetry, lastSteer));
             long publicAfter = Math.max(progressAfter, narrationAfter);
             boolean narrate = narration != null && !interruptRequested && frame.sequence() > publicAfter;
+            // Per-response telemetry is progress only. The cumulative thread receipt owns accounting.
+            if (CodexStdio.RAW_COMPLETED.equals(method)) continue;
             if ("rawResponseItem/completed".equals(method)) {
                 if (searches == null) return stopRestricted();
                 JsonNode item = params.path("item");
@@ -1053,14 +1278,21 @@ public final class CodexAppServer implements AutoCloseable {
                 // During compaction 0.180.0 re-emits the prior receipt and an estimate with no
                 // input/output breakdown. The next model receipt includes the summary in its total.
                 long previous = usage.lastUpdate;
-                if (!compacting && usage.update(params.path("tokenUsage"), frame.sequence())
-                        && compacted == 0 && lastSteer == 0 && searches != null && citations == null && draw == null
+                var report = params.path("tokenUsage");
+                boolean receipt = !compaction.pending() && frame.sequence() > turnStarted && usage.update(report, frame.sequence());
+                if (!interruptRequested && frame.sequence() > progressAfter && usage.lastUpdate == frame.sequence()
+                        && !usage.invalid) {
+                    CodexServiceActivity.context(chat, usage.last.input + usage.last.output,
+                            Counts.number(report.path("modelContextWindow")));
+                }
+                if (receipt && compaction.last() == 0 && lastSteer == 0 && searches != null && citations == null && draw == null
                         && lastTool > Math.max(progressAfter, previous)) {
                     settledSearchBefore = frame.sequence();
                 }
             } else if ("error".equals(method)) {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
+                    mcp.retry();
                     // A later retry can supersede only a diagnostic, never an explicit refusal.
                     if (notification != null && notification.diagnosticOnly() && notification.httpStatus() == 0
                             && notification.connectionFailure() == ConnectionFailure.NONE) notification = null;
@@ -1092,6 +1324,7 @@ public final class CodexAppServer implements AutoCloseable {
                 }
             } else if ("item/agentMessage/delta".equals(method)) {
                 String id = params.path("itemId").textValue();
+                if (questions.marked(id)) continue;
                 if (id != null) starts.putIfAbsent(id, new MessageStart(frame.sequence(), null));
                 String delta = params.path("delta").textValue();
                 if (delta != null && !delta.isEmpty()) {
@@ -1119,12 +1352,25 @@ public final class CodexAppServer implements AutoCloseable {
                 }
             } else if ("item/started".equals(method) || "item/completed".equals(method)) {
                 JsonNode item = params.path("item");
-                if ("contextCompaction".equals(item.path("type").textValue())) {
-                    compacting = "item/started".equals(method);
-                    if (!compacting) compacted = frame.sequence();
-                    if (chat != null && frame.sequence() > progressAfter) {
-                        chat.accept("压缩上下文", compacting ? "开始" : "结束");
+                if (CodexQuestions.asynchronous(item) || "agentMessage".equals(item.path("type").textValue())
+                        && questions.marked(item.path("id").textValue())) {
+                    String id = item.path("id").textValue();
+                    starts.remove(id);
+                    if (unphasedDraw != null) unphasedDraw.remove(id);
+                    if (!interruptRequested && frame.sequence() > lastRetry) {
+                        questions.message(item, "item/completed".equals(method));
+                        accepted = true;
                     }
+                    continue;
+                }
+                if ("contextCompaction".equals(item.path("type").textValue())) {
+                    if (frame.sequence() > turnStarted)
+                        compaction.item(item, "item/started".equals(method), frame.sequence(), frame.sequence() > progressAfter);
+                    continue;
+                }
+                if (CodexMcp.ITEM.equals(item.path("type").textValue())) {
+                    if (frame.sequence() <= turnStarted || !mcp.item(item, method, frame.sequence())) return stopRestricted();
+                    accepted |= mcp.lastCompleted() == frame.sequence();
                     continue;
                 }
                 if (searches != null && "webSearch".equals(item.path("type").textValue())) {
@@ -1133,7 +1379,10 @@ public final class CodexAppServer implements AutoCloseable {
                     accepted = true;
                     continue;
                 }
-                if (!allowedItem(item)) return stopRestricted();
+                if (extensions.item(item, method, frame.sequence() > progressAfter)) continue;
+                if (!allowedItem(item, method, tools)) return stopRestricted();
+                if (!interruptRequested && !independentReview)
+                    plans.item(item, "item/completed".equals(method), false, frame.sequence());
                 if (summaries != null && !interruptRequested && frame.sequence() > publicAfter
                         && "reasoning".equals(item.path("type").textValue())) {
                     if ("item/started".equals(method)) summaries.start(item);
@@ -1186,7 +1435,7 @@ public final class CodexAppServer implements AutoCloseable {
                     if ((draw != null || chatting) && started != null && !started.possibleAnswer()) continue;
                     if (chatting && preview == AnonymousPreview.HIDDEN && !item.hasNonNull("phase")) continue;
                     if (firstFrame > answerStarted && (!phased || "final_answer".equals(item.path("phase").textValue()))) {
-                        finalMessage = item.path("text").textValue();
+                        finalMessage = complete && visibleProgress(item) ? item.path("text").textValue() : null;
                         answerId = id;
                         answerStarted = firstFrame;
                         if (draft != null && complete && !interruptRequested && firstFrame > progressAfter
@@ -1195,19 +1444,37 @@ public final class CodexAppServer implements AutoCloseable {
                             String prefix = draft.toString();
                             if (finalMessage.startsWith(prefix)) onDelta.accept(prefix);
                         }
-                        if (chatting && preview != AnonymousPreview.SHOWN && !interruptRequested && firstFrame > progressAfter
+                        if (chatting && finalMessage != null && preview != AnonymousPreview.SHOWN && !interruptRequested && firstFrame > progressAfter
                                 && (started == null || started.phase() == null) && modelMessage(item)) {
                             onDelta.accept(finalMessage);
                         }
                     }
                 }
-            } else if ("item/autoApprovalReview/completed".equals(method)) {
-                if ("approved".equals(params.path("review").path("status").textValue())) return stopRestricted();
             } else {
-                // The remaining subscribed notifications carry command, patch or MCP activity.
                 return stopRestricted();
             }
         }
+    }
+
+    private static String threadStatus(JsonNode status) {
+        return switch (status.path("type").asText("")) {
+            case "systemError" -> "会话发生错误，正在核对本轮结果。";
+            case "notLoaded" -> "会话尚未加载。";
+            case "idle" -> "会话空闲，等待本轮回执。";
+            case "active" -> {
+                var flags = status.path("activeFlags");
+                if (!flags.isArray()) yield "";
+                boolean approval = false, input = false;
+                for (var flag : flags) {
+                    approval |= "waitingOnApproval".equals(flag.textValue());
+                    input |= "waitingOnUserInput".equals(flag.textValue());
+                }
+                if (input) yield "正在等待玩家回答。";
+                if (approval) yield "正在等待审批。";
+                yield "";
+            }
+            default -> "";
+        };
     }
 
     private static Path responsePath(JsonNode node, String key) throws IOException {
@@ -1236,6 +1503,7 @@ public final class CodexAppServer implements AutoCloseable {
             // Wake a blocked startTurn before taking its monitor. A racing acknowledgement
             // must not leave an active turn on a closed session.
             synchronized (this) {
+                pendingSteer = null;
                 turn = null;
             }
         }

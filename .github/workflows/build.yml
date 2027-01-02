@@ -102,8 +102,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $codex = @(Get-ChildItem -Path "$env:TMP/runtime/codex/*/bin/codex.exe" -File)
           if ($codex.Count -ne 1) { throw 'Expected one verified Codex installation' }
-          $tests = 'DoctorChatSteeringJourneyTest,SinglePaperSteeringJourneyTest,StudioInstructionsReopenTest,StudioChatTransportTest'
-          ./scripts/invoke-maven-wrapper.ps1 -B -ntp -pl $game -am test "-Dtest=$tests" '-Dsurefire.failIfNoSpecifiedTests=false' "-Dlaevateinn.codex.executable=$($codex[0].FullName)"
+          $schema = Join-Path $env:TMP "codex-schema"
+          & $codex[0].FullName app-server generate-ts --experimental --out $schema
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I -B -X utf8 scripts/check_codex_coverage.py $schema
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tests = 'codex.CodexQuestionsTest,StudioQuestionsTest,DoctorChatSteeringJourneyTest,SinglePaperSteeringJourneyTest,StudioInstructionsReopenTest,StudioChatTransportTest,codex.CodexPlansTest,codex.CodexRealtimeTest,codex.CodexRealtimeProbeTest,codex.CodexResearchToolsTest,codex.CodexRoundProbeTest,codex.CodexSearchConfigTest,codex.ResponseQuestionParityTest,StudioPublicationNativeJourneyTest,StudioRealtimeTest,codex.CodexThreadHistoryTest'
+          ./scripts/invoke-maven-wrapper.ps1 -B -ntp -pl $game -am test "-Dtest=$tests" '-Dsurefire.failIfNoSpecifiedTests=false' "-Dlaevateinn.codex.game=$env:TMP" "-Dlaevateinn.codex.executable=$($codex[0].FullName)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($test in $tests.Split(',')) {
             $report = "$game/target/surefire-reports/TEST-com.xenoamess.cyan_potion.laevateinn.$test.xml"

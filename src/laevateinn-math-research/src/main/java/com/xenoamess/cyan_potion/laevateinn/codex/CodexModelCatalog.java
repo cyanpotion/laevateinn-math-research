@@ -16,6 +16,10 @@ record CodexModelCatalog(Path path, Object key) implements AutoCloseable {
     static final int TOOL_TOKENS = 10_000;
 
     static CodexModelCatalog create(Path home, String model) throws IOException {
+        return create(home, model, false);
+    }
+
+    static CodexModelCatalog create(Path home, String model, boolean interactive) throws IOException {
         if (model == null || model.isBlank() || !RecoveryFiles.attributes(home).isDirectory()) {
             throw new IOException("Expected a model and an isolated Codex home");
         }
@@ -28,7 +32,8 @@ record CodexModelCatalog(Path path, Object key) implements AutoCloseable {
         // Required catalog fields. Actual instructions and effort come from thread/start and turn/start.
         entry.putObject("model_messages").put("instructions_template", "");
         entry.putArray("supported_reasoning_levels");
-        entry.putArray("experimental_supported_tools");
+        var tools = entry.putArray("experimental_supported_tools");
+        if (interactive) tools.add("request_user_input_async").add("send_message_to_user_async");
         // Match the bundled 0.180.0 catalog. A byte limit silently cut off longer tool pages.
         entry.putObject("truncation_policy").put("mode", "tokens").put("limit", TOOL_TOKENS);
 

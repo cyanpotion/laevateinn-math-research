@@ -24,7 +24,7 @@ class CodexSearchConfigTest {
         var live = CodexProcess.prepare(executable, root, "placeholder", route, true);
         var expected = new ArrayList<>(plain.command());
         assertTrue(Collections.replaceAll(expected, "web_search='disabled'", "web_search='live'"));
-        assertTrue(Collections.replaceAll(expected, "features.web_search=false", "features.web_search=true"));
+        assertTrue(expected.stream().noneMatch(arg -> arg.startsWith("features.web_search")));
         assertEquals(expected, live.command());
         assertEquals(plain.environment().keySet(), live.environment().keySet());
         assertTrue(live.command().containsAll(List.of("sandbox_mode='read-only'", "approval_policy='never'",
@@ -56,7 +56,16 @@ class CodexSearchConfigTest {
                     var changed = config.deepCopy().put("web_search", drift);
                     assertThrows(IOException.class, () -> CodexProcess.verify(changed, route, live));
                 }
-                for (String feature : List.of("web_search", "shell_tool", "unified_exec", "browser_use")) {
+                for (String legacy : List.of("web_search", "web_search_request", "web_search_cached")) {
+                    assertFalse(config.path("features").has(legacy));
+                    var changed = config.deepCopy();
+                    var features = (ObjectNode) changed.path("features");
+                    for (boolean value : List.of(false, true)) {
+                        features.put(legacy, value);
+                        assertThrows(IOException.class, () -> CodexProcess.verify(changed, route, live));
+                    }
+                }
+                for (String feature : List.of("shell_tool", "unified_exec", "browser_use")) {
                     var changed = config.deepCopy();
                     var features = (ObjectNode) changed.path("features");
                     features.put(feature, !features.path(feature).asBoolean());
